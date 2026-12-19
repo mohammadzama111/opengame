@@ -1,5 +1,6 @@
 import { studioTraceRoute } from './studioTrace.ts';
 import type * as SentryTypes from '@sentry/react';
+import { createPageBundleFilter, PAGE_BUNDLE } from './page-bundles.ts';
 import type { ErrorInfo } from 'react';
 import { sentryPlugin, type SentryBrowserSdkLike as LensSentrySdkLike } from '@powerformer/lens/plugins/sentry';
 import {
@@ -13,7 +14,6 @@ import {
 } from './sanitize.ts';
 
 const MAX_QUEUED_BOOT_OPERATIONS = 50;
-const FIRST_PARTY_CDN_ORIGIN = 'https://r.open-design.ai';
 // These API families can redirect to presigned storage. Trace headers attached
 // on the first hop travel to the bucket and turn a simple GET into a preflight.
 const storageRoutes = [
@@ -279,6 +279,7 @@ function isStreamUrl(value: unknown): boolean {
 function initializeSdkInstance(
   sdk: SentryBrowserSdkLike,
   config: BrowserObservabilityConfig,
+  allowEvent: ReturnType<typeof createPageBundleFilter>,
 ): boolean {
   try {
     // Delegate Sentry initialization to Lens `sentryPlugin` so `propagateTraceparent: true`,
@@ -301,6 +302,11 @@ function initializeSdkInstance(
             }
             return initOptions.beforeSendSpan ? initOptions.beforeSendSpan(span) : span;
           },
+          beforeSend(event, hint) {
+            // Discard duplicates before Lens charges its shared session quota.
+            if (!allowEvent(event)) return null;
+            return initOptions.beforeSend ? initOptions.beforeSend(event, hint) : event;
+          },
           beforeSendTransaction(event, hint) {
             if (shouldDropBrowserEvent(event as unknown as SentryLikeEvent, { previewOrigin: config.previewOrigin })) {
               return null;
@@ -316,10 +322,6 @@ function initializeSdkInstance(
     const previewExcludeUrls: Array<string | RegExp> = config.previewOrigin
       ? [config.previewOrigin]
       : [];
-    const resourceErrorTargets: Array<string | RegExp> =
-      typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
-        ? [window.location.origin, /^\//, FIRST_PARTY_CDN_ORIGIN]
-        : [/^\//, FIRST_PARTY_CDN_ORIGIN];
     const monitor = sentryPlugin({
       sdk: wrappedSdk as unknown as LensSentrySdkLike,
       dsn: config.dsn,
@@ -334,7 +336,7 @@ function initializeSdkInstance(
       },
       captureResourceErrors: {
         enabled: true,
-        targets: resourceErrorTargets,
+        targets: [PAGE_BUNDLE],
         ...(previewExcludeUrls.length > 0 ? { excludeUrls: previewExcludeUrls } : {}),
       },
     });
@@ -394,9 +396,10 @@ export function initBrowserObservability(
   enabled = true;
   activeConfig = config;
   const currentEpoch = ++bootEpoch;
+  const allowEvent = createPageBundleFilter();
 
   if (options.sdk) {
-    const ok = initializeSdkInstance(options.sdk, config);
+    const ok = initializeSdkInstance(options.sdk, config, allowEvent);
     loadPromise = Promise.resolve(ok);
     return ok;
   }
@@ -412,7 +415,7 @@ export function initBrowserObservability(
   loadPromise = sdkPromise
     .then((sdk) => {
       if (currentEpoch !== bootEpoch || !enabled) return false;
-      return initializeSdkInstance(sdk, config);
+      return initializeSdkInstance(sdk, config, allowEvent);
     })
     .catch(() => {
       if (currentEpoch !== bootEpoch) return false;

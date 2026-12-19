@@ -19,12 +19,20 @@ export type StudioStream = Pick<EventSource, 'close' | 'readyState'> & {
   addEventListener(type: string, listener: (event: MessageEvent) => void): void;
 };
 
+export interface StudioStreamOptions {
+  fetch?: typeof fetch;
+  createEventSource?: (url: string) => EventSource;
+}
+
 // The chat owner reopens CLOSED streams with a fresh snapshot and auth check.
 // The render owner marks a dropped stream unknown until the job is rechecked.
-export function openStudioStream(url: string): StudioStream {
+export function openStudioStream(url: string, options?: StudioStreamOptions): StudioStream {
+  const opts = typeof options === 'object' && options !== null ? options : undefined;
+  const createEventSource = opts?.createEventSource ?? ((target: string) => new EventSource(target));
   if (!tracingEnabled?.() || typeof ReadableStream === 'undefined' || typeof TextDecoderStream === 'undefined') {
-    return new EventSource(url);
+    return createEventSource(url);
   }
+  const fetchFn = opts?.fetch ?? fetch;
   const controller = new AbortController();
   const events = new EventTarget();
   let state = 0;
@@ -38,7 +46,7 @@ export function openStudioStream(url: string): StudioStream {
     },
   };
   async function read() {
-    const response = await fetch(url, {
+    const response = await fetchFn(url, {
       signal: controller.signal, headers: { Accept: 'text/event-stream' },
       credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
     });
