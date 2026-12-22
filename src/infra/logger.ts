@@ -20,8 +20,12 @@ const projectIoTemplates = new Set([
 
 const URL_CREDENTIALS_PATTERN = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)([^/\s@]+)(@)/gi;
 
+// One-time AMR handoff tickets (`oth_…`) and any `ticket=` query value, e.g. a handoff URL in an error.
+const HANDOFF_TICKET_PATTERN = /([?&]ticket=)[^&#\s"'<>]+|\both_[\w-]{16,}/gi;
+
 export function redactString(input: string): string {
-  return input.replace(/(https?:\/\/[^\s?#]+)[?#]\S+/gi, '$1[REDACTED]').replace(URL_CREDENTIALS_PATTERN, '$1[REDACTED]$3').replace(/(?:om_pt_[\w-]+\.[\w-]+|om_pl_[\w-]{43})/g, '[REDACTED]');
+  return input.replace(URL_CREDENTIALS_PATTERN, '$1[REDACTED]$3').replace(/(?:om_pt_[\w-]+\.[\w-]+|om_pl_[\w-]{43})/g, '[REDACTED]')
+    .replace(HANDOFF_TICKET_PATTERN, (match, queryPrefix?: string) => (queryPrefix ? `${queryPrefix}[REDACTED]` : '[REDACTED]'));
 }
 
 const safeErrorCodes = new Set([
@@ -56,6 +60,8 @@ export function redactValue(value: unknown, depth = 0): unknown {
     } else if (/^(stack|stderr|stdout|prompt|tool_?(input|output)|model_?output)$/i.test(key)
       || SENSITIVE_KEY_PATTERN.test(key)) {
       output[key] = '[REDACTED]';
+    } else if (/url$/i.test(key) && typeof entry === 'string') {
+      output[key] = redactString(entry).replace(/(https?:\/\/[^\s?#]+)[?#]\S+/gi, '$1[REDACTED]');
     } else {
       output[key] = redactValue(entry, depth + 1);
     }
