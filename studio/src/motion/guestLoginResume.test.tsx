@@ -646,9 +646,9 @@ it('retains an empty NB3 hub intent across sign-in before a prompt has been ente
 it('clears guest send and auth pending drafts when switching away from an authenticated account', async () => {
   const { SA_GUEST_SEND_DRAFT_KEY } = await import('./authRecoveryStore');
   setPrivateSwrIdentity({ userId: 'user-a' });
-  sessionStorage.setItem(SA_GUEST_SEND_DRAFT_KEY, JSON.stringify({ text: 'Private prompt A', autoSend: true, savedAt: Date.now() }));
+  safeSessionStorage()?.setItem(SA_GUEST_SEND_DRAFT_KEY, JSON.stringify({ text: 'Private prompt A', autoSend: true, savedAt: Date.now() }));
   saveAuthPendingDraft({ action: 'create_brief', instruction: 'Private brief A', autoResume: true });
   setPrivateSwrIdentity({ userId: 'user-b' });
-  expect(sessionStorage.getItem(SA_GUEST_SEND_DRAFT_KEY)).toBeNull();
+  expect(safeSessionStorage()?.getItem(SA_GUEST_SEND_DRAFT_KEY)).toBeNull();
   expect(readAuthPendingDraft()).toBeNull();
 });

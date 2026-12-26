@@ -1,5 +1,6 @@
 import { GUEST_STUDIO_AUTOSUBMIT_KEY, STUDIO_DRAFTS_STORAGE_KEY, revokeStudioIntent, studioSessionStorage } from './studioDraftSession';
 import { localizedModelHubRedirect, parseLocalizedModelHubPath } from '../../../shared/localized-model-hub';
+import { safeSessionStorage } from '../utils/safeStorage';
 import { studioPathname, studioHref } from '../utils/publicBase';
 
 export const AUTH_PENDING_DRAFT_KEY = 'openmotion.auth.pending-draft.v1';
@@ -217,15 +218,16 @@ export function consumeAuthCancelledFromUrl(): boolean {
  * typed prompt/template/options intact for manual recovery.
  */
 export function disarmGuestSendDraftAutoSend(): void {
-  if (typeof window === 'undefined') return;
+  const storage = safeSessionStorage();
+  if (!storage) return;
   try {
-    const raw = window.sessionStorage.getItem(SA_GUEST_SEND_DRAFT_KEY);
+    const raw = storage.getItem(SA_GUEST_SEND_DRAFT_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
     if (!parsed || typeof parsed !== 'object' || parsed.autoSend !== true) return;
-    window.sessionStorage.setItem(SA_GUEST_SEND_DRAFT_KEY, JSON.stringify({ ...parsed, autoSend: false }));
+    storage.setItem(SA_GUEST_SEND_DRAFT_KEY, JSON.stringify({ ...parsed, autoSend: false }));
   } catch {
-    // Ignore malformed or restricted storage.
+    // fail-open: ignore malformed or restricted session storage.
   }
 }
 

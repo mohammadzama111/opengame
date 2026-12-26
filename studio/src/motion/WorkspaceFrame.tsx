@@ -515,7 +515,6 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const startGuestSignIn = useCallback((intent: GuestSignInIntent) => {
     const returnTo = currentReturnToPath();
     const isHomeBrief = isHomeBriefDraftAction(intent.action);
-    // Opening existing work is not generation; only creation actions report `studio_generate`.
     const hookId: EntitlementHookId = intent.hookId
       ?? (intent.action === 'use_template' ? 'template_use' : intent.action === 'open_editor' ? 'other_hook' : 'studio_generate');
     const pendingRedirectDraft = {
@@ -523,30 +522,20 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       ...(intent.templateId ? { templateId: intent.templateId } : {}),
       ...(intent.instruction ? { instruction: intent.instruction } : {}),
     };
-    const persistDraft = () => saveAuthPendingDraft({
-      ...pendingRedirectDraft,
-      idempotencyKey: intent.idempotencyKey,
-      returnTo,
-      autoResume: true,
-    });
+    const persistDraft = () => saveAuthPendingDraft({ ...pendingRedirectDraft, idempotencyKey: intent.idempotencyKey, returnTo, autoResume: true });
     if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-      // Opening clicks stay in this dialog; explicit creation/brief clicks persist immediately so refresh never loses input.
       const manual = hostedPopupApi && (intent.action === 'open_editor' || intent.action === 'use_template');
       const offerOpening = async () => {
         if (!matchesAuthReturnPath(returnTo)) return;
         const epoch = getPrivateStorageEpoch();
         const parent = new URL(returnTo, location.origin);
-        // Close the inert preview without changing the original page, including its trailing slash.
         if (parent.searchParams.has('template')) {
           parent.searchParams.delete('template');
           await navigateWorkspaceHistory(parent, true);
         }
         const target = parent.pathname + parent.search + parent.hash;
         if (!isCurrentPrivateStorageEpoch(epoch) || !matchesAuthReturnPath(target)) return;
-        setOpening({ epoch, draft: {
-          action: intent.action, templateId: intent.templateId, returnTo: target,
-          idempotencyKey: intent.idempotencyKey ?? crypto.randomUUID(), savedAt: Date.now(),
-        } });
+        setOpening({ epoch, draft: { action: intent.action, templateId: intent.templateId, returnTo: target, idempotencyKey: intent.idempotencyKey ?? crypto.randomUUID(), savedAt: Date.now() } });
       };
       const saved = !manual ? persistDraft() : null;
       const resolvedEntryId = intent.entryId ?? (isHomeBrief ? saved?.idempotencyKey : undefined);
@@ -562,11 +551,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     }
     persistDraft();
     const loginUrl = buildLoginUrl(returnTo, intent.signInClickTracked && intent.entryId ? { hookId, entryId: intent.entryId } : reportSignInClick(hookId, 'entitlement_gate'));
-    if (isDesktopApp()) {
-      void startDesktopBrowserLogin({ loginUrl, returnTo });
-    } else {
-      window.location.assign(loginUrl);
-    }
+    if (isDesktopApp()) void startDesktopBrowserLogin({ loginUrl, returnTo });
+    else window.location.assign(loginUrl);
   }, [cloudWeb]);
   const resumePendingDraft = useCallback(async (draft: AuthPendingDraft): Promise<boolean> => {
     // Home drafts are restored by the original composer, never replayed.

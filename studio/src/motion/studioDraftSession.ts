@@ -1,12 +1,15 @@
-import { CARRY_STUDIO_DRAFTS_KEY, STUDIO_DRAFT_OWNER_KEY as ownerKey } from '../../../shared/draft-carry';
+import {
+  CARRY_GUEST_SEND_DRAFT_KEY,
+  CARRY_PENDING_DRAFT_KEY,
+  CARRY_STUDIO_DRAFTS_KEY,
+  STUDIO_DRAFT_OWNER_KEY as ownerKey,
+} from '../../../shared/draft-carry';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { PRIVATE_SCOPE_STORAGE_KEY, STUDIO_LOGOUT_REVISION } from './privateAccountStorage';
 import { getPrivateSwrIdentity, subscribePrivateStorageInvalidation } from './swrCache';
 
 export const STUDIO_DRAFTS_STORAGE_KEY = CARRY_STUDIO_DRAFTS_KEY;
 export const GUEST_STUDIO_AUTOSUBMIT_KEY = 'om:guest-studio-autosubmit';
-const SA_GUEST_SEND_DRAFT_STORAGE_KEY = 'om:sa-guest-send-draft';
-const AUTH_PENDING_DRAFT_STORAGE_KEY = 'openmotion.auth.pending-draft.v1';
 const listeners = new Set<() => void>();
 
 export function subscribeStudioDraftReset(listener: () => void, onDeparture: () => void) {
@@ -70,8 +73,8 @@ function retireStudioDrafts() {
     const storage = safeSessionStorage();
     if (storage) {
       discardSession(storage);
-      removeStoredValue(storage, SA_GUEST_SEND_DRAFT_STORAGE_KEY);
-      removeStoredValue(storage, AUTH_PENDING_DRAFT_STORAGE_KEY);
+      removeStoredValue(storage, CARRY_GUEST_SEND_DRAFT_KEY);
+      removeStoredValue(storage, CARRY_PENDING_DRAFT_KEY);
     }
   } finally {
     for (const listener of listeners) listener();

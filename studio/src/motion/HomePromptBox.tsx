@@ -3,20 +3,19 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type Keyboard
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
-import { getCachedCloudDisklessMode, isKnownCloudGuest, useIsKnownCloudGuest } from '../utils/cloudRuntime';
+import { isKnownCloudGuest, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import {
   claimAutoResumePendingDraft,
   clearAuthPendingDraft,
   currentReturnToPath,
-  disarmAutoResumePendingDraft,
   matchesAuthReturnPath,
   readAuthPendingDraft,
   saveAuthPendingDraft,
 } from './authRecoveryStore';
+import { readInitialPendingBrief, usePendingBriefAutoResume } from './usePendingBriefAutoResume';
 import { hasEntitlementModalListeners, openEntitlementModal } from './entitlementModalBus';
 import { send, slugField } from './reporting';
 import { queueSuperAgentHandoff } from './superAgentHandoff';
-import { getPrivateSwrIdentity } from './swrCache';
 import { trackV2ElementClicked, trackV2ElementViewed } from './trackingV2';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
@@ -46,19 +45,7 @@ export function StudioPromptBox({ hints, mode, onOpenAgent, label }: {
   const { t } = useI18n();
   const chrome = useOptionalWorkspaceChrome();
   const cloudGuest = useIsKnownCloudGuest();
-  const isGuest = Boolean(cloudGuest || chrome?.guestMode);
-  const confirmedSignedIn = !isGuest && (!getCachedCloudDisklessMode() || Boolean(chrome?.workspace.status || getPrivateSwrIdentity()));
-  const mountedPendingBriefRef = useRef<boolean>((() => {
-    const pending = readAuthPendingDraft();
-    return Boolean(pending?.autoResume && pending.action === 'create_brief' && matchesAuthReturnPath(pending.returnTo));
-  })());
-  const [draft, setDraft] = useState(() => {
-    const pending = readAuthPendingDraft();
-    if (pending?.action === 'create_brief' && pending.instruction && matchesAuthReturnPath(pending.returnTo)) {
-      return pending.instruction;
-    }
-    return '';
-  });
+  const [draft, setDraft] = useState(() => readInitialPendingBrief(true, false));
   const dispatchBrief = useCallback((prompt: string) => {
     const allowCreativeAlign =
       mode === 'game'
@@ -79,29 +66,15 @@ export function StudioPromptBox({ hints, mode, onOpenAgent, label }: {
   }, [mode, onOpenAgent]);
   const dispatchBriefRef = useRef(dispatchBrief);
   dispatchBriefRef.current = dispatchBrief;
-  useEffect(() => {
-    if (!isGuest || !mountedPendingBriefRef.current) return;
-    mountedPendingBriefRef.current = false;
-    disarmAutoResumePendingDraft(item => item.action === 'create_brief');
-  }, [isGuest]);
-  useEffect(() => {
-    if (!confirmedSignedIn) return;
-    const claimed = claimAutoResumePendingDraft(
-      item => item.action === 'create_brief' && Boolean(item.instruction?.trim()),
-    );
-    if (!claimed?.instruction?.trim()) return;
-    trackV2ElementViewed({
-      page: 'studio',
-      area: 'onboarding',
-      element: 'handoff',
-      hook_id: 'onboarding_signin',
-      entry_id: claimed.idempotencyKey,
-    }, {
-      studio: mode === 'motion' || mode === 'game' || mode === 'design' ? mode : 'super_agent',
-      viewKey: `studio_brief_autosend:${claimed.idempotencyKey}`,
-    });
-    dispatchBriefRef.current(claimed.instruction.trim());
-  }, [confirmedSignedIn]);
+  usePendingBriefAutoResume({
+    enabled: true,
+    chrome,
+    requireCloudMode: false,
+    page: 'studio',
+    studio: mode === 'motion' || mode === 'game' || mode === 'design' ? mode : 'super_agent',
+    viewKeyPrefix: 'studio_brief_autosend',
+    onResume: prompt => dispatchBriefRef.current(prompt),
+  });
   const hint = hints[useRotatingIndex(hints.length)];
   const submit = (event?: FormEvent) => {
     event?.preventDefault();

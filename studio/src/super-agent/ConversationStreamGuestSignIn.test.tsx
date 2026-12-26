@@ -325,7 +325,7 @@ it('opens the guest onboarding modal instead of redirecting directly when the mo
       attribution: { studioId: 'game' },
     });
     // OPEND-9112: draft is persisted immediately on modal open so refreshing while the modal is open never loses input.
-    const immediate = JSON.parse(sessionStorage.getItem(DRAFT_KEY)!);
+    const immediate = JSON.parse(readStorage('session', DRAFT_KEY)!);
     expect(immediate).toMatchObject({
       text: 'Build a cozy island farming game',
       autoSend: true,
@@ -410,7 +410,7 @@ it('preserves the typed prompt across a guest page refresh while the login modal
     await act(async () => { sendButton()!.click(); });
     await flush();
     expect(modalRequests).toHaveLength(1);
-    expect(JSON.parse(sessionStorage.getItem(DRAFT_KEY)!)).toMatchObject({
+    expect(JSON.parse(readStorage('session', DRAFT_KEY)!)).toMatchObject({
       text: 'Keep this prompt after refreshing during login',
       autoSend: true,
     });
@@ -420,7 +420,7 @@ it('preserves the typed prompt across a guest page refresh while the login modal
     root = createRoot(container!);
     const refreshed = render();
     await flush();
-    expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(readStorage('session', DRAFT_KEY)).toBeNull();
     expect(container!.textContent).toContain('Keep this prompt after refreshing during login');
     expect(refreshed.onSend).not.toHaveBeenCalled();
 
@@ -496,7 +496,7 @@ it('auto-sends exactly once after in-place embedded/popup sign-in succeeds', asy
     await act(async () => { await modalRequests[0].onAuthSuccess?.(); });
     await flush();
 
-    expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(readStorage('session', DRAFT_KEY)).toBeNull();
     expect(signedIn.onSend).toHaveBeenCalledTimes(1);
     expect(signedIn.onSend).toHaveBeenCalledWith(
       'Auto-send after in-place modal sign-in',
@@ -645,14 +645,14 @@ it('opens media sign-in in place and immediately persists the template model so 
     expect(onSend).not.toHaveBeenCalled();
     expect(startAccountLogin).not.toHaveBeenCalled();
     expect(modalRequests[0]).toMatchObject({ mode: 'guest', hookId: 'studio_generate', preferPopup: true });
-    expect(JSON.parse(sessionStorage.getItem(DRAFT_KEY)!)).toMatchObject({
+    expect(JSON.parse(readStorage('session', DRAFT_KEY)!)).toMatchObject({
       text: expect.stringContaining('a young witch'),
       modeId: 'design',
       modeOptions: { designFormat: 'image', imageModelId: 'gpt-image-2.6-flare' },
       autoSend: true,
     });
     modalRequests[0].onBeforeAuthRedirect?.();
-    expect(JSON.parse(sessionStorage.getItem(DRAFT_KEY)!)).toMatchObject({
+    expect(JSON.parse(readStorage('session', DRAFT_KEY)!)).toMatchObject({
       text: expect.stringContaining('a young witch'),
       modeId: 'design',
       modeOptions: { designFormat: 'image', imageModelId: 'gpt-image-2.6-flare' },

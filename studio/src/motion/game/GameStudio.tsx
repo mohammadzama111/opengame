@@ -24,7 +24,7 @@ import { useCloudDisklessMode } from '../../utils/cloudRuntime';
 import { useDeferredIframeSource } from '../../utils/useDeferredIframeSource';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { openEntitlementModal, useCloudWebMode, type EntitlementHookId } from '../entitlementModalBus';
-import { claimAutoResumePendingDraft, clearAuthPendingDraft, currentReturnToPath, disarmAutoResumePendingDraft, readAuthPendingDraft, saveAuthPendingDraft } from '../authRecoveryStore';
+import { usePendingGameRemix, type CloudGameSignInModalRequest } from './usePendingGameRemix';
 import { markHostedAccountSignedOut, upgradePlan, useAccountSignIn } from '../AccountSettings';
 import {
   YEAR_END_CAMPAIGN,
@@ -49,7 +49,7 @@ import {
   reportEntitlementModalView,
 } from '../pageTracking';
 import { trackV2ElementClicked, trackV2ElementViewed } from '../trackingV2';
-import { normalizeHookId, sanitizeV2EntityId } from '../../../../tracking/v2/contract.ts';
+import { normalizeHookId } from '../../../../tracking/v2/contract.ts';
 import { useOptionalWorkspaceChrome } from '../WorkspaceChromeContext';
 import { MotionIcon } from '../icons';
 import { isDeferredP2Error } from '../p2Deferred';
@@ -713,52 +713,16 @@ export function GameStudio({
     () => (chrome?.openSubscriptionSettings ?? chrome?.openAccountSettings ?? chrome?.openModelSettings)?.(),
     [chrome],
   );
-  const [pendingInPlaceRemixId, setPendingInPlaceRemixId] = useState<string | null>(null);
-  const mountedPendingRemixRef = useRef<boolean>((() => {
-    const pending = readAuthPendingDraft();
-    return Boolean(pending?.autoResume && pending.action === 'remix_game' && pending.gameId);
-  })());
+  const openCloudGameSignInModalRef = useRef<((request: CloudGameSignInModalRequest) => void) | null>(null);
   const requestSignIn = useCallback((request: Omit<GameAuthRequest, 'reauth'> & { reauth?: boolean }) => {
     const safeGameId = safeGameAttributionId(request.gameId);
     if (safeGameId) rememberActiveTemplateAttribution({ gameId: safeGameId, hookOrigin: request.hookId });
-    if (cloud) {
-      const returnTo = currentReturnToPath();
-      const pendingRedirectDraft = request.action === 'remix' && request.gameId
-        ? { action: 'remix_game' as const, gameId: request.gameId }
-        : undefined;
-      if (pendingRedirectDraft) {
-        saveAuthPendingDraft({ ...pendingRedirectDraft, returnTo, autoResume: true });
-      }
-      openEntitlementModal({
-        mode: 'guest', hookId: request.hookId, returnTo, preferPopup: true,
-        attribution: gameStudioAttribution(safeGameId),
-        ...(pendingRedirectDraft ? { pendingRedirectDraft } : {}),
-        ...(request.action === 'remix' && request.gameId
-          ? {
-              onAuthSuccess: () => {
-                clearAuthPendingDraft();
-                if (studioMountedRef.current) setPendingInPlaceRemixId(request.gameId!);
-              },
-            }
-          : request.onSignedIn
-            ? { onAuthSuccess: async () => { if (studioMountedRef.current) await request.onSignedIn?.(); } }
-            : {}),
-      });
-      return;
-    }
+    if (cloud) { openCloudGameSignInModalRef.current?.({ ...request, safeGameId }); return; }
     setAuthRequest({ ...request, reauth: request.reauth ?? account?.state === 'reauth-required' });
   }, [account?.state, cloud]);
-
-  // Handles HTTP 401/402/403 auth & entitlement errors returned by Cloud/gateway proxies on /motion-api/games/*.
   const handleActionError = useCallback((
     error: unknown,
-    options: {
-      action: GameAuthAction;
-      modality?: 'all' | 'video';
-      gameId?: string;
-      workGameId?: string;
-      onRetry?: () => void | Promise<unknown>;
-    },
+    options: { action: GameAuthAction; modality?: 'all' | 'video'; gameId?: string; workGameId?: string; onRetry?: () => void | Promise<unknown> },
   ): boolean => {
     const safeGameId = safeGameAttributionId(options.gameId);
     const safeWorkGameId = safeGameAttributionId(options.workGameId);
@@ -879,53 +843,11 @@ export function GameStudio({
     ? applyCloudInteractionPatches([rawOpened], cloudInteractions)[0]!
     : rawOpened;
   const openedId = opened?.id, openedSource = opened?.source, openedRemixOf = opened?.remixOf;
-  const remixRef = useRef(remix);
-  remixRef.current = remix;
-  useEffect(() => {
-    if (!cloud || !guestNeedsSignIn || !mountedPendingRemixRef.current) return;
-    mountedPendingRemixRef.current = false;
-    disarmAutoResumePendingDraft(item => item.action === 'remix_game');
-  }, [cloud, guestNeedsSignIn]);
-  useEffect(() => {
-    if (!cloud || deferred || guestNeedsSignIn || account?.state !== 'signed-in') return;
-    const findGame = (id: string) =>
-      (opened?.id === id ? opened : undefined)
-      ?? all.find(item => item.id === id)
-      ?? externalPlayableGames.find(item => item.id === id);
-    if (pendingInPlaceRemixId) {
-      const target = findGame(pendingInPlaceRemixId);
-      if (!target) return;
-      setPendingInPlaceRemixId(null);
-      const safeWorkId = sanitizeV2EntityId(target.id);
-      trackV2ElementViewed({
-        page: 'studio',
-        scene: 'game',
-        area: 'onboarding',
-        element: 'handoff',
-        hook_id: 'onboarding_signin',
-        ...(safeWorkId ? { work_id: safeWorkId } : {}),
-      }, { studio: 'game', workType: 'game', viewKey: `game_remix_autosend_inplace:${target.id}` });
-      void remixRef.current(target);
-      return;
-    }
-    const pending = readAuthPendingDraft();
-    if (!pending?.autoResume || pending.action !== 'remix_game' || !pending.gameId) return;
-    const target = findGame(pending.gameId);
-    if (!target) return;
-    const claimed = claimAutoResumePendingDraft(item => item.action === 'remix_game' && item.gameId === target.id);
-    if (!claimed) return;
-    const safeWorkId = sanitizeV2EntityId(target.id);
-    trackV2ElementViewed({
-      page: 'studio',
-      scene: 'game',
-      area: 'onboarding',
-      element: 'handoff',
-      hook_id: 'onboarding_signin',
-      entry_id: claimed.idempotencyKey,
-      ...(safeWorkId ? { work_id: safeWorkId } : {}),
-    }, { studio: 'game', workType: 'game', viewKey: `game_remix_autosend:${claimed.idempotencyKey}` });
-    void remixRef.current(target);
-  }, [cloud, deferred, guestNeedsSignIn, account?.state, pendingInPlaceRemixId, opened, all, externalPlayableGames]);
+  const { openCloudGameSignInModal } = usePendingGameRemix({
+    cloud, deferred, guestNeedsSignIn, signedIn: account?.state === 'signed-in',
+    opened, all, externalPlayableGames, studioMountedRef, remix,
+  });
+  openCloudGameSignInModalRef.current = openCloudGameSignInModal;
   useEffect(() => { syncOpenedGameAttribution(openedId, openedSource, openedRemixOf); }, [openedId, openedSource, openedRemixOf]);
   useEffect(() => {
     if (

@@ -168,30 +168,19 @@ import { CreationHome } from './CreationHome';
 import { getCachedCloudDisklessMode, useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { getPrivateSwrIdentity } from '../motion/swrCache';
 import { startAccountLogin } from '../motion/accountLogin';
-import { currentReturnToPath, matchesAuthReturnPath, PENDING_DRAFT_TTL_MS, SA_GUEST_SEND_DRAFT_KEY } from '../motion/authRecoveryStore';
+import { currentReturnToPath, matchesAuthReturnPath } from '../motion/authRecoveryStore';
+import {
+  buildGuestSendDraftSnapshot,
+  clearMatchingGuestSendDraft,
+  GUEST_SEND_DRAFT_KEY,
+  resolveRestoredGuestAutoSendId,
+  saveGuestSendDraft,
+  useGuestSendDraftLifecycle,
+  type GuestSendDraft,
+} from './useGuestSendDraft';
 import { hasEntitlementModalListeners, openEntitlementModal } from '../motion/entitlementModalBus';
 import { newTrackingId, send as sendMotionReport } from '../motion/reporting';
 import { hasUntouchedExample, manualDraft, type ComposerExample } from './composerExample';
-
-// A cloud guest's draft, kept across refreshes while the login modal is open and across the sign-in
-// round trip started from the send button (OPEND-6277 / OPEND-6439 / OPEND-6463 / OPEND-9112).
-const GUEST_SEND_DRAFT_KEY = SA_GUEST_SEND_DRAFT_KEY;
-// Process-wide set of guest send idempotency keys that have already auto-submitted once.
-const consumedGuestAutoSendIds = new Set<string>();
-type GuestSendDraft = {
-  text: string;
-  example: boolean;
-  gameTemplate: GameCard | null;
-  projectStarterId?: string;
-  motionGallery?: MotionGallerySelection;
-  modeId?: SuperAgentCreationModeId | null;
-  modeOptions?: ModeComposerOptions;
-  appliedMoneyDefaultPortrait?: boolean;
-  returnTo?: string;
-  savedAt?: number;
-  autoSend?: boolean;
-  idempotencyKey?: string;
-};
 
 const COMPOSER_MODES = (['research', 'visualization', 'coding', 'motion', 'audio', 'media'] satisfies SuperAgentCreationModeId[])
   .map(findSuperAgentMode)
@@ -1344,53 +1333,22 @@ export function ConversationStream({
   const signInToSend = !sessionRetry && cloudGuest && !editingQueuedId;
   const canSubmit = !sessionRetry && hasDraft && !signInToSend && !waitingForBriefRuntime && !sending && !effectivePendingSubmission && !uploading && !stopping && !scaffoldingGame && !hasPendingApproval && !loading && (Boolean(editingQueuedId) || runnableEngines.length > 0);
   const [startingSignIn, setStartingSignIn] = useState(false);
-  const [pendingAutoSendKey, setPendingAutoSendKey] = useState<string | null>(null);
   const guestSignInIntentRef = useRef<string | null>(null);
   const guestDraftIdentity = JSON.stringify([effectiveScopeKey, text, activeMode?.id, modeOptions.gameTemplate?.id, starterTemplate?.id, cloneUrl]);
   const guestDraftIdentityRef = useRef(guestDraftIdentity);
   guestDraftIdentityRef.current = guestDraftIdentity;
-  const armPendingAutoSend = useCallback((key: string) => {
-    if (!key || consumedGuestAutoSendIds.has(key)) return;
-    setPendingAutoSendKey(current => (current === key ? current : key));
-  }, []);
-  const buildGuestDraftSnapshot = useCallback((options?: { autoSend?: boolean; idempotencyKey?: string }) => {
-    const draft: GuestSendDraft = {
-      text,
-      example: Boolean(text.trim()) && exampleDraftRef.current?.text === text,
-      gameTemplate,
-      projectStarterId: projectStarter?.id,
-      motionGallery: motionGallery ?? undefined,
-      modeId: activeMode?.id ?? null,
-      ...(activeMode || gameTemplate ? { modeOptions } : {}),
-      ...(appliedMoneyDefaultPortraitRef.current ? { appliedMoneyDefaultPortrait: true } : {}),
-      returnTo: currentReturnToPath(),
-      savedAt: Date.now(),
-      ...(options?.autoSend ? { autoSend: true } : {}),
-      ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
-    };
-    const hasSavedDraft = Boolean(draft.text.trim() || draft.gameTemplate || draft.projectStarterId || cloneUrl);
-    return { draft, hasSavedDraft, serializedDraft: JSON.stringify(draft) };
-  }, [text, gameTemplate, projectStarter?.id, motionGallery, activeMode, modeOptions, cloneUrl]);
-  const buildGuestDraftSnapshotRef = useRef(buildGuestDraftSnapshot);
-  buildGuestDraftSnapshotRef.current = buildGuestDraftSnapshot;
-  // Persist unsent guest drafts on pagehide/reload (autoSend: false) so refreshing before Send or
-  // clicking Header Sign In never loses typed input (OPEND-9112).
-  useEffect(() => {
-    if (!active || !cloudGuest || typeof window === 'undefined') return;
-    const onPageHide = () => {
-      try {
-        const existingRaw = readStorage('session', GUEST_SEND_DRAFT_KEY);
-        if (existingRaw) {
-          const existing = JSON.parse(existingRaw) as Partial<GuestSendDraft> | null;
-          if (existing?.autoSend === true) return;
-        }
-        const { hasSavedDraft, serializedDraft } = buildGuestDraftSnapshotRef.current({ autoSend: false });
-        if (hasSavedDraft) writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft);
-      } catch { /* storage unavailable */ }
-    };
-    window.addEventListener('pagehide', onPageHide);
-    return () => window.removeEventListener('pagehide', onPageHide);
-  }, [active, cloudGuest]);
+  const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
+  const buildGuestDraftSnapshot = (options?: { autoSend?: boolean; idempotencyKey?: string }) => buildGuestSendDraftSnapshot({
+    text, exampleText: exampleDraftRef.current?.text, gameTemplate, projectStarterId: projectStarter?.id,
+    motionGallery, modeId: activeMode?.id ?? null, modeOptions,
+    appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current, cloneUrl, ...options,
+  });
+  const { armPendingAutoSend, clearPendingAutoSend } = useGuestSendDraftLifecycle({
+    active, cloudGuest, awaitingCloudIdentity, hasMessages: Boolean(chat?.messages.length),
+    canSubmit, submittingRef, activeModeId: activeMode?.id, gameTemplateId: modeOptionsRef.current.gameTemplate?.id,
+    routeCtx, getPageHideSnapshot: () => buildGuestDraftSnapshot({ autoSend: false }),
+    onAutoSubmit: () => handleSubmitRef.current(),
+  });
   const pickerStudioId = resolvePickerStudioId(requestedMode, chat);
   async function startSignInToSend(pickerEntryId?: string) {
     const hookId = pickerEntryId ? 'model_picker_upgrade' : 'studio_generate';
@@ -1414,15 +1372,8 @@ export function ConversationStream({
       }, { studio: studioId ?? 'super_agent', workType: studioId === 'game' ? 'game' : 'none' });
     }
     const shouldAutoSend = !pickerEntryId && hasDraft;
-    const { hasSavedDraft, serializedDraft } = buildGuestDraftSnapshot({
-      autoSend: shouldAutoSend,
-      idempotencyKey: entryId,
-    });
-    const saveRedirectDraft = () => {
-      try {
-        if (hasSavedDraft) writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft);
-      } catch { /* storage unavailable: sign in without keeping the draft */ }
-    };
+    const { hasSavedDraft, serializedDraft } = buildGuestDraftSnapshot({ autoSend: shouldAutoSend, idempotencyKey: entryId });
+    const saveRedirectDraft = () => saveGuestSendDraft(hasSavedDraft, serializedDraft);
     // Persist immediately when login opens so refreshing while the modal/popup is open never loses input (OPEND-9112).
     saveRedirectDraft();
     if (pickerEntryId || mediaDraft || hasEntitlementModalListeners()) {
@@ -1430,33 +1381,22 @@ export function ConversationStream({
       const isCurrentDraft = () => mountedRef.current && activeRef.current
         && guestSignInIntentRef.current === entryId && guestDraftIdentityRef.current === guestDraftIdentity;
       openEntitlementModal({
-        mode: 'guest',
-        hookId,
-        entryId,
+        mode: 'guest', hookId, entryId, returnTo: currentReturnToPath(),
         ...(pickerEntryId ? { signInClickTracked: true, preferPopup: true } : mediaDraft ? { preferPopup: true } : {}),
-        returnTo: currentReturnToPath(),
         ...(studioId ? { attribution: { studioId } } : {}),
-        onBeforeAuthRedirect: () => {
-          if (isCurrentDraft()) saveRedirectDraft();
-        },
+        onBeforeAuthRedirect: () => { if (isCurrentDraft()) saveRedirectDraft(); },
         ...(shouldAutoSend ? {
           onAuthSuccess: () => {
             if (!isCurrentDraft()) return;
             guestSignInIntentRef.current = null;
-            try {
-              if (readStorage('session', GUEST_SEND_DRAFT_KEY) === serializedDraft) {
-                writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
-              }
-            } catch { /* ignore */ }
+            clearMatchingGuestSendDraft(serializedDraft);
             armPendingAutoSend(entryId);
           },
         } : {}),
         onAuthCancel: () => {
           if (guestSignInIntentRef.current === entryId) guestSignInIntentRef.current = null;
-          setPendingAutoSendKey(current => (current === entryId ? null : current));
-          try {
-            if (readStorage('session', GUEST_SEND_DRAFT_KEY) === serializedDraft) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
-          } catch { /* ignore */ }
+          clearPendingAutoSend(entryId);
+          clearMatchingGuestSendDraft(serializedDraft);
         },
       });
       return;
@@ -1673,10 +1613,8 @@ export function ConversationStream({
   });
 
   // Back from sign-in or after refreshing while the login modal was open:
-  // - Still guest (e.g. refreshed with login modal open): restore the draft cleanly without arming auto-send (OPEND-9112).
-  // - Signed in after explicit Send (within TTL and not cancelled): consume the storage key atomically first,
-  //   restore the draft, and arm a single idempotent auto-send once the runtime is ready.
-  const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
+  // - Still guest: restore draft without arming auto-send (OPEND-9112).
+  // - Signed in after explicit Send: consume atomically, restore draft, and arm one-shot auto-send.
   useEffect(() => {
     if (!active || awaitingCloudIdentity) return;
     let saved: GuestSendDraft | null = null;
@@ -1730,13 +1668,8 @@ export function ConversationStream({
       setText(saved.text);
       composerRef.current?.setPlainText(saved.text);
     }
-    const authCancelled = typeof window !== 'undefined'
-      && new URLSearchParams(window.location.search).get('auth_cancelled') === '1';
-    const isFresh = typeof saved.savedAt === 'number' && Date.now() - saved.savedAt <= PENDING_DRAFT_TTL_MS;
-    if (!cloudGuest && saved.autoSend === true && isFresh && !authCancelled) {
-      const autoSendId = saved.idempotencyKey ?? `sa-auto:${saved.savedAt}:${saved.returnTo ?? ''}:${saved.text}`;
-      armPendingAutoSend(autoSendId);
-    }
+    const autoSendId = resolveRestoredGuestAutoSendId(saved, cloudGuest);
+    if (autoSendId) armPendingAutoSend(autoSendId);
     const restoredWorkId = picked ? sanitizeV2EntityId(picked.id) : undefined;
     const restoredEntryId = sanitizeV2Uuid(saved.idempotencyKey);
     if (!routeCtx.suppressed) {
@@ -2894,32 +2827,6 @@ export function ConversationStream({
     if (!canSubmit || submittingRef.current) return;
     void handleSubmitRef.current();
   }, [autoSendPromptTick, canSubmit]);
-  // One-shot idempotent auto-send after a guest signs in from an explicit Send click.
-  useEffect(() => {
-    if (!pendingAutoSendKey) return;
-    if (chat?.messages.length || consumedGuestAutoSendIds.has(pendingAutoSendKey)) {
-      setPendingAutoSendKey(null);
-      return;
-    }
-    if (!active || cloudGuest || awaitingCloudIdentity || !canSubmit || submittingRef.current) return;
-    const claimedKey = pendingAutoSendKey;
-    consumedGuestAutoSendIds.add(claimedKey);
-    setPendingAutoSendKey(null);
-    if (!routeCtx.suppressed) {
-      const autoWorkId = modeOptionsRef.current.gameTemplate ? sanitizeV2EntityId(modeOptionsRef.current.gameTemplate.id) : undefined;
-      const autoEntryId = sanitizeV2Uuid(claimedKey);
-      trackV2ElementViewed({
-        page: routeCtx.page,
-        ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
-        area: 'onboarding',
-        element: 'handoff',
-        hook_id: 'onboarding_signin',
-        ...(autoEntryId ? { entry_id: autoEntryId } : {}),
-        ...(autoWorkId ? { work_id: autoWorkId } : {}),
-      }, { viewKey: `guest_autosend:${claimedKey}`, studio: activeMode?.id === 'game' ? 'game' : routeCtx.studio });
-    }
-    void handleSubmitRef.current();
-  }, [pendingAutoSendKey, active, cloudGuest, awaitingCloudIdentity, chat?.messages.length, canSubmit, activeMode?.id, routeCtx.page, routeCtx.scene, routeCtx.studio, routeCtx.suppressed]);
 
   const runUploads = async (request: UploadRequest, source: 'picker' | 'handoff' | 'draft' = 'picker') => {
     if (activeUploadIdRef.current !== null) return;

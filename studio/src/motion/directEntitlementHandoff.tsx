@@ -239,7 +239,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
           }
           return;
         }
-        announceSession(ownsIntent && isCurrent() && !onAuthSuccess);
+        announceSession(ownsIntent && isCurrent());
         if (ownsIntent && isCurrent()) {
           try {
             await onAuthSuccess?.();
