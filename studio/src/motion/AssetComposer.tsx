@@ -1003,7 +1003,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         hook_id: 'model_switcher_gate',
         entry_id: entryId,
       },
-      { studio: effectiveStudioId },
+      v2StudioCtx,
     );
     if (hostedGuest) {
       const savedDraft = Boolean(autoSubmitDraftKey && !draft.target);

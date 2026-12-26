@@ -322,7 +322,7 @@ it.each([
     expect(openPricing).toHaveBeenCalledWith(expect.objectContaining({ modality }));
     expect(clicks).toHaveBeenCalledWith(expect.objectContaining({
       hook_id: 'model_switcher_gate', entry_id: openPricing.mock.calls[0][0]?.entryId,
-    }), expect.anything());
+    }), { studio: image ? 'design' : 'motion', workType: image ? 'design' : 'motion' });
     if (image) await openImageSettings();
     else await act(async () => container.querySelector<HTMLButtonElement>('.om-video-param-strip')!.click());
     const parameterChoice = () => [...document.querySelectorAll<HTMLButtonElement>('[role="group"] button')]

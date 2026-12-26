@@ -50,7 +50,7 @@ it.each(['/templates', '/?templates=1&embed=1'])('lets a guest open and navigate
 
 it.each([
   ['/create/text-to-image', 'GPT Image', 'Parameter settings', 'design', 'design'],
-  ['/create/text-to-video', 'Seedance', 'Generation settings', null, 'motion'],
+  ['/create/text-to-video', 'Seedance', 'Generation settings', 'motion', 'motion'],
   ['/audio/music', 'ElevenLabs Music V2', 'Duration', 'motion', null],
   ['/audio/speech', 'ElevenLabs V3', 'Voice', 'motion', null],
 ])('signs in directly from the public generation preview at %s', async (path, model, parameter, studio, workType) => {
