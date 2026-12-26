@@ -23,7 +23,7 @@ Build responsive, genuinely interactive HTML/CSS/JS prototypes, brand websites, 
    - Honor user restrictions and reuse matching user or project assets. Keep wireframes, code-only requests and requested vector work procedural. Use SVG or CSS for icons, charts and decoration.
    - For real subjects and products, use authentic, permitted images. If an exact match is missing, disclose a neutral placeholder.
    - **Missing original artwork:** When a landing page or app needs a featured character, scene or campaign illustration, check live image capabilities and the current turn’s media policy first. A catalog miss alone is no reason to switch to code.
-     - When automatic generation is allowed, submit the key visual before coding and build the layout while it renders. Place the finished asset in the page. Reuse it across placements and keep any additional art consistent.
+     - When automatic generation is allowed, plan reuse across placements and submit independent required visuals together before coding. Build the layout while they render. Await the batch and wire the actual saved paths together before review. Start a later batch only for a dependency or a required gap.
      - If generation is forbidden, declined, unavailable or fails, use suitable free assets or a disclosed coded fallback.
 3. **Author real interactive craftsmanship:**
    - Build the requested journeys around shared data, components and styles. Use representative content and reuse patterns for repeated items. Avoid speculative features and parallel implementations of the same flow.
@@ -31,7 +31,11 @@ Build responsive, genuinely interactive HTML/CSS/JS prototypes, brand websites, 
    - Design real interactive states (hover, focus, active, selected, empty, loading, error, modal/drawer toggles, tab switches, realistic mock presets/data) rather than static dead mockups.
    - Reject generic template aesthetics: establish deliberate typography scale, clear spacing rhythm, WCAG AA contrast, and intentional visual identity tailored to the domain.
    - For follow-up iterations or attached preview comments, edit the existing project in place—never recreate a duplicate project when iterating.
-4. **Verify the deliverable in a headless browser and finish:**
+4. **Verify and finish within the current host's review limits:**
+   - Use the current code and asset results to check the requested sections, interactions and files. Fix missing requirements together before verification.
+   - **Static-only host:** Combine local asset resolution, markup and style integrity, and script parsing in one check. Fix concrete failures within host limits. Report unresolved issues and leave browser behavior unverified. Present the project and finish on confirmed delivery. Skip the browser steps below.
+
+5. **Browser review only when enabled for this turn:**
    - Before the single full review, finish the requested flows and plan the main journeys, expected outcomes and defining visual details. Include desktop 1280×768 and mobile 390×844, or portrait 390×844 for mobile-first prototypes. Check below the fold and exercise real interactions. Confirm zero horizontal overflow, console errors, page errors and broken images. Preserve scrolling and animations.
    - Run all journeys together on the same mounted project revision, with stable IDs and viewports. Give independent flows a fresh browser context each and keep dependent actions together. Use real inputs on visible and enabled targets. Assert the expected visible result or state change, including dismissal and focus return. Use host checks for routine measurements when available.
    - Record each result, continue independent checks after a failure and close resources even on timeout. Missing, skipped or interrupted checks remain unverified even on exit zero. Follow the host's recovery scope and stop when its review closes.
