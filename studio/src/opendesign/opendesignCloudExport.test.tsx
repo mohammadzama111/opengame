@@ -148,11 +148,15 @@ describe('Deck detection, print PDF sandbox hardening, and export menu gating', 
     };
 
     const deckItems = cloudExportMenuItems(baseCaps, { isHtml: true, isMarkdown: false, isDeck: true });
+    expect(deckItems.find(i => i.format === 'png')?.enabled).toBe(true);
+    expect(deckItems.find(i => i.format === 'jpg')?.enabled).toBe(true);
     expect(deckItems.find(i => i.format === 'pdf')?.enabled).toBe(true);
     expect(deckItems.find(i => i.format === 'print-pdf')?.enabled).toBe(true);
     expect(deckItems.find(i => i.format === 'pptx')?.enabled).toBe(true);
 
     const webItems = cloudExportMenuItems(baseCaps, { isHtml: true, isMarkdown: false, isDeck: false });
+    expect(webItems.find(i => i.format === 'png')?.enabled).toBe(true);
+    expect(webItems.find(i => i.format === 'jpg')?.enabled).toBe(true);
     expect(webItems.find(i => i.format === 'pdf')?.enabled).toBe(true);
     expect(webItems.find(i => i.format === 'pptx')).toMatchObject({
       enabled: false,
@@ -160,8 +164,14 @@ describe('Deck detection, print PDF sandbox hardening, and export menu gating', 
     });
 
     const mdItems = cloudExportMenuItems(baseCaps, { isHtml: false, isMarkdown: true, isDeck: false });
+    expect(mdItems.find(i => i.format === 'png')?.enabled).toBe(true);
+    expect(mdItems.find(i => i.format === 'jpg')?.enabled).toBe(true);
     expect(mdItems.find(i => i.format === 'pdf')?.enabled).toBe(true);
     expect(mdItems.find(i => i.format === 'pptx')?.enabled).toBe(false);
+
+    const nonVisualItems = cloudExportMenuItems(baseCaps, { isHtml: false, isMarkdown: false, isDeck: false });
+    expect(nonVisualItems.find(i => i.format === 'png')).toMatchObject({ enabled: false, disabledReason: 'html-only' });
+    expect(nonVisualItems.find(i => i.format === 'jpg')).toMatchObject({ enabled: false, disabledReason: 'html-only' });
 
     const deniedItems = cloudExportMenuItems({ ...baseCaps, canExport: false }, { isHtml: true, isDeck: true });
     expect(deniedItems.every(i => !i.enabled && i.disabledReason === 'forbidden')).toBe(true);
@@ -169,6 +179,8 @@ describe('Deck detection, print PDF sandbox hardening, and export menu gating', 
 
   it('sanitizes export filenames and wraps markdown cleanly', () => {
     expect(sanitizeExportBaseName('Deck Guizang Editorial.html')).toBe('Deck Guizang Editorial');
+    expect(sanitizeExportBaseName('Poster Export.png')).toBe('Poster Export');
+    expect(sanitizeExportBaseName('Banner.jpeg')).toBe('Banner');
     expect(sanitizeExportBaseName('演示文稿/2026:Q1?.html')).toBe('演示文稿_2026_Q1');
     const mdHtml = wrapMarkdownForExport('# Hello\n\nWorld', 'Spec');
     expect(mdHtml).toContain('<title>Spec</title>');
