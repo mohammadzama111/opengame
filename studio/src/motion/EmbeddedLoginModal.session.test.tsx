@@ -301,7 +301,6 @@ async function start(entry: Entry) {
   });
   await act(async () => root.render(<EntitlementPromoModal open mode="guest" hookId="header_signin"
     preferPopup onAuthSuccess={success} onCompleted={complete} onClose={() => {}} />));
-  await act(async () => { host.querySelector<HTMLButtonElement>('.om-epm-cta')!.click(); });
   expect(popup).toHaveBeenCalledOnce();
   return {};
 }
