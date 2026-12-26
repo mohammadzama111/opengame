@@ -1,24 +1,34 @@
 import { Button } from 'open-design-ui/button';
 import { Input } from 'open-design-ui/input';
-import { Menu, MenuGroup, MenuGroupLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator } from '../components/ui/Menu';
+import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator } from '../components/ui/Menu';
 import { useI18n } from '../i18n/I18n';
 import { preloadWorkspacePage } from '../router/lazyPages';
 import { assetKinds, useAssetSourceOptions, type AssetKind, type useAssetBrowser } from './AssetBrowser';
-import { DESIGN_SCENARIO_FILTERS, type AssetLibraryViewMode, type AssetVisibilityFilter } from './StudioProjectsSection';
-import { RiArrowDownSLine, RiCheckboxCircleLine, RiDeleteBinLine, RiLayoutGridLine, RiMenuLine, RiMore2Line, RiSearchLine } from 'open-design-ui/icons';
+import {
+  DESIGN_SCENARIO_FILTERS,
+  type AssetCardSize,
+  type AssetLibraryViewMode,
+  type AssetVisibilityFilter,
+} from './StudioProjectsSection';
+import { RiArrowDownSLine, RiCalendarLine, RiCheckLine, RiCheckboxCircleLine, RiDeleteBinLine, RiLayoutGridLine, RiMenuLine, RiMore2Line, RiSearchLine } from 'open-design-ui/icons';
+
+export type AssetToolbarTabCounts = Partial<
+  Record<'all' | 'design' | 'motion' | 'games' | 'tv' | 'image' | 'video' | 'audio' | 'trash', number>
+>;
 
 /**
- * Library toolbar (3 strictly orthogonal dimensions):
- * 1. Left: Primary Category Tabs (All | Design | Motion | Games | Images | Video | Audio)
- * 2. Right (Context-aware secondary filter ONLY):
+ * Library toolbar (strictly backend-backed controls):
+ * 1. Left: Primary Category Tabs (All | Design | Motion | Games | Short Drama | Images | Video | Audio) + live counts
+ * 2. Right (Context-aware secondary filters):
  *    - Design tab: Design sub-type dropdown (+ visibility scope in team workspace)
+ *    - Motion / Games / Short Drama tabs: visibility scope in team workspace
  *    - Image / Video / Audio tabs: Source dropdown (All / AI generated / Local upload / Rendered export)
- *    - All / Motion / Games tabs: no redundant dropdown
- * 3. Far Right: Fixed 3 utility controls (Select, Sort+View menu, Trash)
+ * 3. Far Right: Utility controls (Select, Sort + View + Card size + Group-by-date menu, Trash)
  */
 export function AssetGalleryToolbar({
   browser,
   onKindChange,
+  tabCounts,
   design = false,
   onDesign,
   designScenarioFilter = null,
@@ -36,11 +46,16 @@ export function AssetGalleryToolbar({
   hideSearch = false,
   viewMode = 'grid',
   onViewModeChange,
+  cardSize = 'md',
+  onCardSizeChange,
+  groupByDate = false,
+  onGroupByDateChange,
   selecting = false,
   onToggleSelecting,
 }: {
   browser: ReturnType<typeof useAssetBrowser>;
   onKindChange: (kind: AssetKind) => void;
+  tabCounts?: AssetToolbarTabCounts;
   design?: boolean;
   onDesign?: () => void;
   designScenarioFilter?: string | null;
@@ -61,11 +76,14 @@ export function AssetGalleryToolbar({
   hideSearch?: boolean;
   viewMode?: AssetLibraryViewMode;
   onViewModeChange?: (next: AssetLibraryViewMode) => void;
+  cardSize?: AssetCardSize;
+  onCardSizeChange?: (next: AssetCardSize) => void;
+  groupByDate?: boolean;
+  onGroupByDateChange?: (next: boolean) => void;
   selecting?: boolean;
   onToggleSelecting?: () => void;
 }) {
-  const { t, locale } = useI18n();
-  const isZh = (locale ?? '').toLowerCase().startsWith('zh');
+  const { t } = useI18n();
   const { kind, query, setQuery, submitQuery, source, setSource, sort, setSort } = browser;
   const sources = useAssetSourceOptions().filter(item => item.value !== 'game');
   const sorts = [
@@ -76,13 +94,14 @@ export function AssetGalleryToolbar({
   const inProjectTab = design || motion || games || tv;
   const inExternalSection = inProjectTab || brandKits;
   const isMediaKindTab = !inExternalSection && (kind === 'image' || kind === 'video' || kind === 'audio');
+  const isAssetCollectionTab = !inExternalSection && kind !== 'trash';
   const allKindItem = assetKinds.find(item => item.id === 'all');
   const mediaKindItems = assetKinds.filter(item => item.id !== 'all');
   const matchedDesignScenario = designScenarioFilter
     ? DESIGN_SCENARIO_FILTERS.find(item => item.scenario === designScenarioFilter)
     : undefined;
   const activeDesignSubLabel = matchedDesignScenario ? t(matchedDesignScenario.labelKey) : t('All design');
-  const searchPlaceholder = design
+  const searchAriaLabel = design
     ? t('Search design projects')
     : motion
       ? t('Search Motion projects')
@@ -91,6 +110,21 @@ export function AssetGalleryToolbar({
         : tv
           ? t('Search Short Drama projects')
           : t('Search library assets');
+  const searchPlaceholder = design || motion || games || tv
+    ? searchAriaLabel
+    : t('Search by name, prompt, or model…');
+  const renderCount = (key: keyof AssetToolbarTabCounts) => {
+    const value = tabCounts?.[key];
+    return typeof value === 'number' && value > 0
+      ? <span className="om-asset-tab-count">{value}</span>
+      : null;
+  };
+  const hasActiveFilters = Boolean(
+    query
+    || (source !== 'all' && !inExternalSection)
+    || (design && Boolean(designScenarioFilter))
+    || (inProjectTab && visibilityFilter !== 'all' && Boolean(onVisibilityFilterChange)),
+  );
 
   return <div className="om-asset-gallery-toolbar">
     <div className="om-asset-gallery-browse">
@@ -100,50 +134,60 @@ export function AssetGalleryToolbar({
             variant="plain"
             key={allKindItem.id}
             className="om-nav-item"
+            aria-label={t('All')}
             aria-current={kind === 'all' && !inExternalSection ? 'page' : undefined}
             onClick={() => onKindChange('all')}
           >
-            {t('All')}
+            <span>{t('All')}</span>
+            {renderCount('all')}
           </Button>
         )}
         {onDesign && (
           <Button
             variant="plain"
             className="om-nav-item"
+            aria-label={t('Design', undefined, 'asset library')}
             aria-current={design ? 'page' : undefined}
             onClick={onDesign}
           >
-            {t('Design', undefined, 'asset library')}
+            <span>{t('Design', undefined, 'asset library')}</span>
+            {renderCount('design')}
           </Button>
         )}
         {onMotion && (
           <Button
             variant="plain"
             className="om-nav-item"
+            aria-label="Motion"
             aria-current={motion ? 'page' : undefined}
             onClick={onMotion}
           >
-            Motion
+            <span>Motion</span>
+            {renderCount('motion')}
           </Button>
         )}
         {onGames && (
           <Button
             variant="plain"
             className="om-nav-item"
+            aria-label={t('Games')}
             aria-current={games ? 'page' : undefined}
             onClick={onGames}
           >
-            {t('Games')}
+            <span>{t('Games')}</span>
+            {renderCount('games')}
           </Button>
         )}
         {onTv && (
           <Button
             variant="plain"
             className="om-nav-item"
+            aria-label={t('Short Drama')}
             aria-current={tv ? 'page' : undefined}
             onClick={onTv}
           >
-            {t('Short Drama')}
+            <span>{t('Short Drama')}</span>
+            {renderCount('tv')}
           </Button>
         )}
         {mediaKindItems.map(item => (
@@ -151,10 +195,12 @@ export function AssetGalleryToolbar({
             variant="plain"
             key={item.id}
             className="om-nav-item"
+            aria-label={t(item.label)}
             aria-current={kind === item.id && !inExternalSection ? 'page' : undefined}
             onClick={() => onKindChange(item.id)}
           >
-            {t(item.label)}
+            <span>{t(item.label)}</span>
+            {renderCount(item.id)}
           </Button>
         ))}
         {onBrandKits && (
@@ -178,7 +224,7 @@ export function AssetGalleryToolbar({
           type="search"
           className="om-asset-search"
           prefix={<RiSearchLine size={15} className="text-text-muted" />}
-          aria-label={searchPlaceholder}
+          aria-label={searchAriaLabel}
           placeholder={searchPlaceholder}
           value={query}
           onValueChange={setQuery}
@@ -240,7 +286,12 @@ export function AssetGalleryToolbar({
           align="end"
           aria-label={t('Visibility')}
           trigger={
-            <Button variant="ghost" size="sm" className="om-asset-type-filter-btn" aria-label={t('Visibility')}>
+            <Button
+              variant={visibilityFilter !== 'all' ? 'secondary' : 'ghost'}
+              size="sm"
+              className="om-asset-type-filter-btn"
+              aria-label={t('Visibility')}
+            >
               {visibilityFilter === 'team'
                 ? t('Team shared')
                 : visibilityFilter === 'private'
@@ -310,6 +361,31 @@ export function AssetGalleryToolbar({
               </MenuGroup>
             </>
           )}
+          {onCardSizeChange && viewMode === 'grid' && (
+            <>
+              <MenuSeparator />
+              <MenuGroup>
+                <MenuGroupLabel>{t('Card size')}</MenuGroupLabel>
+                <MenuRadioGroup value={cardSize} onValueChange={value => onCardSizeChange(value as AssetCardSize)}>
+                  <MenuRadioItem value="sm" closeOnClick>{t('Small')}</MenuRadioItem>
+                  <MenuRadioItem value="md" closeOnClick>{t('Medium')}</MenuRadioItem>
+                  <MenuRadioItem value="lg" closeOnClick>{t('Large')}</MenuRadioItem>
+                </MenuRadioGroup>
+              </MenuGroup>
+            </>
+          )}
+          {isAssetCollectionTab && onGroupByDateChange && viewMode === 'grid' && (
+            <>
+              <MenuSeparator />
+              <MenuItem onClick={() => onGroupByDateChange(!groupByDate)}>
+                <span className="om-menu-label">
+                  <RiCalendarLine size={15} />
+                  {t('Group by date')}
+                  {groupByDate && <RiCheckLine size={14} className="om-visibility-menu-check" />}
+                </span>
+              </MenuItem>
+            </>
+          )}
         </Menu>
       )}
       <Button
@@ -321,10 +397,11 @@ export function AssetGalleryToolbar({
         icon={<RiDeleteBinLine size={15} />}
         onClick={() => onKindChange('trash')}
       >
-        {t('Trash')}
+        <span>{t('Trash')}</span>
+        {renderCount('trash')}
       </Button>
     </div>
-    {(query || (source !== 'all' && !inExternalSection) || (design && Boolean(designScenarioFilter))) && (
+    {hasActiveFilters && (
       <div className="om-asset-gallery-clear">
         <Button
           variant="plain"
@@ -332,7 +409,8 @@ export function AssetGalleryToolbar({
           onClick={() => {
             setQuery('');
             setSource('all');
-            if (onDesignScenarioFilterChange) onDesignScenarioFilterChange(null);
+            onDesignScenarioFilterChange?.(null);
+            onVisibilityFilterChange?.('all');
           }}
         >
           {t('Clear filters')}
