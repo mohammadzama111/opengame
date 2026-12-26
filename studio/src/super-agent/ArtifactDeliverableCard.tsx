@@ -16,15 +16,11 @@ import {
   RiArrowRightUpLine,
   RiDownload2Line,
   RiExternalLinkLine,
-  RiFilePdfLine,
-  RiFilePptLine,
   RiFolderOpenLine,
-  RiGlobalLine,
   RiLink,
   RiLoader4Line,
   RiPaletteLine,
   RiPlayFill,
-  RiPrinterLine,
   RiShareForwardLine,
   RiUpload2Line,
 } from 'open-design-ui/icons';
@@ -62,12 +58,14 @@ import { isKnownCloudGuest, useCloudDisklessMode } from '../utils/cloudRuntime';
 import { apiUrl } from '../../../shared/api-paths';
 import { assetImageCoverCandidateUrls, isUncommittedMidTurnPilotMedia } from './imagePreviewReadiness';
 import { createDesignCloudClient, resolveDesignCloudRuntime } from '../../../packages/opendesign-studio/src/providers/design-cloud-client';
-import { cloudExportMenuItems, type CloudExportFormat, type CloudExportItem } from '../../../packages/opendesign-studio/src/runtime/cloud-export-menu';
+import { cloudExportMenuItems, type CloudExportFormat } from '../../../packages/opendesign-studio/src/runtime/cloud-export-menu';
 import {
+  CLOUD_DESIGN_EXPORT_ICONS,
+  CLOUD_DESIGN_EXPORT_LABELS,
+  cloudDesignExportItemHint,
   detectCloudDesignDeckHtml,
-  exportCloudDesignAsBrowserPdf,
-  exportCloudDesignAsBrowserPptx,
   exportCloudDesignAsPrintPdf,
+  runCloudDesignBrowserExport,
 } from '../opendesign/cloudExportBridge';
 import { formatAudioClock, isInlineAudioArtifact, isLightboxMediaArtifact, MediaPreviewLightbox, normalizeMediaUrl, resolveArtifactMediaUrl, useInlineAudioPlayer } from './MediaPreviewLightbox';
 import { PreviewLinkContext } from './PreviewLink';
@@ -441,29 +439,6 @@ const WEB_EXPORT_OPTIONS: { format: DesignExportFormat; label: string; icon: str
 // PDF, PNG and PPTX render via a local headless browser and return HTTP 501 in legacy cloud mode (design-projects.ts).
 // OpenDesign Cloud (`opendesignCloudEnabled`) uses the pure-browser export pipeline from `packages/opendesign-studio`.
 const CLOUD_SUPPORTED_DESIGN_EXPORT_FORMATS = new Set<DesignExportFormat>(['html', 'zip', 'open-design']);
-
-const CLOUD_DESIGN_EXPORT_ICONS: Record<CloudExportFormat, typeof RiGlobalLine> = {
-  html: RiGlobalLine,
-  zip: RiDownload2Line,
-  pdf: RiFilePdfLine,
-  'print-pdf': RiPrinterLine,
-  pptx: RiFilePptLine,
-};
-
-const CLOUD_DESIGN_EXPORT_LABELS: Record<CloudExportFormat, string> = {
-  html: 'Export HTML',
-  zip: 'Export ZIP',
-  pdf: 'Export PDF',
-  'print-pdf': 'Print / Vector PDF',
-  pptx: 'Export PPTX',
-};
-
-function cloudDesignExportItemHint(item: CloudExportItem): string | undefined {
-  if (item.disabledReason === 'deck-only') return 'Available for slide decks only';
-  if (item.disabledReason === 'html-only') return 'Available for HTML and Markdown files only';
-  if (item.format === 'print-pdf') return 'Selectable text, external fonts & full CSS';
-  return undefined;
-}
 
 export type ArtifactDeliverableCardProps = {
   artifact: SuperAgentArtifact;
@@ -1188,9 +1163,7 @@ export function ArtifactDeliverableCard({
             setCloudExportProgress({ done, total });
           },
         };
-        const filename = format === 'pdf'
-          ? await exportCloudDesignAsBrowserPdf(exportOpts)
-          : await exportCloudDesignAsBrowserPptx(exportOpts);
+        const filename = await runCloudDesignBrowserExport(format, exportOpts);
         onNotify?.(t('Exported {name}', { name: filename }), 'info');
       } finally {
         if (exportAbortRef.current === abortController) {
@@ -1216,7 +1189,8 @@ export function ArtifactDeliverableCard({
   const handleDesignExport = async (format: DesignExportFormat) => {
     if (!artifact.projectId || exportBusy) return;
     if (opendesignCloudEnabled) {
-      const cloudFormat: CloudExportFormat = format === 'html' || format === 'pdf' || format === 'pptx' ? format : 'zip';
+      const cloudFormat: CloudExportFormat =
+        format === 'html' || format === 'png' || format === 'pdf' || format === 'pptx' ? format : 'zip';
       await handleCloudDesignExport(cloudFormat);
       return;
     }
