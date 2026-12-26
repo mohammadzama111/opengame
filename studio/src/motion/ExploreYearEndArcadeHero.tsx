@@ -38,9 +38,17 @@ import {
 import { trackMotion } from './tracking';
 import { trackV2ElementClicked, trackV2ElementViewed } from './trackingV2';
 import { routeUpgradeClick, type UpgradeDestination } from './upgradeRouting';
-import { isKnownCloudGuest, useCloudDisklessMode } from '../utils/cloudRuntime';
+import { isKnownCloudGuest, useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
-import { clearAuthPendingDraft, isHomeBriefDraftAction, matchesAuthReturnPath, readAuthPendingDraft } from './authRecoveryStore';
+import {
+  claimAutoResumePendingDraft,
+  clearAuthPendingDraft,
+  disarmAutoResumePendingDraft,
+  isHomeBriefDraftAction,
+  matchesAuthReturnPath,
+  readAuthPendingDraft,
+} from './authRecoveryStore';
+import { getPrivateSwrIdentity } from './swrCache';
 import { homeBriefHandoff } from './superAgentHandoff';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
 
@@ -460,11 +468,47 @@ export function ExploreYearEndArcadeHero({
   const [hasSwitchedChannel, setHasSwitchedChannel] = useState(false);
   const [crtHovered, setCrtHovered] = useState(false);
   const [promptFocused, setPromptFocused] = useState(false);
+  const cloudGuest = useIsKnownCloudGuest();
+  const isGuest = Boolean(chrome?.guestMode || cloudGuest);
+  const confirmedSignedIn = cloud && !isGuest && Boolean(chrome?.workspace.status || getPrivateSwrIdentity());
+  const mountedPendingBriefRef = useRef<boolean>((() => {
+    const pending = cloud ? readAuthPendingDraft() : null;
+    return Boolean(pending?.autoResume && pending.action === 'create_brief' && matchesAuthReturnPath(pending.returnTo));
+  })());
   const [promptValue, setPromptValue] = useState(() => {
     const pending = cloud ? readAuthPendingDraft() : null;
     return isHomeBriefDraftAction(pending?.action) && matchesAuthReturnPath(pending?.returnTo ?? '')
       ? pending?.instruction ?? '' : '';
   });
+  const submitBriefCallbacksRef = useRef({ onSubmitCloudBrief, onStartGame });
+  submitBriefCallbacksRef.current = { onSubmitCloudBrief, onStartGame };
+  useEffect(() => {
+    if (!cloud || !isGuest || !mountedPendingBriefRef.current) return;
+    mountedPendingBriefRef.current = false;
+    disarmAutoResumePendingDraft(item => item.action === 'create_brief');
+  }, [cloud, isGuest]);
+  useEffect(() => {
+    if (!confirmedSignedIn) return;
+    const claimed = claimAutoResumePendingDraft(
+      item => item.action === 'create_brief' && Boolean(item.instruction?.trim()),
+    );
+    if (!claimed?.instruction?.trim()) return;
+    const trimmed = claimed.instruction.trim();
+    trackV2ElementViewed({
+      page: 'explore',
+      area: 'onboarding',
+      element: 'handoff',
+      hook_id: 'onboarding_signin',
+      entry_id: claimed.idempotencyKey,
+    }, { studio: 'super_agent', viewKey: `explore_brief_autosend:${claimed.idempotencyKey}` });
+    setPromptValue('');
+    const handoff = homeBriefHandoff(trimmed, claimed.idempotencyKey);
+    if (submitBriefCallbacksRef.current.onSubmitCloudBrief) {
+      submitBriefCallbacksRef.current.onSubmitCloudBrief(handoff);
+    } else {
+      submitBriefCallbacksRef.current.onStartGame?.(trimmed);
+    }
+  }, [confirmedSignedIn]);
   const [ideasOpen, setIdeasOpen] = useState(false);
   const [emptyNudge, setEmptyNudge] = useState(false);
   const [heroPromptScrolledOut, setHeroPromptScrolledOut] = useState(false);

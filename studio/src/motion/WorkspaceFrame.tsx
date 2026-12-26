@@ -514,20 +514,23 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   }, [opening, routerLocation.pathname, routerLocation.search, routerLocation.hash]);
   const startGuestSignIn = useCallback((intent: GuestSignInIntent) => {
     const returnTo = currentReturnToPath();
-    const draftOnly = isHomeBriefDraftAction(intent.action);
+    const isHomeBrief = isHomeBriefDraftAction(intent.action);
     // Opening existing work is not generation; only creation actions report `studio_generate`.
     const hookId: EntitlementHookId = intent.hookId
       ?? (intent.action === 'use_template' ? 'template_use' : intent.action === 'open_editor' ? 'other_hook' : 'studio_generate');
-    const persistDraft = () => saveAuthPendingDraft({
+    const pendingRedirectDraft = {
       action: intent.action,
-      templateId: intent.templateId,
-      instruction: intent.instruction,
+      ...(intent.templateId ? { templateId: intent.templateId } : {}),
+      ...(intent.instruction ? { instruction: intent.instruction } : {}),
+    };
+    const persistDraft = () => saveAuthPendingDraft({
+      ...pendingRedirectDraft,
       idempotencyKey: intent.idempotencyKey,
       returnTo,
-      autoResume: !draftOnly,
+      autoResume: true,
     });
     if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-      // Home Send saves text only when sign-in starts. Opening clicks stay in this dialog.
+      // Opening clicks stay in this dialog; explicit creation/brief clicks persist immediately so refresh never loses input.
       const manual = hostedPopupApi && (intent.action === 'open_editor' || intent.action === 'use_template');
       const offerOpening = async () => {
         if (!matchesAuthReturnPath(returnTo)) return;
@@ -545,12 +548,14 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
           idempotencyKey: intent.idempotencyKey ?? crypto.randomUUID(), savedAt: Date.now(),
         } });
       };
-      if (!draftOnly && !manual) persistDraft();
+      const saved = !manual ? persistDraft() : null;
+      const resolvedEntryId = intent.entryId ?? (isHomeBrief ? saved?.idempotencyKey : undefined);
       openEntitlementModal({
         mode: 'guest', hookId, returnTo,
-        ...(intent.entryId ? { entryId: intent.entryId } : {}),
+        ...(resolvedEntryId ? { entryId: resolvedEntryId } : {}),
         ...(intent.signInClickTracked ? { signInClickTracked: true } : {}),
-        ...(draftOnly ? { onBeforeAuthRedirect: persistDraft } : {}),
+        ...(isHomeBrief ? { pendingRedirectDraft, onBeforeAuthRedirect: persistDraft } : {}),
+        ...(intent.onAuthSuccess ? { onAuthSuccess: intent.onAuthSuccess } : {}),
         ...(manual ? { onOfferContinue: offerOpening } : {}),
       });
       return;
@@ -645,6 +650,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   useEffect(() => {
     const pending = readAuthPendingDraft();
     if (!pending?.autoResume) return;
+    // Home brief composers and GameStudio remix consume their own pending drafts once mounted & signed in.
+    if (isHomeBriefDraftAction(pending.action) || pending.action === 'remix_game') return;
     const isGameDraft = pending.action === 'game_reaction' || pending.action === 'game_favorite';
     const hostedSignedOut =
       hostedAccount?.state === 'signed-out' || hostedAccount?.state === 'reauth-required';

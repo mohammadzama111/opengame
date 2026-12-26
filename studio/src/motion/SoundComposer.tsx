@@ -44,7 +44,7 @@ import { setPendingAttribution } from './entitlementAttribution';
 import { handleMonetizationGateError, openBalanceGate } from './monetization/monetizationGateBus';
 import * as tracking from './pageTracking';
 import { send } from './reporting';
-import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './trackingV2';
+import { trackV2ElementClicked, trackV2ElementViewed, trackV2ElementViewedWithEntryId } from './trackingV2';
 import { normalizeHookId, sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import { SoundAdvancedParameters, SoundParameters } from './SoundParameters';
 import {
@@ -341,6 +341,13 @@ export function SoundComposer({
     if (!active || cloudGuestSubmit || cloudFreeUpgradeSubmit || !canSubmit || !selected) return;
     if (!hasPendingGuestStudioAutoSubmit(soundDraftKey, Date.now(), selected.id)) return;
     clearGuestStudioAutoSubmit(soundDraftKey);
+    trackV2ElementViewed({
+      page: 'studio',
+      scene: 'audio',
+      area: 'onboarding',
+      element: 'handoff',
+      hook_id: 'onboarding_signin',
+    }, { ...v2SoundCtx, viewKey: `guest_sound_autosubmit:${soundDraftKey}:${selected.id}` });
     void submitRef.current();
   }, [active, cloudGuestSubmit, cloudFreeUpgradeSubmit, canSubmit, soundDraftKey, selected]);
 
@@ -364,6 +371,13 @@ export function SoundComposer({
   }, []);
   useEffect(() => {
     const armed = armedSignInRef.current;
+    if (!cloudGuestSubmit && signInInFlightRef.current) {
+      clearSignInUnlockTimer();
+      signInInFlightRef.current = false;
+      armedSignInRef.current = null;
+      setBusy(false);
+      return;
+    }
     if (armed && cloudGuestSubmit && (!active || armed.draftKey !== soundDraftKey)) {
       clearSignInUnlockTimer();
       clearGuestStudioAutoSubmit(armed.draftKey);
@@ -425,7 +439,20 @@ export function SoundComposer({
     signInInFlightRef.current = true;
     setBusy(true);
     try {
-      await startAccountLogin({ hookId, entryId, studioId, modality, workType });
+      await startAccountLogin({
+        hookId,
+        entryId,
+        studioId,
+        modality,
+        workType,
+        onAuthCancel: () => {
+          clearSignInUnlockTimer();
+          armedSignInRef.current = null;
+          signInInFlightRef.current = false;
+          clearGuestStudioAutoSubmit(soundDraftKey);
+          if (mounted.current) setBusy(false);
+        },
+      });
       keepLocked = cloudWeb && !isDesktopApp();
       if (keepLocked && typeof window !== 'undefined') {
         clearSignInUnlockTimer();

@@ -73,7 +73,7 @@ import { useV2RouteContext } from '../router/V2RouteContext';
 import { StudioFreeGateCard } from './monetization/StudioFreeGateCard';
 import { send } from './reporting';
 import { generationSource, reportSeedanceRequests, type RemixSource } from './seedanceTracking';
-import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './trackingV2';
+import { trackV2ElementClicked, trackV2ElementViewed, trackV2ElementViewedWithEntryId } from './trackingV2';
 import { normalizeHookId, sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import type { V2Page, V2PageScene } from '../../../tracking/v2/enums.ts';
 import { getStudioRandomInspirations, pickNextRandomInspiration } from '../super-agent/studioPromptStarters';
@@ -603,6 +603,13 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   }, []);
   useEffect(() => {
     const armed = armedSignInRef.current;
+    if (!hostedGuest && signInInFlightRef.current) {
+      clearSignInUnlockTimer();
+      signInInFlightRef.current = false;
+      armedSignInRef.current = null;
+      setBusy(false);
+      return;
+    }
     if (armed && hostedGuest && (!active || armed.draftKey !== autoSubmitDraftKey)) {
       clearSignInUnlockTimer();
       clearGuestStudioAutoSubmit(armed.draftKey);
@@ -663,7 +670,20 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     signInInFlightRef.current = true;
     setBusy(true);
     try {
-      await startAccountLogin({ hookId, entryId, studioId: effectiveStudioId, modality: draft.modality, workType });
+      await startAccountLogin({
+        hookId,
+        entryId,
+        studioId: effectiveStudioId,
+        modality: draft.modality,
+        workType,
+        onAuthCancel: () => {
+          clearSignInUnlockTimer();
+          armedSignInRef.current = null;
+          signInInFlightRef.current = false;
+          if (draftKey) clearGuestStudioAutoSubmit(draftKey);
+          if (mounted.current) setBusy(false);
+        },
+      });
       keepLocked = cloudWeb && !isDesktopApp();
       if (keepLocked && typeof window !== 'undefined') {
         clearSignInUnlockTimer();
@@ -702,6 +722,15 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     if (!autoSubmitDraftKey || !active || hostedGuest || busy || uploadingReferences || !selected || accountNotIncluded || !promptReady || invalidReferences || capabilityBlocked) return;
     if (!hasPendingGuestStudioAutoSubmit(autoSubmitDraftKey, Date.now(), selected.id)) return;
     clearGuestStudioAutoSubmit(autoSubmitDraftKey);
+    if (!routeCtx.suppressed) {
+      trackV2ElementViewed({
+        page: v2Page,
+        scene: v2Scene,
+        area: 'onboarding',
+        element: 'handoff',
+        hook_id: 'onboarding_signin',
+      }, { ...v2StudioCtx, viewKey: `guest_studio_autosubmit:${autoSubmitDraftKey}:${selected.id}` });
+    }
     void submitRef.current();
   }, [gateway, failed, modelId, active, hostedGuest, busy, uploadingReferences, selected, accountNotIncluded, promptReady, invalidReferences, capabilityBlocked, autoSubmitDraftKey, nb3Blocked, nb3FlagshipLocked, giftDoesNotCoverLite, grantState, nb3WithoutGiftStatus, account?.state]);
   const showReferences = !scene && (maximumReferences > 0 || draft.references.length > 0);

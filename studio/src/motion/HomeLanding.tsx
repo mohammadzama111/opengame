@@ -1,20 +1,28 @@
 import { FeaturedModelPreview, SeedanceCover } from './FeaturedModelPreview';
 import { SectionErrorBoundary } from '../components/SectionErrorBoundary';
 import { Button } from 'open-design-ui/button';
-import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { currentProductId } from '../../../shared/product-identity';
-import { isKnownCloudGuest, useCloudDisklessMode } from '../utils/cloudRuntime';
+import { isKnownCloudGuest, useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
 import { BrandLogo } from '../../../packages/design-system/react/BrandLogo';
 import { send, slugField } from './reporting';
-import { trackV2ElementClicked } from './trackingV2';
+import { trackV2ElementClicked, trackV2ElementViewed } from './trackingV2';
 import { isSeedance26, useSeedanceImpression } from './seedanceTracking';
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import { homeBriefHandoff, queueSuperAgentHandoff } from './superAgentHandoff';
-import { clearAuthPendingDraft, isHomeBriefDraftAction, matchesAuthReturnPath, readAuthPendingDraft } from './authRecoveryStore';
+import {
+  claimAutoResumePendingDraft,
+  clearAuthPendingDraft,
+  disarmAutoResumePendingDraft,
+  isHomeBriefDraftAction,
+  matchesAuthReturnPath,
+  readAuthPendingDraft,
+} from './authRecoveryStore';
+import { getPrivateSwrIdentity } from './swrCache';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
 import { modelHubCardById, modelHubCards, type ModelHubCardMeta } from './modelHubCards';
 import { safePrismMediaUrl, type ExploreFeaturedModelItem, type ExplorePageContent } from './explorePageClient';
@@ -49,11 +57,43 @@ const AGENT_HINTS: { text: string; mode: NonNullable<SuperAgentHandoffPayload['m
 function AgentCard({ cloudMode, onSubmit }: { cloudMode: boolean; onSubmit: (handoff: SuperAgentHandoffPayload) => void }) {
   const { t } = useI18n();
   const chrome = useOptionalWorkspaceChrome();
+  const cloudGuest = useIsKnownCloudGuest();
+  const isGuest = Boolean(chrome?.guestMode || cloudGuest);
+  const confirmedSignedIn = cloudMode && !isGuest && Boolean(chrome?.workspace.status || getPrivateSwrIdentity());
+  const mountedPendingBriefRef = useRef<boolean>((() => {
+    const pending = cloudMode ? readAuthPendingDraft() : null;
+    return Boolean(pending?.autoResume && pending.action === 'create_brief' && matchesAuthReturnPath(pending.returnTo));
+  })());
   const [draft, setDraft] = useState(() => {
     const pending = cloudMode ? readAuthPendingDraft() : null;
     return isHomeBriefDraftAction(pending?.action) && matchesAuthReturnPath(pending?.returnTo ?? '')
       ? pending?.instruction ?? '' : '';
   });
+  const onSubmitRef = useRef(onSubmit);
+  onSubmitRef.current = onSubmit;
+  // Refresh while still signed out: preserve typed brief in input and disarm autoResume.
+  useEffect(() => {
+    if (!cloudMode || !isGuest || !mountedPendingBriefRef.current) return;
+    mountedPendingBriefRef.current = false;
+    disarmAutoResumePendingDraft(item => item.action === 'create_brief');
+  }, [cloudMode, isGuest]);
+  // Returned signed in after clicking Send: consume once and hand off to Super Agent automatically.
+  useEffect(() => {
+    if (!confirmedSignedIn) return;
+    const claimed = claimAutoResumePendingDraft(
+      item => item.action === 'create_brief' && Boolean(item.instruction?.trim()),
+    );
+    if (!claimed?.instruction?.trim()) return;
+    trackV2ElementViewed({
+      page: 'explore',
+      area: 'onboarding',
+      element: 'handoff',
+      hook_id: 'onboarding_signin',
+      entry_id: claimed.idempotencyKey,
+    }, { studio: 'super_agent', viewKey: `home_brief_autosend:${claimed.idempotencyKey}` });
+    setDraft('');
+    onSubmitRef.current(homeBriefHandoff(claimed.instruction.trim(), claimed.idempotencyKey));
+  }, [confirmedSignedIn]);
   const hint = AGENT_HINTS[useRotatingIndex(AGENT_HINTS.length) % AGENT_HINTS.length];
   const label = t('Create anything');
   const submit = (event?: FormEvent) => {

@@ -5,6 +5,8 @@ import { getPrivateSwrIdentity, subscribePrivateStorageInvalidation } from './sw
 
 export const STUDIO_DRAFTS_STORAGE_KEY = CARRY_STUDIO_DRAFTS_KEY;
 export const GUEST_STUDIO_AUTOSUBMIT_KEY = 'om:guest-studio-autosubmit';
+const SA_GUEST_SEND_DRAFT_STORAGE_KEY = 'om:sa-guest-send-draft';
+const AUTH_PENDING_DRAFT_STORAGE_KEY = 'openmotion.auth.pending-draft.v1';
 const listeners = new Set<() => void>();
 
 export function subscribeStudioDraftReset(listener: () => void, onDeparture: () => void) {
@@ -66,7 +68,11 @@ export function bindStudioStorage(storage: Storage, shared: Storage | null, scop
 function retireStudioDrafts() {
   try {
     const storage = safeSessionStorage();
-    if (storage) discardSession(storage);
+    if (storage) {
+      discardSession(storage);
+      removeStoredValue(storage, SA_GUEST_SEND_DRAFT_STORAGE_KEY);
+      removeStoredValue(storage, AUTH_PENDING_DRAFT_STORAGE_KEY);
+    }
   } finally {
     for (const listener of listeners) listener();
   }
