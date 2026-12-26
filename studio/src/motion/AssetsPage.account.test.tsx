@@ -7,6 +7,8 @@ import { RouteViewport } from '../router/RouteViewport';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { readPersistedStudioDrafts, savePersistedStudioDraft } from './authRecoveryStore';
 import { uploadLibraryAsset } from './assetClient';
+import { safeLocalStorage } from '../utils/safeStorage';
+import { PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
 import { AssetsPage } from './AssetsPage';
 import { setPrivateSwrIdentity } from './swrCache';
 import { useStudioDraftBoundary } from './useStudioDraftBoundary';
@@ -75,7 +77,7 @@ it.each([false, true])('retires the kept-alive /assets composer on account chang
   }
 });
 
-it.each(['account', 'workspace', 'logout', 'same', 'initial'])('checks the library batch owner before uploading another file after %s', async change => {
+it.each(['account', 'workspace', 'logout', 'same', 'initial', 'quota'])('checks the library batch owner before uploading another file after %s', async change => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.body.appendChild(document.createElement('div'));
   const root = createRoot(container);
@@ -83,6 +85,12 @@ it.each(['account', 'workspace', 'logout', 'same', 'initial'])('checks the libra
   const pending = Promise.withResolvers<never>();
   vi.mocked(uploadLibraryAsset).mockReset().mockRejectedValue(new Error('Not uploaded')).mockReturnValueOnce(pending.promise);
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
+  const storage = safeLocalStorage()!;
+  const write = storage.setItem.bind(storage);
+  const quota = change === 'quota' ? vi.spyOn(storage, 'setItem').mockImplementation((key, value) => {
+    if (key === PRIVATE_SCOPE_STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError');
+    write(key, value);
+  }) : null;
   setPrivateSwrIdentity(change === 'initial' ? null : first);
   try {
     await act(async () => root.render(<AssetsPage active />));
@@ -90,15 +98,41 @@ it.each(['account', 'workspace', 'logout', 'same', 'initial'])('checks the libra
     Object.defineProperty(input, 'files', { value: ['one', 'two'].map(name => new File(['data'], name)) });
     await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
     expect(uploadLibraryAsset).toHaveBeenCalledOnce();
+    if (change === 'quota') expect(storage.getItem(PRIVATE_SCOPE_STORAGE_KEY)).toBeNull();
+    quota?.mockRestore();
     await act(async () => {
-      vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
-  setPrivateSwrIdentity(change === 'logout' ? null : {
+      setPrivateSwrIdentity(change === 'logout' ? null : {
         userId: change === 'account' ? 'b' : first.userId,
         workspaceId: change === 'workspace' ? 'two' : first.workspaceId,
       });
       pending.reject(new Error('Interrupted'));
     });
-    expect(uploadLibraryAsset).toHaveBeenCalledTimes(['same', 'initial'].includes(change) ? 2 : 1);
+    expect(uploadLibraryAsset).toHaveBeenCalledTimes(['same', 'initial', 'quota'].includes(change) ? 2 : 1);
+    if (change === 'quota') expect(storage.getItem(PRIVATE_SCOPE_STORAGE_KEY)).toBe('a:one');
+  } finally {
+    quota?.mockRestore();
+    await act(async () => root.unmount());
+    setPrivateSwrIdentity(null);
+    vi.unstubAllGlobals();
+    container.remove();
+  }
+});
+
+it('reports a blocked upload when another tab removes the marker before its event arrives', async () => {
+  const storage = safeLocalStorage()!;
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  vi.mocked(uploadLibraryAsset).mockClear();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
+  setPrivateSwrIdentity({ userId: 'a', workspaceId: 'one' });
+  try {
+    await act(async () => root.render(<AssetsPage active />));
+    storage.removeItem(PRIVATE_SCOPE_STORAGE_KEY);
+    const input = container.querySelector<HTMLInputElement>('input[type=file][multiple]')!;
+    Object.defineProperty(input, 'files', { value: [new File(['data'], 'one')] });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(uploadLibraryAsset).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Uploaded 0, not uploaded 1.');
   } finally {
     await act(async () => root.unmount());
     setPrivateSwrIdentity(null);

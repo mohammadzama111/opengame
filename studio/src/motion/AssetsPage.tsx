@@ -38,7 +38,7 @@ import { captureUploadOwner, uploadLibraryBatch } from './libraryUploadBatch';
 import { getPrivateCacheEpoch, subscribePrivateCacheInvalidation } from './swrCache';
 import { peekCachedAssetHistory, saveCachedAssetHistory } from './assetCache';
 import { AssetUploadError } from './assetUploadError';
-import { assetUploadMessage, type AssetUploadSummary } from '../i18n/assetUploadMessages';
+import { assetUploadMessage, blockedUploadMessage, type AssetUploadSummary } from '../i18n/assetUploadMessages';
 import { AssetDetailWorkspace } from './AssetDetailWorkspace';
 import { ResizablePane } from './ResizablePane';
 import type { StudioCreation } from './CreativeWorkspace';
@@ -440,6 +440,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     const targetId = newVersion ? selected?.id : undefined, parentVersionId = newVersion ? versionId : undefined, request = selectionRequest.current;
     if (newVersion && !targetId) return;
     if (uploadingRef.current || !files.length) return;
+    if (!current()) return void toast.showToast(blockedUploadMessage(files.length), 'error');
     uploadingRef.current = true;
     setUploading(true);
     try {
@@ -778,6 +779,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     }
     const skippedNonImage = imageFiles.length < picked.length;
     const currentUpload = captureUploadOwner(mountedRef);
+    if (!currentUpload()) return void toast.showToast(blockedUploadMessage(imageFiles.length), 'error');
     const uploadDraftKey = live.draftKey;
     const uploadEpoch = live.taskEpoch;
     const uploadSceneId = live.sceneId;

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { PoolRef } from '../../../shared/scenario-runs';
-import { assetUploadMessage, recordAssetUploadFailure, type AssetUploadSummary } from '../i18n/assetUploadMessages';
+import { assetUploadMessage, blockedUploadMessage, recordAssetUploadFailure, type AssetUploadSummary } from '../i18n/assetUploadMessages';
 import { useI18n } from '../i18n/I18n';
 import { isCurrentPrivateAccount } from '../motion/swrCache';
 import { usePoolSignal } from './poolUploadScope';
@@ -30,6 +30,7 @@ export function usePoolUploads(owner: number, onAddItems: AssetPoolPanelProps['o
     if (uploading || files.length === 0) return;
 
     const { signal, current, addItemsBatched } = captureImport();
+    if (!current()) return void toast.showToast(blockedUploadMessage(files.length), 'error', 'feedback');
     setUploading(true);
     try {
       const toAdd: { ref: PoolRef; label: string; stepId: null; source: 'upload' }[] = [];

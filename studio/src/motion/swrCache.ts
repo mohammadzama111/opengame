@@ -17,6 +17,8 @@ const MAX_PUBLIC_BYTES = 512 * 1024;
 const MAX_PRIVATE_BYTES = 256 * 1024;
 
 const memoryCache = new Map<string, SwrEnvelope<unknown>>();
+// Only this tab knows it failed to replace this exact marker. A later deletion is a boundary.
+let unwrittenScope: { scope: string; previous: string | null } | undefined;
 let activePrivateScope: string | null | undefined = undefined;
 let testModeOverride: boolean | null = null;
 const privateIdentityListeners = new Set<() => void>();
@@ -59,7 +61,7 @@ export function getPrivateAccountLeaveEpoch(): number {
 
 export function isCurrentPrivateAccount(owner: number) {
   // Initial hydration advances storage without leaving an account. Also check for a cross-tab write awaiting its event.
-  return owner === getPrivateAccountLeaveEpoch() && isCurrentPrivateStorageEpoch(getPrivateStorageEpoch());
+  return owner === getPrivateAccountLeaveEpoch() && matchesStoredScope(true);
 }
 
 export function subscribePrivateStorageInvalidation(listener: (leavingAccount: boolean) => void): () => void {
@@ -69,11 +71,36 @@ export function subscribePrivateStorageInvalidation(listener: (leavingAccount: b
 
 /** Reject late writes, including in a tab that has not processed the scope storage event yet. */
 export function isCurrentPrivateStorageEpoch(epoch: number): boolean {
-  if (epoch !== privateStorageEpoch) return false;
+  return epoch === privateStorageEpoch && matchesStoredScope(false);
+}
+
+function matchesStoredScope(upload: boolean) {
   try {
     const storage = getStorage();
-    return !storage || (storage.getItem(PRIVATE_SCOPE_STORAGE_KEY)?.trim() || null) === getPrivateSwrIdentity();
+    const scope = getPrivateSwrIdentity();
+    if (!storage) return !upload;
+    const stored = storage.getItem(PRIVATE_SCOPE_STORAGE_KEY)?.trim() || null;
+    if (upload && unwrittenScope && scopeVerifiedInTab && unwrittenScope.scope === scope) {
+      const { previous } = unwrittenScope;
+      unwrittenScope = undefined;
+      if (stored === previous) return writeScope(storage, scope, previous);
+    }
+    return stored === scope;
   } catch {
+    return !upload;
+  }
+}
+
+// A full store can still be read. The verified account remains usable for uploads
+// until the marker changes, but draft writes still require a persisted match.
+function writeScope(storage: Storage, scope: string, previous: string | null): boolean {
+  try {
+    storage.setItem(PRIVATE_SCOPE_STORAGE_KEY, scope);
+    return true;
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'QuotaExceededError')) return false;
+    if ((storage.getItem(PRIVATE_SCOPE_STORAGE_KEY)?.trim() || null) !== previous) return false;
+    unwrittenScope = { scope, previous };
     return true;
   }
 }
@@ -206,15 +233,17 @@ export function setPrivateSwrIdentity(
   // scope already matches the live account still retires drafts on a later sign-out.
   if (nextScope !== null) scopeVerifiedInTab = true;
   if (currentScope === nextScope) {
+    if (unwrittenScope) matchesStoredScope(true);
     return false;
   }
   if (nextScope === null) scopeVerifiedInTab = false;
+  unwrittenScope = undefined;
   activePrivateScope = nextScope;
   const storage = getStorage();
   if (storage) {
     try {
       if (nextScope) {
-        storage.setItem(PRIVATE_SCOPE_STORAGE_KEY, nextScope);
+        writeScope(storage, nextScope, currentScope);
       } else {
         storage.removeItem(PRIVATE_SCOPE_STORAGE_KEY);
       }
@@ -335,6 +364,7 @@ export function clearPrivateSwrCache(): void {
   const previousScope = getPrivateSwrIdentity();
   const wasVerified = scopeVerifiedInTab;
   scopeVerifiedInTab = false;
+  unwrittenScope = undefined;
   activePrivateScope = null;
   const storage = getStorage();
   if (storage) {
@@ -387,6 +417,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', event => {
     if (event.storageArea && event.storageArea !== getStorage()) return;
     if (event.key !== PRIVATE_SCOPE_STORAGE_KEY && event.key !== ACCOUNT_CHANGE_STORAGE_KEY && event.key !== null) return;
+    unwrittenScope = undefined;
     const storage = getStorage();
     if (!storage) return;
     try {

@@ -105,6 +105,24 @@ describe('manual workspace account changes', () => {
     return { finish: () => act(async () => pending.resolve()), upload, signal: upload.mock.calls[index - 1][1]?.signal };
   }
 
+  it('uploads to the verified pool with full storage and repairs the marker on reconfirmation', async () => {
+    const storage = safeLocalStorage()!;
+    const write = storage.setItem.bind(storage);
+    const quota = vi.spyOn(storage, 'setItem').mockImplementation((key, value) => {
+      if (key === PRIVATE_SCOPE_STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError');
+      write(key, value);
+    });
+    const { commands, confirm } = await mountCampaign();
+    const { finish, upload } = await uploadPair();
+    await finish();
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(commands).toContain('add_pool');
+    expect(storage.getItem(PRIVATE_SCOPE_STORAGE_KEY)).toBeNull();
+    quota.mockRestore();
+    await confirm('first');
+    expect(storage.getItem(PRIVATE_SCOPE_STORAGE_KEY)).toBe('first:default');
+  });
+
   it.each([1, 2])('stops a two-file upload during file %i without adding old assets', async index => {
     const { commands, confirm } = await mountCampaign();
     const { finish, upload, signal } = await uploadPair(index);
