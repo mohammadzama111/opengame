@@ -8,6 +8,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { describe, it } from 'node:test';
 import { getRequestListener } from '@hono/node-server';
+import { request } from 'undici';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import {
   InMemoryAuthCache,
@@ -426,27 +427,25 @@ describe('Write authz negative matrix and /share/game header contract', () => {
 
     await t.test('community cards match guest reads without granting project access', async () => {
       const id = 'community-little-prince';
-      const games = `${base}/cloud-api/games`;
-      const card = `${games}/${id}/card`;
-      const member = { headers: ownerA.cookieHeaders };
-      const restricted = { headers: ownerA.patHeaders! };
-      const guest = await fetch(card);
+      const get = async (path: string, headers?: Record<string, string>) => {
+        const response = await request(`${base}/cloud-api/games/${path}`, { headers });
+        return { status: response.statusCode, body: await response.body.json() };
+      };
+      const card = `${id}/card`;
+      const guest = await get(card);
       assert.equal(guest.status, 200);
-      const expected = await guest.json();
-      const signedIn = await fetch(card, member);
-      assert.equal(signedIn.status, 200);
-      assert.deepEqual(await signedIn.json(), expected);
-      assert.deepEqual(await (await fetch(card, restricted)).json(), expected);
-      assert.equal((await fetch(`${games}/missing-game/card`, member)).status, 404);
-      assert.equal((await fetch(`${games}/missing-game/card`, restricted)).status, 403);
-      assert.equal((await fetch(`${card}?templatePublicationId=${randomUUID()}`, member)).status, 404);
-      assert.equal((await fetch(`${games}/${id}`, member)).status, 404);
+      assert.deepEqual(await get(card, ownerA.cookieHeaders), guest);
+      assert.deepEqual(await get(card, ownerA.patHeaders!), guest);
+      assert.equal((await get('missing-game/card', ownerA.cookieHeaders)).status, 404);
+      assert.equal((await get('missing-game/card', ownerA.patHeaders!)).status, 403);
+      assert.equal((await get(`${card}?templatePublicationId=${randomUUID()}`, ownerA.cookieHeaders)).status, 404);
+      assert.equal((await get(id, ownerA.cookieHeaders)).status, 404);
 
       const dir = path.join(cloudDataDir(dataDir, ownerA), 'games', id);
       await mkdir(dir, { recursive: true });
       await writeFile(path.join(dir, 'game.json'), JSON.stringify({ id, title: 'My game', source: 'mine' }));
-      const ownCard = await fetch(card, member);
-      assert.equal((await ownCard.json() as { title: string }).title, 'My game');
+      const ownCard = await get(card, ownerA.cookieHeaders);
+      assert.equal((ownCard.body as { title: string }).title, 'My game');
     });
 
     // Seed Owner A's game, conversation, asset, and upload ticket.
