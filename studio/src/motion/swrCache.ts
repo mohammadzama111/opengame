@@ -22,7 +22,8 @@ let unwrittenScope: { scope: string; previous: string | null } | undefined;
 let activePrivateScope: string | null | undefined = undefined;
 let testModeOverride: boolean | null = null;
 const privateIdentityListeners = new Set<() => void>();
-const accountChangeListeners = new Set<() => void>();
+type AccountChangeListener = (verifiedLogin?: string) => void;
+const accountChangeListeners = new Set<AccountChangeListener>();
 const privateCacheListeners = new Set<() => void>();
 const privateStorageListeners = new Set<(leavingAccount: boolean) => void>();
 let privateStorageEpoch = 0;
@@ -32,7 +33,7 @@ type RemoteAccountChange = 'account-changed' | 'signed-out' | 'scope-cleared' | 
 const remoteAccountListeners = new Set<(change: RemoteAccountChange) => void>();
 let privateCacheEpoch = 0;
 let signOutDispatchDepth = 0;
-const accountEvents = new WeakMap<Event, { remote: boolean; signedOut: boolean }>();
+const accountEvents = new WeakMap<Event, { remote: boolean; signedOut: boolean; verifiedLogin?: string }>();
 
 export function getPrivateCacheEpoch(): number {
   return privateCacheEpoch;
@@ -146,15 +147,15 @@ export function isPrivateAccountSignOutDispatch(): boolean {
   return signOutDispatchDepth > 0;
 }
 
-export function subscribePrivateAccountChanged(listener: () => void): () => void {
+export function subscribePrivateAccountChanged(listener: AccountChangeListener): () => void {
   accountChangeListeners.add(listener);
   return () => { accountChangeListeners.delete(listener); };
 }
 
-function notifyAccountListeners(): void {
+function notifyAccountListeners(verifiedLogin?: string): void {
   const current = Array.from(accountChangeListeners);
   for (const listener of current) {
-    try { listener(); } catch (error) { console.error('Account change listener failed', error); }
+    try { listener(verifiedLogin); } catch (error) { console.error('Account change listener failed', error); }
   }
 }
 
@@ -164,13 +165,13 @@ export function dispatchPrivateAccountChanged(signedOut: boolean, remote = false
 
 // The local identity is already bound. Refresh subscribers without rebroadcasting
 // the change or starting another remote verification.
-export function dispatchVerifiedAccountChanged(): void {
-  emitAccountChange(false, true);
+export function dispatchVerifiedAccountChanged(verifiedLogin?: string): void {
+  emitAccountChange(false, true, verifiedLogin);
 }
 
-function emitAccountChange(signedOut: boolean, remote: boolean): void {
+function emitAccountChange(signedOut: boolean, remote: boolean, verifiedLogin?: string): void {
   const event = new Event('motion:account-changed');
-  accountEvents.set(event, { remote, signedOut });
+  accountEvents.set(event, { remote, signedOut, verifiedLogin });
   if (signedOut) signOutDispatchDepth++;
   try {
     window.dispatchEvent(event);
@@ -408,7 +409,7 @@ if (typeof window !== 'undefined') {
     const change = accountEvents.get(event);
     // Remote notifications are invalidated before dispatch so auth and view listeners see
     // the new boundary synchronously. Never echo them to the originating tab.
-    if (change?.remote) return notifyAccountListeners();
+    if (change?.remote) return notifyAccountListeners(change.verifiedLogin);
     // Ordinary account events also cover balance/plan refreshes. Persistent task
     // state is retired on a verified identity change or confirmed sign-out only.
     const confirmedSignOut = change?.signedOut === true;

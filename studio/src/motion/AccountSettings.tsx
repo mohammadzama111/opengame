@@ -556,6 +556,7 @@ export function acceptVerifiedSession(account: Identity | null, changed: boolean
   if (!changed && hostedAccountSummary?.state === 'signed-in') return hostedAccountChange;
   const workspaceId = account.activeWorkspaceId ?? account.activeWorkspace?.id;
   const value = normalizeAccountSummary({ ...account, activeWorkspace: account.activeWorkspace ?? account.workspaces?.find(w => w.id === workspaceId) });
+  const guestLogin = getHostedAccountState() === 'signed-out' && !getPrivateSwrIdentity();
   const change = changed ? advanceHostedAccount() : hostedAccountChange;
   if (changed) {
     invalidateCloudAccountSummary();
@@ -566,7 +567,7 @@ export function acceptVerifiedSession(account: Identity | null, changed: boolean
   setMotionSignedIn(true);
   setPrivateSwrIdentity({ userId: value.userId, workspaceId });
   publishHostedAccount(value);
-  if (changed) dispatchVerifiedAccountChanged();
+  if (changed) dispatchVerifiedAccountChanged(guestLogin ? value.appUserId ?? undefined : undefined);
   return change;
 }
 
@@ -660,8 +661,7 @@ export async function syncHostedAccountAfterSignIn(accept?: (account: CloudAccou
     const identity = privateAccountIdentity(value);
     if (value.state !== 'signed-in' || (privateSessionEnabled() ? !verifiedSignIn(raw, value) : change !== hostedAccountChange) || (accept && (!identity || !accept(value)))) return null;
     if (!privateSessionEnabled()) clearPrivateSwrCache();
-    invalidateCloudAccountSummary();
-    invalidateCloudBillingSummary();
+    invalidateCloudAccountSummary(); invalidateCloudBillingSummary();
     recordFreshCloudSummary(raw, true);
     setCloudAuthHint('authenticated');
     setMotionSignedIn(true);

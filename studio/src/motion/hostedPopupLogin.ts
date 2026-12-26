@@ -57,7 +57,11 @@ export function beginStudioLogin(options: Options) {
   }
   markOdSilentSignInResolved();
   cancelAuthPendingIntent();
-  const unsubscribe = subscribePrivateAccountChanged(cancel);
+  // A guest probe can confirm this exchange before its own summary is decoded.
+  let expectedLogin: string | undefined;
+  const unsubscribe = subscribePrivateAccountChanged(verifiedLogin => {
+    if (!verifiedLogin || verifiedLogin !== expectedLogin) cancel();
+  });
   let waitingForProvider = false;
   let exchanging = false;
   const deadline = window.setTimeout(() => {
@@ -101,6 +105,7 @@ export function beginStudioLogin(options: Options) {
     try {
       const expected = await client.account(expectedEmail);
       if (!current()) return;
+      expectedLogin = expected.appUserId;
       if (!await odSilentSignInFrame.run(silentSignInFrameUrl(popupId), 12_000, signal, popupId)) return fallback();
       if (!current()) return;
       const actual = await client.account(expectedEmail);
