@@ -424,6 +424,31 @@ describe('Write authz negative matrix and /share/game header contract', () => {
       email: 'owner-b@example.test',
     });
 
+    await t.test('community cards match guest reads without granting project access', async () => {
+      const id = 'community-little-prince';
+      const games = `${base}/cloud-api/games`;
+      const card = `${games}/${id}/card`;
+      const member = { headers: ownerA.cookieHeaders };
+      const restricted = { headers: ownerA.patHeaders! };
+      const guest = await fetch(card);
+      assert.equal(guest.status, 200);
+      const expected = await guest.json();
+      const signedIn = await fetch(card, member);
+      assert.equal(signedIn.status, 200);
+      assert.deepEqual(await signedIn.json(), expected);
+      assert.deepEqual(await (await fetch(card, restricted)).json(), expected);
+      assert.equal((await fetch(`${games}/missing-game/card`, member)).status, 404);
+      assert.equal((await fetch(`${games}/missing-game/card`, restricted)).status, 403);
+      assert.equal((await fetch(`${card}?templatePublicationId=${randomUUID()}`, member)).status, 404);
+      assert.equal((await fetch(`${games}/${id}`, member)).status, 404);
+
+      const dir = path.join(cloudDataDir(dataDir, ownerA), 'games', id);
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'game.json'), JSON.stringify({ id, title: 'My game', source: 'mine' }));
+      const ownCard = await fetch(card, member);
+      assert.equal((await ownCard.json() as { title: string }).title, 'My game');
+    });
+
     // Seed Owner A's game, conversation, asset, and upload ticket.
     const gameId = 'arcade';
     const gameRoot = path.join(cloudDataDir(dataDir, ownerA), 'games', gameId);

@@ -7874,7 +7874,17 @@ export async function gameHttp(req: IncomingMessage, res: ServerResponse, url: U
         return json(200, await service.updateRemixState(id, body?.customization, body?.expectedRevision));
       }
     }
-    if (action === 'card' && !rest.length && req.method === 'GET') return json(200, await service.get(id, selectedPin, url.searchParams.get('details') === 'play'));
+    if (action === 'card' && !rest.length && req.method === 'GET') {
+      try {
+        return json(200, await service.get(id, selectedPin, url.searchParams.get('details') === 'play'));
+      } catch (error) {
+        if (selectedPin === undefined && error instanceof GameError && error.code === 'GAME_NOT_FOUND') {
+          const community = communityGames.find(game => game.id === id);
+          if (community) return json(200, community);
+        }
+        throw error;
+      }
+    }
     if (!rest.length && action === 'mechanic' && req.method === 'GET') {
       return json(200, await getGameMechanic(await service.mechanicTemplateId(id)));
     }
