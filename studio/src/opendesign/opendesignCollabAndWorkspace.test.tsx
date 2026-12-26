@@ -271,7 +271,7 @@ it('offers eligible downloads in an anchored export menu and closes on selection
   expect(onOpenChange.mock.calls[0]?.[0]).toBe(true);
   const menu = document.querySelector('[data-menu-panel][role="menu"][aria-label="导出"]')!;
   const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-  expect(items.map(item => item.textContent)).toEqual(['导出 HTML', '导出 ZIP', '导出 PDF', '打印 / 矢量 PDF', '导出 PPTX']);
+  expect(items.map(item => item.textContent)).toEqual(['导出 HTML', '导出 ZIP', '导出 PNG', '导出 JPG', '导出 PDF', '打印 / 矢量 PDF', '导出 PPTX']);
   expect(items.every(item => item.querySelector('.motion-menu-icon svg'))).toBe(true);
   expect(items.at(-1)?.getAttribute('aria-disabled')).toBe('true');
   expect(toggle).not.toHaveBeenCalledWith('export');
