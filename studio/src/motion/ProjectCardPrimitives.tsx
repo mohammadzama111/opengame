@@ -1,12 +1,12 @@
 import { Button } from 'open-design-ui/button';
 import { Input } from 'open-design-ui/input';
 import { Modal } from 'open-design-ui/modal';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Menu, MenuItem, MenuSeparator } from '../components/ui/Menu';
 import { useI18n } from '../i18n/I18n';
 import { SettingsDialog } from './settingsPrimitives';
 import './studioProjects.css';
-import { RiDeleteBinLine, RiEditLine, RiGroupLine, RiLockLine, RiMoreLine } from 'open-design-ui/icons';
+import { RiCheckLine, RiDeleteBinLine, RiEditLine, RiExternalLinkLine, RiGroupLine, RiLink, RiLockLine, RiMoreLine } from 'open-design-ui/icons';
 
 export type ProjectOwnerFallback = {
   name?: string | null;
@@ -14,12 +14,156 @@ export type ProjectOwnerFallback = {
 };
 
 export type ProjectCardMenuCallbacks = {
+  onOpenInNewTab?: () => void;
+  onCopyLink?: () => void;
   onToggleVisibility?: (nextVisibility: 'private' | 'team') => void;
+  onEdit?: () => void;
   onRename?: () => void;
   onDelete?: () => void;
   deleteKind?: 'trash' | 'delete';
   busy?: boolean;
 };
+
+export type ProjectCardActionHandlers<T> = {
+  onOpenInNewTab?: (project: T) => void;
+  onCopyLink?: (project: T) => void;
+  onToggleVisibility?: (project: T, nextVisibility: 'private' | 'team') => void;
+  onEdit?: (project: T) => void;
+  onRename?: (project: T) => void;
+  onDelete?: (project: T) => void;
+  busyId?: string | null;
+};
+
+export function buildProjectMenuCallbacks<T extends { id: string }>(
+  project: T,
+  actions: ProjectCardActionHandlers<T> | undefined,
+  deleteKind: 'trash' | 'delete',
+): ProjectCardMenuCallbacks | undefined {
+  if (!actions) return undefined;
+  return {
+    busy: actions.busyId === project.id,
+    deleteKind,
+    onOpenInNewTab: actions.onOpenInNewTab ? () => actions.onOpenInNewTab!(project) : undefined,
+    onCopyLink: actions.onCopyLink ? () => actions.onCopyLink!(project) : undefined,
+    onToggleVisibility: actions.onToggleVisibility ? next => actions.onToggleVisibility!(project, next) : undefined,
+    onEdit: actions.onEdit ? () => actions.onEdit!(project) : undefined,
+    onRename: actions.onRename ? () => actions.onRename!(project) : undefined,
+    onDelete: actions.onDelete ? () => actions.onDelete!(project) : undefined,
+  };
+}
+
+export function ProjectSelectableTileShell({
+  selecting,
+  canManage,
+  isSelected,
+  onOpen,
+  onToggle,
+  preview,
+  caption,
+  menu,
+}: {
+  selecting: boolean;
+  canManage: boolean;
+  isSelected: boolean;
+  onOpen: () => void;
+  onToggle?: () => void;
+  preview: ReactNode;
+  caption: ReactNode;
+  menu?: ReactNode;
+}) {
+  const canSelect = selecting && canManage;
+  return (
+    <div
+      className="om-asset-tile om-card"
+      data-project-card=""
+      data-selectable={selecting ? 'true' : undefined}
+      data-selected={isSelected ? 'true' : undefined}
+      data-select-disabled={selecting && !canManage ? 'true' : undefined}
+    >
+      <Button
+        variant="plain"
+        className="om-nav-item om-asset-open"
+        disabled={selecting && !canManage}
+        aria-pressed={canSelect ? isSelected : undefined}
+        onClick={() => {
+          if (selecting) {
+            if (canSelect) onToggle?.();
+            return;
+          }
+          onOpen();
+        }}
+      >
+        {preview}
+        {canSelect && (
+          <span className="om-asset-select-check" data-checked={isSelected || undefined} aria-hidden="true">
+            {isSelected && <RiCheckLine size={13} />}
+          </span>
+        )}
+        {caption}
+      </Button>
+      {!selecting && menu}
+    </div>
+  );
+}
+
+export function ProjectListRowShell({
+  title,
+  thumb,
+  ownerName,
+  ownerAvatarUrl,
+  isOwner,
+  currentUser,
+  fallbackLabel,
+  timeLabel = '',
+  visibility,
+  isTeamWorkspace,
+  typePill,
+  onOpen,
+  menu,
+}: {
+  title: string;
+  thumb: ReactNode;
+  ownerName?: string | null;
+  ownerAvatarUrl?: string | null;
+  isOwner?: boolean;
+  currentUser?: ProjectOwnerFallback | null;
+  fallbackLabel: string;
+  timeLabel?: string;
+  visibility?: 'private' | 'team';
+  isTeamWorkspace: boolean;
+  typePill: string;
+  onOpen: () => void;
+  menu?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const isTeamItem = visibility === 'team';
+  return (
+    <div className="om-asset-list-row om-card" role="listitem">
+      <Button variant="plain" className="om-nav-item om-asset-list-open" onClick={onOpen}>
+        <span className="om-asset-list-thumb om-media-surface">{thumb}</span>
+        <span className="om-asset-list-main">
+          <strong title={title}>{title}</strong>
+          <ProjectCreatorMeta
+            ownerName={ownerName}
+            ownerAvatarUrl={ownerAvatarUrl}
+            isOwner={isOwner}
+            currentUser={currentUser}
+            fallbackLabel={fallbackLabel}
+            timeLabel={timeLabel}
+          />
+        </span>
+        {isTeamWorkspace && (
+          <span className="om-asset-visibility-pill">
+            {isTeamItem ? <RiGroupLine size={12} /> : <RiLockLine size={12} />}
+            {isTeamItem ? t('Team') : t('Private')}
+          </span>
+        )}
+        <span className="om-asset-type-pill">{typePill}</span>
+      </Button>
+      {menu}
+    </div>
+  );
+}
 
 export function resolveProjectOwner(
   project: { ownerName?: string | null; ownerAvatarUrl?: string | null; isOwner?: boolean },
@@ -193,10 +337,13 @@ export function ProjectCardMoreMenu({
 }) {
   const { locale, t } = useI18n();
   const isZh = (locale ?? '').toLowerCase().startsWith('zh');
+  const showOpenNewTab = Boolean(callbacks?.onOpenInNewTab);
+  const showCopyLink = Boolean(callbacks?.onCopyLink);
   const showToggle = Boolean(isTeamWorkspace && canToggleVisibility && callbacks?.onToggleVisibility);
-  const showRename = Boolean(canRename && callbacks?.onRename);
+  const editHandler = callbacks?.onEdit ?? callbacks?.onRename;
+  const showEdit = Boolean(canRename && editHandler);
   const showDelete = Boolean(canDelete && callbacks?.onDelete);
-  if (!showToggle && !showRename && !showDelete) return null;
+  if (!showOpenNewTab && !showCopyLink && !showToggle && !showEdit && !showDelete) return null;
 
   const isTeam = visibility === 'team';
   const nextVisibility: 'private' | 'team' = isTeam ? 'private' : 'team';
@@ -223,9 +370,34 @@ export function ProjectCardMoreMenu({
           className={variant === 'list' ? 'om-asset-list-menu-btn' : 'om-project-card-more'}
           aria-label={t('More actions')}
           onClick={event => event.stopPropagation()}
-><RiMoreLine size={16} /></Button>
+        ><RiMoreLine size={16} /></Button>
       }
     >
+      {showOpenNewTab && (
+        <MenuItem onClick={() => callbacks!.onOpenInNewTab!()}>
+          <span className="om-menu-label">
+            <RiExternalLinkLine size={15} />
+            {t('Open in new tab')}
+          </span>
+        </MenuItem>
+      )}
+      {showCopyLink && (
+        <MenuItem onClick={() => callbacks!.onCopyLink!()}>
+          <span className="om-menu-label">
+            <RiLink size={15} />
+            {t('Copy link')}
+          </span>
+        </MenuItem>
+      )}
+      {(showOpenNewTab || showCopyLink) && (showToggle || showEdit) && <MenuSeparator />}
+      {showEdit && (
+        <MenuItem onClick={() => editHandler!()}>
+          <span className="om-menu-label">
+            <RiEditLine size={15} />
+            {callbacks?.onEdit ? t('Edit project') : (isZh ? '重命名' : t('Rename'))}
+          </span>
+        </MenuItem>
+      )}
       {showToggle && (
         <MenuItem onClick={() => callbacks!.onToggleVisibility!(nextVisibility)}>
           <span className="om-menu-label">
@@ -234,17 +406,9 @@ export function ProjectCardMoreMenu({
           </span>
         </MenuItem>
       )}
-      {showRename && (
-        <MenuItem onClick={() => callbacks!.onRename!()}>
-          <span className="om-menu-label">
-            <RiEditLine size={15} />
-            {isZh ? '重命名' : t('Rename')}
-          </span>
-        </MenuItem>
-      )}
       {showDelete && (
         <>
-          {(showToggle || showRename) && <MenuSeparator />}
+          {(showOpenNewTab || showCopyLink || showToggle || showEdit) && <MenuSeparator />}
           <MenuItem tone="danger" onClick={() => callbacks!.onDelete!()}>
             <span className="om-menu-label">
               <RiDeleteBinLine size={15} />
@@ -257,9 +421,13 @@ export function ProjectCardMoreMenu({
   );
 }
 
-export function ProjectRenameDialog({
+export function ProjectEditDialog({
   title,
   initialValue,
+  initialVisibility = 'private',
+  isTeamWorkspace = false,
+  canToggleVisibility = false,
+  onInviteTeammates,
   busy = false,
   error = null,
   onClose,
@@ -267,17 +435,23 @@ export function ProjectRenameDialog({
 }: {
   title: string;
   initialValue: string;
+  initialVisibility?: 'private' | 'team';
+  isTeamWorkspace?: boolean;
+  canToggleVisibility?: boolean;
+  onInviteTeammates?: () => void;
   busy?: boolean;
   error?: string | null;
   onClose: () => void;
-  onSubmit: (nextTitle: string) => void;
+  onSubmit: (nextTitle: string, nextVisibility?: 'private' | 'team') => void;
 }) {
-  const { locale, t } = useI18n();
-  const isZh = (locale ?? '').toLowerCase().startsWith('zh');
+  const { t } = useI18n();
   const [draft, setDraft] = useState(initialValue);
+  const [visibility, setVisibility] = useState<'private' | 'team'>(initialVisibility);
   useEffect(() => {
     setDraft(initialValue);
-  }, [initialValue]);
+    setVisibility(initialVisibility);
+  }, [initialValue, initialVisibility]);
+  const showTeamSwitch = isTeamWorkspace && canToggleVisibility;
   return (
     <SettingsDialog onClose={() => { if (!busy) onClose(); }} title={title}>
       <form
@@ -285,17 +459,91 @@ export function ProjectRenameDialog({
         onSubmit={event => {
           event.preventDefault();
           const trimmed = draft.trim();
-          if (trimmed && !busy) onSubmit(trimmed);
+          if (trimmed && !busy) {
+            onSubmit(trimmed, showTeamSwitch ? visibility : undefined);
+          }
         }}
       >
-        <Input
-          autoFocus
-          type="text"
-          value={draft}
-          maxLength={120}
-          aria-label={isZh ? '项目名称' : 'Project name'}
-          onChange={event => setDraft(event.currentTarget.value)}
-        />
+        <label className="om-label">
+          <span>{t('Project name')}</span>
+          <Input
+            autoFocus
+            type="text"
+            value={draft}
+            maxLength={120}
+            aria-label={t('Project name')}
+            onChange={event => setDraft(event.currentTarget.value)}
+          />
+        </label>
+        <div className="om-project-edit-visibility">
+          <span className="om-label-text">{t('Visibility')}</span>
+          {showTeamSwitch ? (
+            <div className="om-project-visibility-cards" role="radiogroup" aria-label={t('Visibility')}>
+              <Button
+                variant="plain"
+                type="button"
+                role="radio"
+                aria-checked={visibility === 'private'}
+                className="om-project-visibility-option"
+                data-selected={visibility === 'private' ? 'true' : undefined}
+                disabled={busy}
+                onClick={() => setVisibility('private')}
+              >
+                <span className="om-project-visibility-option-icon"><RiLockLine size={15} /></span>
+                <span className="om-project-visibility-option-copy">
+                  <strong>{t('Private')}</strong>
+                  <span>{t('Only you can view and edit this project.')}</span>
+                </span>
+                {visibility === 'private' && <RiCheckLine size={15} className="om-visibility-menu-check" />}
+              </Button>
+              <Button
+                variant="plain"
+                type="button"
+                role="radio"
+                aria-checked={visibility === 'team'}
+                className="om-project-visibility-option"
+                data-selected={visibility === 'team' ? 'true' : undefined}
+                disabled={busy}
+                onClick={() => setVisibility('team')}
+              >
+                <span className="om-project-visibility-option-icon"><RiGroupLine size={15} /></span>
+                <span className="om-project-visibility-option-copy">
+                  <strong>{t('Team shared')}</strong>
+                  <span>{t('Visible to members in this team workspace.')}</span>
+                </span>
+                {visibility === 'team' && <RiCheckLine size={15} className="om-visibility-menu-check" />}
+              </Button>
+            </div>
+          ) : (
+            <div className="om-project-private-banner">
+              <div className="om-project-private-banner-copy">
+                <span className="om-project-private-banner-title">
+                  <RiLockLine size={14} />
+                  {t('Private project')}
+                </span>
+                <span className="om-muted">
+                  {isTeamWorkspace
+                    ? t('Only the project owner can change visibility.')
+                    : t('Personal workspace projects are private. Invite teammates to collaborate in a team workspace.')}
+                </span>
+              </div>
+              {!isTeamWorkspace && onInviteTeammates && (
+                <Button
+                  size="xs"
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    onClose();
+                    onInviteTeammates();
+                  }}
+                >
+                  <RiGroupLine size={14} />
+                  {t('Invite teammates')}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
         {error && <p className="om-asset-action-dialog-error" role="alert">{error}</p>}
         <div className="om-asset-action-dialog-foot">
           <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={onClose}>

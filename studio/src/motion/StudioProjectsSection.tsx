@@ -16,16 +16,19 @@ import { projectHref } from './workspaceRouting';
 import { getPrivateSwrIdentity, subscribePrivateCacheInvalidation } from './swrCache';
 import { motionApi, type ProjectCatalog, type SavedProject } from './useWorkspace';
 import {
+  buildProjectMenuCallbacks,
   ProjectCardCaption,
   ProjectCardMoreMenu,
   ProjectCoverVisibilityBadge,
   ProjectCreatorMeta,
-  type ProjectCardMenuCallbacks,
+  ProjectListRowShell,
+  ProjectSelectableTileShell,
+  type ProjectCardActionHandlers,
   type ProjectOwnerFallback,
 } from './ProjectCardPrimitives';
 import './assets.css';
 import './studioProjects.css';
-import { RiArrowGoBackLine, RiArrowRightSLine, RiCheckLine, RiClapperboardLine, RiDeleteBinLine, RiFilmLine, RiGroupLine, RiLayout2Line, RiLockLine } from 'open-design-ui/icons';
+import { RiArrowRightSLine, RiClapperboardLine, RiFilmLine, RiLayout2Line } from 'open-design-ui/icons';
 
 export type StudioProjectSelection = {
   active: boolean;
@@ -33,27 +36,7 @@ export type StudioProjectSelection = {
   onToggle: (id: string) => void;
 };
 
-export type StudioProjectCardActions<T> = {
-  onToggleVisibility?: (project: T, nextVisibility: 'private' | 'team') => void;
-  onRename?: (project: T) => void;
-  onDelete?: (project: T) => void;
-  busyId?: string | null;
-};
-
-function buildProjectMenuCallbacks<T extends { id: string }>(
-  project: T,
-  actions: StudioProjectCardActions<T> | undefined,
-  deleteKind: 'trash' | 'delete',
-): ProjectCardMenuCallbacks | undefined {
-  if (!actions) return undefined;
-  return {
-    busy: actions.busyId === project.id,
-    deleteKind,
-    onToggleVisibility: actions.onToggleVisibility ? next => actions.onToggleVisibility!(project, next) : undefined,
-    onRename: actions.onRename ? () => actions.onRename!(project) : undefined,
-    onDelete: actions.onDelete ? () => actions.onDelete!(project) : undefined,
-  };
-}
+export type StudioProjectCardActions<T> = ProjectCardActionHandlers<T>;
 
 export type TvProjectSummary = {
   id: string;
@@ -74,6 +57,7 @@ export type MyTvProjects = { projects: TvProjectSummary[] | null; error: boolean
 
 export type AssetLibraryViewMode = 'grid' | 'list';
 export type AssetVisibilityFilter = 'all' | 'private' | 'team';
+export type AssetCardSize = 'sm' | 'md' | 'lg';
 
 export type AssetTypeFilter =
   | 'all'
@@ -104,7 +88,7 @@ export const DESIGN_SCENARIO_FILTERS: ReadonlyArray<{
   { value: 'design-system', scenario: 'design-system', labelKey: 'Design system' },
 ];
 
-function designScenarioLabel(scenario: string | undefined, t: Translate): string {
+export function designScenarioLabel(scenario: string | undefined, t: Translate): string {
   const match = DESIGN_SCENARIO_FILTERS.find(item => item.scenario === scenario || item.value === scenario);
   if (match) return t(match.labelKey);
   if (scenario === 'mobile') return t('Mobile App');
@@ -132,15 +116,23 @@ export function formatRelativeTime(timestamp: number | string | undefined, t: Tr
   return t('{count}y ago', { count: diffYear });
 }
 
+export function designProjectUrl(id: string): string {
+  return new URL(workspacePageHref(location.href, { designScene: 'projects', designProject: id, assets: false }), location.href).href;
+}
+
+export function motionProjectUrl(id: string): string {
+  return new URL(projectHref(id), location.href).href;
+}
+
 function openDesignProject(id: string) {
-  const target = new URL(workspacePageHref(location.href, { designScene: 'projects', designProject: id, assets: false }), location.href);
+  const target = new URL(designProjectUrl(id), location.href);
   initializeWorkspaceHistory();
   const index = workspaceHistoryIndex();
   writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
 }
 
 function navigateToMotionProject(id: string) {
-  const target = new URL(projectHref(id), location.href);
+  const target = new URL(motionProjectUrl(id), location.href);
   initializeWorkspaceHistory();
   const index = workspaceHistoryIndex();
   writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
@@ -384,6 +376,7 @@ export function DesignProjectsGrid({
   query,
   scenarioFilter,
   visibilityFilter = 'all',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
@@ -396,6 +389,7 @@ export function DesignProjectsGrid({
   query: string;
   scenarioFilter: string | null;
   visibilityFilter?: AssetVisibilityFilter;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
@@ -458,45 +452,34 @@ export function DesignProjectsGrid({
     return (
       <div className="om-asset-list" role="list" aria-label={t('Design projects')}>
         {shown.map(project => {
-          const timeLabel = formatRelativeTime(project.updatedAt ?? project.createdAt, t);
-          const typeLabel = designScenarioLabel(project.scenario, t);
-          const isTeamItem = project.visibility === 'team';
           const canManage = !readOnly && (isTeamWorkspace ? project.isOwner !== false : true);
           return (
-            <div key={project.id} className="om-asset-list-row om-card" role="listitem">
-              <Button variant="plain" className="om-nav-item om-asset-list-open" onClick={() => openDesignProject(project.id)}>
-                <span className="om-asset-list-thumb om-media-surface">
-                  <RiLayout2Line size={18} />
-                </span>
-                <span className="om-asset-list-main">
-                  <strong title={project.title}>{project.title}</strong>
-                  <ProjectCreatorMeta
-                    ownerName={project.ownerName}
-                    ownerAvatarUrl={project.ownerAvatarUrl}
-                    isOwner={project.isOwner}
-                    currentUser={currentUser}
-                    fallbackLabel={t('Design Studio')}
-                    timeLabel={timeLabel}
-                  />
-                </span>
-                {isTeamWorkspace && (
-                  <span className="om-asset-visibility-pill">
-                    {isTeamItem ? <RiGroupLine size={12} /> : <RiLockLine size={12} />}
-                    {isTeamItem ? t('Team') : t('Private')}
-                  </span>
-                )}
-                <span className="om-asset-type-pill">{`# ${typeLabel}`}</span>
-              </Button>
-              <ProjectCardMoreMenu
-                variant="list"
-                visibility={project.visibility}
-                isTeamWorkspace={isTeamWorkspace}
-                canToggleVisibility={canManage}
-                canRename={canManage}
-                canDelete={canManage}
-                callbacks={buildProjectMenuCallbacks(project, actions, 'trash')}
-              />
-            </div>
+            <ProjectListRowShell
+              key={project.id}
+              title={project.title}
+              thumb={<RiLayout2Line size={18} />}
+              ownerName={project.ownerName}
+              ownerAvatarUrl={project.ownerAvatarUrl}
+              isOwner={project.isOwner}
+              currentUser={currentUser}
+              fallbackLabel={t('Design Studio')}
+              timeLabel={formatRelativeTime(project.updatedAt ?? project.createdAt, t)}
+              visibility={project.visibility}
+              isTeamWorkspace={isTeamWorkspace}
+              typePill={`# ${designScenarioLabel(project.scenario, t)}`}
+              onOpen={() => openDesignProject(project.id)}
+              menu={
+                <ProjectCardMoreMenu
+                  variant="list"
+                  visibility={project.visibility}
+                  isTeamWorkspace={isTeamWorkspace}
+                  canToggleVisibility={canManage}
+                  canRename={canManage}
+                  canDelete={canManage}
+                  callbacks={buildProjectMenuCallbacks(project, actions, 'trash')}
+                />
+              }
+            />
           );
         })}
       </div>
@@ -504,7 +487,7 @@ export function DesignProjectsGrid({
   }
 
   return (
-    <div className="om-asset-grid" aria-label={t('Design projects')}>
+    <div className="om-asset-grid" data-card-size={cardSize} aria-label={t('Design projects')}>
       {shown.map(project => (
         <DesignProjectTile
           key={project.id}
@@ -525,7 +508,7 @@ export function DesignProjectsGrid({
 const motionThumbStateCache = new Map<string, 'ready' | 'missing'>();
 const MOTION_THUMB_RETRY_DELAYS_MS = [1500, 2500, 4000, 6000, 8000];
 
-function MotionProjectThumb({
+export function MotionProjectThumb({
   project,
   isTeamWorkspace = false,
   active = true,
@@ -686,29 +669,15 @@ function DesignProjectTile({
   const previewSrc = designPreviewHref(project, project.entry);
   const canManage = !readOnly && (isTeamWorkspace ? project.isOwner !== false : true);
   const selecting = Boolean(selection?.active);
-  const canSelect = selecting && canManage;
-  const isSelected = canSelect && Boolean(selection?.isSelected(project.id));
+  const isSelected = selecting && canManage && Boolean(selection?.isSelected(project.id));
   return (
-    <div
-      className="om-asset-tile om-card"
-      data-project-card=""
-      data-selectable={selecting ? 'true' : undefined}
-      data-selected={isSelected ? 'true' : undefined}
-      data-select-disabled={selecting && !canManage ? 'true' : undefined}
-    >
-      <Button
-        variant="plain"
-        className="om-nav-item om-asset-open"
-        disabled={selecting && !canManage}
-        aria-pressed={canSelect ? isSelected : undefined}
-        onClick={() => {
-          if (selecting) {
-            if (canSelect) selection?.onToggle(project.id);
-            return;
-          }
-          openDesignProject(project.id);
-        }}
-      >
+    <ProjectSelectableTileShell
+      selecting={selecting}
+      canManage={canManage}
+      isSelected={isSelected}
+      onOpen={() => openDesignProject(project.id)}
+      onToggle={() => selection?.onToggle(project.id)}
+      preview={
         <span className="om-asset-preview om-media-surface" data-kind="design">
           {previewSrc ? (
             <ScaledPreviewThumb
@@ -724,11 +693,8 @@ function DesignProjectTile({
           )}
           <ProjectCoverVisibilityBadge visibility={project.visibility} isTeamWorkspace={isTeamWorkspace} />
         </span>
-        {canSelect && (
-          <span className="om-asset-select-check" data-checked={isSelected || undefined} aria-hidden="true">
-            {isSelected && <RiCheckLine size={13} />}
-          </span>
-        )}
+      }
+      caption={
         <span className="om-asset-tile-caption">
           <strong title={project.title}>{project.title}</strong>
           <ProjectCreatorMeta
@@ -743,8 +709,8 @@ function DesignProjectTile({
             <span className="om-asset-type-pill">{`# ${typeLabel}`}</span>
           </span>
         </span>
-      </Button>
-      {!selecting && (
+      }
+      menu={
         <ProjectCardMoreMenu
           visibility={project.visibility}
           isTeamWorkspace={isTeamWorkspace}
@@ -753,8 +719,8 @@ function DesignProjectTile({
           canDelete={canManage}
           callbacks={buildProjectMenuCallbacks(project, actions, 'trash')}
         />
-      )}
-    </div>
+      }
+    />
   );
 }
 
@@ -783,35 +749,16 @@ function MotionProjectTile({
   const canToggleVisibility = !readOnly && (isTeamWorkspace ? project.isOwner !== false : false);
   const canMutate = !readOnly && (isTeamWorkspace ? project.isOwner !== false : true);
   const selecting = Boolean(selection?.active);
-  const canSelect = selecting && canMutate;
-  const isSelected = canSelect && Boolean(selection?.isSelected(project.id));
+  const isSelected = selecting && canMutate && Boolean(selection?.isSelected(project.id));
   return (
-    <div
-      className="om-asset-tile om-card"
-      data-project-card=""
-      data-selectable={selecting ? 'true' : undefined}
-      data-selected={isSelected ? 'true' : undefined}
-      data-select-disabled={selecting && !canMutate ? 'true' : undefined}
-    >
-      <Button
-        variant="plain"
-        className="om-nav-item om-asset-open"
-        disabled={selecting && !canMutate}
-        aria-pressed={canSelect ? isSelected : undefined}
-        onClick={() => {
-          if (selecting) {
-            if (canSelect) selection?.onToggle(project.id);
-            return;
-          }
-          navigateToMotionProject(project.id);
-        }}
-      >
-        <MotionProjectThumb project={project} isTeamWorkspace={isTeamWorkspace} active={active} />
-        {canSelect && (
-          <span className="om-asset-select-check" data-checked={isSelected || undefined} aria-hidden="true">
-            {isSelected && <RiCheckLine size={13} />}
-          </span>
-        )}
+    <ProjectSelectableTileShell
+      selecting={selecting}
+      canManage={canMutate}
+      isSelected={isSelected}
+      onOpen={() => navigateToMotionProject(project.id)}
+      onToggle={() => selection?.onToggle(project.id)}
+      preview={<MotionProjectThumb project={project} isTeamWorkspace={isTeamWorkspace} active={active} />}
+      caption={
         <span className="om-asset-tile-caption">
           <strong title={project.title}>{project.title}</strong>
           <ProjectCreatorMeta
@@ -826,8 +773,8 @@ function MotionProjectTile({
             <span className="om-asset-type-pill">{badge}</span>
           </span>
         </span>
-      </Button>
-      {!selecting && (
+      }
+      menu={
         <ProjectCardMoreMenu
           visibility={project.visibility}
           isTeamWorkspace={isTeamWorkspace}
@@ -836,8 +783,8 @@ function MotionProjectTile({
           canDelete={canMutate}
           callbacks={buildProjectMenuCallbacks(project, actions, 'trash')}
         />
-      )}
-    </div>
+      }
+    />
   );
 }
 
@@ -904,104 +851,29 @@ function TvProjectTile({
   );
 }
 
-export function useTrashedDesignProjects(active: boolean, workspaceKey = '') {
-  const scopeVersion = useWorkspaceScopeVersion(workspaceKey);
-  const [state, setState] = useState<{ scopeVersion: number; projects: DesignProject[] }>({
-    scopeVersion,
-    projects: [],
-  });
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => subscribePrivateCacheInvalidation(() => {
-    setState(current => ({ scopeVersion: current.scopeVersion, projects: [] }));
-    if (getPrivateSwrIdentity()) setAttempt(v => v + 1);
-  }), []);
-  useEffect(() => {
-    setState(current => (
-      current.scopeVersion === scopeVersion ? current : { scopeVersion, projects: [] }
-    ));
-  }, [scopeVersion]);
-  useEffect(() => {
-    if (!active || isKnownCloudGuest()) {
-      setState({ scopeVersion, projects: [] });
-      return;
-    }
-    let cancelled = false;
-    void designClient.listProjects({ trashed: true })
-      .then(res => {
-        if (!cancelled) setState({ scopeVersion, projects: Array.isArray(res.projects) ? res.projects : [] });
-      })
-      .catch(() => {
-        if (!cancelled) setState({ scopeVersion, projects: [] });
-      });
-    return () => { cancelled = true; };
-  }, [active, attempt, scopeVersion]);
-  return {
-    projects: state.scopeVersion === scopeVersion ? state.projects : [],
-    refresh: useCallback(() => setAttempt(v => v + 1), []),
-  };
-}
-
-export function TrashedDesignProjectsSection({
-  projects,
-  readOnly = false,
-  onRestore,
-  onDeletePermanently,
-}: {
-  projects: DesignProject[];
-  readOnly?: boolean;
-  onRestore: (project: DesignProject) => void;
-  onDeletePermanently: (project: DesignProject) => void;
-}) {
-  const { locale, t } = useI18n();
-  const isZh = (locale ?? '').toLowerCase().startsWith('zh');
-  if (!projects.length) return null;
-  return (
-    <section className="om-trashed-design-section" aria-label={isZh ? '已删除的设计项目' : 'Deleted design projects'}>
-      <h2 className="om-subtitle">{isZh ? `已删除的设计项目 (${projects.length})` : `Deleted design projects (${projects.length})`}</h2>
-      <div className="om-asset-list" role="list">
-        {projects.map(project => {
-          const timeLabel = formatRelativeTime(project.trashedAt ?? project.updatedAt ?? project.createdAt, t);
-          const typeLabel = designScenarioLabel(project.scenario, t);
-          return (
-            <div key={project.id} className="om-asset-list-row om-card" role="listitem">
-              <div className="om-asset-list-open">
-                <span className="om-asset-list-thumb om-media-surface">
-                  <RiLayout2Line size={18} />
-                </span>
-                <span className="om-asset-list-main">
-                  <strong title={project.title}>{project.title}</strong>
-                  <span className="om-muted">{`${t('Design Studio')}${timeLabel ? ` · ${timeLabel}` : ''}`}</span>
-                </span>
-                <span className="om-asset-type-pill">{`# ${typeLabel}`}</span>
-              </div>
-              {!readOnly && (
-                <div className="om-trashed-design-actions">
-                  <Button size="xs" variant="secondary" onClick={() => onRestore(project)}>
-                    <RiArrowGoBackLine size={14} />
-                    {t('Restore')}
-                  </Button>
-                  <Button size="xs" variant="danger" onClick={() => onDeletePermanently(project)}>
-                    <RiDeleteBinLine size={14} />
-                    {t('Delete permanently')}
-                  </Button>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
+function selectShelfProjects<T extends { id: string; title: string }>(
+  items: T[] | null | undefined,
+  query: string,
+  toSearchable: (item: T) => { id: string; title: string; subtitle?: string; tags?: string[] },
+  getTimestamp: (item: T) => number,
+): T[] {
+  const base = items ?? [];
+  const matched = query.trim()
+    ? rankSearchResults(base, query, toSearchable).map(entry => entry.item)
+    : [...base].sort((a, b) => getTimestamp(b) - getTimestamp(a));
+  return matched.slice(0, 5);
 }
 
 function StudioProjectsShelfRow({
   heading,
   viewAllLabel,
+  cardSize = 'md',
   onViewAll,
   children,
 }: {
   heading: string;
   viewAllLabel: string;
+  cardSize?: AssetCardSize;
   onViewAll: () => void;
   children: ReactNode;
 }) {
@@ -1014,13 +886,15 @@ function StudioProjectsShelfRow({
           <RiArrowRightSLine size={14} />
         </Button>
       </header>
-      <div className="om-asset-grid">{children}</div>
+      <div className="om-asset-grid" data-card-size={cardSize}>{children}</div>
     </section>
   );
 }
 
 export function MotionProjectsRow({
   data,
+  query = '',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
@@ -1029,6 +903,8 @@ export function MotionProjectsRow({
   onViewAll,
 }: {
   data: MyMotionProjects;
+  query?: string;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
@@ -1039,16 +915,19 @@ export function MotionProjectsRow({
   const { t, locale } = useI18n();
   const isZh = (locale ?? '').toLowerCase().startsWith('zh');
   const items = useMemo(
-    () => [...(data.projects ?? [])]
-      .sort((a, b) => (b.openedAt ?? b.createdAt ?? 0) - (a.openedAt ?? a.createdAt ?? 0))
-      .slice(0, 5),
-    [data.projects],
+    () => selectShelfProjects(
+      data.projects,
+      query,
+      project => ({ id: project.id, title: project.title, subtitle: 'Motion' }),
+      project => project.openedAt ?? project.createdAt ?? 0,
+    ),
+    [data.projects, query],
   );
   if (!items.length) return null;
   const heading = isZh ? 'Motion 项目' : 'Motion projects';
   const badge = isZh ? '# Motion 动效' : '# Motion';
   return (
-    <StudioProjectsShelfRow heading={heading} viewAllLabel={t('View all')} onViewAll={onViewAll}>
+    <StudioProjectsShelfRow heading={heading} viewAllLabel={t('View all')} cardSize={cardSize} onViewAll={onViewAll}>
       {items.map(project => (
         <MotionProjectTile
           key={project.id}
@@ -1068,6 +947,8 @@ export function MotionProjectsRow({
 
 export function DesignProjectsRow({
   data,
+  query = '',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
@@ -1076,6 +957,8 @@ export function DesignProjectsRow({
   onViewAll,
 }: {
   data: MyDesignProjects;
+  query?: string;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
@@ -1086,16 +969,24 @@ export function DesignProjectsRow({
   const { t, locale } = useI18n();
   const isZh = (locale ?? '').toLowerCase().startsWith('zh');
   const items = useMemo(
-    () => [...(data.projects ?? [])]
-      .sort((a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0))
-      .slice(0, 5),
-    [data.projects],
+    () => selectShelfProjects(
+      data.projects,
+      query,
+      project => ({
+        id: project.id,
+        title: project.title,
+        subtitle: designScenarioLabel(project.scenario, t),
+        tags: [project.scenario ?? 'design'],
+      }),
+      project => project.updatedAt ?? project.createdAt ?? 0,
+    ),
+    [data.projects, query, t],
   );
   const handleThumbAuthExpired = useBoundedThumbAuthRefresh(data.refresh, data.projects?.length ?? 0);
   if (!items.length) return null;
   const heading = isZh ? '设计项目' : 'Design projects';
   return (
-    <StudioProjectsShelfRow heading={heading} viewAllLabel={t('View all')} onViewAll={onViewAll}>
+    <StudioProjectsShelfRow heading={heading} viewAllLabel={t('View all')} cardSize={cardSize} onViewAll={onViewAll}>
       {items.map(project => (
         <DesignProjectTile
           key={project.id}
@@ -1169,6 +1060,7 @@ export function MotionProjectsGrid({
   data,
   query,
   visibilityFilter = 'all',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
@@ -1180,6 +1072,7 @@ export function MotionProjectsGrid({
   data: MyMotionProjects;
   query: string;
   visibilityFilter?: AssetVisibilityFilter;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
@@ -1237,45 +1130,35 @@ export function MotionProjectsGrid({
     return (
       <div className="om-asset-list" role="list" aria-label={t('Motion projects')}>
         {shown.map(project => {
-          const timeLabel = formatRelativeTime(project.openedAt ?? project.createdAt, t);
-          const isTeamItem = project.visibility === 'team';
           const canToggleVisibility = !readOnly && (isTeamWorkspace ? project.isOwner !== false : false);
           const canMutate = !readOnly && (isTeamWorkspace ? project.isOwner !== false : true);
           return (
-            <div key={project.id} className="om-asset-list-row om-card" role="listitem">
-              <Button variant="plain" className="om-nav-item om-asset-list-open" onClick={() => navigateToMotionProject(project.id)}>
-                <span className="om-asset-list-thumb om-media-surface">
-                  <RiFilmLine size={18} />
-                </span>
-                <span className="om-asset-list-main">
-                  <strong title={project.title}>{project.title}</strong>
-                  <ProjectCreatorMeta
-                    ownerName={project.ownerName}
-                    ownerAvatarUrl={project.ownerAvatarUrl}
-                    isOwner={project.isOwner}
-                    currentUser={currentUser}
-                    fallbackLabel="Motion Studio"
-                    timeLabel={timeLabel}
-                  />
-                </span>
-                {isTeamWorkspace && (
-                  <span className="om-asset-visibility-pill">
-                    {isTeamItem ? <RiGroupLine size={12} /> : <RiLockLine size={12} />}
-                    {isTeamItem ? t('Team') : t('Private')}
-                  </span>
-                )}
-                <span className="om-asset-type-pill">{badge}</span>
-              </Button>
-              <ProjectCardMoreMenu
-                variant="list"
-                visibility={project.visibility}
-                isTeamWorkspace={isTeamWorkspace}
-                canToggleVisibility={canToggleVisibility}
-                canRename={canMutate}
-                canDelete={canMutate}
-                callbacks={buildProjectMenuCallbacks(project, actions, 'trash')}
-              />
-            </div>
+            <ProjectListRowShell
+              key={project.id}
+              title={project.title}
+              thumb={<RiFilmLine size={18} />}
+              ownerName={project.ownerName}
+              ownerAvatarUrl={project.ownerAvatarUrl}
+              isOwner={project.isOwner}
+              currentUser={currentUser}
+              fallbackLabel="Motion Studio"
+              timeLabel={formatRelativeTime(project.openedAt ?? project.createdAt, t)}
+              visibility={project.visibility}
+              isTeamWorkspace={isTeamWorkspace}
+              typePill={badge}
+              onOpen={() => navigateToMotionProject(project.id)}
+              menu={
+                <ProjectCardMoreMenu
+                  variant="list"
+                  visibility={project.visibility}
+                  isTeamWorkspace={isTeamWorkspace}
+                  canToggleVisibility={canToggleVisibility}
+                  canRename={canMutate}
+                  canDelete={canMutate}
+                  callbacks={buildProjectMenuCallbacks(project, actions, 'trash')}
+                />
+              }
+            />
           );
         })}
       </div>
@@ -1283,7 +1166,7 @@ export function MotionProjectsGrid({
   }
 
   return (
-    <div className="om-asset-grid" aria-label={t('Motion projects')}>
+    <div className="om-asset-grid" data-card-size={cardSize} aria-label={t('Motion projects')}>
       {shown.map(project => (
         <MotionProjectTile
           key={project.id}
@@ -1305,6 +1188,7 @@ export function TvProjectsGrid({
   data,
   query,
   visibilityFilter = 'all',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
@@ -1315,6 +1199,7 @@ export function TvProjectsGrid({
   data: MyTvProjects;
   query: string;
   visibilityFilter?: AssetVisibilityFilter;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
@@ -1376,44 +1261,34 @@ export function TvProjectsGrid({
     return (
       <div className="om-asset-list" role="list" aria-label={t('Short Drama projects')}>
         {shown.map(project => {
-          const timeLabel = formatRelativeTime(project.createdAt, t);
-          const isTeamItem = project.visibility === 'team';
           const canManage = !readOnly && (isTeamWorkspace ? project.isOwner !== false : true);
           return (
-            <div key={project.id} className="om-asset-list-row om-card" role="listitem">
-              <Button variant="plain" className="om-nav-item om-asset-list-open" onClick={() => openTvProject(project)}>
-                <span className="om-asset-list-thumb om-media-surface">
-                  <RiClapperboardLine size={18} />
-                </span>
-                <span className="om-asset-list-main">
-                  <strong title={project.title}>{project.title}</strong>
-                  <ProjectCreatorMeta
-                    ownerName={project.ownerName}
-                    ownerAvatarUrl={project.ownerAvatarUrl}
-                    isOwner={project.isOwner}
-                    currentUser={currentUser}
-                    fallbackLabel={t('Short Drama Studio')}
-                    timeLabel={timeLabel}
-                  />
-                </span>
-                {isTeamWorkspace && (
-                  <span className="om-asset-visibility-pill">
-                    {isTeamItem ? <RiGroupLine size={12} /> : <RiLockLine size={12} />}
-                    {isTeamItem ? t('Team') : t('Private')}
-                  </span>
-                )}
-                <span className="om-asset-type-pill">{tvProjectTag(project, isZh, t)}</span>
-              </Button>
-              <ProjectCardMoreMenu
-                variant="list"
-                visibility={project.visibility}
-                isTeamWorkspace={isTeamWorkspace}
-                canToggleVisibility={canManage}
-                canRename={canManage}
-                canDelete={canManage}
-                callbacks={buildProjectMenuCallbacks(project, actions, 'delete')}
-              />
-            </div>
+            <ProjectListRowShell
+              key={project.id}
+              title={project.title}
+              thumb={<RiClapperboardLine size={18} />}
+              ownerName={project.ownerName}
+              ownerAvatarUrl={project.ownerAvatarUrl}
+              isOwner={project.isOwner}
+              currentUser={currentUser}
+              fallbackLabel={t('Short Drama Studio')}
+              timeLabel={formatRelativeTime(project.createdAt, t)}
+              visibility={project.visibility}
+              isTeamWorkspace={isTeamWorkspace}
+              typePill={tvProjectTag(project, isZh, t)}
+              onOpen={() => openTvProject(project)}
+              menu={
+                <ProjectCardMoreMenu
+                  variant="list"
+                  visibility={project.visibility}
+                  isTeamWorkspace={isTeamWorkspace}
+                  canToggleVisibility={canManage}
+                  canRename={canManage}
+                  canDelete={canManage}
+                  callbacks={buildProjectMenuCallbacks(project, actions, 'delete')}
+                />
+              }
+            />
           );
         })}
       </div>
@@ -1421,7 +1296,7 @@ export function TvProjectsGrid({
   }
 
   return (
-    <div className="om-asset-grid" aria-label={t('Short Drama projects')}>
+    <div className="om-asset-grid" data-card-size={cardSize} aria-label={t('Short Drama projects')}>
       {shown.map(project => (
         <TvProjectTile
           key={project.id}

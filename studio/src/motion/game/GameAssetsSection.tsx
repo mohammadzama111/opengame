@@ -20,13 +20,16 @@ import { useWorkspaceScopeVersion } from '../StudioProjectsSection';
 import { coverUrl, gameApi, genreCovers, genreLabels } from './gameCatalogRuntime';
 import { reportGameAssetClick } from './gameTracking';
 import {
+  buildProjectMenuCallbacks,
   ProjectCardMoreMenu,
   ProjectCoverVisibilityBadge,
   ProjectCreatorMeta,
+  ProjectListRowShell,
   type ProjectOwnerFallback,
 } from '../ProjectCardPrimitives';
 import {
   formatRelativeTime,
+  type AssetCardSize,
   type AssetLibraryViewMode,
   type AssetVisibilityFilter,
   type StudioProjectCardActions,
@@ -143,13 +146,20 @@ import { RiArrowRightSLine, RiCheckLine, RiErrorWarningLine, RiGamepadLine, RiGr
 
 const statusLabels: Record<GameCard['status'], string> = { draft: 'Waiting for your Agent', building: 'Agent is running', ready: 'Ready to publish', failed: 'Not finished', published: 'Published' };
 
+export function gameProjectUrl(id?: string): string {
+  const studio = findTechniqueStudio('game');
+  if (!studio) return location.href;
+  const target = new URL(workspacePageHref(location.href, { specialty: studio, skill: null, templates: false }), location.href);
+  target.searchParams.delete('game');
+  if (id) target.searchParams.set('game', id);
+  return target.href;
+}
+
 /** Game Studio opens the game's detail page from `/studios/game?game=<id>` (legacy `?page=game&game=<id>` redirects). */
 export function openGameStudio(id?: string) {
   const studio = findTechniqueStudio('game');
   if (!studio) return;
-  const target = new URL(workspacePageHref(location.href, { specialty: studio, skill: null, templates: false }), location.href);
-  target.searchParams.delete('game');
-  if (id) target.searchParams.set('game', id);
+  const target = new URL(gameProjectUrl(id), location.href);
   initializeWorkspaceHistory();
   const index = workspaceHistoryIndex();
   // Back returns to Assets, like other pages opened from a page.
@@ -253,13 +263,7 @@ function GameAssetTile({
         canToggleVisibility={canManage}
         canRename={canManage}
         canDelete={canManage}
-        callbacks={actions ? {
-          busy: actions.busyId === game.id,
-          deleteKind: 'delete',
-          onToggleVisibility: actions.onToggleVisibility ? next => actions.onToggleVisibility!(game, next) : undefined,
-          onRename: actions.onRename ? () => actions.onRename!(game) : undefined,
-          onDelete: actions.onDelete ? () => actions.onDelete!(game) : undefined,
-        } : undefined}
+        callbacks={buildProjectMenuCallbacks(game, actions, 'delete')}
       />
     )}
   </div>;
@@ -270,6 +274,7 @@ export function GameAssetsGrid({
   data,
   query,
   visibilityFilter = 'all',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
@@ -280,6 +285,7 @@ export function GameAssetsGrid({
   data: MyGames;
   query: string;
   visibilityFilter?: AssetVisibilityFilter;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
@@ -325,57 +331,40 @@ export function GameAssetsGrid({
     return (
       <div className="om-asset-list" role="list" aria-label={t('Games')}>
         {shown.map(game => {
-          const gameTitle = title(game);
-          const timeLabel = formatRelativeTime(game.updatedAt || game.createdAt, t);
-          const isTeamItem = game.visibility === 'team';
           const canManage = !readOnly && (isTeamWorkspace ? game.isOwner !== false : true);
           return (
-            <div key={game.id} className="om-asset-list-row om-card" role="listitem">
-              <Button variant="plain" className="om-nav-item om-asset-list-open" onClick={() => { reportGameAssetClick('open_game', game); openGameStudio(game.id); }}>
-                <span className="om-asset-list-thumb om-media-surface">
-                  <RiGamepadLine size={18} />
-                </span>
-                <span className="om-asset-list-main">
-                  <strong title={gameTitle}>{gameTitle}</strong>
-                  <ProjectCreatorMeta
-                    ownerName={game.ownerName}
-                    ownerAvatarUrl={game.ownerAvatarUrl}
-                    isOwner={game.isOwner}
-                    currentUser={currentUser}
-                    fallbackLabel={t(genreLabels[game.genre])}
-                    timeLabel={timeLabel}
-                  />
-                </span>
-                {isTeamWorkspace && (
-                  <span className="om-asset-visibility-pill">
-                    {isTeamItem ? <RiGroupLine size={12} /> : <RiLockLine size={12} />}
-                    {isTeamItem ? t('Team') : t('Private')}
-                  </span>
-                )}
-                <span className="om-asset-type-pill">{`# ${t(genreLabels[game.genre])}`}</span>
-              </Button>
-              <ProjectCardMoreMenu
-                variant="list"
-                visibility={game.visibility}
-                isTeamWorkspace={isTeamWorkspace}
-                canToggleVisibility={canManage}
-                canRename={canManage}
-                canDelete={canManage}
-                callbacks={actions ? {
-                  busy: actions.busyId === game.id,
-                  deleteKind: 'delete',
-                  onToggleVisibility: actions.onToggleVisibility ? next => actions.onToggleVisibility!(game, next) : undefined,
-                  onRename: actions.onRename ? () => actions.onRename!(game) : undefined,
-                  onDelete: actions.onDelete ? () => actions.onDelete!(game) : undefined,
-                } : undefined}
-              />
-            </div>
+            <ProjectListRowShell
+              key={game.id}
+              title={title(game)}
+              thumb={<RiGamepadLine size={18} />}
+              ownerName={game.ownerName}
+              ownerAvatarUrl={game.ownerAvatarUrl}
+              isOwner={game.isOwner}
+              currentUser={currentUser}
+              fallbackLabel={t(genreLabels[game.genre])}
+              timeLabel={formatRelativeTime(game.updatedAt || game.createdAt, t)}
+              visibility={game.visibility}
+              isTeamWorkspace={isTeamWorkspace}
+              typePill={`# ${t(genreLabels[game.genre])}`}
+              onOpen={() => { reportGameAssetClick('open_game', game); openGameStudio(game.id); }}
+              menu={
+                <ProjectCardMoreMenu
+                  variant="list"
+                  visibility={game.visibility}
+                  isTeamWorkspace={isTeamWorkspace}
+                  canToggleVisibility={canManage}
+                  canRename={canManage}
+                  canDelete={canManage}
+                  callbacks={buildProjectMenuCallbacks(game, actions, 'delete')}
+                />
+              }
+            />
           );
         })}
       </div>
     );
   }
-  return <div className="om-asset-grid">{shown.map(game => <GameAssetTile key={game.id} game={game} isTeamWorkspace={isTeamWorkspace} readOnly={readOnly} currentUser={currentUser} actions={actions} />)}</div>;
+  return <div className="om-asset-grid" data-card-size={cardSize}>{shown.map(game => <GameAssetTile key={game.id} game={game} isTeamWorkspace={isTeamWorkspace} readOnly={readOnly} currentUser={currentUser} actions={actions} />)}</div>;
 }
 
 export function estimateGameRowColumns(): number {
@@ -396,6 +385,8 @@ export function estimateGameRowColumns(): number {
 /** The All category: one row of the newest games above the library, hidden when there are none. */
 export function GameAssetsRow({
   data,
+  query = '',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
@@ -405,6 +396,8 @@ export function GameAssetsRow({
   onViewAll,
 }: {
   data: MyGames;
+  query?: string;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
@@ -414,13 +407,29 @@ export function GameAssetsRow({
   onViewAll: () => void;
 }) {
   const { t } = useI18n();
+  const title = useGameTitle();
   const row = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(estimateGameRowColumns);
   useEffect(() => {
     onColumnsChange?.(columns);
   }, [columns, onColumnsChange]);
-  const loadingSkeleton = data.games === null && !data.error && readCachedHasMyGames();
-  const count = data.games?.length ?? 0;
+  const loadingSkeleton = !query.trim() && data.games === null && !data.error && readCachedHasMyGames();
+  const matchedGames = useMemo(() => {
+    const base = data.games ?? [];
+    if (!query.trim()) return base;
+    return rankSearchResults(base, query, game => ({
+      id: game.id,
+      title: title(game),
+      subtitle: t(genreLabels[game.genre]),
+      description: game.description,
+      tags: [game.genre, ...(game.style ? [game.style] : []), ...(game.setting ? [game.setting] : [])],
+      aliases: [
+        game.title,
+        ...Object.values(game.i18n ?? {}).flatMap(loc => [loc?.title ?? '', loc?.description ?? '']),
+      ],
+    })).map(r => r.item);
+  }, [data.games, query, title, t]);
+  const count = matchedGames.length;
   const visible = loadingSkeleton || count > 0;
   useLayoutEffect(() => {
     const element = row.current;
@@ -462,6 +471,6 @@ export function GameAssetsRow({
   return <section className="om-asset-games" aria-label={t('Games')}>
     <header className="om-asset-games-heading"><h2 className="om-subtitle">{t('Games')}</h2>
       <Button variant="plain" className="om-nav-item" data-compact onClick={() => { reportGameAssetClick('view_all_games'); onViewAll(); }}>{t('View all')}<RiArrowRightSLine size={14} /></Button></header>
-    <div ref={row} className="om-asset-grid">{data.games!.slice(0, columns).map(game => <GameAssetTile key={game.id} game={game} isTeamWorkspace={isTeamWorkspace} readOnly={readOnly} currentUser={currentUser} actions={actions} selection={selection} />)}</div>
+    <div ref={row} className="om-asset-grid" data-card-size={cardSize}>{matchedGames.slice(0, columns).map(game => <GameAssetTile key={game.id} game={game} isTeamWorkspace={isTeamWorkspace} readOnly={readOnly} currentUser={currentUser} actions={actions} selection={selection} />)}</div>
   </section>;
 }
