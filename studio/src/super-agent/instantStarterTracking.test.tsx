@@ -325,7 +325,42 @@ describe('instant starter Tracking v2 funnel', () => {
     }
   });
 
-  it('creates a remix copy before handing off a bundled instant-preview game (P0 #1)', async () => {
+  it('sends creative-align track with supportsChoiceCard=true for unselected Layer-A free-form handoff (P2 #1)', async () => {
+    const match = resolveInstantStarterMatch({
+      text: getStudioRandomInspirations('default', 'en')[0]!,
+      studio: 'default',
+      locale: 'en',
+    })!;
+    const sendSpy = vi.fn(async () => true);
+    let latestHook: ReturnType<typeof useInstantStarterPreview> | null = null;
+    function Harness() {
+      latestHook = useInstantStarterPreview({
+        locale: 'en', t: (k: string) => k, cloudGuest: false, requestedMode: null,
+        chatId: null, activeChat: null, handleSendRef: { current: sendSpy },
+        setOpenTabIds: vi.fn(), setActiveTabId: vi.fn(), newViewerTabId: 'new',
+        setViewerOpen: vi.fn(), setViewerExpanded: vi.fn(),
+      });
+      return null;
+    }
+    act(() => { root!.render(<Harness />); });
+    await flush();
+    const handoff = resolveInstantStarterHandoff({
+      match, isZh: false, customFollowUpText: 'Make the second one', variantIndex: 0,
+    });
+    let ok = false;
+    await act(async () => { ok = await latestHook!.streamProps.onHandoffInstantStarter(handoff); });
+    expect(ok).toBe(true);
+    expect(sendSpy).toHaveBeenCalledWith(
+      'Make the second one',
+      expect.objectContaining({
+        interactionTrack: 'creative-align',
+        supportsChoiceCard: true,
+        hiddenInstructions: expect.stringContaining('1.'),
+      }),
+    );
+  });
+
+  it('creates a remix copy before handing off a bundled instant-preview game and keeps requestId stable across retries (P0 #1 / P2 #3)', async () => {
     const match = getStudioRandomInspirations('game', 'en')
       .map(text => resolveInstantStarterMatch({ text, studio: 'game', locale: 'en' }))
       .find(m => m?.deliverable.kind === 'game' && m.deliverable.gameId === 'gold-miner')!;
@@ -338,7 +373,9 @@ describe('instant starter Tracking v2 funnel', () => {
       source: 'mine' as const,
       updatedAt: 2000,
     };
-    const remixSpy = vi.spyOn(gameApi, 'remix').mockResolvedValue({ game: copiedCard, agentInstruction: 'Edit copied game' });
+    const remixSpy = vi.spyOn(gameApi, 'remix')
+      .mockRejectedValueOnce(new Error('network drop'))
+      .mockResolvedValue({ game: copiedCard, agentInstruction: 'Edit copied game' });
     const cloudCardSpy = vi.spyOn(gameApi, 'cloudCard').mockResolvedValue(null as never);
     const sendSpy = vi.fn(async () => true);
     let latestHook: ReturnType<typeof useInstantStarterPreview> | null = null;
@@ -369,7 +406,18 @@ describe('instant starter Tracking v2 funnel', () => {
       await flush();
       expect(remixSpy).not.toHaveBeenCalled();
 
-      // Turn-2 confirmation creates real user copy before calling handleSend
+      // First Turn-2 confirmation fails on network drop; second retry must reuse same requestId
+      let firstOk = true;
+      await act(async () => {
+        firstOk = await latestHook!.streamProps.onHandoffInstantStarter({
+          prompt: 'Customize gold miner theme',
+          modeId: 'game',
+          gameTemplateId: 'gold-miner',
+        });
+      });
+      expect(firstOk).toBe(false);
+      expect(sendSpy).not.toHaveBeenCalled();
+
       let ok = false;
       await act(async () => {
         ok = await latestHook!.streamProps.onHandoffInstantStarter({
@@ -379,8 +427,10 @@ describe('instant starter Tracking v2 funnel', () => {
         });
       });
       expect(ok).toBe(true);
-      expect(remixSpy).toHaveBeenCalledTimes(1);
+      expect(remixSpy).toHaveBeenCalledTimes(2);
       expect(remixSpy.mock.calls[0]![0]).toBe('gold-miner');
+      expect(remixSpy.mock.calls[0]![1]?.requestId).toBeTruthy();
+      expect(remixSpy.mock.calls[1]![1]?.requestId).toBe(remixSpy.mock.calls[0]![1]?.requestId);
       expect(sendSpy).toHaveBeenCalledWith(
         'Customize gold miner theme',
         expect.objectContaining({

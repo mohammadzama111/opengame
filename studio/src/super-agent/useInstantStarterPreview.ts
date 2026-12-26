@@ -87,7 +87,7 @@ export function useInstantStarterPreview(params: {
   instantPreviewRef.current = instantPreview;
   const instantTimersRef = useRef<number[]>([]);
   const instantVariantCounterRef = useRef(0);
-  const gameRemixRef = useRef<{ templateId: string; intent: ReturnType<typeof gameRemixIntent> } | null>(null);
+  const gameRemixRef = useRef<{ templateId: string; requestId: string; intent: ReturnType<typeof gameRemixIntent> } | null>(null);
 
   const clearInstantPreviewTimers = useCallback(() => {
     for (const id of instantTimersRef.current) window.clearTimeout(id);
@@ -216,10 +216,13 @@ export function useInstantStarterPreview(params: {
     let copiedGame: GameCard | undefined;
     if (bundledGame) {
       if (gameRemixRef.current?.templateId !== bundledGame.id) {
-        gameRemixRef.current = { templateId: bundledGame.id, intent: gameRemixIntent(bundledGame) };
+        const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `instant-remix-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        gameRemixRef.current = { templateId: bundledGame.id, requestId, intent: gameRemixIntent(bundledGame) };
       }
       try {
-        const created = await gameRemixRef.current.intent.copy({ ready: true });
+        const created = await gameRemixRef.current.intent.copy({ ready: true, requestId: gameRemixRef.current.requestId });
         rememberInstruction(created.game.id, created.agentInstruction);
         if (!getCachedCloudDisklessMode()) {
           if (created.game.remixState) hydrateGameCopyFromServer(created.game);
@@ -258,7 +261,7 @@ export function useInstantStarterPreview(params: {
       ...(mergedAttachments.length > 0 ? { overrideAttachments: mergedAttachments } : {}),
       ...(contextTags ? { contextTags } : {}),
       ...(initialArtifact ? { initialArtifact } : {}),
-      interactionTrack: 'direct',
+      interactionTrack: handoff.supportsChoiceCard ? 'creative-align' : 'direct',
       supportsChoiceCard: handoff.supportsChoiceCard ?? false,
     });
   }, [clearInstantPreview, handleSendRef, locale, t]);

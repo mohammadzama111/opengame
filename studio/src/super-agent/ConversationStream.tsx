@@ -182,6 +182,7 @@ type GuestSendDraft = {
   templateAttachment?: SuperAgentResourceAttachment;
   instantHandoffRestore?: boolean;
   hiddenInstructions?: string;
+  supportsChoiceCard?: boolean;
   projectStarterId?: string;
   motionGallery?: MotionGallerySelection;
   modeId?: SuperAgentCreationModeId | null;
@@ -725,6 +726,10 @@ export function ConversationStream({
     explicitKeys: readonly string[] = [],
     editing = false,
   ) => {
+    if (pendingHiddenDraftRef.current) {
+      pendingHiddenInstructionsRef.current = undefined;
+      pendingHiddenDraftRef.current = undefined;
+    }
     const resolved = resolveCreationModeEntry(mode, designModule);
     setSelectedStarter(null);
     setActiveModeId(resolved.modeId);
@@ -755,6 +760,7 @@ export function ConversationStream({
   const pendingDraftRequestIdRef = useRef<{ text: string; requestId: string } | null>(null);
   const pendingGameBrief = useRef<{ text: string; requestId: string } | null>(null);
   const pendingHiddenInstructionsRef = useRef<string | undefined>(undefined);
+  const pendingHiddenDraftRef = useRef<{ text: string; supportsChoiceCard: boolean } | undefined>(undefined);
   const pendingContextTagsRef = useRef<SuperAgentContextTag[] | undefined>(undefined);
   // Set when a draft seed lands in this commit, so a chat switch committed alongside it (a new-chat handoff
   // leaving an open conversation) does not clear the prefill. Reset after every commit's effects.
@@ -1349,7 +1355,13 @@ export function ConversationStream({
   guestDraftIdentityRef.current = guestDraftIdentity;
   const pickerStudioId = resolvePickerStudioId(requestedMode, chat);
   const applyRestoredGuestDraft = (saved: GuestSendDraft) => {
-    if (saved.hiddenInstructions?.trim()) pendingHiddenInstructionsRef.current = saved.hiddenInstructions.trim();
+    const restoredHidden = saved.hiddenInstructions?.trim();
+    if (restoredHidden) {
+      pendingHiddenInstructionsRef.current = restoredHidden;
+      pendingHiddenDraftRef.current = { text: saved.text, supportsChoiceCard: saved.supportsChoiceCard === true };
+    } else {
+      pendingHiddenDraftRef.current = undefined;
+    }
     restoreSavedGuestDraft(saved, {
       isHomeComposer, replaceModeOptions, setAppliedMoneyDefaultPortrait: v => { appliedMoneyDefaultPortraitRef.current = v; },
       setActiveModeId, updateModeOptions, clearFirstSend: () => { firstSendRef.current = null; },
@@ -1380,6 +1392,7 @@ export function ConversationStream({
       gameTemplate: effectiveGameTemplate, ...(instantTemplateAttachment ? { templateAttachment: instantTemplateAttachment } : {}),
       ...(resolvedInstantHandoff ? { instantHandoffRestore: true } : {}),
       ...(resolvedInstantHandoff?.contextInstructions ? { hiddenInstructions: resolvedInstantHandoff.contextInstructions } : {}),
+      ...(resolvedInstantHandoff?.supportsChoiceCard ? { supportsChoiceCard: true } : {}),
       projectStarterId: projectStarter?.id, motionGallery: motionGallery ?? undefined, modeId: effectiveModeIdForDraft,
       ...(activeMode || effectiveGameTemplate || resolvedInstantHandoff?.projectTemplate ? { modeOptions: effectiveModeOptionsForDraft } : {}),
       ...(appliedMoneyDefaultPortraitRef.current ? { appliedMoneyDefaultPortrait: true } : {}), returnTo: currentReturnToPath(), savedAt: Date.now(),
@@ -1694,6 +1707,10 @@ export function ConversationStream({
         exampleDraftRef.current = null;
       }
       if (handoff && !handoff.consumed && handoff.submit !== snap.text) handoff.submit = null;
+      if (pendingHiddenDraftRef.current && snap.text !== pendingHiddenDraftRef.current.text) {
+        pendingHiddenInstructionsRef.current = undefined;
+        pendingHiddenDraftRef.current = undefined;
+      }
       setText(snap.text);
       setSegments(snap.segments);
       setInlineMentions(snap.mentions);
@@ -2679,7 +2696,7 @@ export function ConversationStream({
         && outgoingAttachments.length === 0
         && !initialArtifact
         && !communityRemix
-        && !pendingHiddenInstructionsRef.current
+        && (!pendingHiddenInstructionsRef.current || pendingHiddenDraftRef.current?.supportsChoiceCard === true)
         && isEligibleCreativeAlignMode;
       const activeCardDraft =
         !isRunning && !editingQueuedId && activeChoiceCardDraftRef.current?.isDirty
