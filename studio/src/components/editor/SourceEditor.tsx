@@ -6,7 +6,7 @@ import {
   highlightActiveLine,
   highlightActiveLineGutter,
 } from "@codemirror/view";
-import { EditorState, Annotation, type Text } from "@codemirror/state";
+import { Compartment, EditorState, Annotation, type Text } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching, foldGutter, indentOnInput } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
@@ -101,6 +101,10 @@ export const SourceEditor = memo(function SourceEditor({
 
   const contentRef = useRef(content);
   contentRef.current = content;
+  const readOnlyCompartmentRef = useRef<Compartment | null>(null);
+  if (!readOnlyCompartmentRef.current) readOnlyCompartmentRef.current = new Compartment();
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   // fallow-ignore-next-line complexity
   const mountEditor = useCallback(
@@ -166,8 +170,10 @@ export const SourceEditor = memo(function SourceEditor({
           getLanguageExtension(lang),
           studioCodeTheme,
           updateListener,
-          EditorState.readOnly.of(readOnly),
-          EditorView.editable.of(!readOnly),
+          readOnlyCompartmentRef.current!.of([
+            EditorState.readOnly.of(readOnlyRef.current),
+            EditorView.editable.of(!readOnlyRef.current),
+          ]),
           ...(lineWrapping ? [EditorView.lineWrapping] : []),
           ...(ariaLabel ? [EditorView.contentAttributes.of({ "aria-label": ariaLabel })] : []),
         ],
@@ -175,8 +181,20 @@ export const SourceEditor = memo(function SourceEditor({
 
       editorRef.current = new EditorView({ state, parent: node });
     },
-    [ariaLabel, filePath, language, lineWrapping, readOnly],
+    [ariaLabel, filePath, language, lineWrapping],
   );
+
+  useEffect(() => {
+    const view = editorRef.current;
+    const compartment = readOnlyCompartmentRef.current;
+    if (!view || !compartment) return;
+    view.dispatch({
+      effects: compartment.reconfigure([
+        EditorState.readOnly.of(readOnly),
+        EditorView.editable.of(!readOnly),
+      ]),
+    });
+  }, [readOnly]);
 
   // Sync external content changes into the editor without recreating it.
   // Only applies when the new content differs from the current document
