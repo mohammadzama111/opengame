@@ -223,6 +223,7 @@ it('rechecks the account when a cached page is restored without a focus event', 
   const show = (persisted: boolean) => document.body.dispatchEvent(new PageTransitionEvent('pageshow', { persisted, bubbles: true }));
   show(false);
   expect(network).toHaveBeenCalledOnce();
+  document.body.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true, bubbles: true }));
   show(true);
   expect(network).toHaveBeenCalledTimes(2);
   await vi.waitFor(() => expect(readPrivateView()).toMatchObject({ owner: 'two', revision: 1 }));
@@ -230,7 +231,7 @@ it('rechecks the account when a cached page is restored without a focus event', 
 
 it('reuses the visibility check on a cached restore but interrupts it on an account notice', async () => {
   network.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce(me('two'));
-  document.dispatchEvent(new Event('visibilitychange'));
+  document.body.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
   const signal = network.mock.calls[0][1]?.signal;
   document.body.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true, bubbles: true }));
   expect(network).toHaveBeenCalledOnce();
