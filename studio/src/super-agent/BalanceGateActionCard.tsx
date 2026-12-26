@@ -8,7 +8,6 @@ import type { EntitlementHookId } from '../../../tracking/events.ts';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { formatBalance, quotaShare } from '../motion/BalanceEntry';
-import { getHostedSubscriptionAccount, type HostedSubscriptionAccount } from '../motion/accountOffer';
 import { campaignPricingUrl, campaignRechargeUrl, useBlackFridayActive } from '../motion/campaignAttribution';
 import { markExternalCheckoutPending, useCloudWebMode } from '../motion/entitlementModalBus';
 import { openBalanceGate } from '../motion/monetization/monetizationGateBus';
@@ -67,7 +66,7 @@ export function BalanceGateActionCard({
       ? (account?.billingInterval === 'month' ? 'monthly' : 'yearly')
       : 'monthly')
     : undefined;
-  const resolvedAccount = (account as HostedSubscriptionAccount | null | undefined) ?? getHostedSubscriptionAccount();
+  const accountContext = account ? { account } : {};
   const showCampaignPromo = campaign && !isUltra;
 
   const balanceText = account?.state === 'signed-in' && account.balance != null
@@ -93,7 +92,7 @@ export function BalanceGateActionCard({
     studioId: resolvedStudio,
     modality: 'all',
     placementId: morePlansPlacementId,
-    account: resolvedAccount,
+    ...accountContext,
     ...(recommendedPlan ? { recommendedPlan } : {}),
     ...(billingCycle ? { billingCycle } : {}),
   });
@@ -102,7 +101,7 @@ export function BalanceGateActionCard({
     studioId: resolvedStudio,
     modality: 'all',
     placementId: topUpPlacementId,
-    account: resolvedAccount,
+    ...accountContext,
   });
 
   function reportClick(
@@ -165,13 +164,12 @@ export function BalanceGateActionCard({
 
   function handleMorePlansAnchor(event: MouseEvent<HTMLAnchorElement>) {
     const clickedId = entryId;
-    const liveAccount = (account as HostedSubscriptionAccount | null | undefined) ?? getHostedSubscriptionAccount();
     event.currentTarget.href = campaignPricingUrl(locale, 'balance_gate', clickedId, {
       hookId,
       studioId: resolvedStudio,
       modality: 'all',
       placementId: morePlansPlacementId,
-      account: liveAccount,
+      ...accountContext,
       ...(recommendedPlan ? { recommendedPlan } : {}),
       ...(billingCycle ? { billingCycle } : {}),
       persistAuthContext: true,
@@ -200,13 +198,12 @@ export function BalanceGateActionCard({
 
   function handleTopUpAnchor(event: MouseEvent<HTMLAnchorElement>) {
     const clickedId = entryId;
-    const liveAccount = (account as HostedSubscriptionAccount | null | undefined) ?? getHostedSubscriptionAccount();
     event.currentTarget.href = campaignRechargeUrl('balance_gate', clickedId, {
       hookId,
       studioId: resolvedStudio,
       modality: 'all',
       placementId: topUpPlacementId,
-      account: liveAccount,
+      ...accountContext,
       persistAuthContext: true,
     });
     reportClick('recharge', 'topup', clickedId);

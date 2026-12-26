@@ -145,6 +145,9 @@ export function StudioFreeGateCard({
 
   if (isTeamNonOwner || awaitingCloudAccount) return null;
 
+  const liveAccount = (account as CloudAccountSummary | null) ?? getHostedSubscriptionAccount();
+  const billingCycle = liveAccount?.billingInterval === 'month' ? 'monthly' : 'yearly';
+
   const upgrade = (event: MouseEvent<HTMLAnchorElement>) => {
     if (isTeamNonOwner) {
       event.preventDefault();
@@ -177,12 +180,11 @@ export function StudioFreeGateCard({
       ...(validGameId ? { game_id: validGameId } : {}),
     });
     if (cloudCheckout) {
-      const liveAccount = (account as CloudAccountSummary | null) ?? getHostedSubscriptionAccount();
       event.currentTarget.href = campaignPricingUrl(locale, 'opengame_studio_free_gate', clickedId, {
         studioId: effectiveStudioId,
         modality: modality ?? 'all',
         recommendedPlan: 'plus',
-        billingCycle: liveAccount?.billingInterval === 'month' ? 'monthly' : 'yearly',
+        billingCycle,
         account: liveAccount,
         ...(validGameId ? { gameId: validGameId } : {}),
         persistAuthContext: true,
@@ -192,7 +194,13 @@ export function StudioFreeGateCard({
     } else {
       markCheckoutReturn(clickedId);
       routeUpgradeClick(event, 'opengame_studio_free_gate', clickedId, {
-        context: { studioId: effectiveStudioId, modality: modality ?? 'all', ...(validGameId ? { gameId: validGameId } : {}) },
+        context: {
+          studioId: effectiveStudioId,
+          modality: modality ?? 'all',
+          recommendedPlan: 'plus',
+          billingCycle,
+          ...(validGameId ? { gameId: validGameId } : {}),
+        },
         report,
       });
     }
@@ -232,8 +240,8 @@ export function StudioFreeGateCard({
             studioId: effectiveStudioId,
             modality: modality ?? 'all',
             recommendedPlan: 'plus',
-            billingCycle: ((account as CloudAccountSummary | null) ?? getHostedSubscriptionAccount())?.billingInterval === 'month' ? 'monthly' : 'yearly',
-            account: (account as CloudAccountSummary | null) ?? getHostedSubscriptionAccount(),
+            billingCycle,
+            account: liveAccount,
             ...(validGameId ? { gameId: validGameId } : {}),
           })}
           {...(cloudCheckout ? { target: '_blank', rel: 'noopener noreferrer' } : pricingLinkTargetProps())}

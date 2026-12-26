@@ -243,3 +243,18 @@ export function activeAccountOffer(now = Date.now(), offer = ACCOUNT_OFFER) {
   if (!offer || now < Date.parse(offer.startsAt)) return null;
   return offer.endsAt === undefined || now <= Date.parse(offer.endsAt) ? offer : null;
 }
+
+export function buildAccountSettingsBillingUrl(
+  billing: 'plan' | 'recharge',
+  plan: string | undefined,
+  account: HostedSubscriptionAccount | null | undefined,
+  entryId: string,
+): string {
+  const hookId = billing === 'plan' ? 'settings_subscription' : 'balance_gate_topup';
+  const liveAccount = account ?? getHostedSubscriptionAccount();
+  const recommendPlus = billing === 'plan' && (plan === 'free' || plan === 'go');
+  const billingCycle = recommendPlus ? (liveAccount?.billingInterval === 'month' ? 'monthly' : 'yearly') : undefined;
+  return buildCloudSubscriptionUrl({ hookId, entryId, studioId: 'account' }, liveAccount, {
+    requireAuth: true, loginForGuest: true, billing, ...(recommendPlus ? { recommendedPlan: 'plus', billingCycle } : {}),
+  });
+}
