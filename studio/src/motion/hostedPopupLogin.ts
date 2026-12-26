@@ -1,5 +1,6 @@
 import type { AuthProviders } from './EmbeddedAuthForm';
 import { claimHostedPopup, hostedPopupApi } from '../utils/hostedPopup';
+import { publicUrl } from '../utils/publicBase';
 import { hostedPopupClient, signInAttribution, socialProviders, type Provider } from '../api/hostedPopup';
 import { buildLoginUrl } from './accountLogin';
 import { cancelAuthPendingIntent, recordAuthReturnExpectation } from './authRecoveryStore';
@@ -48,7 +49,7 @@ export function beginStudioLogin(options: Options) {
     // An interrupted email exchange must never silently adopt a different browser account.
     if (emailSelected) login.searchParams.set('prompt', 'login');
     recordAuthReturnExpectation({ returnTo: options.returnTo, hookId: options.hookId });
-    window.location.assign(login.href);
+    window.location.assign(publicUrl(login.href));
   };
   try {
     if (!api) throw new Error('Login unavailable');

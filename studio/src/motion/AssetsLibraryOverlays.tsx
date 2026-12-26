@@ -11,7 +11,7 @@ import { ConcurrencyQueueUpgradeBar } from './monetization/ConcurrencyQueueUpgra
 import { SettingsDialog } from './settingsPrimitives';
 import type { useAssetBrowser } from './AssetBrowser';
 import { summarizeBulkRemovalSelection, type useAssetsLibraryActions } from './useAssetsLibraryActions';
-import { RiArrowDownSLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckboxCircleLine, RiCloseLine, RiDeleteBinLine, RiGroupLine, RiLink, RiSearchLine, RiUpload2Line, RiUserAddLine } from 'open-design-ui/icons';
+import { RiArrowDownSLine, RiArrowGoBackLine, RiArrowLeftLine, RiCheckboxCircleLine, RiCloseLine, RiDeleteBinLine, RiDownload2Line, RiGroupLine, RiLink, RiSearchLine, RiUpload2Line, RiUserAddLine } from 'open-design-ui/icons';
 
 type LibraryActions = ReturnType<typeof useAssetsLibraryActions>;
 
@@ -131,7 +131,7 @@ export function AssetsLibraryHeader({
   onOpenImportUrl: () => void;
 }) {
   const { t } = useI18n();
-  const searchLabel = designView
+  const searchAriaLabel = designView
     ? t('Search design projects')
     : motionView
       ? t('Search Motion projects')
@@ -140,6 +140,9 @@ export function AssetsLibraryHeader({
         : tvView
           ? t('Search Short Drama projects')
           : t('Search library assets');
+  const searchPlaceholder = designView || motionView || gamesView || tvView
+    ? searchAriaLabel
+    : t('Search by name, prompt, or model…');
 
   return (
     <header className="om-assets-heading">
@@ -162,8 +165,8 @@ export function AssetsLibraryHeader({
             type="search"
             className="om-asset-search om-asset-header-search"
             prefix={<RiSearchLine size={16} className="text-text-muted" />}
-            aria-label={searchLabel}
-            placeholder={searchLabel}
+            aria-label={searchAriaLabel}
+            placeholder={searchPlaceholder}
             value={browser.query}
             onChange={event => browser.setQuery(event.currentTarget.value)}
             onBlur={event => browser.setQuery(event.currentTarget.value)}
@@ -267,6 +270,7 @@ export function AssetsBulkActionBar({
   workspaceReadOnly,
   visibleAssets,
   selectableIds,
+  totalTrashCount,
   actions,
   onExitTrash,
 }: {
@@ -274,13 +278,16 @@ export function AssetsBulkActionBar({
   workspaceReadOnly: boolean;
   visibleAssets: LibraryAsset[];
   selectableIds?: string[];
+  totalTrashCount?: number;
   actions: LibraryActions;
   onExitTrash: () => void;
 }) {
   const { t } = useI18n();
   const { bulkSelecting, bulkSelectedIds, bulkActionBusy } = actions;
+  const downloadableCount = actions.downloadableSelectedAssets?.length ?? 0;
   const allSelectableIds = selectableIds ?? visibleAssets.map(item => item.id);
   const removalSummary = summarizeBulkRemovalSelection(bulkSelectedIds);
+  const effectiveTrashCount = totalTrashCount ?? visibleAssets.length;
   const showBar = (!workspaceReadOnly && bulkSelecting && allSelectableIds.length > 0) || kind === 'trash';
   if (!showBar) return null;
 
@@ -327,18 +334,31 @@ export function AssetsBulkActionBar({
       {!workspaceReadOnly && (
         <div className="om-asset-trash-bulkbar-group">
           {kind !== 'trash' && bulkSelecting && (
-            <Button size="sm"
-              variant="danger"
-              className="om-button h-auto"
-              loading={bulkActionBusy}
-              disabled={bulkSelectedIds.length === 0}
-              onClick={() => actions.setTrashingBulk(true)}
-            >
-              <RiDeleteBinLine size={15} />
-              {bulkRemoveLabel}
-            </Button>
+            <>
+              {downloadableCount > 0 && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="om-button h-auto"
+                  onClick={actions.runBulkDownload}
+                >
+                  <RiDownload2Line size={15} />
+                  {t('Download ({count})', { count: downloadableCount })}
+                </Button>
+              )}
+              <Button size="sm"
+                variant="danger"
+                className="om-button h-auto"
+                loading={bulkActionBusy}
+                disabled={bulkSelectedIds.length === 0}
+                onClick={() => actions.setTrashingBulk(true)}
+              >
+                <RiDeleteBinLine size={15} />
+                {bulkRemoveLabel}
+              </Button>
+            </>
           )}
-          {kind === 'trash' && bulkSelecting && visibleAssets.length > 0 && (
+          {kind === 'trash' && bulkSelecting && effectiveTrashCount > 0 && (
             <>
               <Button size="sm"
                 variant="secondary"
@@ -361,11 +381,23 @@ export function AssetsBulkActionBar({
               </Button>
             </>
           )}
-          {kind === 'trash' && visibleAssets.length > 0 && (
-            <Button size="sm" variant="danger" className="om-button h-auto" onClick={() => actions.setBulkDeleteMode('all')}>
-              <RiDeleteBinLine size={15} />
-              {t('Empty trash')}
-            </Button>
+          {kind === 'trash' && effectiveTrashCount > 0 && (
+            <>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="om-button h-auto"
+                loading={bulkActionBusy}
+                onClick={() => void actions.runRestoreAllTrash()}
+              >
+                <RiArrowGoBackLine size={15} />
+                {t('Restore all')}
+              </Button>
+              <Button size="sm" variant="danger" className="om-button h-auto" onClick={() => actions.setBulkDeleteMode('all')}>
+                <RiDeleteBinLine size={15} />
+                {t('Empty trash')}
+              </Button>
+            </>
           )}
         </div>
       )}
@@ -375,9 +407,11 @@ export function AssetsBulkActionBar({
 
 export function AssetsLibraryDialogs({
   workspaceReadOnly,
+  totalTrashCount,
   actions,
 }: {
   workspaceReadOnly: boolean;
+  totalTrashCount?: number;
   actions: LibraryActions;
 }) {
   const { t } = useI18n();
@@ -387,6 +421,7 @@ export function AssetsLibraryDialogs({
     bulkSelectedIds, deletingAsset, deletingBusy, importUrlOpen, importUrlValue, importUrlName,
     importUrlBusy, importUrlError, bulkDeleteMode, bulkDeleting, trashAssets,
   } = actions;
+  const effectiveTrashCount = totalTrashCount ?? trashAssets.length;
 
   return (
     <>
@@ -538,7 +573,7 @@ export function AssetsLibraryDialogs({
           <div className="om-asset-action-dialog">
             <p className="om-muted">
               {bulkDeleteMode === 'all'
-                ? t('Permanently delete all {count} assets in Trash? This action cannot be undone.', { count: trashAssets.length })
+                ? t('Permanently delete all {count} items in Trash? This action cannot be undone.', { count: effectiveTrashCount })
                 : t('Permanently delete {count} selected assets? This action cannot be undone.', { count: bulkSelectedIds.length })}
             </p>
             <div className="om-asset-action-dialog-foot">
