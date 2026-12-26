@@ -10,6 +10,7 @@ import { cn } from '../components/ui/cn';
 import { useI18n } from '../i18n/I18n';
 import { getCachedCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { isDesktopApp, openExternalUrl } from '../utils/platformHost';
+import { publicUrl } from '../utils/publicBase';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import { buildCloudSubscriptionUrl, getHostedSubscriptionAccount, openResolutionGate, requiredPlanForResolution, resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import type { HostedSubscriptionAccount } from './accountOffer';
@@ -250,7 +251,7 @@ export function openModelPickerPricing({
       return amrPlansHref;
     }
     try {
-      window.location.assign(amrPlansHref);
+      window.location.assign(publicUrl(amrPlansHref));
     } catch {
       // fail-open: non-browser test environments may disallow location.assign
     }

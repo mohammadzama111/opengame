@@ -10,6 +10,7 @@ import { RemixIcon } from '../icons/RemixIcons';
 import { mapCreativePageToV2Page } from '../router/routeRegistry';
 import { useV2RouteContext } from '../router/V2RouteContext';
 import { safeLocalStorage } from '../utils/safeStorage';
+import { publicUrl } from '../utils/publicBase';
 import { useAccountSummary, type CloudAccountSummary } from './AccountSettings';
 import { startSignupGrantLogin } from './accountLogin';
 import { templateTrackingIds } from './entitlementAttribution';
@@ -286,7 +287,7 @@ export function SidebarLoginBonusCard({
     if (onActivateFreeImage) {
       onActivateFreeImage(defaultModelId);
     } else if (typeof window !== 'undefined') {
-      window.location.assign('/create/text-to-image');
+      window.location.assign(publicUrl('/create/text-to-image'));
     }
   }
 
