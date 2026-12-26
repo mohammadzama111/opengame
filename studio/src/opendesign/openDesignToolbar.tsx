@@ -10,6 +10,7 @@ import { Popover } from '../components/ui/Popover';
 import { Select } from '../components/ui/Select';
 import { Toggle } from '../components/ui/Toggle';
 import { Tooltip } from '../components/ui/Tooltip';
+import { CloudCodeEditor } from './CloudCodeEditor';
 
 // Form controls need normal Tab navigation inside the shared menu surface.
 function PanelPopover({ label, tooltip, ...props }: CloudToolbarPopoverProps) {
@@ -20,7 +21,7 @@ function PanelPopover({ label, tooltip, ...props }: CloudToolbarPopoverProps) {
 export function OpenDesignToolbarProvider({ children }: { children: ReactNode }) {
   const { showToast, toasts, dismissToast } = useToast();
   const controls = useMemo(() => ({
-    ColorField, FieldInput, FieldTextarea, Menu, MenuItem, PanelPopover, Select, Toggle, Tooltip, showToast,
+    CodeEditor: CloudCodeEditor, ColorField, FieldInput, FieldTextarea, Menu, MenuItem, PanelPopover, Select, Toggle, Tooltip, showToast,
   }), [showToast]);
   return (
     <CloudToolbarProvider value={controls}>

@@ -987,7 +987,7 @@ it('uses Motion color triggers, labeled CSS sides and percentage opacity in visu
   }
   expect(container.querySelector('input[type="color"]')).toBeNull();
   expect([...container.querySelectorAll('[data-flat-color-trigger]')].map(el => el.textContent)).toEqual([
-    'FFE066100%', '0C223850%',
+    'FFE066100%', '0C223850%', '0000000%',
   ]);
   expect(container.querySelector('select')).toBeNull();
   const weight = container.querySelector<HTMLElement>('[role="combobox"][aria-label="字重"]')!;
