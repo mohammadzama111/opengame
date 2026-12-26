@@ -175,7 +175,8 @@
     "Low balance · Contact workspace owner to top up": "余额偏低 · 请联系工作区管理员充值",
     "Balance depleted · Top up or upgrade to keep creating": "余额已耗尽 · 立即充值或升级以继续创作",
     "Balance running low · Top up or upgrade before your next run": "余额偏低 · 建议先充值或升级以免任务中断",
-    "Add credits to keep running without interruption": "补充余额以持续运行创作任务不中断"
+    "Add credits to keep running without interruption": "补充余额以持续运行创作任务不中断",
+    "Top up balance": "前往充值"
   },
   "ja": {
     "Free trial for new users": "新規ユーザー無料体験",
@@ -353,7 +354,8 @@
     "Low balance · Contact workspace owner to top up": "残高低下 · チャージはワークスペース管理者へ連絡してください",
     "Balance depleted · Top up or upgrade to keep creating": "残高不足 · 制作を続けるにはチャージまたはアップグレードしてください",
     "Balance running low · Top up or upgrade before your next run": "残高わずか · 次の実行前にチャージまたはアップグレードをおすすめします",
-    "Add credits to keep running without interruption": "クレジットを追加して中断なく制作を継続"
+    "Add credits to keep running without interruption": "クレジットを追加して中断なく制作を継続",
+    "Top up balance": "残高をチャージ"
   },
   "ko": {
     "Free trial for new users": "신규 사용자 무료 체험",
@@ -531,7 +533,8 @@
     "Low balance · Contact workspace owner to top up": "잔액 부족 · 충전을 위해 워크스페이스 소유자에게 문의하세요",
     "Balance depleted · Top up or upgrade to keep creating": "잔액이 소진되었습니다 · 계속 제작하려면 충전하거나 업그레이드하세요",
     "Balance running low · Top up or upgrade before your next run": "잔액이 부족합니다 · 다음 실행 전에 충전하거나 업그레이드하세요",
-    "Add credits to keep running without interruption": "크레딧을 충전해 중단 없이 작업을 이어가세요"
+    "Add credits to keep running without interruption": "크레딧을 충전해 중단 없이 작업을 이어가세요",
+    "Top up balance": "잔액 충전"
   },
   "de": {
     "Free trial for new users": "Gratis für Neukunden testen",
@@ -709,7 +712,8 @@
     "Low balance · Contact workspace owner to top up": "Guthaben niedrig · Bitte Workspace-Inhaber zum Aufladen kontaktieren",
     "Balance depleted · Top up or upgrade to keep creating": "Guthaben aufgebraucht · Aufladen oder upgraden, um weiterzuarbeiten",
     "Balance running low · Top up or upgrade before your next run": "Guthaben wird knapp · Vor dem nächsten Lauf aufladen oder upgraden",
-    "Add credits to keep running without interruption": "Guthaben hinzufügen, um unterbrechungsfrei weiterzuarbeiten"
+    "Add credits to keep running without interruption": "Guthaben hinzufügen, um unterbrechungsfrei weiterzuarbeiten",
+    "Top up balance": "Guthaben aufladen"
   },
   "fr": {
     "Free trial for new users": "Essai gratuit de bienvenue",
@@ -887,7 +891,8 @@
     "Low balance · Contact workspace owner to top up": "Solde faible · Contactez le propriétaire de l’espace pour recharger",
     "Balance depleted · Top up or upgrade to keep creating": "Solde épuisé · Rechargez ou passez au forfait supérieur pour continuer",
     "Balance running low · Top up or upgrade before your next run": "Solde faible · Rechargez ou passez au forfait supérieur avant la prochaine tâche",
-    "Add credits to keep running without interruption": "Ajoutez du crédit pour continuer sans interruption"
+    "Add credits to keep running without interruption": "Ajoutez du crédit pour continuer sans interruption",
+    "Top up balance": "Recharger le solde"
   },
   "ru": {
     "Free trial for new users": "Пробный доступ для новичков",
@@ -1065,7 +1070,8 @@
     "Low balance · Contact workspace owner to top up": "Низкий баланс · Обратитесь к владельцу рабочего пространства для пополнения",
     "Balance depleted · Top up or upgrade to keep creating": "Баланс исчерпан · Пополните счёт или повысьте тариф, чтобы продолжить",
     "Balance running low · Top up or upgrade before your next run": "Низкий баланс · Пополните счёт или повысьте тариф перед следующим запуском",
-    "Add credits to keep running without interruption": "Пополните баланс, чтобы продолжать работу без пауз"
+    "Add credits to keep running without interruption": "Пополните баланс, чтобы продолжать работу без пауз",
+    "Top up balance": "Пополнить баланс"
   },
   "es": {
     "Free trial for new users": "Prueba gratis para nuevos usuarios",
@@ -1243,7 +1249,8 @@
     "Low balance · Contact workspace owner to top up": "Saldo bajo · Contacta al propietario del espacio para recargar",
     "Balance depleted · Top up or upgrade to keep creating": "Saldo agotado · Recarga o mejora tu plan para seguir creando",
     "Balance running low · Top up or upgrade before your next run": "Saldo bajo · Recarga o mejora antes de tu próxima generación",
-    "Add credits to keep running without interruption": "Añade saldo para seguir creando sin interrupciones"
+    "Add credits to keep running without interruption": "Añade saldo para seguir creando sin interrupciones",
+    "Top up balance": "Recargar saldo"
   },
   "pt-BR": {
     "Free trial for new users": "Teste grátis para novos usuários",
@@ -1421,7 +1428,8 @@
     "Low balance · Contact workspace owner to top up": "Saldo baixo · Contate o proprietário do workspace para recarregar",
     "Balance depleted · Top up or upgrade to keep creating": "Saldo esgotado · Recarregue ou faça upgrade para continuar criando",
     "Balance running low · Top up or upgrade before your next run": "Saldo baixo · Recarregue ou faça upgrade antes da próxima execução",
-    "Add credits to keep running without interruption": "Adicione créditos para continuar sem interrupciones"
+    "Add credits to keep running without interruption": "Adicione créditos para continuar sem interrupciones",
+    "Top up balance": "Recarregar saldo"
   },
   "it": {
     "Free trial for new users": "Prova gratuita per nuovi utenti",
@@ -1599,7 +1607,8 @@
     "Low balance · Contact workspace owner to top up": "Saldo basso · Contatta il proprietario del workspace per ricaricare",
     "Balance depleted · Top up or upgrade to keep creating": "Saldo esaurito · Ricarica o passa a un piano superiore per continuare",
     "Balance running low · Top up or upgrade before your next run": "Saldo in esaurimento · Ricarica o fai upgrade prima della prossima generazione",
-    "Add credits to keep running without interruption": "Aggiungi credito per continuare senza interruzioni"
+    "Add credits to keep running without interruption": "Aggiungi credito per continuare senza interruzioni",
+    "Top up balance": "Ricarica saldo"
   },
   "tr": {
     "Free trial for new users": "Yeni kullanıcılara ücretsiz deneme",
@@ -1777,6 +1786,7 @@
     "Low balance · Contact workspace owner to top up": "Düşük bakiye · Yükleme için çalışma alanı sahibiyle iletişime geçin",
     "Balance depleted · Top up or upgrade to keep creating": "Bakiye tükendi · Üretmeye devam etmek için bakiye yükleyin veya planı yükseltin",
     "Balance running low · Top up or upgrade before your next run": "Bakiye azalıyor · Bir sonraki işlemden önce yükleyin veya yükseltin",
-    "Add credits to keep running without interruption": "Kesintisiz devam etmek için bakiye ekleyin"
+    "Add credits to keep running without interruption": "Kesintisiz devam etmek için bakiye ekleyin",
+    "Top up balance": "Bakiye yükle"
   }
 }
