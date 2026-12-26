@@ -10,12 +10,15 @@ export function useCloudModelGate({ studioId, onGuestPick, onOpenChange, onRefre
   onRefreshRuntimes?: () => void;
 }) {
   const route = useV2RouteContext({ page: 'chat', studio: studioId });
-  return (plan?: 'go' | 'plus' | 'pro') => {
-    const entryId = newCampaignEntryId();
+  const trackGate = (entryId: string) => {
     trackV2ElementClicked({
       page: route.page, scene: route.scene, area: 'entitlement_gate',
       element: onGuestPick ? 'sign_in' : 'upgrade', hook_id: 'model_switcher_gate', entry_id: entryId,
     }, { studio: studioId });
+  };
+  const openGate = (plan?: 'go' | 'plus' | 'pro') => {
+    const entryId = newCampaignEntryId();
+    trackGate(entryId);
     onOpenChange(false);
     if (onGuestPick) return onGuestPick(entryId);
     openBalanceGate({
@@ -23,4 +26,5 @@ export function useCloudModelGate({ studioId, onGuestPick, onOpenChange, onRefre
       studioId, entryId, modality: 'all', onRecovered: onRefreshRuntimes,
     });
   };
+  return { openGate, trackGate };
 }
