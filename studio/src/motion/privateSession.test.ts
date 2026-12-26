@@ -227,3 +227,15 @@ it('rechecks the account when a cached page is restored without a focus event', 
   expect(network).toHaveBeenCalledTimes(2);
   await vi.waitFor(() => expect(readPrivateView()).toMatchObject({ owner: 'two', revision: 1 }));
 });
+
+it('reuses the visibility check on a cached restore but interrupts it on an account notice', async () => {
+  network.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce(me('two'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  const signal = network.mock.calls[0][1]?.signal;
+  document.body.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true, bubbles: true }));
+  expect(network).toHaveBeenCalledOnce();
+  expect(signal?.aborted).toBe(false);
+  verifyPrivateSession(true);
+  expect(signal?.aborted).toBe(true);
+  await vi.waitFor(() => expect(readPrivateView().owner).toBe('two'));
+});

@@ -67,6 +67,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
   let pending: Promise<void> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let lastProbe = -Infinity;
+  let checkedSinceHide = false;
 
   async function confirm(response: Response, data: Identity, order: number, current: () => boolean, guest: boolean) {
     const next = guest ? null : await identityOwner(response, data);
@@ -83,6 +84,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
 
   async function probe(attempt: number, probeId: number) {
     lastProbe = performance.now();
+    checkedSinceHide = true;
     const order = ++sequence;
     const current = controller = new AbortController();
     const timeout = setTimeout(() => current.abort(), 4000);
@@ -153,11 +155,14 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     throw cancelled();
   };
   window.fetch = guarded;
+  const onPageHide = () => { checkedSinceHide = false; };
   const onReturn = (event: Event) => {
     if (document.hidden) clearTimeout(retry);
     else if (event.type !== 'focus' || performance.now() - lastProbe > 250) verifyPrivateSession();
   };
-  const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) onReturn(event); };
+  // A cached restore can fire visibilitychange first. Keep its check alive and only fill a missing probe.
+  const onPageShow = (event: PageTransitionEvent) => { if (event.persisted && !checkedSinceHide) onReturn(event); };
+  window.addEventListener('pagehide', onPageHide);
   window.addEventListener('pageshow', onPageShow);
   window.addEventListener('focus', onReturn);
   window.addEventListener('online', onReturn);
@@ -167,6 +172,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     probeGeneration++;
     controller?.abort();
     clearTimeout(retry);
+    window.removeEventListener('pagehide', onPageHide);
     window.removeEventListener('pageshow', onPageShow);
     window.removeEventListener('focus', onReturn);
     window.removeEventListener('online', onReturn);
