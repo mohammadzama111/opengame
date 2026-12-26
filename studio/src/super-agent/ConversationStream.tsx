@@ -1329,7 +1329,7 @@ export function ConversationStream({
     if (active && !chat && prevScopeKeyRef.current === effectiveScopeKey) onLandingEditor?.({
       requestId: pendingDraftRequestIdRef.current?.requestId, prompt: text, attachments, hasLandingInput,
       detach: () => { pendingDraftRequestIdRef.current = null; pendingHiddenInstructionsRef.current = pendingContextTagsRef.current = undefined; },
-      busy: uploading || submittingRef.current || sending, occupied: Boolean(text || hasDraft || attachments.length || uploading || inlineMentions.length),
+      busy: submittingRef.current || sending, occupied: Boolean(text || hasDraft || attachments.length || uploading || inlineMentions.length),
     });
   });
   const waitingForBriefRuntime = Boolean(pendingGameBrief.current && selection.runtimeId !== PILOT_RUNTIME_ID);

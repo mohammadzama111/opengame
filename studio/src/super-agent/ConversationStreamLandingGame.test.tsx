@@ -10,6 +10,7 @@ import { act } from 'react';
 import { expect, it, vi } from 'vitest';
 import type { LocalAgent } from '../../../shared/local-agents';
 import * as gameCatalog from '../motion/game/gameCatalog';
+import * as client from './superAgentClient';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 
 it('landing regression: uses the prepared landing ID on a manual cloud game turn', async () => {
@@ -261,4 +262,50 @@ it('sends all remaining files after removing one from a recovered tray of 31', a
   await clickSend();
   expect(brief.sends[0].meta?.overrideAttachments).toEqual(attachments.slice(1));
   expect(prepare).toHaveBeenCalledTimes(1);
+});
+
+it('restores text typed while a manual attachment upload is still pending', async () => {
+  const owner = { appUserId: 'a', userId: 'u', workspaceId: 'w' };
+  const hook = createRoot(document.createElement('div'));
+  const identify = async () => owner;
+  let draft!: ReturnType<typeof useLandingDraft>;
+  function Hook({ active }: { active: boolean }) {
+    draft = useLandingDraft({ active, cloudGuest: false, cloudAccountEpoch: 1, chatId: null,
+      applyPendingHandoff: vi.fn() }, identify);
+    return null;
+  }
+  const old = window.location.href;
+  const storage = safeSessionStorage()!;
+  let finish!: (file: Awaited<ReturnType<typeof client.uploadSuperAgentFile>>) => void;
+  const upload = vi.spyOn(client, 'uploadSuperAgentFile').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  try {
+    window.history.replaceState({}, '', '/agent');
+    storage.clear();
+    consumeSuperAgentHandoff();
+    await act(async () => hook.render(<Hook key="original" active={false} />));
+    const entry = { prompt: 'From home', requestId: 'landing', autoSend: false };
+    expect(draft.remember(owner, entry, false)).toBe(true);
+    const result = renderForSubmit({ ...landingOptions, onSendResult: true,
+      draftSeed: buildHandoffDraftSeed(1, entry), onLandingEditor: draft.onEditor });
+    await flush();
+    const input = container!.querySelector<HTMLInputElement>('input[type="file"]:not([webkitdirectory])')!;
+    Object.defineProperty(input, 'files', { value: [new File(['studio'], 'mine.txt', { type: 'text/plain' })] });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    await flush();
+    expect(upload).toHaveBeenCalledTimes(1);
+    const editor = getNearestEditorFromDOMNode(container!.querySelector('.om-sa-composer-editor')!)!;
+    await act(async () => editor.update(() => { $getRoot().selectEnd().insertText(' my new words'); }));
+    await flush();
+    expect(container!.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.disabled).toBe(true);
+    await act(async () => hook.render(<Hook key="reload" active />));
+    await flush();
+    expect(consumeSuperAgentHandoff()).toMatchObject({ prompt: 'From home my new words', autoSend: false });
+    expect(result.sends).toHaveLength(0);
+  } finally {
+    if (finish) await act(async () => finish({ kind: 'file', id: 'mine', title: 'mine.txt', filePath: 'mine.txt' }));
+    upload.mockRestore();
+    await act(async () => hook.unmount());
+    storage.clear();
+    window.history.replaceState({}, '', old);
+  }
 });
