@@ -5,6 +5,11 @@
  * and Vite browser builds — zero Node-only imports).
  */
 
+import { V2_TURN_FAILURE_CODES, V2_TURN_FAILURE_STAGES } from './turn-failure.ts';
+
+export { V2_TURN_FAILURE_CODES, V2_TURN_FAILURE_STAGES };
+export type { V2TurnFailureCode, V2TurnFailureStage } from './turn-failure.ts';
+
 export const TRACKING_V2_SCHEMA_VERSION = 2 as const;
 export const TRACKING_V2_PRODUCT = 'opendesign' as const;
 
@@ -437,7 +442,7 @@ export const V2_ELEMENTS = [
   'toggle_setting',
   'manage_api_tokens',
   'cursor_deeplink',
-  'card', 'open_external', 'install_plugin', 'design_module_select', 'design_format_select', 'image_scene_select',
+  'card', 'open_external', 'install_plugin', 'design_module_select', 'design_format_select', 'image_scene_select', 'open_history', 'slide_select', 'detail_previous', 'detail_next',
 ] as const;
 export type V2Element = string;
 
@@ -497,7 +502,7 @@ export const V2_OPTION_VALUES = [
   'product_promos',
   'explainers',
   'product_ads',
-  'brand_covers', 'motion_techniques', 'mcp', 'prev', 'next', 'preview_new_tab', 'use_with_agent',
+  'brand_covers', 'motion_techniques', 'mcp', 'prev', 'next', 'preview_new_tab', 'use_with_agent', 'expand_marketing_kit', 'product_photo', 'style_template', 'quick_hero', 'short_video', 'social_seed', 'storefront', 'all_channel', 'launch_x', 'auto', 'style_studio', 'style_luxury', 'style_bold', 'style_lifestyle', 'marketing_campaign', '2k', '4k', '8k', '1440p', '2160p',
 ] as const;
 export type V2OptionValue = string;
 
@@ -563,33 +568,6 @@ export const V2_WORK_LOAD_FAILURE_CODES = [
 export type V2WorkLoadFailureCode = (typeof V2_WORK_LOAD_FAILURE_CODES)[number];
 
 // Turn & Tool
-export const V2_TURN_FAILURE_STAGES = [
-  'runtime_start',
-  'model',
-  'tool',
-  'delivery',
-  'timeout',
-] as const;
-export type V2TurnFailureStage = (typeof V2_TURN_FAILURE_STAGES)[number];
-
-export const V2_TURN_FAILURE_CODES = [
-  'insufficient_balance',
-  'entitlement_required',
-  'rate_limited',
-  'sandbox_start_failed',
-  'runtime_unavailable',
-  'model_error',
-  'model_timeout',
-  'context_overflow',
-  'tool_execution_failed',
-  'delivery_failed',
-  'policy_blocked', 'input_policy_rejected', 'output_policy_rejected',
-  'timeout',
-  'internal_error',
-  'unknown_error',
-] as const;
-export type V2TurnFailureCode = (typeof V2_TURN_FAILURE_CODES)[number];
-
 export const V2_ATTACHMENT_KINDS = [
   'file',
   'folder',
