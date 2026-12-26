@@ -5,6 +5,7 @@ import { useI18n } from '../i18n/I18n';
 import type { CreativePage } from './exploreTracking';
 import type { AccountSummary } from '../../../shared/provider-directory';
 import { useAccountSummary } from './AccountSettings';
+import { getHostedSubscriptionAccount, type HostedSubscriptionAccount } from './accountOffer';
 import { markExternalCheckoutPending, useCloudWebMode } from './entitlementModalBus';
 import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import { isDesktopApp } from '../utils/platformHost';
@@ -130,14 +131,26 @@ export function YearEndAccountMenuItem({
   });
   if (!shown) return null;
   const source = productCampaignSource('header_pricing');
-  const handoff = cloudWeb && !isDesktopApp() && account?.authMode !== 'dev';
-  const binding = account?.state === 'signed-in' ? { requireAuth: true, expectedAppUserId: account.appUserId, expectedExternalWorkspaceId: account.activeWorkspace?.externalWorkspaceId } : undefined;
+  const resolveBinding = (targetAccount: HostedSubscriptionAccount | null) => ({
+    studioId: 'account_menu',
+    ...(targetAccount?.state === 'signed-in'
+      ? {
+          requireAuth: true,
+          expectedAppUserId: targetAccount.appUserId,
+          expectedExternalWorkspaceId: targetAccount.activeWorkspace?.externalWorkspaceId,
+        }
+      : {}),
+  });
+  const resolvedAccount = (account as HostedSubscriptionAccount | null) ?? getHostedSubscriptionAccount();
+  const handoff = cloudWeb && !isDesktopApp() && resolvedAccount?.authMode !== 'dev';
   const href = handoff
-    ? campaignPricingHref(locale, source, entryId, true, binding)
-    : campaignPricingUrl(locale, source, entryId, { studioId: 'account_menu', modality: 'all', account });
+    ? campaignPricingHref(locale, source, entryId, true, resolveBinding(resolvedAccount))
+    : campaignPricingUrl(locale, source, entryId, { studioId: 'account_menu', modality: 'all', account: resolvedAccount });
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     const clickedId = entryId;
     const method = interactionMethod(event);
+    const liveAccount = (account as HostedSubscriptionAccount | null) ?? getHostedSubscriptionAccount();
+    const liveHandoff = cloudWeb && !isDesktopApp() && liveAccount?.authMode !== 'dev';
     // Cloud Web has no local account refresh: the hosted checkout return is followed through markExternalCheckoutPending.
     if (cloudWeb) markExternalCheckoutPending('header_pricing', clickedId, { studioId: 'account_menu' });
     else onCheckout?.(clickedId);
@@ -153,9 +166,9 @@ export function YearEndAccountMenuItem({
         ...templateTrackingIds(),
       });
     }
-    event.currentTarget.href = handoff
-      ? campaignPricingHref(locale, source, clickedId, true, { ...binding, persistAuthContext: true })
-      : campaignPricingUrl(locale, source, clickedId, { studioId: 'account_menu', modality: 'all', persistAuthContext: true, account });
+    event.currentTarget.href = liveHandoff
+      ? campaignPricingHref(locale, source, clickedId, true, { ...resolveBinding(liveAccount), persistAuthContext: true })
+      : campaignPricingUrl(locale, source, clickedId, { studioId: 'account_menu', modality: 'all', persistAuthContext: true, account: liveAccount });
     const report = (destination: UpgradeDestination) => {
       if (trackingPage) {
         reportYearEndClick(trackingPage, 'account_menu', 'open_pricing', {

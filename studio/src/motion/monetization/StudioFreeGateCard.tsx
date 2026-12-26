@@ -177,10 +177,13 @@ export function StudioFreeGateCard({
       ...(validGameId ? { game_id: validGameId } : {}),
     });
     if (cloudCheckout) {
+      const liveAccount = (account as CloudAccountSummary | null) ?? getHostedSubscriptionAccount();
       event.currentTarget.href = campaignPricingUrl(locale, 'opengame_studio_free_gate', clickedId, {
         studioId: effectiveStudioId,
         modality: modality ?? 'all',
         recommendedPlan: 'plus',
+        billingCycle: liveAccount?.billingInterval === 'month' ? 'monthly' : 'yearly',
+        account: liveAccount,
         ...(validGameId ? { gameId: validGameId } : {}),
         persistAuthContext: true,
       });
@@ -229,6 +232,8 @@ export function StudioFreeGateCard({
             studioId: effectiveStudioId,
             modality: modality ?? 'all',
             recommendedPlan: 'plus',
+            billingCycle: ((account as CloudAccountSummary | null) ?? getHostedSubscriptionAccount())?.billingInterval === 'month' ? 'monthly' : 'yearly',
+            account: (account as CloudAccountSummary | null) ?? getHostedSubscriptionAccount(),
             ...(validGameId ? { gameId: validGameId } : {}),
           })}
           {...(cloudCheckout ? { target: '_blank', rel: 'noopener noreferrer' } : pricingLinkTargetProps())}
