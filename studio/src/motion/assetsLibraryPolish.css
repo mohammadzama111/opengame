@@ -4,13 +4,81 @@
 [data-motion-studio] .om-asset-tile[data-selected] { position: relative; }
 [data-motion-studio] .om-asset-tile[data-selected="true"] { border-color: var(--motion-accent); }
 [data-motion-studio] .om-asset-tile[data-select-disabled="true"] { opacity: 0.48; }
-[data-motion-studio] .om-asset-tile[data-has-menu] .om-asset-tile-caption { padding-inline-end: calc(var(--motion-space-24) + var(--motion-space-8)); }
-[data-motion-studio] .om-asset-tile .om-asset-card-menu-btn { position: absolute; bottom: var(--motion-space-10); inset-inline-end: var(--motion-space-10); z-index: 2; display: inline-grid; place-items: center; width: var(--motion-space-24); height: var(--motion-space-24); padding: 0; border: 0; border-radius: var(--motion-radius-full); background: var(--motion-raised); color: var(--motion-muted); opacity: 0; transition: opacity var(--motion-duration-fast) var(--motion-ease-out), background var(--motion-duration-fast) var(--motion-ease-out), color var(--motion-duration-fast) var(--motion-ease-out); }
-[data-motion-studio] .om-asset-tile:is(:hover, :focus-within) .om-asset-card-menu-btn,
-[data-motion-studio] .om-asset-tile .om-asset-card-menu-btn[aria-expanded="true"] { opacity: 1; }
-[data-motion-studio] .om-asset-tile .om-asset-card-menu-btn:is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--motion-hover); color: var(--motion-text); }
+.om-asset-preview-wrap { position: relative; width: 100%; }
+[data-motion-studio] .om-asset-tile .om-asset-hover-check {
+  position: absolute;
+  top: var(--motion-space-10);
+  inset-inline-start: var(--motion-space-10);
+  z-index: 3;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--motion-radius-sm);
+  border: 1.5px solid var(--motion-border-strong);
+  background: var(--motion-raised);
+  color: var(--motion-overlay-ink);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-out),
+    background var(--motion-duration-fast) var(--motion-ease-out),
+    border-color var(--motion-duration-fast) var(--motion-ease-out);
+}
+[data-motion-studio] .om-asset-tile:is(:hover, :focus-within) .om-asset-hover-check,
+[data-motion-studio] .om-asset-tile .om-asset-hover-check[data-always-visible="true"],
+[data-motion-studio] .om-asset-tile .om-asset-hover-check[data-checked="true"] {
+  opacity: 1;
+}
+[data-motion-studio] .om-asset-tile .om-asset-hover-check:hover {
+  border-color: var(--motion-accent);
+  background: var(--motion-panel);
+}
+[data-motion-studio] .om-asset-tile .om-asset-hover-check[data-checked="true"] {
+  border-color: var(--motion-accent);
+  background: var(--motion-accent);
+  color: var(--motion-overlay-ink);
+}
+[data-motion-studio] .om-asset-tile .om-asset-card-quick-actions {
+  position: absolute;
+  top: var(--motion-space-10);
+  inset-inline-end: var(--motion-space-10);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--motion-space-4);
+  opacity: 0;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-out);
+}
+[data-motion-studio] .om-asset-tile:is(:hover, :focus-within) .om-asset-card-quick-actions,
+[data-motion-studio] .om-asset-tile .om-asset-card-quick-actions:has([aria-expanded="true"], [data-popup-open]) {
+  opacity: 1;
+}
+[data-motion-studio] .om-asset-tile .om-asset-card-quick-btn,
+[data-motion-studio] .om-asset-tile .om-asset-card-quick-actions .om-asset-card-menu-btn {
+  position: static;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid var(--motion-border-subtle);
+  border-radius: var(--motion-radius-full);
+  background: var(--motion-raised);
+  color: var(--motion-text);
+  opacity: 1;
+  transition: background var(--motion-duration-fast) var(--motion-ease-out), color var(--motion-duration-fast) var(--motion-ease-out);
+}
+[data-motion-studio] .om-asset-tile .om-asset-card-quick-btn:is(:hover, :focus-visible, [aria-expanded="true"], [data-popup-open]),
+[data-motion-studio] .om-asset-tile .om-asset-card-quick-actions .om-asset-card-menu-btn:is(:hover, :focus-visible, [aria-expanded="true"], [data-popup-open]) {
+  background: var(--motion-panel);
+  color: var(--motion-strong);
+  box-shadow: var(--motion-shadow-sm);
+}
 @media (hover: none) {
-  [data-motion-studio] .om-asset-tile .om-asset-card-menu-btn { opacity: 1; }
+  [data-motion-studio] .om-asset-tile .om-asset-card-quick-actions { opacity: 1; }
 }
 .om-asset-select-check { position: absolute; top: var(--motion-space-10); inset-inline-start: var(--motion-space-10); z-index: 2; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: var(--motion-radius-sm); border: 1.5px solid var(--motion-border-strong); background: var(--motion-raised); color: var(--motion-raised); }
 .om-asset-select-check[data-checked] { border-color: var(--motion-accent); background: var(--motion-accent); color: var(--motion-overlay-ink); }
@@ -202,6 +270,10 @@
   margin-inline-start: auto;
   white-space: nowrap;
 }
+.om-asset-gallery-clear {
+  flex: none;
+  white-space: nowrap;
+}
 @media (max-width: 960px) {
   .om-asset-gallery-toolbar {
     flex-wrap: wrap;
@@ -279,4 +351,108 @@
   font-weight: var(--motion-weight-medium);
   white-space: nowrap;
   flex: none;
+}
+
+/* Tab counts, card size density, date groups, filter notice & detail quick tools */
+.om-asset-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 var(--motion-space-6);
+  margin-inline-start: var(--motion-space-4);
+  border-radius: var(--motion-radius-full);
+  background: var(--motion-inset);
+  color: var(--motion-muted);
+  font-size: var(--motion-text-step-10);
+  font-weight: var(--motion-weight-medium);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.om-asset-tab-count::after {
+  content: attr(data-count);
+}
+.om-asset-tabs .om-nav-item[aria-current="page"] .om-asset-tab-count,
+.om-asset-trash-btn[aria-pressed="true"] .om-asset-tab-count {
+  background: color-mix(in srgb, var(--motion-accent) 15%, var(--motion-panel));
+  color: var(--motion-strong);
+}
+.om-asset-grid[data-card-size="sm"],
+.om-assets-main .om-asset-grid[data-card-size="sm"] {
+  grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr));
+  gap: var(--motion-space-14);
+}
+.om-asset-grid[data-card-size="lg"],
+.om-assets-main .om-asset-grid[data-card-size="lg"] {
+  grid-template-columns: repeat(auto-fill, minmax(min(272px, 100%), 1fr));
+  gap: var(--motion-space-20);
+}
+.om-asset-results-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--motion-space-12);
+  flex-wrap: wrap;
+}
+.om-asset-results-summary > p {
+  margin: 0;
+}
+.om-asset-filter-notice {
+  font-size: var(--motion-text-xs);
+}
+.om-asset-date-groups {
+  display: grid;
+  gap: var(--motion-space-24);
+}
+.om-asset-date-group {
+  display: grid;
+  gap: var(--motion-space-12);
+}
+.om-asset-date-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--motion-space-8);
+}
+.om-asset-date-heading h3 {
+  margin: 0;
+}
+.om-asset-date-check {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: var(--motion-radius-xs);
+  border: 1.5px solid var(--motion-border-strong);
+  background: var(--motion-panel);
+  color: var(--motion-overlay-ink);
+  cursor: pointer;
+  flex: none;
+  transition: border-color var(--motion-duration-fast) ease, background var(--motion-duration-fast) ease;
+}
+.om-asset-date-check:hover {
+  border-color: var(--motion-accent);
+}
+.om-asset-date-check[data-checked="true"] {
+  border-color: var(--motion-accent);
+  background: var(--motion-accent);
+}
+.om-asset-date-count {
+  font-size: var(--motion-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.om-asset-quick-tools {
+  display: grid;
+  gap: var(--motion-space-8);
+  padding-top: var(--motion-space-12);
+  border-top: 1px solid var(--motion-border-subtle);
+}
+.om-asset-quick-tools h3 {
+  margin: 0;
+}
+.om-asset-quick-tools-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--motion-space-6);
 }

@@ -525,7 +525,9 @@
     "Member": "成员",
     "Viewer": "只读",
     "Team": "团队",
-    "Personal": "个人"
+    "Personal": "个人",
+    "Shared with team": "已设为团队可见",
+    "Set to private": "已设为仅自己可见"
   },
   "ja": {
     "Open Motion Editor": "Motion エディターを開く",
@@ -1053,7 +1055,9 @@
     "Member": "メンバー",
     "Viewer": "閲覧者",
     "Team": "チーム",
-    "Personal": "個人"
+    "Personal": "個人",
+    "Shared with team": "チームに共有しました",
+    "Set to private": "非公開にしました"
   },
   "ko": {
     "Open Motion Editor": "Motion 편집기 열기",
@@ -1581,7 +1585,9 @@
     "Member": "멤버",
     "Viewer": "뷰어",
     "Team": "팀",
-    "Personal": "개인"
+    "Personal": "개인",
+    "Shared with team": "팀과 공유되었습니다",
+    "Set to private": "비공개로 설정되었습니다"
   },
   "de": {
     "Open Motion Editor": "Motion-Editor öffnen",
@@ -2109,7 +2115,9 @@
     "Member": "Mitglied",
     "Viewer": "Betrachter",
     "Team": "Team",
-    "Personal": "Privat"
+    "Personal": "Privat",
+    "Shared with team": "Mit Team geteilt",
+    "Set to private": "Auf privat gestellt"
   },
   "fr": {
     "Open Motion Editor": "Ouvrir l’éditeur Motion",
@@ -2637,7 +2645,9 @@
     "Member": "Membre",
     "Viewer": "Lecteur",
     "Team": "Équipe",
-    "Personal": "Personnel"
+    "Personal": "Personnel",
+    "Shared with team": "Partagé avec l'équipe",
+    "Set to private": "Défini comme privé"
   },
   "ru": {
     "Open Motion Editor": "Открыть редактор Motion",
@@ -3165,7 +3175,9 @@
     "Member": "Участник",
     "Viewer": "Наблюдатель",
     "Team": "Команда",
-    "Personal": "Личное"
+    "Personal": "Личное",
+    "Shared with team": "Открыто для команды",
+    "Set to private": "Сделано приватным"
   },
   "es": {
     "Open Motion Editor": "Abrir el editor de Motion",
@@ -3693,7 +3705,9 @@
     "Member": "Miembro",
     "Viewer": "Lector",
     "Team": "Equipo",
-    "Personal": "Personal"
+    "Personal": "Personal",
+    "Shared with team": "Compartido con el equipo",
+    "Set to private": "Configurado como privado"
   },
   "pt-BR": {
     "Open Motion Editor": "Abrir o editor do Motion",
@@ -4221,7 +4235,9 @@
     "Member": "Membro",
     "Viewer": "Leitor",
     "Team": "Equipe",
-    "Personal": "Pessoal"
+    "Personal": "Pessoal",
+    "Shared with team": "Compartilhado com a equipe",
+    "Set to private": "Definido como privado"
   },
   "it": {
     "Open Motion Editor": "Apri l’editor di Motion",
@@ -4749,7 +4765,9 @@
     "Member": "Membro",
     "Viewer": "Visualizzatore",
     "Team": "Squadra",
-    "Personal": "Personale"
+    "Personal": "Personale",
+    "Shared with team": "Condiviso con il team",
+    "Set to private": "Impostato come privato"
   },
   "tr": {
     "Open Motion Editor": "Motion düzenleyicisini aç",
@@ -5277,6 +5295,8 @@
     "Member": "Üye",
     "Viewer": "Görüntüleyici",
     "Team": "Ekip",
-    "Personal": "Kişisel"
+    "Personal": "Kişisel",
+    "Shared with team": "Ekiple paylaşıldı",
+    "Set to private": "Özel olarak ayarlandı"
   }
 }
