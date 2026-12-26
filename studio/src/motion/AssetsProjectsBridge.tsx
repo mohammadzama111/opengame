@@ -1,5 +1,6 @@
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { apiPath } from '../../../shared/public-base';
+import { publicUrl } from '../utils/publicBase';
 import { Button } from 'open-design-ui/button';
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import type { DesignProject } from '../../../shared/design-project';
@@ -142,11 +143,12 @@ function resolveProjectHref(target: ManagedProjectTarget): string {
             target.project.id,
             'activeCanvasId' in target.project ? target.project.activeCanvasId : undefined,
           );
-  if (typeof window === 'undefined') return path;
+  const resolvedPath = publicUrl(path);
+  if (typeof window === 'undefined') return resolvedPath;
   try {
-    return new URL(path, window.location.origin).toString();
+    return new URL(resolvedPath, window.location.origin).toString();
   } catch {
-    return path;
+    return resolvedPath;
   }
 }
 
@@ -290,13 +292,9 @@ export function useStudioProjectCardManager({
       if (titleChanged && visibilityChanged) {
         onToast(t('Project updated'));
       } else if (visibilityChanged && nextVisibility) {
-        onToast(
-          nextVisibility === 'team'
-            ? (isZh ? '已设为团队可见' : 'Shared with team')
-            : (isZh ? '已设为仅自己可见' : 'Set to private'),
-        );
+        onToast(nextVisibility === 'team' ? t('Shared with team') : t('Set to private'));
       } else {
-        onToast(isZh ? '已重命名项目' : 'Project renamed');
+        onToast(t('Project renamed'));
       }
     } catch (error) {
       setDialogError((error as Error).message || t('Failed to update project.'));

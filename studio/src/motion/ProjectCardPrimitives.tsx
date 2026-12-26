@@ -444,8 +444,7 @@ export function ProjectEditDialog({
   onClose: () => void;
   onSubmit: (nextTitle: string, nextVisibility?: 'private' | 'team') => void;
 }) {
-  const { locale, t } = useI18n();
-  const isZh = (locale ?? '').toLowerCase().startsWith('zh');
+  const { t } = useI18n();
   const [draft, setDraft] = useState(initialValue);
   const [visibility, setVisibility] = useState<'private' | 'team'>(initialVisibility);
   useEffect(() => {
@@ -466,13 +465,13 @@ export function ProjectEditDialog({
         }}
       >
         <label className="om-label">
-          <span>{isZh ? '项目名称' : 'Project name'}</span>
+          <span>{t('Project name')}</span>
           <Input
             autoFocus
             type="text"
             value={draft}
             maxLength={120}
-            aria-label={isZh ? '项目名称' : 'Project name'}
+            aria-label={t('Project name')}
             onChange={event => setDraft(event.currentTarget.value)}
           />
         </label>

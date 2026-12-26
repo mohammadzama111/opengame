@@ -116,7 +116,7 @@ export function AssetGalleryToolbar({
   const renderCount = (key: keyof AssetToolbarTabCounts) => {
     const value = tabCounts?.[key];
     return typeof value === 'number' && value > 0
-      ? <span className="om-asset-tab-count">{value}</span>
+      ? <span className="om-asset-tab-count" data-count={value} aria-hidden="true" />
       : null;
   };
   const hasActiveFilters = Boolean(
@@ -367,9 +367,9 @@ export function AssetGalleryToolbar({
               <MenuGroup>
                 <MenuGroupLabel>{t('Card size')}</MenuGroupLabel>
                 <MenuRadioGroup value={cardSize} onValueChange={value => onCardSizeChange(value as AssetCardSize)}>
-                  <MenuRadioItem value="sm" closeOnClick>{t('Small')}</MenuRadioItem>
-                  <MenuRadioItem value="md" closeOnClick>{t('Medium')}</MenuRadioItem>
-                  <MenuRadioItem value="lg" closeOnClick>{t('Large')}</MenuRadioItem>
+                  <MenuRadioItem value="sm" closeOnClick>{t('Small', undefined, 'card size')}</MenuRadioItem>
+                  <MenuRadioItem value="md" closeOnClick>{t('Medium', undefined, 'card size')}</MenuRadioItem>
+                  <MenuRadioItem value="lg" closeOnClick>{t('Large', undefined, 'card size')}</MenuRadioItem>
                 </MenuRadioGroup>
               </MenuGroup>
             </>

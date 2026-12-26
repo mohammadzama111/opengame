@@ -178,7 +178,7 @@ export function AssetCardActionMenu({
   const nextVisibility: 'private' | 'team' = isTeamAsset ? 'private' : 'team';
   const canToggleVisibility = isTeamWorkspace
     && Boolean(cardActions.onToggleVisibility)
-    && (!asset.ownerUserId || !currentUserId || asset.ownerUserId === currentUserId);
+    && Boolean(asset.ownerUserId && currentUserId && asset.ownerUserId === currentUserId);
   return (
     <Menu
       modal={false}

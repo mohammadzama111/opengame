@@ -243,13 +243,12 @@ export function TrashedDesignProjectsSection({
   onRestore: (project: DesignProject) => void;
   onDeletePermanently: (project: DesignProject) => void;
 }) {
-  const { locale, t } = useI18n();
-  const isZh = (locale ?? '').toLowerCase().startsWith('zh');
+  const { t } = useI18n();
   return (
     <TrashedProjectCardsSection
       projects={projects}
-      ariaLabel={isZh ? '已删除的设计项目' : 'Deleted design projects'}
-      heading={isZh ? `已删除的设计项目 (${projects.length})` : `Deleted design projects (${projects.length})`}
+      ariaLabel={t('Deleted design projects')}
+      heading={t('Deleted design projects ({count})', { count: projects.length })}
       cardSize={cardSize}
       readOnly={readOnly}
       selection={selection}
@@ -300,13 +299,12 @@ export function TrashedMotionProjectsSection({
   onRestore: (project: SavedProject) => void;
   onDeletePermanently: (project: SavedProject) => void;
 }) {
-  const { locale, t } = useI18n();
-  const isZh = (locale ?? '').toLowerCase().startsWith('zh');
+  const { t } = useI18n();
   return (
     <TrashedProjectCardsSection
       projects={projects}
-      ariaLabel={isZh ? '已删除的 Motion 项目' : 'Deleted Motion projects'}
-      heading={isZh ? `已删除的 Motion 项目 (${projects.length})` : `Deleted Motion projects (${projects.length})`}
+      ariaLabel={t('Deleted Motion projects')}
+      heading={t('Deleted Motion projects ({count})', { count: projects.length })}
       cardSize={cardSize}
       readOnly={readOnly}
       selection={selection}

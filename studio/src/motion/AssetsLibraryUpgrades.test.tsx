@@ -3,12 +3,15 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryAsset } from '../../../shared/asset-library';
+import { PUBLIC_BASE_META_NAME, resetPublicBaseCache } from '../../../shared/public-base';
 import { AssetDetailWorkspace } from './AssetDetailWorkspace';
 import { AssetGalleryToolbar } from './AssetGalleryToolbar';
 import { useAssetBrowser } from './AssetBrowser';
 import { ProjectCardMoreMenu, ProjectEditDialog } from './ProjectCardPrimitives';
 import { TvAssetsGrid, type MyTvWorkspace } from './tv/TvAssetsSection';
 import { TrashedMotionProjectsSection } from './TrashedStudioProjectsSection';
+import { useStudioProjectCardManager } from './AssetsProjectsBridge';
+import { useAssetDetailQuickActions } from './useAssetsPageUpgrades';
 import { assetRequest } from './assetClient';
 import { invalidateAssetListCache } from './assetCache';
 
@@ -254,5 +257,81 @@ describe('Asset Library UX upgrades', () => {
     expect(onCopyImage).toHaveBeenCalledTimes(1);
     expect(onCopyUrl).toHaveBeenCalledTimes(1);
     expect(onQuick).toHaveBeenCalledWith('relight');
+  });
+
+  it('Copy link and Copy URL preserve the merged-site od-public-base prefix', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const meta = document.createElement('meta');
+    meta.name = PUBLIC_BASE_META_NAME;
+    meta.content = '/studio';
+    meta.setAttribute('data-origin', window.location.origin);
+    meta.setAttribute('data-api', '/studio/_api/site');
+    meta.setAttribute('data-auth', '/studio/_api/auth');
+    meta.setAttribute('data-assets', '/studio/_assets');
+    document.head.appendChild(meta);
+    resetPublicBaseCache();
+
+    let copyProjectLink: (() => void) | undefined;
+    let copyAssetUrl: (() => Promise<void>) | undefined;
+    const sampleAsset: LibraryAsset = {
+      id: 'asset-42',
+      name: 'Poster',
+      modality: 'image',
+      currentVersionId: 'ver-1',
+      createdAt: 1000,
+      updatedAt: 1000,
+      versions: [{
+        id: 'ver-1',
+        source: 'generated',
+        mimeType: 'image/png',
+        bytes: 1024,
+        width: 512,
+        height: 512,
+        createdAt: 1000,
+        references: [],
+      }],
+    };
+    function ClipboardHarness() {
+      const manager = useStudioProjectCardManager({
+        refreshDesign: () => {},
+        refreshMotion: () => {},
+        refreshTv: () => {},
+        onToast: () => {},
+        onError: () => {},
+      });
+      const detail = useAssetDetailQuickActions({
+        selected: sampleAsset,
+        version: sampleAsset.versions[0],
+        validateLibraryReference: () => undefined,
+        reportUseAsReference: () => {},
+        onToastInfo: () => {},
+        onError: () => {},
+        t: (text: string) => text,
+      });
+      copyProjectLink = () => manager.tvActions.onCopyLink?.({ id: 'tv-9', title: 'Pilot', activeCanvasId: 'c1' });
+      copyAssetUrl = detail.copySelectedUrl;
+      return null;
+    }
+
+    try {
+      await act(async () => root.render(<ClipboardHarness />));
+      await act(async () => { copyProjectLink?.(); });
+      await act(async () => { await copyAssetUrl?.(); });
+      expect(writeText).toHaveBeenNthCalledWith(
+        1,
+        `${window.location.origin}/studio/studios/tv/projects/tv-9/canvas/c1`,
+      );
+      expect(writeText).toHaveBeenNthCalledWith(
+        2,
+        `${window.location.origin}/studio/_api/site/motion-api/assets/asset-42/versions/ver-1/file`,
+      );
+    } finally {
+      meta.remove();
+      resetPublicBaseCache();
+    }
   });
 });

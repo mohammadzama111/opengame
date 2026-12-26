@@ -4,6 +4,7 @@ import type { DesignProject } from '../../../shared/design-project';
 import { rankSearchResults } from '../../../shared/fuzzy-search';
 import { designClient } from '../design/designClient';
 import type { Translate } from '../i18n/I18n';
+import { publicUrl } from '../utils/publicBase';
 import type { AssetKind } from './AssetBrowser';
 import type { AssetDraft } from './AssetComposer';
 import type { AssetQuickStudioAction } from './AssetDetailWorkspace';
@@ -180,13 +181,24 @@ export function useAssetsLibrarySummary({
 }) {
   const trashedProjectCount = trashedDesignProjects.length + trashedMotionProjects.length;
 
+  const toGameSearchable = (g: GameCard) => ({
+    id: g.id,
+    title: g.title,
+    description: g.description,
+    tags: [g.genre, ...(g.style ? [g.style] : []), ...(g.setting ? [g.setting] : [])],
+    aliases: [
+      g.title,
+      ...Object.values(g.i18n ?? {}).flatMap(loc => [loc?.title ?? '', loc?.description ?? '']),
+    ],
+  });
+
   const hasMatchingProjectsInAll = useMemo(() => {
     const trimmed = query.trim();
     if (!showAllProjectsShelf || !trimmed) return false;
-    if (rankSearchResults(designProjects ?? [], trimmed, p => ({ id: p.id, title: p.title, tags: [p.scenario ?? 'design'] })).length > 0) return true;
+    if (rankSearchResults(designProjects ?? [], trimmed, p => ({ id: p.id, title: p.title, subtitle: p.scenario ?? 'design', tags: [p.scenario ?? 'design'] })).length > 0) return true;
     if (rankSearchResults(motionProjects ?? [], trimmed, p => ({ id: p.id, title: p.title, subtitle: 'Motion' })).length > 0) return true;
-    if (gameStudioEnabled && rankSearchResults(games ?? [], trimmed, g => ({ id: g.id, title: g.title, description: g.description, tags: [g.genre] })).length > 0) return true;
-    if (opentvCloudEnabled && rankSearchResults(tvProjects ?? [], trimmed, p => ({ id: p.id, title: p.title, tags: [p.kind ?? 'tv'] })).length > 0) return true;
+    if (gameStudioEnabled && rankSearchResults(games ?? [], trimmed, toGameSearchable).length > 0) return true;
+    if (opentvCloudEnabled && rankSearchResults(tvProjects ?? [], trimmed, p => ({ id: p.id, title: p.title, subtitle: p.kind ?? 'tv', tags: [p.kind ?? 'tv'] })).length > 0) return true;
     return false;
   }, [showAllProjectsShelf, query, designProjects, motionProjects, gameStudioEnabled, games, opentvCloudEnabled, tvProjects]);
 
@@ -252,7 +264,7 @@ export function useAssetsLibrarySummary({
       if (gameStudioEnabled) {
         const gameBase = games ?? [];
         const gameShelf = (q
-          ? rankSearchResults(gameBase, q, g => ({ id: g.id, title: g.title, description: g.description, tags: [g.genre] })).map(r => r.item)
+          ? rankSearchResults(gameBase, q, toGameSearchable).map(r => r.item)
           : gameBase
         ).slice(0, gameRowColumns);
         for (const game of gameShelf) {
@@ -337,7 +349,7 @@ export function useAssetDetailQuickActions({
 }) {
   const copySelectedUrl = useCallback(async () => {
     if (!selected || !version) return;
-    const path = assetMediaUrl(selected.id, version.id);
+    const path = publicUrl(assetMediaUrl(selected.id, version.id));
     const absoluteUrl = typeof window !== 'undefined' ? new URL(path, window.location.origin).toString() : path;
     try {
       await navigator.clipboard.writeText(absoluteUrl);
