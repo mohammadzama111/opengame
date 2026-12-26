@@ -18,7 +18,7 @@ import { finishLaneLogout, markOdSilentSignInResolved, pendingGameLogout, resetO
 import { suppressOneTapAfterConfirmedLogout } from './googleOneTap';
 import { hadAuthenticatedSession, markAuthenticatedSession } from './authRecoveryStore';
 import { cancelHostedPopup, hostedPopupPending } from '../utils/hostedPopup';
-import { clearPrivateSwrCache, dispatchPrivateAccountChanged, getPrivateSwrIdentity, setPrivateSwrIdentity, subscribeRemoteAccountChange } from './swrCache';
+import { clearPrivateSwrCache, dispatchPrivateAccountChanged, dispatchVerifiedAccountChanged, getPrivateSwrIdentity, setPrivateSwrIdentity, subscribeRemoteAccountChange } from './swrCache';
 import { resetMotionTrackingIdentity } from './trackingIdentity';
 import type { V2Area, V2Page } from '../../../tracking/v2/enums.ts';
 import { trackV2ElementViewedWithEntryId } from './trackingV2';
@@ -555,8 +555,7 @@ export function acceptVerifiedSession(account: Identity | null, changed: boolean
   }
   if (!changed && hostedAccountSummary?.state === 'signed-in') return hostedAccountChange;
   const workspaceId = account.activeWorkspaceId ?? account.activeWorkspace?.id;
-  const activeWorkspace = account.activeWorkspace ?? account.workspaces?.find(w => w.id === workspaceId);
-  const value = normalizeAccountSummary({ ...account, activeWorkspace });
+  const value = normalizeAccountSummary({ ...account, activeWorkspace: account.activeWorkspace ?? account.workspaces?.find(w => w.id === workspaceId) });
   const change = changed ? advanceHostedAccount() : hostedAccountChange;
   if (changed) {
     invalidateCloudAccountSummary();
@@ -567,7 +566,7 @@ export function acceptVerifiedSession(account: Identity | null, changed: boolean
   setMotionSignedIn(true);
   setPrivateSwrIdentity({ userId: value.userId, workspaceId });
   publishHostedAccount(value);
-  if (changed) dispatchPrivateAccountChanged(false, true);
+  if (changed) dispatchVerifiedAccountChanged();
   return change;
 }
 
@@ -660,7 +659,7 @@ export async function syncHostedAccountAfterSignIn(accept?: (account: CloudAccou
     const value = normalizeAccountSummary(raw);
     const identity = privateAccountIdentity(value);
     if (value.state !== 'signed-in' || (privateSessionEnabled() ? !verifiedSignIn(raw, value) : change !== hostedAccountChange) || (accept && (!identity || !accept(value)))) return null;
-    if (change === hostedAccountChange) clearPrivateSwrCache();
+    if (!privateSessionEnabled()) clearPrivateSwrCache();
     invalidateCloudAccountSummary();
     invalidateCloudBillingSummary();
     recordFreshCloudSummary(raw, true);

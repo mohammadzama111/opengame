@@ -159,6 +159,16 @@ function notifyAccountListeners(): void {
 }
 
 export function dispatchPrivateAccountChanged(signedOut: boolean, remote = false): void {
+  emitAccountChange(signedOut, remote);
+}
+
+// The local identity is already bound. Refresh subscribers without rebroadcasting
+// the change or starting another remote verification.
+export function dispatchVerifiedAccountChanged(): void {
+  emitAccountChange(false, true);
+}
+
+function emitAccountChange(signedOut: boolean, remote: boolean): void {
   const event = new Event('motion:account-changed');
   accountEvents.set(event, { remote, signedOut });
   if (signedOut) signOutDispatchDepth++;
