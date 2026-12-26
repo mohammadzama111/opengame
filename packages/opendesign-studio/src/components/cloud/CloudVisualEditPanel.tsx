@@ -17,17 +17,24 @@ import { useI18n } from '../../i18n';
 import { CloudFieldInput, CloudToolbarButton, useCloudToolbar } from './CloudToolbarButton';
 import { VisualSpacingField } from './VisualSpacingField';
 import { useVisualPanelPosition } from './useVisualPanelPosition';
+import {
+  CloudVisualBorderFields,
+  CloudVisualFontFamilyField,
+  CloudVisualTypographyExtras,
+} from './CloudVisualExtraFields';
 import { getCloudVisualEditCopy } from './visual-edit-copy';
 import styles from './CloudEditor.module.css';
 
 export interface CloudVisualApplyOptions {
   coalesceKey?: string;
   target?: { selector: string; elementId?: string };
+  skipLiveDom?: boolean;
 }
 
 export interface CloudVisualEditPanelProps {
   selected: CloudVisualSelectedElement | null;
   syncVersion: number;
+  focusTextSeq?: number;
   writable: boolean;
   dirty: boolean;
   canUndo: boolean;
@@ -36,7 +43,7 @@ export interface CloudVisualEditPanelProps {
   conflict: boolean;
   busy: boolean;
   agentBusy?: boolean;
-  onPreviewColor?: (patch: Pick<CloudVisualPatch, 'color' | 'backgroundColor'>) => void;
+  onPreviewColor?: (patch: Pick<CloudVisualPatch, 'color' | 'backgroundColor' | 'borderColor'>) => void;
   onApplyPatch: (patch: CloudVisualPatch, options?: CloudVisualApplyOptions) => void;
   onUploadImage: (file: File) => Promise<string | null>;
   onUndo: () => void;
@@ -56,21 +63,10 @@ type EditableCssDraftProp =
 type StyleDraftMap = Record<EditableCssDraftProp, string>;
 
 function buildStyleDrafts(el: CloudVisualSelectedElement | null): StyleDraftMap {
-  if (!el) {
-    return {
-      color: '',
-      backgroundColor: '',
-      fontSize: '',
-      lineHeight: '',
-      borderRadius: '',
-    };
-  }
+  if (!el) return { color: '', backgroundColor: '', fontSize: '', lineHeight: '', borderRadius: '' };
   return {
-    color: el.styles.color,
-    backgroundColor: el.styles.backgroundColor,
-    fontSize: el.styles.fontSize,
-    lineHeight: el.styles.lineHeight,
-    borderRadius: el.styles.borderRadius,
+    color: el.styles.color, backgroundColor: el.styles.backgroundColor,
+    fontSize: el.styles.fontSize, lineHeight: el.styles.lineHeight, borderRadius: el.styles.borderRadius,
   };
 }
 
@@ -81,24 +77,8 @@ function opacityPercent(raw = '') {
 }
 
 export function CloudVisualEditPanel({
-  selected,
-  syncVersion,
-  writable,
-  dirty,
-  canUndo,
-  canRedo,
-  saving,
-  conflict,
-  busy,
-  agentBusy = false,
-  onPreviewColor,
-  onApplyPatch,
-  onUploadImage,
-  onUndo,
-  onRedo,
-  onSave,
-  onDiscard,
-  onClose,
+  selected, syncVersion, focusTextSeq = 0, writable, dirty, canUndo, canRedo, saving, conflict, busy,
+  agentBusy = false, onPreviewColor, onApplyPatch, onUploadImage, onUndo, onRedo, onSave, onDiscard, onClose,
 }: CloudVisualEditPanelProps) {
   const { locale, t } = useI18n();
   const { panelRef, scrollRef, handleProps } = useVisualPanelPosition(selected);
@@ -110,8 +90,13 @@ export function CloudVisualEditPanel({
   const { ColorField, Select, FieldTextarea = Textarea } = useCloudToolbar() ?? {};
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textAreaRef = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+
+  useEffect(() => {
+    if (focusTextSeq > 0) textAreaRef.current?.focus();
+  }, [focusTextSeq]);
 
   const [uploadingImage, setUploadingImage] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -299,7 +284,9 @@ export function CloudVisualEditPanel({
             <label className={styles.visualField}>
               <span>{copy.text}</span>
               <FieldTextarea
+                ref={textAreaRef}
                 aria-label={copy.text}
+                placeholder={copy.dblClickHint}
                 rows={3}
                 disabled={disabled}
                 value={textDraft}
@@ -311,9 +298,7 @@ export function CloudVisualEditPanel({
                   onApplyPatch({ text: nextVal }, { coalesceKey: coalesceFor('text') });
                 }}
                 onBlur={() => {
-                  if (selected.hasElementChildren && !textDraft.trim()) {
-                    setTextDraft(selected.text);
-                  }
+                  if (selected.hasElementChildren && !textDraft.trim()) setTextDraft(selected.text);
                 }}
               />
             </label>
@@ -415,6 +400,7 @@ export function CloudVisualEditPanel({
           {urlError && <p className={styles.visualError} role="alert">{urlError}</p>}
 
           <div className={styles.visualGrid}>
+            <CloudVisualFontFamilyField selected={selected} copy={copy} disabled={disabled} onApplyPatch={onApplyPatch} />
             <div className={styles.visualColors}>{renderColorField('color')}</div>
             <label className={styles.visualField}>
               <span>{copy.fontSize}</span>
@@ -440,6 +426,11 @@ export function CloudVisualEditPanel({
               {renderPixelField('lineHeight', '24')}
             </label>
 
+            <CloudVisualTypographyExtras
+              selected={selected} syncVersion={syncVersion} copy={copy} disabled={disabled}
+              coalesceFor={coalesceFor} onApplyPatch={onApplyPatch}
+            />
+
             <div className={styles.visualField}>
               <span>{copy.textAlign}</span>
               <div className={styles.alignment} role="group" aria-label={copy.textAlign}>
@@ -461,10 +452,16 @@ export function CloudVisualEditPanel({
           </div>
           <div className={styles.visualGrid}>
             <div className={styles.visualColors}>{renderColorField('backgroundColor')}</div>
-            <label className={`${styles.visualField} ${styles.radiusField}`}>
-              <span>{copy.borderRadius}</span>
-              {renderPixelField('borderRadius', '8')}
-            </label>
+            <CloudVisualBorderFields
+              selected={selected} syncVersion={syncVersion} copy={copy} disabled={disabled}
+              coalesceFor={coalesceFor} onApplyPatch={onApplyPatch} onPreviewColor={onPreviewColor}
+              radiusField={(
+                <label className={`${styles.visualField} ${styles.radiusField}`}>
+                  <span>{copy.borderRadius}</span>
+                  {renderPixelField('borderRadius', '8')}
+                </label>
+              )}
+            />
             <div className={styles.visualFull}>
               <span>{copy.opacity}</span>
               <div className={styles.opacity}>
