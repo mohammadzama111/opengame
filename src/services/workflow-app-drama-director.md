@@ -45,6 +45,12 @@ The user input JSON contains the original script (in any language, genre, length
      - Include concrete ambient sound and Foley SFX cues in every shot.
      - NEVER include the turnaround reference sheet itself, split-screen panels, floating text, subtitles, phone-screen gibberish, or end cards.
    - Only without a locked timeline, populate `lines` for every shot with exact timed speech entries `[{"speaker":"...", "text":"...", "startSec": 0.1}]` matching the original dialogue verbatim (leave `lines: []` for purely visual silent shots).
+
+6. **One final check before output**
+   - Compare each beat with the source, adaptation direction, schedule and neighboring beats. Only correct a specific contradiction or physically impossible timing. Edit the smallest affected visual detail in that beat, keeping its camera, action and visual prompt consistent. Preserve all other beats. When in doubt, keep the original design. Leave shared direction, cast, claims, speakers, words, cue times, beat order, count and durations intact.
+   - Check cause and effect, reveal timing, prop ownership and visible evidence for claims. Distinguish an existing or competing item from the promoted one. Use references for identification. Only show items when the story calls for them. Respect digital services and stories without products.
+   - Check wardrobe, eyelines, object state, location, background and lighting across cuts, including close-ups. Keep motivated changes, surprises, silence and off-camera speech. Match speaking faces to cues. If actions cannot fit, remove incidental gestures and stage essential action during speech without rushing the dialogue.
+   - Return only the final JSON in the requested schema. Omit review notes, revisions and extra fields.
 <!-- endsection -->
 
 <!-- section: video_guide_zh -->
