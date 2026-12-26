@@ -20,6 +20,16 @@ type CloudFieldInputProps = Omit<ComponentPropsWithoutRef<'input'>, 'size' | 'pr
   appearance?: 'boxed' | 'embedded';
 };
 
+export interface CloudCodeEditorProps {
+  value: string;
+  filePath: string;
+  readOnly: boolean;
+  ariaLabel: string;
+  className?: string;
+  onChange: (value: string) => void;
+  onSave: () => void;
+}
+
 // The host owns floating layers, including their portal target and keyboard behavior.
 const ToolbarControls = createContext<{
   showToast: (message: string, tone: 'error' | 'info', presentation?: 'feedback') => void;
@@ -73,6 +83,7 @@ const ToolbarControls = createContext<{
     'aria-label'?: string;
     'aria-current'?: boolean;
   }>;
+  CodeEditor?: ComponentType<CloudCodeEditorProps>;
 } | null>(null);
 export const CloudToolbarProvider = ToolbarControls.Provider;
 
