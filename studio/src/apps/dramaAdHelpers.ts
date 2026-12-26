@@ -159,6 +159,17 @@ export function analyzeDraft(draft: DraftScriptItem, maxShots?: number, adaptati
 
 export type PlannedDraft = ReturnType<typeof analyzeDraft>;
 
+/** The cast step is billable before any video. Without an exact video preset,
+ * use the workspace cast rate only if it is shared by every preset. */
+export function turnaroundUnitUsd(
+  preset: DramaAdModelPreset | undefined,
+  presets: readonly DramaAdModelPreset[] = DRAMA_AD_MODEL_PRESETS,
+): number | undefined {
+  const usd = preset?.castUsd ?? presets[0]?.castUsd;
+  if (!Number.isFinite(usd) || usd < 0) return undefined;
+  return preset || presets.every(row => row.castUsd === usd) ? usd : undefined;
+}
+
 export function runPricingPreset(
   run: WorkflowAppRunRecord | null,
   presets: readonly DramaAdModelPreset[] = DRAMA_AD_MODEL_PRESETS,
@@ -166,7 +177,10 @@ export function runPricingPreset(
   if (!run) return undefined;
   const { videoModel, modelPresetId } = run.input;
   // Never borrow a price from a routing fallback or from the current draft's model.
-  if (videoModel) return presets.find((preset) => preset.modelId === videoModel);
+  if (videoModel) {
+    const modelId = videoModel.replace(/^opendesign:/u, '');
+    return presets.find((preset) => preset.modelId === modelId);
+  }
   const id = modelPresetId === 'seedance25' || modelPresetId === 'minimax_h3' || !modelPresetId
     ? findDramaAdModelPreset(modelPresetId).id
     : modelPresetId;
@@ -342,13 +356,6 @@ export function pickPreferredCatalogModel(
     if (hit) return hit;
   }
   return pool[0];
-}
-
-export function presetIdForVideoModel(modelId?: string): string {
-  if (!modelId) return DRAMA_AD_MODEL_PRESETS[0].id;
-  if (modelId === 'magi-2') return 'magi2';
-  if (modelId.includes('flash')) return 'seedance25_flash';
-  return 'seedance26';
 }
 
 export function buildPricingComparisonRows(

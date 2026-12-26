@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import type { Model } from '../../shared/gateway.ts';
 import { DramaClipAspectError } from '../../src/services/workflow-app-stitcher.ts';
-import { authoredDramaPlan } from '../../src/services/workflow-app-drama-template.ts';
+import { authoredDramaPlan, commercePlanner } from '../../src/services/workflow-app-drama-template.ts';
+import type { WorkflowAppLlmPort } from '../../src/services/workflow-app-runner-helpers.ts';
 import { retryDramaSplits } from '../../shared/drama-ad-video.ts';
 import { failedClipKeys, type WorkflowAppRunRecord } from '../../shared/workflow-apps.ts';
 import type { AuthContext } from '../../src/contracts/auth.ts';
@@ -29,7 +30,7 @@ const video: Model = {
 const script = { title: 'Bag', script: '(1) 4s\nHost: Try this!\n(2) 4s\nGuest: So crispy!', imageModel: image.id, videoModel: video.id };
 const item = { ...script, productReference };
 
-function setup(failFirstBatch = false) {
+function setup(failFirstBatch = false, llm?: WorkflowAppLlmPort) {
   const store = createMemoryWorkflowAppsStore();
   const settings = {
     invalidFootage: false, actor: auth, models: [image, video], available: true,
@@ -47,7 +48,7 @@ function setup(failFirstBatch = false) {
       if (!settings.available) return [];
       return refs.map(ref => ({ ...ref, ...settings.metadata }));
     },
-    llm: {
+    llm: llm ?? {
       async planDramaAd(input) {
         paidPlans.push(Boolean(input.hasProductReference));
         return compileDramaAdPlanFallback(input);
@@ -371,6 +372,35 @@ const originalSample = `
 `.trim();
 
 describe('Original commerce-dialogue template in the Studio runner', () => {
+  it('submits the saved per-shot delivery guide even when Pilot omits it and a single clip is retried', async () => {
+    const { post, runner, jobs, read } = setup(false, {
+      commerceDirector: true,
+      async planDramaAd(input) {
+        const planner = (await commercePlanner(input))!;
+        return planner.complete({
+          title: '试用', cast: '店主三视图', continuity: '店主站在柜台后。', keywords: [],
+          shots: [{ name: '展示', camera: '举起杯子。' }, { name: '说明', camera: '按下杯盖。' }],
+        }, planner.model);
+      },
+    });
+    const text = '(1) 5s\n店主：这个杯子好用，\n(2) 7s\n店主：按下这个开关，就能单手打开，喝完再按一下就能关上。';
+    const response = await post('', { mode: 'auto', items: [{ ...item, script: text }] });
+    assert.equal(response.status, 201);
+    const { runs } = await response.json() as { runs: WorkflowAppRunRecord[] };
+    const id = runs[0].runId;
+    for (let i = 0; i < 4; i++) await runner.tickOnce();
+    const saved = (await read(id))!;
+    assert.equal(saved.status, 'succeeded', saved.errorMessage ?? undefined);
+    assert.match(jobs[1].prompt, /下段接着说/);
+    assert.match(jobs[2].prompt, /承接上段.*分组连读/);
+    assert.equal(jobs[2].prompt.split('按下这个开关').length, 2);
+    assert.equal((await post('/' + id + '/shots/2/reroll', { videoModel: video.id })).status, 200);
+    await runner.tickOnce();
+    await runner.tickOnce();
+    assert.equal(jobs.length, 4);
+    assert.equal(jobs[3].prompt, jobs[2].prompt);
+  });
+
   it('reuses the approved plan for an exact match alone, never the paid footage or the source-specific edit list', async () => {
     const { post, runner, read, jobs, paidPlans } = setup();
     const source = originalSample.replace(/\n+/g, '\n');

@@ -22,6 +22,16 @@ export interface DramaSoftRoleHint {
 
 interface ZhVideoMeta {
   readonly offscreenPrefix: string;
+  readonly pacing: {
+    readonly camera: string;
+    readonly performance: string;
+    readonly sparse: string;
+    readonly steady: string;
+    readonly dense: string;
+    readonly carryIn: string;
+    readonly carryOut: string;
+    readonly line: string;
+  };
   readonly sheetProductReference: string;
   readonly retryParts: readonly [string, string];
   readonly productReference: string;
@@ -276,13 +286,21 @@ function formatStartSec(startSec: number): string {
  */
 export function compileDramaAdVideoPrompt(input: {
   readonly plan: WorkflowAppDramaPlan;
-  readonly shot: Pick<WorkflowAppShotState, 'camera' | 'dialogue' | 'visualPrompt' | 'durationSec' | 'lines'>;
+  readonly shot: Pick<WorkflowAppShotState, 'camera' | 'dialogue' | 'visualPrompt' | 'durationSec' | 'lines'> & { readonly index?: number };
   readonly script?: string;
   readonly feedback?: string;
   readonly hasProductReference?: boolean;
 }): string {
-  // The template compiled the entire prompt including dialogue and blocking.
-  if (input.plan.templateId) return input.shot.visualPrompt;
+  // Keep the template prompt intact. New plans store one delivery guide per
+  // original shot index so retrying a subset uses exactly the same directions.
+  if (input.plan.templateId) {
+    const guide = input.plan.beats.find(beat => beat.index === input.shot.index)?.deliveryGuide;
+    const prompt = guide ? input.shot.visualPrompt + '\n' + guide : input.shot.visualPrompt;
+    if (prompt.length > MAX_GENERATION_PROMPT_LENGTH) {
+      throw new Error('Shot prompt exceeds the model limit. Shorten the script or visual notes before generating.');
+    }
+    return prompt;
+  }
   const skill = loadDramaAdDirectorSkill();
   const sampleText = [
     input.script ?? '',

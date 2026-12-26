@@ -7,11 +7,58 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from drama_caption_sync import align_scene
 
 # Python -I ignores both the job directory and PYTHONPATH.
 spec = importlib.util.spec_from_file_location('commerce_finish', Path(__file__).with_name('finish.py'))
 template = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(template)
+_original_audio = template._scene_audio
+_original_chunks = template._chunks
+
+
+def _studio_audio(folder, index, scene, path, length, native, offset, cues, progress):
+    first = len(cues)
+    samples = _original_audio(folder, index, scene, path, length, native, offset, cues, progress)
+    if native:
+        cues[first:] = align_scene(cues[first:], samples, offset)
+    return samples
+
+
+def _protected_chunks(text, keywords):
+    """Repair only cuts that split a literal offer or product name."""
+    parts = _original_chunks(text)
+    if len(parts) < 2:
+        return parts
+    joined = ''.join(parts)
+    protected = set()
+    for term in keywords:
+        if term and template._units(term) <= 12.3:
+            for match in re.finditer(re.escape(term), joined):
+                protected.update(range(match.start() + 1, match.end()))
+    for match in re.finditer(r'\d+(?:[.块]\d+)?(?:元购|块钱|分钱|元|克|斤|%|％)?', joined):
+        protected.update(range(match.start() + 1, match.end()))
+    start = 0
+    for i in range(len(parts) - 1):
+        cut = start + len(parts[i])
+        if cut in protected:
+            stop = cut + len(parts[i + 1])
+            options = []
+            for pos in range(start + 1, stop):
+                if pos in protected:
+                    continue
+                left, right = joined[start:pos], joined[pos:stop]
+                if max(template._units(left), template._units(right)) <= 12.3:
+                    phrase_end = right[0] in template.PUNCT or left[-1] in template.PUNCT
+                    options.append((not phrase_end, max(template._units(left), template._units(right)), abs(pos - cut), pos))
+            if options:
+                cut = min(options)[-1]
+                parts[i], parts[i + 1] = joined[start:cut], joined[cut:stop]
+        start = cut
+    return [part.strip(' ，。、；：,.') for part in parts if part.strip(' ，。、；：,.')]
 
 
 def _stop(*_):
@@ -66,6 +113,8 @@ def main():
             line['text'] = re.sub(r'[\x00-\x1f\x7f]', ' ', line['text'])
     plan['font'] = re.sub(r'[^\w .-]', '', plan.get('font') or '')[:100].strip() or 'Noto Sans CJK SC'
     template._run = _run_media
+    template._scene_audio = _studio_audio
+    template._chunks = lambda text: _protected_chunks(text, plan.get('keywords', []))
     film = template.assemble(folder, plan, progress=lambda _: None)
     film.replace(folder / 'final.mp4')
 

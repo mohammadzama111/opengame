@@ -31,6 +31,7 @@ The user input JSON contains the original script (in any language, genre, length
 
 5. **Shot-by-Shot Directing & Timed Dialogue (`beats`)**:
    - Respect the timing mode of each script. In original mode the supplied section lengths are fixed. In smart mode follow the app's timed dialogue and fit gestures and listener reactions into the speech. Preserve the intended action in each section.
+   - In `camera`, time gestures and breaths to natural clauses. Let a continuing speaker carry the same cadence through cuts. In dense lines shorten pauses while protecting spoken prices, quantities and conditions. In sparse lines use the remaining time for a silent reaction or action.
    - When `lockedTimeline` is present, direct the supplied schedule exactly. Each index maps to one clip. Keep all clips within the given section boundaries, match lip movement and reactions to the timed speaker changes, and treat a split utterance as continuous. Keep the exact names in `requiredOnScreenSpeakers` plus any clearly present silent characters. Never cast a gaze direction, wardrobe, prop, movement or camera as a character. Return visual directions only for these beats. The server supplies speech and subtitles from the original script.
    - Without a locked timeline, plan 1 to `maxShots` clips of 4–10 seconds each. For dialogue use a crisp ad delivery averaging about 5.2 spoken Chinese syllables or 2.6 English words per second including short pauses. Count numbers as spoken. Keep brand names, prices and conditions intelligible. Start the next line promptly, with actions under speech. Respect explicit silent shots.
    - For each shot, write 2–4 concrete, timed camera beats inside that shot's duration (e.g., `0–2s ... 2–5s ...`):
@@ -47,6 +48,7 @@ The user input JSON contains the original script (in any language, genre, length
 <!-- endsection -->
 
 <!-- section: video_guide_zh -->
+按台词起点自然接话，长句分意群换气，同一人跨镜连读。台词密集时缩短停顿，价格和数量仍要清楚。台词短时用动作或反应补足画面，保持正常语速。
 竖屏9:16，沉浸式剧情短片，画面风格与题材严格忠实于设定。参考图1仅供认脸、服装、形态与道具，三视图是同一个角色的不同角度，严禁把参考图本身、白底、分格或多人复制进影片。每个角色只有一个。开场立刻是实景动作，直接硬切、动作接剪、景别变化明确。旁白与画外音不出镜，对白是清楚准确的中文普通话，严格按引号内台词逐字表演、口型同步、语速流畅，互相接话，只有说话者张嘴。保留自然环境底噪与关键拟音，无画外配乐、无字幕、无标题、无气泡文字或水印。
 <!-- endsection -->
 
@@ -55,6 +57,7 @@ The user input JSON contains the original script (in any language, genre, length
 <!-- endsection -->
 
 <!-- section: video_guide_en -->
+Start each line on cue and breathe at natural clause boundaries. Carry the same voice and pace across cuts within a sentence. Shorten pauses in dense lines while keeping prices and quantities clear. Use spare time for reactions without stretching words.
 Vertical 9:16 immersive short-drama film strictly faithful to the story genre and visual style. Reference Image 1 is strictly for character identity, outfit, anatomy, and prop consistency—the multi-angle turnaround poses represent ONE character, NEVER render the turnaround sheet itself, white studio backdrop, split grids, or duplicate clones into the film. Open immediately on live-scene action with crisp cuts and varied framing. Off-camera narration never appears on screen. Spoken dialogue is clear, natural English performed verbatim from the quoted lines below with accurate lip-sync and fluid pacing; only the active speaker opens their mouth. Keep natural room tone and realistic Foley SFX; no background music, no subtitles, no captions, no speech bubbles, and no watermarks.
 <!-- endsection -->
 
@@ -63,12 +66,23 @@ Vertical 9:16 immersive short-drama film strictly faithful to the story genre an
 <!-- endsection -->
 
 <!-- section: video_guide_other -->
+Start each line on cue and breathe at natural clause boundaries. Carry the same voice and pace across cuts within a sentence. Shorten pauses in dense lines while keeping prices and quantities clear. Use spare time for reactions without stretching words.
 Vertical 9:16 immersive short-drama film strictly faithful to the story genre and visual style. Reference Image 1 is strictly for character identity, outfit, anatomy, and prop consistency—the multi-angle turnaround poses represent ONE character, NEVER render the turnaround sheet itself, white studio backdrop, split grids, or duplicate clones into the film. Open immediately on live-scene action with crisp cuts and varied framing. Spoken dialogue MUST be in the exact original language of the quoted lines below, performed verbatim with accurate lip-sync and fluid pacing; only the active speaker opens their mouth. Keep natural room tone and realistic Foley SFX; no background music, no subtitles, no captions, no speech bubbles, and no watermarks.
 <!-- endsection -->
 
 <!-- section: video_meta_json -->
 {
   "zh": {
+    "pacing": {
+      "camera": "在 camera 中用动作和换气体现以下节奏，保留原对白和时间轴。除非原稿或改编要求明确指定，避免自行添加拖音、慢读或句间长停顿。让动作和镜头配合说话节奏。",
+      "performance": "以下为表演要求，不念出。只说对白时间表中引号内的台词，逐句按时起声，品牌、价格、数量和活动条件说完整。镜头动作不能挤占下一句时间。",
+      "sparse": "台词较短，正常语速说完，用动作和无声反应填补余下时间，避免拖音。",
+      "steady": "按语意连贯说完，逗号轻停，动作与口播同步，避免先抢读再空等。",
+      "dense": "台词密集，紧凑接话，缩短句间停顿，动作与对白同时进行，保持清晰咬字，避免吞字或截尾。",
+      "carryIn": "开头承接上段同一人的语气和语速，切镜不重新起调。",
+      "carryOut": "末句由同一人在下段接着说，切镜时保留语势。",
+      "line": "第{line}条对白依次按以下片内时段分组连读，{ranges}。"
+    },
     "smartTiming": "信息流广告节奏，中文含短停顿平均每秒约5.2个发音字。开口利落，按时间表立即接话，动作和反应与对白同步。价格、品牌和活动条件说清楚。原话逐字说完，不增删、不截尾，不为动作停下来等。",
     "originalTiming": "严格按原稿时长完成对白。口播短促紧凑、清晰利落，按时间表立即接话，动作与对白同时进行，不留空拍。所有台词逐字说完，不增删、不改写、不截尾。",
     "retryParts": ["立即进入动作，结尾留出动作衔接。", "承接上段动作与视线，保持场景与道具一致，不重演开场。"],

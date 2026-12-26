@@ -36,6 +36,7 @@ import {
   estimateDraftBatch,
   productPhotoWarning,
   runPricingPreset,
+  turnaroundUnitUsd,
   type DraftProductPhoto,
   type DraftScriptItem,
   type PlannedDraft,
@@ -369,6 +370,8 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     ?? (selectedDrafts.length ? dramaVideoWarning(models.selectedVideoModel, selectedClips, t) : undefined);
   const selectedShotCounts = useMemo(() => selectedDrafts.map((d) => d.plan.shots.length), [selectedDrafts]);
   const selectedPreset = models.pricingRows.find((row) => row.isSelected)?.preset;
+  const castUnitUsd = turnaroundUnitUsd(selectedPreset, bootstrap?.modelPresets);
+  const castEstimateUsd = castUnitUsd === undefined ? undefined : selectedDrafts.length * castUnitUsd;
   const liveEstimate = selectedPreset ? estimateDraftBatch(selectedPreset, selectedShotCounts, runMode) : null;
 
   const queueCounts = useMemo(() => {
@@ -536,7 +539,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
       const videoModel = models.selectedVideoModel?.modelId;
       const res = await submitWorkflowAppBatch(activeSlug, {
         mode: runMode,
-        modelPresetId: models.effectivePresetId,
+        modelPresetId: selectedPreset?.id,
         ...(imageModel ? { imageModel } : {}),
         ...(videoModel ? { videoModel } : {}),
         adaptationNote: adaptationNote.trim() || undefined,
@@ -545,7 +548,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
           script: d.script,
           timingMode: d.timingMode,
           ...(d.productPhoto?.status === 'ready' ? { productReference: d.productPhoto.reference } : {}),
-          modelPresetId: models.effectivePresetId,
+          modelPresetId: selectedPreset?.id,
           ...(imageModel ? { imageModel } : {}),
           ...(videoModel ? { videoModel } : {}),
           adaptationNote: adaptationNote.trim() || undefined,
@@ -757,6 +760,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     filteredRuns,
     selectedRun,
     selectedRunPreset,
+    selectedRunCastUsd: turnaroundUnitUsd(selectedRunPreset, bootstrap?.modelPresets),
     rerollPreset: models.selectedVideoModel ? selectedPreset : selectedRunPreset,
     selectedShotCounts,
     drafts,
@@ -772,6 +776,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     showNoteBox,
     setShowNoteBox,
     liveEstimate,
+    castEstimateUsd,
     queueScope,
     setQueueScope,
     queueFilter,

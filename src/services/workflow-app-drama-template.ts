@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { commerceSchedule, isTemplateExample } from '../../shared/drama-ad-template.ts';
-import { isDramaVoiceOnly } from '../../shared/drama-ad-timeline.ts';
+import { estimateDramaSpeechSeconds, isDramaVoiceOnly } from '../../shared/drama-ad-timeline.ts';
 import type { WorkflowAppDramaPlan } from '../../shared/workflow-apps.ts';
 import { dialogueFromBeatLines, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
 import { buildSrtFromBeats, type WorkflowAppLlmPlanInput } from './workflow-app-runner-helpers.ts';
@@ -40,7 +40,7 @@ async function invoke<T>(data: object): Promise<T> {
   });
 }
 
-function toPlan({ timeline, templateId }: Schedule, plan: DirectedPlan, modelUsed?: string): WorkflowAppDramaPlan {
+function toPlan({ timeline, templateId }: Schedule, plan: DirectedPlan, modelUsed?: string, delivery: string[] = []): WorkflowAppDramaPlan {
   if (plan.scenes.length !== timeline.shots.length || plan.videos.length !== plan.scenes.length) {
     throw new Error('Director scene count changed. Review the script before generating.');
   }
@@ -55,6 +55,7 @@ function toPlan({ timeline, templateId }: Schedule, plan: DirectedPlan, modelUse
     return {
       index: i + 1, durationSec, camera: scene.camera, action: scene.name, lines,
       dialogue: dialogueFromBeatLines(lines), visualPrompt: video.prompt,
+      ...(delivery[i] && { deliveryGuide: delivery[i] }),
     };
   });
   return {
@@ -72,6 +73,57 @@ export async function authoredDramaPlan(script: string, note?: string): Promise<
   return toPlan(schedule, await invoke<DirectedPlan>({ script, example: true }));
 }
 
+// The template times entire turns. Divide only the available speaking window
+// into natural groups, never splitting decimals, thousands or currency units.
+function clauseRanges(text: string, start: number, end: number): string[] {
+  const clauses = text.split(/(?<=[。！？，、；!?;])|(?<=,)(?!\d)/u);
+  const weights = clauses.map(clause => estimateDramaSpeechSeconds([clause])).filter(weight => weight > 0);
+  if (weights.length < 2) return [];
+  const total = weights.reduce((a, b) => a + b, 0);
+  const span = Math.min(end - start, total / MIN_SPEECH_SHARE);
+  if (span < 2.5) return [];
+  let elapsed = 0;
+  let from = start;
+  const ranges: string[] = [];
+  for (const weight of weights) {
+    elapsed += weight;
+    const until = start + span * elapsed / total;
+    // Group quick interjections with their neighbours, including a short tail.
+    if (elapsed < total && (until - from < 0.9 || start + span - until < 0.9)) continue;
+    ranges.push(`${from.toFixed(2)}–${until.toFixed(2)}s`);
+    from = until;
+  }
+  return ranges;
+}
+
+// When natural delivery occupies less than 60% of the slot, leave time
+// for a reaction instead of asking the model to stretch every syllable.
+const MIN_SPEECH_SHARE = 0.6;
+
+function guidePacing(shots: Schedule['timeline']['shots']): string[] {
+  const meta = loadDramaAdDirectorSkill().meta.zh.pacing;
+  const continues = (i: number) => {
+    const last = shots[i]?.lines.at(-1);
+    return last && last.speaker === shots[i + 1]?.lines[0]?.speaker && !/[。！？!?….][”’"]?$/u.test(last.text.trim());
+  };
+  return shots.map((shot, i) => {
+    if (!shot.lines.length) return '';
+    const spoken = estimateDramaSpeechSeconds(shot.lines.map(line => line.text));
+    const share = spoken / (shot.durationSec - shot.lines[0].startSec);
+    const cues = [share > 1 ? meta.dense : share < MIN_SPEECH_SHARE ? meta.sparse : meta.steady];
+    if (continues(i - 1)) cues.push(meta.carryIn);
+    for (const [j, line] of shot.lines.entries()) {
+      const end = shot.lines[j + 1]?.startSec ?? shot.durationSec - 0.08;
+      const ranges = clauseRanges(line.text, line.startSec, end);
+      if (ranges.length > 1) {
+        cues.push(meta.line.replace('{line}', String(j + 1)).replace('{ranges}', ranges.join(', ')));
+      }
+    }
+    if (continues(i)) cues.push(meta.carryOut);
+    return cues.join('');
+  });
+}
+
 /** Keep AMR Pilot as the only planner transport. The template owns both sides of the JSON contract. */
 export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
   const schedule = input.commerce;
@@ -85,11 +137,19 @@ export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
   })) : undefined;
   const source = { script: input.script, direction: input.adaptationNote, locked };
   const request = await invoke<{ model: string; instructions: string; text: string }>(source);
+  const meta = loadDramaAdDirectorSkill().meta.zh.pacing;
+  const cues = guidePacing(schedule.timeline.shots);
+  const payload = JSON.parse(request.text) as { scenes: { pacing?: string }[] };
+  for (const [i, scene] of payload.scenes.entries()) {
+    if (cues[i]) scene.pacing = meta.camera + cues[i];
+  }
+  const delivery = cues.map(cue => cue && meta.performance + cue);
   return {
     ...request,
+    text: JSON.stringify(payload),
     async complete(answer: Record<string, unknown>, model: string) {
       const plan = await invoke<DirectedPlan>({ ...source, answer });
-      return toPlan(schedule, plan, model);
+      return toPlan(schedule, plan, model, delivery);
     },
   };
 }

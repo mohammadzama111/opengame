@@ -38,6 +38,7 @@ interface DramaAdStagePanelProps {
   readonly activeSlug: string;
   readonly selectedRun: WorkflowAppRunRecord | null;
   readonly selectedRunPreset: DramaAdModelPreset | undefined;
+  readonly selectedRunCastUsd: number | undefined;
   readonly rerollPreset: DramaAdModelPreset | undefined;
   readonly selectedVideoModel: Model | undefined;
   readonly stageTab: DramaAdStageTab;
@@ -67,6 +68,7 @@ export function DramaAdStagePanel({
   activeSlug,
   selectedRun,
   selectedRunPreset,
+  selectedRunCastUsd,
   rerollPreset,
   selectedVideoModel,
   stageTab,
@@ -631,8 +633,8 @@ export function DramaAdStagePanel({
                 <div className="od-wa-tray-hd">
                   <span>{t('Refine & Reroll Turnaround')}</span>
                   <span className="od-wa-mono od-wa-field-dim">
-                    {selectedRunPreset
-                      ? t('Est. {usd}', { usd: fmtUsd(selectedRunPreset.castUsd) })
+                    {selectedRunCastUsd !== undefined
+                      ? t('Est. {usd}', { usd: fmtUsd(selectedRunCastUsd) })
                       : t('Estimate unavailable')}
                   </span>
                 </div>

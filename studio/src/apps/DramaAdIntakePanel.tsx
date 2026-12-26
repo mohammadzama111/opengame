@@ -39,6 +39,7 @@ interface DramaAdIntakePanelProps {
   readonly adaptationNote: string;
   readonly showNoteBox: boolean;
   readonly liveEstimate: Pick<DramaAdCostEstimate, 'stageNowUsd' | 'remainingAfterApprovalUsd' | 'totalUsd' | 'unitShotUsd'> | null;
+  readonly castEstimateUsd: number | undefined;
   readonly submitting: boolean;
   readonly onAddBlankDraft: () => void;
   readonly onSelectDraft: (id: string) => void;
@@ -212,6 +213,7 @@ export function DramaAdIntakePanel({
   adaptationNote,
   showNoteBox,
   liveEstimate,
+  castEstimateUsd,
   submitting,
   onAddBlankDraft,
   onSelectDraft,
@@ -240,6 +242,8 @@ export function DramaAdIntakePanel({
   const summaryId = useId();
   const plan = activeDraft?.plan;
   const tooManyScripts = selectedDraftCount > MAX_BATCH_ITEMS;
+  const reviewFirst = runMode === 'confirm_turnaround';
+  const stageUsd = reviewFirst ? castEstimateUsd : liveEstimate?.stageNowUsd;
   const draftTitle = (draft: PlannedDraft) =>
     draft.title.trim() || t('Script {num}', { num: drafts.indexOf(draft) + 1 });
 
@@ -540,12 +544,12 @@ export function DramaAdIntakePanel({
       <div className="od-wa-pane-foot">
         <div className="od-wa-est-box">
           <span className="od-wa-field-dim">
-            {runMode === 'confirm_turnaround'
+            {reviewFirst
               ? t('Stage 1 est. (turnaround · {count})', { count: selectedDraftCount })
               : t('Full run est. (24h auto · {count})', { count: selectedDraftCount })}
           </span>
           <span className="od-wa-est-usd od-wa-mono">
-            {!tooManyScripts && !batchWarning && liveEstimate ? fmtUsd(liveEstimate.stageNowUsd) : t('Estimate unavailable')}
+            {!tooManyScripts && !batchWarning && stageUsd !== undefined ? fmtUsd(stageUsd) : t('Estimate unavailable')}
           </span>
         </div>
         <div className="od-wa-est-sub">
@@ -564,11 +568,19 @@ export function DramaAdIntakePanel({
           {!tooManyScripts && !batchWarning && liveEstimate && selectedDraftCount > 0 && (
             <>
               {t('Est. per clip: {usd}', { usd: fmtUsd(liveEstimate.unitShotUsd) })}
-              {runMode === 'confirm_turnaround' && ` · ${t('Est. video: {video} · Total: {total}', {
+              {reviewFirst && ` · ${t('Est. video: {video} · Total: {total}', {
                 video: fmtUsd(liveEstimate.remainingAfterApprovalUsd),
                 total: fmtUsd(liveEstimate.totalUsd),
               })}`}
               {` · ${t('Actual charges may vary.')}`}
+            </>
+          )}
+          {!tooManyScripts && !batchWarning && !liveEstimate && selectedVideoModel && selectedDraftCount > 0 && (
+            <>
+              {!reviewFirst && castEstimateUsd !== undefined &&
+                `${t('Turnaround')} ${t('Est. {usd}', { usd: fmtUsd(castEstimateUsd) })} · `}
+              {t('No video estimate for {model}.', { model: selectedVideoModel.label })}
+              {` ${t('Actual charges may vary.')}`}
             </>
           )}
         </div>

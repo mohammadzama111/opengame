@@ -9,7 +9,6 @@ import { DramaAdModals } from './DramaAdModals';
 import { DramaAdQueuePanel } from './DramaAdQueuePanel';
 import { DramaAdStagePanel } from './DramaAdStagePanel';
 import { SchemaWorkflowAppMain } from './SchemaWorkflowAppMain';
-import { presetIdForVideoModel } from './dramaAdHelpers';
 import { useWorkflowAppWorkbench } from './useWorkflowAppWorkbench';
 import './workflowApps.css';
 import './workflowAppsStage.css';
@@ -122,6 +121,7 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
             adaptationNote={wb.adaptationNote}
             showNoteBox={wb.showNoteBox}
             liveEstimate={wb.liveEstimate}
+            castEstimateUsd={wb.castEstimateUsd}
             submitting={wb.submitting}
             onAddBlankDraft={wb.addBlankDraft}
             onSelectDraft={wb.setActiveDraftId}
@@ -135,11 +135,7 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
             onPreviewProductPhoto={wb.setLightboxUrl}
             onRunModeChange={wb.setRunMode}
             onChooseImageModel={wb.setSelectedImageModelId}
-            onChooseVideoModel={(id) => {
-              wb.setSelectedVideoModelId(id);
-              const chosen = wb.pickerVideoModels.find((m) => m.id === id);
-              if (chosen) wb.setModelPresetId(presetIdForVideoModel(chosen.modelId));
-            }}
+            onChooseVideoModel={wb.setSelectedVideoModelId}
             onChooseModelPreset={wb.setModelPresetId}
             onLockedModelClick={wb.openLockedModelGate}
             onOpenModelSettings={wb.chrome?.openModelSettings}
@@ -177,6 +173,7 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
               activeSlug={wb.activeSlug}
               selectedRun={wb.selectedRun}
               selectedRunPreset={wb.selectedRunPreset}
+              selectedRunCastUsd={wb.selectedRunCastUsd}
               rerollPreset={wb.rerollPreset}
               selectedVideoModel={wb.selectedVideoModel}
               stageTab={wb.stageTab}

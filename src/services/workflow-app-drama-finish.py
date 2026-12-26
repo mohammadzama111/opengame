@@ -7,10 +7,14 @@ its private job directory. Never execute a command or open a path from the plan.
 import json
 import math
 import re
+import sys
 import wave
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from drama_caption_sync import align_scene
 
 
 RATE = 48000
@@ -231,7 +235,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
 def finish(folder):
     plan = json.loads((folder / 'finish.json').read_text(encoding='utf-8'))
     voice, anchors = _assemble_audio(folder, plan['scenes'])
-    _captions(folder, _align_cues(plan.get('cues', []), voice, anchors), plan)
+    cues = _align_cues(plan.get('cues', []), voice, anchors)
+    start = first = 0
+    for scene in plan['scenes']:
+        end = start + scene['duration']
+        stop = first
+        while stop < len(cues) and cues[stop][1] <= end + .001:
+            stop += 1
+        if first < stop and cues[first][0] >= start - .001:
+            segment = voice[round(start * RATE):round(end * RATE)]
+            cues[first:stop] = align_scene(cues[first:stop], segment, start)
+        start, first = end, stop
+    _captions(folder, cues, plan)
     _save(folder / 'clean.wav', voice)
     if plan.get('music', True):
         voice += _music(voice)

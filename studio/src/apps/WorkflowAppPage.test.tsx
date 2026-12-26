@@ -18,7 +18,7 @@ import * as assetClient from '../motion/assetClient';
 import { invalidateGatewayCache } from '../motion/gatewayClient';
 import { dispatchPrivateAccountChanged } from '../motion/swrCache';
 import { WorkflowAppPage } from './WorkflowAppPage';
-import { buildExportTreePreview, estimateDraftBatch, runPricingPreset } from './dramaAdHelpers';
+import { buildExportTreePreview, estimateDraftBatch, runPricingPreset, turnaroundUnitUsd } from './dramaAdHelpers';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -399,6 +399,10 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     const custom = { ...DRAMA_AD_MODEL_PRESETS[0], shotUsd: 0.24, videoUsd: 1, castUsd: 0.10 };
     expect(runPricingPreset(run, [custom])).toEqual(custom);
     expect(runPricingPreset({ ...run, input: { ...run.input, videoModel: 'unpriced' } }, [custom])).toBeUndefined();
+    expect(turnaroundUnitUsd(undefined, [custom])).toBe(0.10);
+    expect(turnaroundUnitUsd(undefined, [custom, DRAMA_AD_MODEL_PRESETS[1]])).toBeUndefined();
+    expect(turnaroundUnitUsd(undefined, [])).toBeUndefined();
+    expect(turnaroundUnitUsd(undefined, [{ ...custom, castUsd: 0 }])).toBe(0);
     const batch = estimateDraftBatch(custom, [2, 0], 'confirm_turnaround');
     expect(batch.stageNowUsd).toBeCloseTo(0.20);
     expect(batch.remainingAfterApprovalUsd).toBeCloseTo(1.48);
@@ -750,6 +754,75 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     await act(async () => pickers[pickers.length - 1].click());
     await act(async () => button(label, document.querySelector('[role="listbox"][aria-label="Generation model"]')!).click());
   }
+
+  const flashModel = 'doubao-seedance-2-6-flash-261215';
+  const fiveScenes = Array.from({ length: 5 }, (_, i) => `第${i + 1}段 9秒\n店主：今天的煎锅怎么用？`).join('\n');
+
+  function flashCatalog(url: string, quoted: boolean) {
+    if (url === workflowAppsApiPath('/drama-ad/bootstrap')) {
+      const otherRates = DRAMA_AD_MODEL_PRESETS.filter(preset => preset.modelId !== flashModel);
+      const rate = { ...otherRates[0], id: 'workspace-flash', modelId: flashModel, shotUsd: 0.09 };
+      return Response.json({ bootstrap: { modelPresets: quoted ? [...otherRates, rate] : otherRates } });
+    }
+    if (url.includes('/models/catalog') || /\/models(?:\?|$)/.test(url)) {
+      return Response.json({ mode: 'opendesign', models: [
+        { id: 'opendesign:seedream-5.0-flash', provider: 'opendesign', modelId: 'seedream-5.0-flash',
+          label: 'Seedream 5.0 Flash', modality: 'image', source: 'live', mode: 'text-to-image' },
+        { id: 'opendesign:' + flashModel, provider: 'opendesign', modelId: flashModel, label: 'Seedance 2.6 Flash',
+          modality: 'video', source: 'live', mode: 'text-to-video', nativeOptions: { durations: [9], image_roles: ['reference'] } },
+      ] });
+    }
+    return videoCatalog(url);
+  }
+
+  it('quotes the cast independently and never submits the preset of a different Flash model', async () => {
+    const { requests } = await renderWorkbench([], url => flashCatalog(url, false));
+    const intake = container.querySelector('section[aria-label="Script Intake"]')!;
+    const editor = intake.querySelector('textarea')!;
+    const now = () => intake.querySelector('.od-wa-est-usd')?.textContent;
+    await enterDialogue(editor, fiveScenes);
+    expect(intake.textContent).toContain('Clips: 5 · 45s');
+    expect(now()).toBe('$0.04');
+    expect(intake.querySelector('.od-wa-est-sub')?.textContent).toContain('Seedance 2.6 Flash');
+    await act(async () => button('New script', intake).click());
+    await enterDialogue(editor, fiveScenes);
+    expect(now()).toBe('$0.08');
+    await act(async () => button('Full auto 24h', intake).click());
+    expect(now()).not.toContain('$');
+    expect(intake.querySelector('.od-wa-est-sub')?.textContent).toContain('$0.08');
+    await act(async () => button('Review cast first', intake).click());
+    await act(async () => button('Generate turnarounds & queue', intake).click());
+    const request = requests.mock.calls.find(([url, init]) => url === dramaRunsPath && init?.method === 'POST');
+    const body = JSON.parse(String(request?.[1]?.body));
+    for (const payload of [body, ...body.items]) {
+      expect(payload.videoModel).toBe(flashModel);
+      expect(payload.modelPresetId).toBeUndefined();
+    }
+  });
+
+  it('uses the exact workspace Flash preset for a five-clip estimate and submission', async () => {
+    const { requests } = await renderWorkbench([], url => flashCatalog(url, true));
+    const intake = container.querySelector('section[aria-label="Script Intake"]')!;
+    await enterDialogue(intake.querySelector('textarea')!, fiveScenes);
+    expect(intake.textContent).toContain('Est. video: $0.45 · Total: $0.49');
+    await act(async () => button('Full auto 24h', intake).click());
+    expect(intake.querySelector('.od-wa-est-usd')?.textContent).toBe('$0.49');
+    await act(async () => button('Submit to 24h auto queue', intake).click());
+    const request = requests.mock.calls.find(([url, init]) => url === dramaRunsPath && init?.method === 'POST');
+    const body = JSON.parse(String(request?.[1]?.body));
+    expect(body.modelPresetId).toBe('workspace-flash');
+    expect(body.items[0].modelPresetId).toBe('workspace-flash');
+  });
+
+  it.each([true, false])('uses the saved Flash model for approval, with a separate cast reroll estimate (quoted=%s)', async quoted => {
+    const base = makeSampleRun();
+    const run = { ...base, input: { ...base.input, modelPresetId: 'seedance25_flash', videoModel: 'opendesign:' + flashModel } };
+    await renderWorkbench([run], url => flashCatalog(url, quoted));
+    await act(async () => button('24h Queue').click());
+    await act(async () => button(run.title, queue()!).click());
+    expect(button('Confirm & render', stage()!).textContent).toContain(quoted ? 'Est. $0.18' : 'Estimate unavailable');
+    expect(stage()?.textContent).toContain('Refine & Reroll TurnaroundEst. $0.04');
+  });
 
   it('selects a compatible model for the entire batch and keeps an explicit choice while preventing invalid submissions', async () => {
     const { requests } = await renderWorkbench([], videoCatalog);

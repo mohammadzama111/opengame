@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { prepareDramaFinish, resolveDramaCanvas } from '../../src/services/workflow-app-drama-finish.ts';
 import {
   createFfmpegWorkflowAppStitcher,
@@ -18,6 +19,41 @@ function hasMediaRuntime() {
 }
 
 describe('drama ad post-production', () => {
+  it('uses speech windows, while preserving quiet tracks, isolated effects and protected phrases', t => {
+    if (spawnSync('python3', ['-I', '-B', '-c', 'import numpy']).status !== 0) {
+      t.skip('requires the worker NumPy runtime');
+      return;
+    }
+    const tests = fileURLToPath(new URL('./test_drama_caption_sync.py', import.meta.url));
+    execFileSync('python3', ['-I', '-B', tests], { timeout: 15_000, stdio: 'pipe' });
+  });
+
+  it('uses the pre-mix voice for exported subtitle timing on both finishing paths', async t => {
+    if (!hasMediaRuntime()) {
+      t.skip('requires the worker-media runtime with FFmpeg, libass, ffprobe and NumPy');
+      return;
+    }
+    const buffer = execFileSync('ffmpeg', [
+      '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=180x320:r=25',
+      '-f', 'lavfi', '-i', 'sine=frequency=520:duration=4',
+      '-af', "volume=0:enable='not(between(t,0.4,1.4)+between(t,2.6,3.6))'",
+      '-t', '4', '-c:a', 'aac', '-c:v', 'libx264', '-threads', '1', '-movflags', 'frag_keyframe+empty_moov',
+      '-f', 'mp4', 'pipe:1',
+    ], { timeout: 15_000 });
+    const shots = [{ index: 1, durationSec: 4, dialogue: '', lines: [
+      { speaker: 'Host', text: 'Welcome', startSec: 0.08 }, { speaker: 'Guest', text: 'Thanks', startSec: 2 },
+    ] }];
+    for (const templateId of ['commerce-dialogue', undefined] as const) {
+      const result = await createFfmpegWorkflowAppStitcher().stitchDramaAd({
+        workspaceId: 'w', runId: 'pauses', srt: '', finish: { templateId, shots },
+        clips: [{ index: 1, buffer }],
+      });
+      assert.equal(result.durationSec, 4);
+      assert.match(result.alignedSrt!, /00:00:00,3\d\d --> 00:00:01,[45]\d\d\nWelcome/);
+      assert.match(result.alignedSrt!, /00:00:02,5\d\d --> 00:00:03,[67]\d\d\nThanks/);
+    }
+  });
+
   const silent = { index: 1, durationSec: 2, dialogue: '', lines: [] };
   const spoken = {
     index: 2, durationSec: 3, dialogue: 'Speaker: fallback',

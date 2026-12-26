@@ -251,6 +251,8 @@ export interface WorkflowAppPlanLine {
 export interface WorkflowAppPlanBeat {
   readonly index: number;
   readonly durationSec: number;
+  /** Optional speech direction for this shot, separate from the original template prompt. */
+  readonly deliveryGuide?: string;
   readonly camera: string;
   readonly action: string;
   readonly dialogue: string;

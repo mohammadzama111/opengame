@@ -28,7 +28,6 @@ import {
   pickPreferredCatalogModel,
   PREFERRED_IMAGE_MODEL_IDS,
   PREFERRED_VIDEO_MODEL_IDS,
-  presetIdForVideoModel,
 } from './dramaAdHelpers';
 
 export function useDramaAdModels(
@@ -96,9 +95,6 @@ export function useDramaAdModels(
     () => pickPreferredCatalogModel(pickerVideoModels, catalogProviders, PREFERRED_VIDEO_MODEL_IDS, selectedVideoModelId, clips),
     [pickerVideoModels, catalogProviders, selectedVideoModelId, clips],
   );
-  const effectivePresetId = selectedVideoModel
-    ? presetIdForVideoModel(selectedVideoModel.modelId)
-    : modelPresetId;
 
   const openLockedModelGate = useCallback((lockedModel: Model, modality: 'image' | 'video') => {
     openBalanceGate({
@@ -136,9 +132,9 @@ export function useDramaAdModels(
         pickerVideoModels,
         pickerPresets,
         selectedVideoModel?.modelId,
-        effectivePresetId,
+        modelPresetId,
       ),
-    [pickerVideoModels, pickerPresets, selectedVideoModel?.modelId, effectivePresetId],
+    [pickerVideoModels, pickerPresets, selectedVideoModel?.modelId, modelPresetId],
   );
 
   const runVideoModelLabel = useCallback(
@@ -170,7 +166,6 @@ export function useDramaAdModels(
     pickerVideoModels,
     selectedImageModel,
     selectedVideoModel,
-    effectivePresetId,
     modelSelectOptions,
     pricingRows,
     openLockedModelGate,

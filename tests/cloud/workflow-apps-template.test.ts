@@ -31,6 +31,7 @@ describe('Commerce director contract', () => {
     assert.equal(planner.model, 'deepseek-v4-flash');
     const payload = JSON.parse(planner.text);
     assert.deepEqual(Object.keys(payload), ['source', 'scenes', 'direction', 'roster']);
+    assert.match(payload.scenes[0].pacing, /camera/);
     assert.deepEqual(payload.roster.map((r: { name: string }) => r.name), ['店主', '客人']);
     assert.equal(payload.scenes[1].lines[0].speaker, '画外店主');
     const plan = await planner.complete(output, planner.model);
@@ -45,6 +46,66 @@ describe('Commerce director contract', () => {
     assert.match(b, /画外店主/);
     assert.doesNotMatch(b, /图2|山药片|旧杯/);
     assert.match(plan.srt, /水滴落在桌上/);
+  });
+
+  it('guides long reads and carries a voice across cuts without changing the template or replayed shots', async () => {
+    const read = '不用砍价，只要每天访问活动页面，完成简单任务参与抽奖，抽到就能1元带回家，';
+    const sentence = read.slice(0, -1) + '。';
+    const source = [`店主：${read.repeat(2)}`, `客人：${sentence}`, `客人：${sentence}`, `店主：${sentence}`].join('\n');
+    const planner = (await prepare(source, '轻松自然'))!;
+    const { scenes, direction } = JSON.parse(planner.text);
+    assert.equal(direction, '轻松自然');
+    assert.deepEqual(scenes.map((s: { duration: number }) => s.duration), [9, 9, 9, 9, 9]);
+    assert.deepEqual(scenes[0].lines, [{ speaker: '店主', text: read, start: 0.08 }]);
+    assert.match(scenes[0].pacing, /camera/);
+    assert.ok(scenes[0].pacing.includes('0.08–1.20s, 1.20–3.86s, 3.86–6.52s, 6.52–8.92s'));
+    assert.match(scenes[0].pacing, /下段接着说/);
+    assert.match(scenes[1].pacing, /承接上段/);
+    assert.doesNotMatch(scenes[1].pacing, /下段接着说/); // New speaker.
+    assert.doesNotMatch(scenes[3].pacing, /承接上段/); // Same speaker, complete previous sentence.
+    const shots = Array.from({ length: 5 }, () => ({ name: '口播', camera: '0秒 店主示范。' }));
+    const plan = await planner.complete({ ...output, shots }, planner.model);
+    verifyDramaSourceTimeline(source, 6, plan.beats, 'smart', plan.templateId);
+    assert.equal(plan.beats[0].camera, shots[0].camera);
+    assert.doesNotMatch(plan.beats[0].visualPrompt, /承接上段|分组连读|下段接着说/);
+    const prompts = plan.beats.map(shot => compileDramaAdVideoPrompt({ plan, shot }));
+    assert.match(prompts[0], /0\.08–1\.20s.*下段接着说/);
+    assert.match(prompts[1], /承接上段/);
+    assert.doesNotMatch(prompts[2], /承接上段|下段接着说/);
+    assert.equal(prompts[0].split(read).length, 2);
+    const saved = { ...plan, beats: plan.beats.map(beat => ({ ...beat, deliveryGuide: undefined })) };
+    assert.equal(compileDramaAdVideoPrompt({ plan: saved, shot: saved.beats[0] }), plan.beats[0].visualPrompt);
+  });
+
+  it('skips the authored cut, keeps unbroken lines intact and groups brief interjections', async () => {
+    assert.equal(await prepare(commerceSampleScript), undefined);
+    const plain = Array(5).fill('店主：这是真的可以带回家吗然后会一起包邮吗。').join('\n');
+    const brief = Array(5).fill('店主：好，好，好，好，好，好，大家都可以一起带回家，一起拆开包装看看吧。').join('\n');
+    assert.doesNotMatch(JSON.parse((await prepare(plain))!.text).scenes[0].pacing, /分组连读/);
+    const { scenes } = JSON.parse((await prepare(brief))!.text);
+    const ranges = [...scenes[0].pacing.matchAll(/([\d.]+)–([\d.]+)s/gu)];
+    assert.ok(ranges.length >= 2 && ranges.length < 8);
+    assert.ok(ranges.every(([, start, end]) => Number(end) - Number(start) >= 0.89));
+  });
+
+  it('keeps prices and quantities together for fixed and short scripts and adjusts direction for density', async () => {
+    const price = '这只标价1,299.90元，现在只要39块9，三袋共380克，今天发货。';
+    const fixed = `第1段 9秒\n店主：${price}\n第2段 4秒\n店主：${price}\n第3段 6秒\n客人：好。`;
+    const planner = (await prepare(fixed))!;
+    const plan = await planner.complete({ ...output, shots: [...output.shots, output.shots[0]] }, planner.model);
+    verifyDramaSourceTimeline(fixed, 6, plan.beats, 'original', plan.templateId);
+    assert.deepEqual(plan.beats.map(b => b.durationSec), [9, 4, 6]);
+    const [regular, dense, sparse] = plan.beats.map(shot => compileDramaAdVideoPrompt({ plan, shot }));
+    assert.equal(regular.match(/\d+\.\d+–\d+\.\d+s/gu)?.length, 4);
+    assert.equal(regular.match(/1,299\.90元/gu)?.length, 1);
+    assert.match(regular, /按语意连贯说完/);
+    assert.match(dense, /台词密集.*避免吞字/);
+    assert.match(sparse, /无声反应/);
+    assert.doesNotMatch(sparse, /分组连读/);
+    const short = (await prepare('店主：这个是39块9，今天就能发货，要不要试试？'))!;
+    const shortPlan = await short.complete({ ...output, shots: output.shots.slice(0, 1) }, short.model);
+    assert.equal(shortPlan.templateId, 'commerce-dialogue/locked');
+    assert.match(compileDramaAdVideoPrompt({ plan: shortPlan, shot: shortPlan.beats[0] }), /分组连读/);
   });
 
   it('sends variants and other eligible scripts to the original general planner and validates every directed scene', async () => {
