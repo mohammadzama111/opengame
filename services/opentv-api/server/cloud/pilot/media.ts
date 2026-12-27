@@ -4,6 +4,11 @@ import { sanitizeSafeText } from '../../../../../packages/opentv-contracts/text-
 import { standaloneApiPrefix } from '../../../../../packages/opentv-shared/api-prefix.ts';
 import type { WorkspaceActor } from '../../../../../packages/opentv-shared/cloud-contracts.ts';
 import {
+  normalizeSpeechVoiceMetadata,
+  voiceOptionId,
+} from '../../../../../packages/opentv-shared/speech-selection.ts';
+import type { SpeechVoiceOption } from '../../../../../packages/opentv-shared/types.ts';
+import {
   isContentPolicyCode,
   mapStatusToFailureCode,
   type CloudMonitor,
@@ -219,7 +224,7 @@ export interface CloudCatalogModelEntry {
   providerKind: 'opendesign-account';
   modality: 'image' | 'video' | 'audio' | 'text';
   audioSubKind?: 'tts' | 'music' | 'sfx';
-  voices?: string[];
+  voices?: SpeechVoiceOption[];
   defaultVoice?: string;
   categories: string[];
   description: string;
@@ -338,35 +343,60 @@ export function resolveCatalogRowModality(
 function catalogSpeechVoices(
   row: Record<string, unknown>,
   caps: Record<string, unknown>,
-): { voices: string[]; defaultVoice?: string } {
+): { voices: SpeechVoiceOption[]; defaultVoice?: string } {
   const schema = row.input_schema as { properties?: { voice?: { enum?: unknown; default?: unknown } } } | undefined;
   const parameters = row.parameters as { voice?: { enum?: unknown; default?: unknown } } | undefined;
   const capGroup = caps.voices && typeof caps.voices === 'object' && !Array.isArray(caps.voices)
     ? (caps.voices as { values?: unknown; default?: unknown })
     : undefined;
-  let voices: string[] = [];
+  let voices: SpeechVoiceOption[] = [];
+  // Prefer structured voice arrays (capabilities.voices / row.voices) ahead of bare enum IDs
+  // so downstream API consumers and agents receive id/name/language/gender/style/preview_url.
   for (const values of [
-    schema?.properties?.voice?.enum,
-    row.voices,
     Array.isArray(caps.voices) ? caps.voices : capGroup?.values,
+    row.voices,
+    schema?.properties?.voice?.enum,
     parameters?.voice?.enum,
   ]) {
     if (!Array.isArray(values)) continue;
-    const ids = values.map(value => typeof value === 'string' ? value : value?.id ?? value?.voice_id)
-      .filter((id): id is string => typeof id === 'string' && !!id.trim()).map(id => id.trim());
-    if (ids.length) {
-      voices = [...new Set(ids)];
+    const normalized: SpeechVoiceOption[] = [];
+    const seen = new Set<string>();
+    for (const value of values) {
+      const meta = normalizeSpeechVoiceMetadata(value);
+      if (meta) {
+        if (seen.has(meta.id)) continue;
+        seen.add(meta.id);
+        normalized.push(meta);
+        continue;
+      }
+      const id = voiceOptionId(value);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      normalized.push(id);
+    }
+    if (normalized.length) {
+      voices = normalized;
       break;
     }
   }
-  const preferred = schema?.properties?.voice?.default
-    ?? caps.default_voice
-    ?? capGroup?.default
-    ?? parameters?.voice?.default;
-  const declaredDefault = typeof preferred === 'string' ? preferred.trim() : '';
-  const defaultVoice = declaredDefault && (!voices.length || voices.includes(declaredDefault))
-    ? declaredDefault
-    : undefined;
+  const voiceIds = voices
+    .map(voiceOptionId)
+    .filter((id): id is string => Boolean(id));
+  const defaultCandidates = [
+    caps.default_voice,
+    row.default_voice,
+    schema?.properties?.voice?.default,
+    capGroup?.default,
+    parameters?.voice?.default,
+  ];
+  let defaultVoice: string | undefined;
+  for (const candidate of defaultCandidates) {
+    const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+    if (trimmed && (!voiceIds.length || voiceIds.includes(trimmed))) {
+      defaultVoice = trimmed;
+      break;
+    }
+  }
   return { voices, ...(defaultVoice ? { defaultVoice } : {}) };
 }
 

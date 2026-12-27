@@ -12,7 +12,16 @@ import type {
   ProviderConfig,
 } from './types.ts';
 
-export { getSpeechVoices, resolveSpeechVoice, speechVoiceState, speechVoiceLabel } from './speech-voices.ts';
+export {
+  findSpeechVoiceMetadata,
+  getSpeechVoiceMetadata,
+  getSpeechVoices,
+  normalizeSpeechVoiceMetadata,
+  resolveSpeechVoice,
+  speechVoiceLabel,
+  speechVoiceState,
+  voiceOptionId,
+} from './speech-voices.ts';
 
 const DEFAULT_VIDEO_DURATIONS = [4, 5, 8, 10];
 const DEFAULT_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'];

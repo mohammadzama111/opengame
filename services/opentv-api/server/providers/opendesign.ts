@@ -52,6 +52,7 @@ import type {
   OpenDesignBillingOverview,
   OpenDesignWorkspaceSummary,
   OpenDesignWorkspaceType,
+  SpeechVoiceOption,
 } from '../../../../packages/opentv-shared/types.ts';
 import { audioPrice, audioPriceUnit, isLiteModelId } from '../../../../packages/opentv-shared/model-presets.ts';
 import {
@@ -62,9 +63,11 @@ import {
   getAllowedResolutions,
   isVideoResolution,
   normalizeImageResolution,
+  normalizeSpeechVoiceMetadata,
   openDesignModelSupportsRequest,
   pickClosestDuration,
   resolveSpeechVoice,
+  voiceOptionId,
 } from '../../../../packages/opentv-shared/model-capabilities.ts';
 import {
   AMR_PROFILE_ENDPOINTS,
@@ -1646,15 +1649,46 @@ function parseSpeechCapabilities(row: Record<string, unknown>, caps: Record<stri
     properties?: { voice?: { enum?: unknown; default?: unknown } };
   } | undefined;
   const voice = schema?.properties?.voice;
-  const group = caps.voices as { values?: unknown; default?: unknown } | undefined;
-  const choices = Array.isArray(voice?.enum) ? voice.enum : Array.isArray(caps.voices) ? caps.voices : group?.values;
-  const preferred = voice?.default ?? caps.default_voice ?? group?.default;
-  const ids = (Array.isArray(choices) ? choices : []).map(item =>
-    typeof item === 'string' ? item : item?.id,
-  );
-  const voices = [...new Set(ids.filter((id): id is string => typeof id === 'string' && !!id.trim()).map(id => id.trim()))];
-  const declaredDefault = typeof preferred === 'string' ? preferred.trim() : '';
-  const defaultVoice = declaredDefault && (!voices.length || voices.includes(declaredDefault)) ? declaredDefault : undefined;
+  const group = caps.voices && typeof caps.voices === 'object' && !Array.isArray(caps.voices)
+    ? (caps.voices as { values?: unknown; default?: unknown })
+    : undefined;
+  let voices: SpeechVoiceOption[] = [];
+  for (const choices of [
+    Array.isArray(caps.voices) ? caps.voices : group?.values,
+    row.voices,
+    voice?.enum,
+  ]) {
+    if (!Array.isArray(choices)) continue;
+    const normalized: SpeechVoiceOption[] = [];
+    const seen = new Set<string>();
+    for (const item of choices) {
+      const meta = normalizeSpeechVoiceMetadata(item);
+      if (meta) {
+        if (seen.has(meta.id)) continue;
+        seen.add(meta.id);
+        normalized.push(meta);
+        continue;
+      }
+      const id = voiceOptionId(item);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      normalized.push(id);
+    }
+    if (normalized.length) {
+      voices = normalized;
+      break;
+    }
+  }
+  const voiceIds = voices.map(voiceOptionId).filter((id): id is string => Boolean(id));
+  const defaultCandidates = [voice?.default, caps.default_voice, row.default_voice, group?.default];
+  let defaultVoice: string | undefined;
+  for (const candidate of defaultCandidates) {
+    const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+    if (trimmed && (!voiceIds.length || voiceIds.includes(trimmed))) {
+      defaultVoice = trimmed;
+      break;
+    }
+  }
   return {
     ...(voices.length ? { voices } : {}),
     ...(defaultVoice ? { defaultVoice } : {}),
@@ -1879,11 +1913,14 @@ function buildOpenDesignParamSpecs(
   }
 
   if (kind === 'audio' || kind === 'audio_speech') {
+    const voiceOptions = capabilities?.voices
+      ?.map(voiceOptionId)
+      .filter((id): id is string => Boolean(id));
     specs.push({
       key: 'voice',
       label: 'Voice ID',
-      type: capabilities?.voices?.length ? 'select' : 'string',
-      ...(capabilities?.voices?.length ? { options: capabilities.voices, defaultValue: capabilities.defaultVoice } : {}),
+      type: voiceOptions?.length ? 'select' : 'string',
+      ...(voiceOptions?.length ? { options: voiceOptions, defaultValue: capabilities?.defaultVoice } : {}),
       description: 'Provider voice identifier for text-to-speech synthesis.',
     });
   } else if (kind === 'audio_music') {

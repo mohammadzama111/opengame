@@ -14,7 +14,15 @@ import {
 } from './model-capabilities.ts';
 import { normalizeCloudCatalogRow, prepareMediaEstimateSpec, type CloudCatalogModelEntry } from './media.ts';
 import { planSteps } from '../workers/gen/plan.ts';
-import { getSpeechVoices, resolveSpeechVoice, speechVoiceState } from '../../../../../packages/opentv-shared/speech-voices.ts';
+import {
+  findSpeechVoiceMetadata,
+  getSpeechVoiceMetadata,
+  getSpeechVoices,
+  reconcileSpeechVoiceForCatalog,
+  resolveSpeechVoice,
+  speechVoiceLabel,
+  speechVoiceState,
+} from '../../../../../packages/opentv-shared/speech-voices.ts';
 
 describe('Dynamic AMR model capability extraction & parameter adaptation', () => {
   it('extracts structured { values, default } capabilities and nested image outputProfiles from AMR rows', () => {
@@ -470,6 +478,129 @@ describe('Dynamic AMR model capability extraction & parameter adaptation', () =>
     assert.equal(st.voices.length, 2);
     assert.equal(st.voice, 'zh_female_xiaohe_uranus_bigtts');
     assert.equal(st.blocked, false);
+  });
+
+  it('OPEND-8905: preserves structured TTS voice metadata across voices and capabilities.voices while keeping stable IDs for selectors and reconciliation', () => {
+    const structuredVoices = [
+      {
+        id: 'zh_female_vv_uranus_bigtts',
+        name: 'Vivi',
+        language: 'zh',
+        gender: 'female',
+        style: 'natural, warm, conversational',
+      },
+      {
+        id: 'opaque_new_male_01',
+        name: 'Kian',
+        language: 'zh',
+        gender: 'male',
+        style: 'calm, steady, narration',
+        preview_url: 'https://cdn.example.com/kian.mp3',
+      },
+    ];
+    const row = normalizeCloudCatalogRow(
+      {
+        model: 'byteplus-tts-2',
+        kind: 'audio_speech',
+        display_name: 'BytePlus Seed Speech',
+        capabilities: {
+          voices: structuredVoices,
+          default_voice: 'zh_female_vv_uranus_bigtts',
+        },
+        input_schema: {
+          properties: {
+            voice: {
+              enum: ['zh_female_vv_uranus_bigtts', 'opaque_new_male_01'],
+              default: 'zh_female_vv_uranus_bigtts',
+            },
+          },
+        },
+      },
+      {},
+    );
+    assert.ok(row);
+    assert.deepEqual(row!.voices, structuredVoices);
+    assert.deepEqual(row!.capabilities?.voices, structuredVoices);
+    assert.equal(row!.defaultVoice, 'zh_female_vv_uranus_bigtts');
+    assert.equal(row!.capabilities?.defaultVoice, 'zh_female_vv_uranus_bigtts');
+
+    const model = row as never;
+    assert.deepEqual(getSpeechVoices(model), ['zh_female_vv_uranus_bigtts', 'opaque_new_male_01']);
+    assert.deepEqual(getSpeechVoiceMetadata(model), structuredVoices);
+    assert.equal(findSpeechVoiceMetadata(model, 'opaque_new_male_01')?.style, 'calm, steady, narration');
+    assert.equal(resolveSpeechVoice(model), 'zh_female_vv_uranus_bigtts');
+    assert.equal(resolveSpeechVoice(model, 'opaque_new_male_01'), 'opaque_new_male_01');
+    assert.equal(resolveSpeechVoice(model, 'missing_voice'), undefined);
+
+    const state = speechVoiceState(model, {});
+    assert.deepEqual(state.voices, ['zh_female_vv_uranus_bigtts', 'opaque_new_male_01']);
+    assert.equal(state.voice, 'zh_female_vv_uranus_bigtts');
+    assert.equal(state.blocked, false);
+
+    assert.equal(speechVoiceLabel('opaque_new_male_01', true, model), 'Kian (中文男声)');
+    assert.equal(speechVoiceLabel('opaque_new_male_01', false, model), 'Kian · ZH male');
+
+    // Semantic reconciliation uses structured metadata even for opaque IDs without lang/gender tokens.
+    assert.equal(
+      reconcileSpeechVoiceForCatalog('narrator_elder', structuredVoices, 'zh_female_vv_uranus_bigtts', 'zh'),
+      'opaque_new_male_01',
+    );
+
+    // Partial metadata falls back to ID/preset inference for omitted traits instead of dropping them.
+    const partialMetaVoices = [
+      { id: '21m00Tcm4TlvDq8ikWAM', name: 'Rachel', language: 'en-US' },
+      { id: 'JBFqnCBsd6RMkjVDRZzb', name: 'George', language: 'en-US' },
+      { id: 'zh_female_vv_uranus_bigtts', name: 'Vivi', gender: 'female' },
+    ];
+    assert.equal(
+      reconcileSpeechVoiceForCatalog('male_en', partialMetaVoices),
+      'JBFqnCBsd6RMkjVDRZzb',
+    );
+    assert.equal(
+      reconcileSpeechVoiceForCatalog('female_young', partialMetaVoices, undefined, 'zh'),
+      'zh_female_vv_uranus_bigtts',
+    );
+    // BCP-47 region subtags render localized language prefixes cleanly.
+    const regionalModel = {
+      id: 'opendesign:byteplus-tts-2',
+      capabilities: {
+        voices: [{ id: 'zh_male_m191_uranus_bigtts', name: 'Kian', language: 'zh-CN', gender: 'male' }],
+      },
+    } as never;
+    assert.equal(speechVoiceLabel('zh_male_m191_uranus_bigtts', true, regionalModel), 'Kian (中文男声)');
+    assert.equal(speechVoiceLabel('zh_male_m191_uranus_bigtts', false, regionalModel), 'Kian · ZH male');
+
+    // Stale/empty higher-priority default_voice falls back to valid input_schema.properties.voice.default,
+    // and blank id falls back to voice_id.
+    const fallbackDefaultRow = normalizeCloudCatalogRow(
+      {
+        model: 'byteplus-tts-2',
+        kind: 'audio_speech',
+        capabilities: {
+          default_voice: 'stale_removed_voice',
+          voices: [
+            { id: '  ', voice_id: 'zh_female_vv_uranus_bigtts', name: 'Vivi', language: 'zh', gender: 'female' },
+            { id: 'zh_male_m191_uranus_bigtts', name: 'Kian', language: 'zh', gender: 'male' },
+          ],
+        },
+        input_schema: {
+          properties: {
+            voice: {
+              enum: ['zh_female_vv_uranus_bigtts', 'zh_male_m191_uranus_bigtts'],
+              default: 'zh_male_m191_uranus_bigtts',
+            },
+          },
+        },
+      },
+      {},
+    );
+    assert.ok(fallbackDefaultRow);
+    assert.equal(fallbackDefaultRow!.defaultVoice, 'zh_male_m191_uranus_bigtts');
+    assert.equal(fallbackDefaultRow!.capabilities?.defaultVoice, 'zh_male_m191_uranus_bigtts');
+    assert.deepEqual(
+      fallbackDefaultRow!.voices?.map(v => (typeof v === 'string' ? v : v.id)),
+      ['zh_female_vv_uranus_bigtts', 'zh_male_m191_uranus_bigtts'],
+    );
   });
 
   it('OPEND-9236: derives Ref2V/FLF catalog modes dynamically and preserves Chinese voice language + explicit audioTrackKind in planSteps', () => {
