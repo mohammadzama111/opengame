@@ -259,7 +259,7 @@ describe('Asset Library UX upgrades', () => {
     expect(onQuick).toHaveBeenCalledWith('relight');
   });
 
-  it('Copy link and Copy URL preserve the merged-site od-public-base prefix', async () => {
+  it('copies the canonical TV canvas link and asset URL under the merged-site public base', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -323,7 +323,7 @@ describe('Asset Library UX upgrades', () => {
       await act(async () => { await copyAssetUrl?.(); });
       expect(writeText).toHaveBeenNthCalledWith(
         1,
-        `${window.location.origin}/studio/studios/tv/projects/tv-9/canvas/c1`,
+        `${window.location.origin}/studio/tv/projects/tv-9/canvas/c1`,
       );
       expect(writeText).toHaveBeenNthCalledWith(
         2,
