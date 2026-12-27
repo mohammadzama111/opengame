@@ -360,7 +360,7 @@ it.each(['local', 'desktop'])('leaves unlabelled %s requests and focus handling 
   expect(window.fetch).toBe(network);
   const data = response();
   network.mockResolvedValue(data);
-  window.dispatchEvent(new Event('focus'));
+  document.body.dispatchEvent(new Event('focus', { bubbles: true }));
   verifyPrivateSession(true);
   await expect(studioApiFetch(summary)).resolves.toBe(data);
   await expect(studioApiFetch(projects, { method: 'POST' })).resolves.toBe(data);

@@ -367,8 +367,7 @@ function fetchCloudAccountSummary(
     stamp.billingEpoch = billingEpoch;
     stamp.isBilling = isBilling;
   };
-  // Explicit refreshes invalidate both caches and in-flight entries. The
-  // new read then follows the same path as an automatic cache miss.
+  // An explicit refresh invalidates both caches and in-flight entries before the usual lookup.
   if (!options?.coalesce) {
     invalidateCloudAccountSummary();
     invalidateCloudBillingSummary();

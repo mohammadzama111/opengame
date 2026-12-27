@@ -1,7 +1,7 @@
 import { apiUrl } from '../../../shared/api-paths';
 import { externalMediaTools } from '../../../shared/external-media-mcp';
 import { readPublicBase } from '../../../shared/public-base';
-import { isKnownCloudGuest } from '../utils/cloudRuntime';
+import { getCachedCloudDisklessMode, isKnownCloudGuest } from '../utils/cloudRuntime';
 import { getPrivateSwrIdentity } from './swrCache';
 import type { CloudSummaryApiResponse } from './cloudAccountTypes';
 
@@ -74,7 +74,7 @@ function canReadWhileCovered(method: string, path: string, body: RequestInit['bo
 /** Keep public-base routing underneath this guard so internal Studio URLs work unchanged. */
 export function installPrivateSession(onIdentity: (account: Identity | null, changed: boolean) => number | void) {
   const base = readPublicBase();
-  if (!base && !document.head.querySelector('meta[name="openmotion-runtime"][content="cloud-diskless"]')) return () => {};
+  if (!base && !getCachedCloudDisklessMode()) return () => {};
   const original = window.fetch;
   const initialGuest = isKnownCloudGuest();
   let userId: string | undefined;
