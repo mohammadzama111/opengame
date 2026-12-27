@@ -4,7 +4,7 @@ import { imageResolutionCapForPlan, type ResolutionTier } from '../../../shared/
 import { confirmCredentialAccount } from './useOneTimeCredential';
 import { normalizeAccountSummary, privateAccountIdentity } from './normalizeAccountSummary';
 import { takeBillingAccountRefresh } from './billingReturn';
-import { deferLogoutNavigation, motionLaneEnabled, redirectAfterLogout } from '../utils/motionLane';
+import { deferLogoutNavigation, motionLaneEnabled } from '../utils/motionLane';
 import type { CloudAccountSummary, CloudSummaryApiResponse } from './cloudAccountTypes';
 import { openExternalUrl } from '../utils/platformHost';
 import { newTrackingId } from './reporting';
@@ -25,7 +25,7 @@ import { trackV2ElementViewedWithEntryId } from './trackingV2';
 import { startAccountLogin } from './accountLogin';
 import { finishHostedSignoutNavigation, isSigningOut, releaseHostedSignout, requestStudioLogout, shareHostedSignout, useSigningOut } from './hostedSignout';
 import { mergedSignoutEnabled, bindStudioSignoutOwner, noteOdSessionAccount, signOutMergedSiteAmrSessionBeforeNavigation, subscribeMergedSessionChanges, type MergedSessionSource, type MergedSessionState } from './odSessionChannel';
-import { isDesktopApp } from '../utils/platformHost';
+import { readPublicBase } from '../../../shared/public-base';
 export { buildLoginUrl } from './accountLogin';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -547,9 +547,12 @@ function rereadHostedAccount(login = false): void {
 }
 export function acceptVerifiedSession(account: Identity | null, changed: boolean) {
   if (!account) {
-    if (changed && !getPrivateSwrIdentity()) clearPrivateSwrCache();
+    const cleared = changed && !getPrivateSwrIdentity();
+    const returnHome = cleared && !readPublicBase() && getHostedAccountState() === 'signed-in';
+    if (cleared) clearPrivateSwrCache();
     if (changed || hadAuthenticatedSession()) confirmHostedLogout();
     else if (getHostedAccountState() !== 'signed-out') markHostedAccountSignedOut();
+    if (returnHome) finishHostedSignoutNavigation();
     return;
   }
   const workspaceId = account.activeWorkspaceId ?? account.activeWorkspace?.id;
@@ -600,10 +603,7 @@ subscribeRemoteAccountChange(change => {
   }
   if (change === 'signed-out') {
     confirmHostedLogout();
-    // Leave private routes after the originating tab purges storage.
-    if (!isDesktopApp()) queueMicrotask(() => {
-      if (getPrivateSwrIdentity() === null) redirectAfterLogout();
-    });
+    queueMicrotask(() => { if (getPrivateSwrIdentity() === null) finishHostedSignoutNavigation(); });
   } else if (change === 'scope-cleared') {
     // A scope transition alone cannot confirm logout.
     clearHostedAccount();
