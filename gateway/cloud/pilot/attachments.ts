@@ -27,6 +27,7 @@ import { findScenario, type ScenarioDefinition } from '../../../shared/scenarios
 import type { SuperAgentContextTag, SuperAgentResourceAttachment } from '../../../shared/super-agent.ts';
 import { isWorkflowChannelPack, type WorkflowChannelPack } from '../../../shared/workflow-channel.ts';
 import { SANDBOX_WORKSPACE_ROOT } from '../../../shared/agent-projects.ts';
+import { isShelfFileBytesLimit } from '../../../src/services/shelf-asset-store.ts';
 import { gameAttachmentPath, type GameAttachmentCopy } from '../shelf/attachments.ts';
 import { CloudTurnError } from './models.ts';
 import {
@@ -67,6 +68,7 @@ export const PILOT_ATTACHMENT_MESSAGES = {
   catalogUnavailable: 'Skills and templates cannot be checked right now. Try again in a moment.',
   workflowNotFound: 'The attached workflow draft could not be found in this workspace. Save or reopen it and try again.',
   workflowUnavailable: 'Workflow drafts cannot be checked right now. Try again in a moment.',
+  assetTooLarge: 'This asset exceeds the 100 MB limit for chat attachments. Remove it and send again.',
 } as const;
 
 export type ShelfLocation = { projectId: string; path: string };
@@ -504,7 +506,15 @@ async function resolve(attachments: readonly SuperAgentResourceAttachment[], sou
     }
     if (attachment.kind === 'asset') {
       if (!attachment.versionId || !sources.libraryVersion) throw unsupported();
-      const version = await sources.libraryVersion(attachment.id, attachment.versionId);
+      let version: Awaited<ReturnType<NonNullable<PilotAttachmentSources['libraryVersion']>>>;
+      try {
+        version = await sources.libraryVersion(attachment.id, attachment.versionId);
+      } catch (error) {
+        if (isShelfFileBytesLimit(error)) {
+          throw new CloudTurnError(413, 'attachment_too_large', PILOT_ATTACHMENT_MESSAGES.assetTooLarge);
+        }
+        throw error;
+      }
       if (!version) throw missing();
       resolved.push({
         kind: 'asset',

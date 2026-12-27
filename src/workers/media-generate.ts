@@ -34,6 +34,7 @@ import type { StoragePort } from '../contracts/storage.ts';
 import {
   applyWorkspaceBlobRefDeltas,
   normalizeBlobRefDeltas,
+  registerUnreferencedWorkspaceBlobs,
   withBlobGcRetry,
   type BlobRefDelta,
 } from '../db/cas.ts';
@@ -217,6 +218,7 @@ export interface MediaGenerateDeps {
   ) => Promise<Buffer | null>;
   readonly library?: LibraryFileStore | null;
   readonly applyBlobDeltas?: typeof applyWorkspaceBlobRefDeltas;
+  readonly registerUnreferencedBlobs?: typeof registerUnreferencedWorkspaceBlobs;
   readonly delayJob?: (delayMs: number) => Promise<void>;
   readonly promoteToInFlightPriority?: () => Promise<void>;
   readonly coordination?: MediaQueueCoordinationStore;
@@ -602,7 +604,16 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       // fail-open: best-effort SSE progress broadcast.
     });
   };
+  const registerUncommittedS3FallbackBlobs = async (): Promise<void> => {
+    if (pgCommitted || s3FallbackOutputs.length === 0) return;
+    const blobs = s3FallbackOutputs.splice(0, s3FallbackOutputs.length).map((entry) => entry.delta);
+    const register = deps.registerUnreferencedBlobs ?? registerUnreferencedWorkspaceBlobs;
+    await register(deps.db, workspaceId, blobs).catch(() => {
+      // fail-open: best-effort zero-ref CAS registration so blob GC can reclaim uncommitted fallback uploads.
+    });
+  };
   const cleanupUncommittedLibraryLocations = async (): Promise<void> => {
+    await registerUncommittedS3FallbackBlobs();
     if (pgCommitted || claimTokenLost || locations.length === 0 || !resolvedLibrary) return;
     await cleanupUncommittedShelfLocations({
       db: deps.db,

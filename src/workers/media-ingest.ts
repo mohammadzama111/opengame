@@ -51,6 +51,7 @@ import type {
 import {
   applyWorkspaceBlobRefDeltas,
   normalizeBlobRefDeltas,
+  registerUnreferencedWorkspaceBlobs,
   updateWorkspaceBlobMetadata,
   type BlobRefDelta,
   type PreviewProxyMetadata,
@@ -472,6 +473,7 @@ export interface MediaIngestDeps {
     workspaceId: string,
     deltas: readonly BlobRefDelta[],
   ) => Promise<void>;
+  readonly registerUnreferencedBlobs?: typeof registerUnreferencedWorkspaceBlobs;
 }
 function parseFrameRate(raw: unknown): number | undefined {
   if (typeof raw !== 'string' || !raw.trim()) return undefined;
@@ -1799,9 +1801,15 @@ async function promoteFileToLibraryOrProject(
       };
     }),
   ).catch(async (error: unknown) => {
-    // fail-open: remove a partially written Shelf object before propagating the database error.
+    // fail-open: remove a partially written Shelf object or register uncommitted S3 fallback blobs for GC before propagating.
     if (toLibrary && libraryLocation && libraryVersionId && isCloudError(error) && error.code === 'LIBRARY_QUOTA_EXCEEDED') {
       await requireLibrary(deps).remove(params.workspaceId, libraryLocation, libraryVersionId).catch(() => { /* fail-open: Shelf cleanup is best effort. */ });
+    }
+    if (toLibrary && storedInS3Fallback) {
+      const register = deps.registerUnreferencedBlobs ?? registerUnreferencedWorkspaceBlobs;
+      await register(deps.db, params.workspaceId, [
+        { sha256, sizeBytes, mimeType, s3Key: blobKey, metadata: blobMetadata },
+      ]).catch(() => { /* fail-open: best-effort zero-ref CAS registration so blob GC can reclaim uncommitted fallback uploads. */ });
     }
     throw error;
   });

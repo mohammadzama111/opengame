@@ -6,8 +6,8 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { UnrecoverableError } from 'bullmq';
 import { CloudError, isCloudError } from '../../src/contracts/errors.ts';
-import type { BlobRefDelta } from '../../src/db/cas.ts';
-import { assets, assetVersions, uploadTickets } from '../../src/db/schema/blobs-assets.ts';
+import { registerUnreferencedWorkspaceBlobs, type BlobRefDelta } from '../../src/db/cas.ts';
+import { assets, assetVersions, uploadTickets, workspaceBlobs } from '../../src/db/schema/blobs-assets.ts';
 import { workspaces } from '../../src/db/schema/auth.ts';
 import { jobs } from '../../src/db/schema/jobs.ts';
 import { createLogger } from '../../src/infra/logger.ts';
@@ -98,6 +98,7 @@ function makeGenerateDb(options: {
           const promise = Promise.resolve([values]);
           const chain = Object.assign(promise, {
             onConflictDoUpdate: () => chain,
+            onConflictDoNothing: () => chain,
             returning: () => promise,
           });
           return chain;
@@ -313,12 +314,13 @@ describe('OPEND-9284: S3 CAS fallback for library files exceeding Shelf per-file
     }
   });
 
-  it('cleans up only Shelf locations and skips null S3 fallback entries on mixed multi-output rollback', async () => {
+  it('cleans up only Shelf locations and registers uncommitted S3 fallback blobs at ref_count=0 on rollback', async () => {
     const out0 = Buffer.from('small-output-0');
     const out1 = Buffer.from('large-output-1');
+    const out1Sha = createHash('sha256').update(out1).digest('hex');
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'om-gen-mixed-'));
     try {
-      const { db } = makeGenerateDb({});
+      const { db, inserted } = makeGenerateDb({});
       const storage = new InMemoryStorage();
       const library = new FakeLibraryFileStore();
       let putCount = 0;
@@ -357,6 +359,14 @@ describe('OPEND-9284: S3 CAS fallback for library files exceeding Shelf per-file
         1,
         'cleanup only attempts Shelf removal for output 0 and safely skips null output 1',
       );
+      const blobInserts = inserted
+        .filter((entry) => entry.table === workspaceBlobs)
+        .flatMap((entry) => (Array.isArray(entry.values) ? entry.values : [entry.values])) as Array<Record<string, unknown>>;
+      assert.equal(blobInserts.length, 1, 'uncommitted S3 fallback blob registered for CAS GC');
+      assert.equal(blobInserts[0]?.sha256, out1Sha);
+      assert.equal(blobInserts[0]?.refCount, 0);
+      assert.equal(blobInserts[0]?.gcState, 'active');
+      assert.ok(blobInserts[0]?.zeroRefSince instanceof Date);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
@@ -611,5 +621,54 @@ describe('OPEND-9284: S3 CAS fallback for library files exceeding Shelf per-file
     );
     assert.equal(fields.errorCode, 'LIBRARY_STORAGE_LIMIT');
     assert.equal(fields.quotaReason, 'file_bytes');
+  });
+
+  it('registers uncommitted upload_commit S3 fallback blobs at ref_count=0 for CAS GC', async () => {
+    const videoBytes = Buffer.from('failed-commit-upload-video');
+    const sha256 = createHash('sha256').update(videoBytes).digest('hex');
+    const storage = new InMemoryStorage();
+    await storage.putObject(uploadStagingKey(WID_A, UID_A), videoBytes, 'video/mp4');
+    const library = new FakeLibraryFileStore();
+    library.failNextPut = libraryStorageLimit(undefined, 'file_bytes');
+    const registered: Array<{ workspaceId: string; sha256: string }> = [];
+    const db = createFakeDb({
+      selectQueue: [[{ id: UID_A, maxBytes: 500 * 1024 * 1024 }]],
+    });
+
+    await assert.rejects(() =>
+      handleUploadCommitJob(
+        {
+          db,
+          storage,
+          library,
+          logger: SILENT_LOGGER,
+          workerId: 'ingest-gc-reg',
+          eventBus: { publish: async () => 1 },
+          probeMedia: async () => makeVideoProbed(videoBytes),
+          applyBlobDeltas: async () => {
+            throw new CloudError('STORAGE_ERROR', 'Simulated DB failure', { status: 503 });
+          },
+          registerUnreferencedBlobs: async (_db, wsId, blobs) => {
+            for (const b of blobs) registered.push({ workspaceId: wsId, sha256: b.sha256 });
+          },
+        },
+        { workspaceId: WID_A, jobId: JID_A, uploadId: UID_A, purpose: 'library_asset', name: 'big.mp4' },
+      ),
+    );
+    assert.deepEqual(registered, [{ workspaceId: WID_A, sha256 }]);
+
+    // Direct registerUnreferencedWorkspaceBlobs deduplicates and inserts zero-ref active rows.
+    const insertedBatches: unknown[] = [];
+    const gcDb = createFakeDb({
+      onInsert(_table, values) {
+        insertedBatches.push(values);
+        return [values];
+      },
+    });
+    await registerUnreferencedWorkspaceBlobs(gcDb, WID_A, [
+      { sha256, sizeBytes: videoBytes.byteLength, mimeType: 'video/mp4', s3Key: workspaceBlobKey(WID_A, sha256) },
+      { sha256, sizeBytes: videoBytes.byteLength, mimeType: 'video/mp4', s3Key: workspaceBlobKey(WID_A, sha256) },
+    ]);
+    assert.equal((insertedBatches[0] as unknown[]).length, 1);
   });
 });

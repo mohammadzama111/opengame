@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { DesignFileStore, StoredDesignProject } from '../../../src/contracts/design-store.ts';
 import { DesignError, designFile, isDesignProjectPath, type DesignAssetReader } from '../../../design-projects.ts';
+import { isShelfFileBytesLimit } from '../../../src/services/shelf-asset-store.ts';
 import { listShelfFilesAt, loadShelfSdk, readRecordedShelfFile, type ShelfClient } from './client.ts';
 
 /** The Shelf create request ID of a design project: one Shelf project per design project, however often it is retried. */
@@ -103,6 +104,9 @@ export function shelfDesignAssets(options: { client: ShelfClient; versionFile: L
   const unavailable = (error: unknown): unknown => {
     if (error instanceof DesignError) return error;
     if ((error as { status?: unknown }).status === 404) return new DesignError('NOT_FOUND', 'Workspace asset not found');
+    if (isShelfFileBytesLimit(error)) {
+      return new DesignError('INVALID_ARGUMENT', 'Workspace asset exceeds the 100 MB attachment limit', 413);
+    }
     return new DesignError('UNSUPPORTED', 'The asset library is unavailable; try again', 503);
   };
   return async ({ assetId, versionId }) => {
