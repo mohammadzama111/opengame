@@ -162,9 +162,20 @@ it('shows the Seedance 2.6 tab after Gemini 4 Neon with deduplicated templates a
   expect(learn.relList.contains('noopener')).toBe(true);
   const sd26Cards = [...host.querySelectorAll<HTMLElement>('[data-template-id]')];
   expect(sd26Cards.length).toBe(106);
-  expect(sd26Cards[0].dataset.templateId).toBe('sd26-hfl-504');
+  expect(sd26Cards[0].dataset.templateId).toBe('sd26-w1-ap-sd687');
   await act(async () => sd26Cards[0].querySelector<HTMLButtonElement>('.om-hub-showcase-cta')!.click());
   expect(onRemix.mock.lastCall?.[2]).toBe('seedance-2-6');
+
+  await act(async () => root.render(
+    <StudioCommunityShowcase modality="video" selectedHubId="gemini-4" onSelectHub={onSelectHub} onRemix={onRemix} />,
+  ));
+  const geminiCols = [...host.querySelectorAll<HTMLElement>('.om-hub-masonry-col')];
+  expect(geminiCols.length).toBeGreaterThanOrEqual(3);
+  const firstRowIds = geminiCols.slice(0, 3).map(col => col.querySelector<HTMLElement>('[data-template-id]')?.dataset.templateId);
+  const secondRowFirstColId = geminiCols[0].querySelectorAll<HTMLElement>('[data-template-id]')[1]?.dataset.templateId;
+  expect([...firstRowIds, secondRowFirstColId]).toEqual([
+    'gemini-4-x-37', 'gemini-4-x-30', 'gemini-4-x-25', 'gemini-4-h-g28',
+  ]);
 });
 
 it('links to the Chinese campaign only while the Seedance 2.6 tab is selected', async () => {
@@ -194,7 +205,7 @@ it.each([
   const original = window.location.href;
   const state = window.history.state;
   const path = '/cinema/text-to-video?tab=community&hub=seedance-2-6&model=opendesign%3Adoubao-seedance-2-6';
-  window.history.replaceState({ idx: 2 }, '', path + '&remix=' + remix + '#keep');
+  window.history.replaceState({ idx: 2 }, '', path + '&remix=' + remix + '&prompt=Ignored&ratio=9%3A16&duration=5s&aspect=3%3A4#keep');
   try {
     account = { state: 'signed-out', authMode: 'oidc' };
     const onRemix = vi.fn();

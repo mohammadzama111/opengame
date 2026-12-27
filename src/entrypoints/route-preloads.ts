@@ -119,6 +119,7 @@ export function resolvePreloadLocaleNamespaces(
     if (page === '404') return ['core'];
     if (page === 'explore') return ROUTE_LOCALE_NAMESPACES.explore;
     if (page === 'agent') return ROUTE_LOCALE_NAMESPACES.agent;
+    if (page === 'short-drama') return ['core'];
     if (page === 'motion') return ['core', 'assets', 'skills'];
     if (page === 'assets') return CREATIVE_STUDIO_NAMESPACES;
     if (page === 'skills') return ['core', 'skills', 'assets'];
@@ -268,4 +269,26 @@ export function renderRoutePreloadHints(
   }
 
   return tags.join('');
+}
+
+export function createRoutePreloadManifestLoader(
+  readFileImpl: (filePath: string, encoding: 'utf8') => Promise<string>,
+  joinPath: (...parts: string[]) => string,
+): (studioBuildDir: string) => Promise<RoutePreloadManifest | null> {
+  let cached: RoutePreloadManifest | null = null;
+  let loaded = false;
+  return async (studioBuildDir: string): Promise<RoutePreloadManifest | null> => {
+    if (loaded) return cached;
+    try {
+      const raw = await readFileImpl(joinPath(studioBuildDir, 'route-preloads.json'), 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        cached = parsed as RoutePreloadManifest;
+      }
+      loaded = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') loaded = true;
+    }
+    return cached;
+  };
 }

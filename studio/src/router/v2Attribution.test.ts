@@ -7,6 +7,12 @@ import { resolveV2PageArrival } from './routeRegistry';
 const ROUTE_SAMPLES: ReadonlyArray<readonly [search: string, pathname: string]> = [
   ...SPA_ROUTE_PREFIXES.filter(prefix => prefix !== '/404').map(prefix => ['', prefix] as const),
   ['', '/explore/community'],
+  ['', '/plugins'],
+  ['?mode=game', '/agent'],
+  ['?mode=game&view=news', '/agent'],
+  ['?mode=game&view=templates', '/agent'],
+  ['?mode=motion', '/agent'],
+  ['?mode=design', '/agent'],
   ['?settings=account', '/settings'],
   ['?settings=subscription', '/settings'],
   ['?settings=models', '/settings'],
@@ -45,5 +51,20 @@ describe('Tracking v2 product attribution for route arrivals', () => {
     }
     expect(checked).toBeGreaterThan(15);
     expect(gaps).toEqual([]);
+  });
+
+  it('resolves /studios/ads specialty arrivals to studio:ads with motion studio attribution', () => {
+    const arrival = resolveV2PageArrival(readWorkspacePage('', '', '/studios/ads'), {
+      templatesPage: false,
+      standaloneMcp: false,
+      pathname: '/studios/ads',
+    });
+    expect(arrival).toEqual({
+      arrivalKey: 'studio:ads',
+      page: 'studio',
+      scene: 'workflows',
+      studio: 'motion',
+      workType: 'motion',
+    });
   });
 });
