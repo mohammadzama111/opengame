@@ -6,8 +6,12 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 const hooks = vi.hoisted(() => {
   // Node shares native channels across Vitest threads. Keep this console and Studio pair isolated.
   const prefix = crypto.randomUUID();
+  const receivers = new Map<string, BroadcastChannel>();
   vi.stubGlobal('BroadcastChannel', class extends BroadcastChannel {
-    constructor(name: string) { super(prefix + ':' + name); }
+    constructor(name: string) {
+      super(prefix + ':' + name);
+      if (!receivers.has(name)) receivers.set(name, this);
+    }
   });
   // The merged host announces its public base before any module reads it.
   const meta = document.createElement('meta');
@@ -20,7 +24,7 @@ const hooks = vi.hoisted(() => {
   meta.dataset.amrSignoutEnabled = '1';
   meta.dataset.amrSignoutOrigin = window.location.origin;
   document.head.appendChild(meta);
-  return { request: vi.fn() };
+  return { request: vi.fn(), receivers };
 });
 vi.mock('./gatewayClient', () => ({ gatewayRequest: hooks.request }));
 vi.mock('./useProviderDirectory', () => ({ notifyProvidersChanged: vi.fn() }));
@@ -32,7 +36,7 @@ vi.mock('./entitlementModalBus', async importOriginal => ({
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { getHostedAccountState, resetAccountSummaryCacheForTest, syncHostedAccountAfterSignIn, useAccountSummary } from './AccountSettings';
-import { markOdSilentSignInResolved, resetOdSilentSignInForTest } from './odSilentSignIn';
+import { markOdSilentSignInResolved, odSilentSignInFrame, OD_SILENT_SIGNIN_OPT_OUT_KEY, OD_SILENT_SIGNIN_PAGE_FALLBACK_KEY, resetOdSilentSignInForTest } from './odSilentSignIn';
 import { readPersistedStudioDrafts, savePersistedStudioDraft } from './authRecoveryStore';
 import { STUDIO_DRAFT_OWNER_KEY } from '../../../shared/draft-carry';
 import {
@@ -253,5 +257,59 @@ it('keeps the signed-in menu on a full-page return without using the email as a 
     checkPrivateOwners();
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it.each(['changed', 'login', 'switch'])('retries a guest once after verified %s and ignores late confirmation', async reason => {
+  const amr = await import('../api/amrSession');
+  sessionStorage.clear();
+  localStorage.clear();
+  const target = { appUserId: 'u1', sessionId: reason };
+  const late = Promise.withResolvers<Awaited<ReturnType<typeof amr.resolveAmrSession>>>();
+  const resolve = vi.spyOn(amr, 'resolveAmrSession').mockResolvedValueOnce({ target: null, failed: true })
+    .mockReturnValueOnce(late.promise).mockResolvedValue({ target, failed: false });
+  const frame = vi.spyOn(odSilentSignInFrame, 'run').mockResolvedValue(true);
+  hooks.request.mockResolvedValue({ authenticated: false });
+  const key = OD_SILENT_SIGNIN_PAGE_FALLBACK_KEY;
+  localStorage.setItem(OD_SILENT_SIGNIN_OPT_OUT_KEY, '1');
+  sessionStorage.setItem(key, String(Date.now()));
+  sessionStorage.setItem(key + '.targets', '{}');
+  localStorage.setItem(key + '.inFlight', 'peer');
+  const name = reason === 'changed' ? OD_AUTH_SESSION_CHANNEL_NAME : 'od:session';
+  const channel = new BroadcastChannel(name);
+  const send = (logout = false) => act(async () => {
+    const delivered = new Promise<void>(done => {
+      hooks.receivers.get(name)!.addEventListener('message', () => done(), { once: true });
+    });
+    channel.postMessage(reason === 'changed' ? logout ? { type: 'signed_out', confirmedAtMs: 1 } : 'changed'
+      : { type: 'od-session-changed', source: 'cloud', reason: logout ? 'logout' : reason });
+    await delivered;
+  });
+  const Consumer = () => useAccountSummary().account?.state;
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(Consumer)));
+    await send();
+    await send();
+    expect(resolve).toHaveBeenCalledTimes(2);
+    await send(true);
+    await act(async () => late.resolve({ target, failed: false }));
+    expect(localStorage.getItem(OD_SILENT_SIGNIN_OPT_OUT_KEY)).toBe('1');
+    expect(sessionStorage.getItem(key)).toBeTruthy();
+    expect(frame).not.toHaveBeenCalled();
+    await send();
+    expect(frame).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(OD_SILENT_SIGNIN_OPT_OUT_KEY)).toBeNull();
+    expect(sessionStorage.getItem(key)).toBeNull();
+    expect(sessionStorage.getItem(key + '.targets')).toBeNull();
+    expect(localStorage.getItem(key + '.inFlight')).toBe('peer');
+    await send();
+    expect(frame).toHaveBeenCalledOnce();
+    expect(resolve).toHaveBeenCalledTimes(4);
+  } finally {
+    channel.close();
+    act(() => root.unmount());
+    localStorage.clear();
+    sessionStorage.clear();
   }
 });

@@ -12,7 +12,7 @@ import {
   resolvePendingCloudDisklessMode, setCloudAuthHint, useCloudDisklessMode, useIsKnownCloudGuest,
 } from '../utils/cloudRuntime';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
-import { finishLaneLogout, markOdSilentSignInResolved, pendingGameLogout, resetOdSilentSignInAfterSignIn, startOdSilentSignInIfEligible } from './odSilentSignIn';
+import { recordMergedLogout, retryMergedLogin, finishLaneLogout, markOdSilentSignInResolved, pendingGameLogout, resetOdSilentSignInAfterSignIn, startOdSilentSignInIfEligible } from './odSilentSignIn';
 import { suppressOneTapAfterConfirmedLogout } from './googleOneTap';
 import { hadAuthenticatedSession, markAuthenticatedSession } from './authRecoveryStore';
 import { cancelHostedPopup, hostedPopupPending } from '../utils/hostedPopup';
@@ -22,7 +22,7 @@ import type { V2Area, V2Page } from '../../../tracking/v2/enums.ts';
 import { trackV2ElementViewedWithEntryId } from './trackingV2';
 import { startAccountLogin } from './accountLogin';
 import { finishHostedSignoutNavigation, isSigningOut, releaseHostedSignout, requestStudioLogout, shareHostedSignout, useSigningOut } from './hostedSignout';
-import { mergedSignoutEnabled, bindStudioSignoutOwner, noteOdSessionAccount, signOutMergedSiteAmrSessionBeforeNavigation, subscribeMergedSessionChanges, type MergedSessionSource, type MergedSessionState } from './odSessionChannel';
+import { resolveMergedLogin, mergedSignoutEnabled, bindStudioSignoutOwner, noteOdSessionAccount, signOutMergedSiteAmrSessionBeforeNavigation, subscribeMergedSessionChanges, type MergedSessionSource, type MergedSessionState } from './odSessionChannel';
 import { isDesktopApp } from '../utils/platformHost';
 export { buildLoginUrl } from './accountLogin';
 import { Button } from 'open-design-ui/button';
@@ -256,7 +256,10 @@ function advanceHostedAccount(login = false) { releaseHostedSignout(login); retu
 let pendingMergedSessionSignOut: { source: MergedSessionSource | null; consumed: boolean } | null = null;
 const hostedAccountListeners = new Set<() => void>();
 function publishHostedAccount(value: CloudAccountSummary | null, guest?: boolean) {
-  if (value !== null) pendingMergedSessionSignOut = null;
+  if (value !== null) {
+    pendingMergedSessionSignOut = null;
+    cancelMergedLogin();
+  }
   if (value !== null) bindStudioSignoutOwner(value.state === 'signed-in' ? value.appUserId : null);
   if (value?.state === 'signed-in') {
     markOdSilentSignInResolved();
@@ -347,6 +350,7 @@ export function resetAccountSummaryCacheForTest() {
   invalidateCloudAccountSummary();
   invalidateCloudBillingSummary();
   pendingMergedSessionSignOut = null;
+  cancelMergedLogin();
   setCloudAuthHint(null);
   publishHostedAccount(null);
   publishOneTapAccount('document');
@@ -520,7 +524,16 @@ async function readHostedAccountSummaryWithRaw(
       recentCloudBillingSummary = null;
     }
   }
-  const silentAttempt = !checkingLogout && startOdSilentSignInIfEligible();
+  let silentAttempt: Promise<boolean> | null = null;
+  const login = mergedLogin;
+  if (confirmedGuest && login?.change === change) {
+    const current = () => login === mergedLogin && change === hostedAccountChange && !isSigningOut()
+      && hostedAccountSummary?.state !== 'signed-in' && !hostedPopupPending();
+    silentAttempt = login.check ??= resolveMergedLogin().then(session =>
+      session && current() ? retryMergedLogin(session, current) : false);
+  } else if (!checkingLogout) {
+    silentAttempt = startOdSilentSignInIfEligible();
+  }
   if (silentAttempt && stamp) stamp.resumeOneTap = pauseAutomaticOneTap();
   if (silentAttempt && await silentAttempt) {
     if (!invalidatedSilentSignInPromises.has(silentAttempt)) {
@@ -589,7 +602,12 @@ function rereadHostedAccount(login = false): void {
   invalidateCloudBillingSummary();
   publishHostedAccount(null);
 }
+// Keep account invalidation synchronous. Only a confirmed guest needs the extra lookup.
+let mergedLogin: { change: number; check?: Promise<boolean> } | null = null;
+function cancelMergedLogin() { mergedLogin = null; }
+
 function checkMergedSession(state: MergedSessionState, source: MergedSessionSource) {
+  cancelMergedLogin();
   if (hostedPopupPending() && state !== 'signed_out' && getHostedAccountState() !== 'signed-in') return;
   const pending = pendingMergedSessionSignOut;
   if (state === 'signed_out' && pending?.source && pending.source !== source && !pending.consumed) {
@@ -600,9 +618,11 @@ function checkMergedSession(state: MergedSessionState, source: MergedSessionSour
   pendingMergedSessionSignOut = state === 'signed_out' || rechecking
     ? { source: state === 'signed_out' ? source : null, consumed: false } : null;
   rereadHostedAccount(state === 'signed_in');
+  if (!pendingMergedSessionSignOut && !getPrivateSwrIdentity() && mergedSignoutEnabled()) mergedLogin = { change: hostedAccountChange };
   dispatchPrivateAccountChanged(false, true);
 }
 subscribeMergedSessionChanges(checkMergedSession, {
+  onSigningOut: cancelMergedLogin,
   isSignedOut: () => !hostedPopupPending() && getHostedAccountState() === 'signed-out' && !hadAuthenticatedSession(),
 });
 
@@ -641,13 +661,17 @@ async function performHostedSignout(options?: SignoutOptions): Promise<CloudAcco
   }
   const notice = await deferLogoutNavigation(async () => {
     finishLaneLogout(pending);
+    if (merged) recordMergedLogout(owner?.sessionId);
     confirmHostedLogout();
     change = hostedAccountChange;
     if (!options?.skipProviderRefresh) notifyProvidersChanged();
     dispatchCloudSignOutAccountChanged();
     return signOutMergedSiteAmrSessionBeforeNavigation(owner, fetch, remaining(), mode, current).catch(error => console.warn('[auth] Merged-site AMR sign-out failed', error));
   });
-  if (current()) finishHostedSignoutNavigation(notice);
+  if (current()) {
+    if (merged && notice === 'logout') recordMergedLogout();
+    finishHostedSignoutNavigation(notice);
+  }
   return hostedAccountSummary ?? DEFAULT_CLOUD_GUEST_ACCOUNT;
 }
 

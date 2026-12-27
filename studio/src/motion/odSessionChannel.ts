@@ -151,14 +151,13 @@ export function isAmrAuthSessionMessage(value: unknown): value is AmrAuthSession
 /** Calls `onChange` for confirmed AMR session notices from another same-origin page. */
 export function subscribeAmrAuthSessionChanges(
   onChange: (message: Exclude<AmrAuthSessionMessage, { readonly type: 'signing_out' }>) => void,
+  onSigningOut?: () => void,
 ): () => void {
   const target = openAmrAuthSessionChannel();
   if (!target?.addEventListener) return () => {};
   const listener = (event: MessageEvent) => {
-    if (!isAmrAuthSessionMessage(event.data)
-      || (event.data !== 'changed' && event.data.type === 'signing_out')) {
-      return;
-    }
+    if (!isAmrAuthSessionMessage(event.data)) return;
+    if (event.data !== 'changed' && event.data.type === 'signing_out') return onSigningOut?.();
     if (event.data !== 'changed' && event.data.type === 'signed_out') {
       safeLocalStorage()?.removeItem(LAST_ACCOUNT_KEY);
     }
@@ -204,6 +203,13 @@ let binding: SignoutBinding | null = null;
 
 export function mergedSignoutEnabled(): boolean {
   return Boolean(readPublicBase() && readAmrSignoutConfig());
+}
+
+export async function resolveMergedLogin(): Promise<string | null> {
+  const config = readPublicBase() && readAmrSignoutConfig();
+  if (!config) return null;
+  const result = await resolveAmrSession(fetch, config.origin, 'binding');
+  return result.target?.sessionId ?? null;
 }
 
 function startBinding(entry: SignoutBinding, origin: string, fetcher: typeof fetch, retry: boolean): void {
@@ -378,6 +384,7 @@ export type MergedSessionSource = 'od-session' | 'od-auth-session';
 interface MergedSessionSubscriptionOptions {
   /** Returns whether this tab's hosted-account store is already signed out. */
   isSignedOut?: () => boolean;
+  onSigningOut?: () => void;
 }
 
 /** Calls `onChange` for merged-host transitions, deduping only paired sign-out notices. */
@@ -386,7 +393,10 @@ export function subscribeMergedSessionChanges(
   options: MergedSessionSubscriptionOptions = {},
 ): () => void {
   const apply = (state: MergedSessionState, source: MergedSessionSource) => {
-    if (state === 'signed_out' && options.isSignedOut?.()) return;
+    if (state === 'signed_out') {
+      options.onSigningOut?.();
+      if (options.isSignedOut?.()) return;
+    }
     onChange(state, source);
   };
   const unsubscribeOdSession = subscribeOdSessionChanges(message => {
@@ -394,7 +404,7 @@ export function subscribeMergedSessionChanges(
   });
   const unsubscribeAmrSession = subscribeAmrAuthSessionChanges(message => {
     apply(message === 'changed' ? 'changed' : 'signed_out', 'od-auth-session');
-  });
+  }, options.onSigningOut);
   return () => {
     unsubscribeOdSession();
     unsubscribeAmrSession();

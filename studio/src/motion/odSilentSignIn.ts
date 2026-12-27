@@ -291,6 +291,35 @@ export function startOdSilentSignInIfEligible(): Promise<boolean> | null {
   return inflight;
 }
 
+const retryKey = OD_SILENT_SIGNIN_PAGE_FALLBACK_KEY + '.login';
+const logoutKey = OD_SILENT_SIGNIN_PAGE_FALLBACK_KEY + '.logout';
+
+// A failed remote logout can itself broadcast "changed" while the old session is still live.
+export function recordMergedLogout(sessionId?: string): void {
+  writeStorage(logoutKey, sessionId ? String(hashMessageKey(sessionId)) : null);
+}
+
+export async function retryMergedLogin(sessionId: string, current: () => boolean): Promise<boolean> {
+  // Let all existing readers finish with the same frame before granting another attempt.
+  if (inflight && await inflight) return current();
+  const storage = safeSessionStorage();
+  const login = String(hashMessageKey(sessionId));
+  if (!current() || !storage || hostedPopupPending() || readStorage(LOGOUT_PENDING) !== null
+    || readStorage(logoutKey) === login || !isEligibleEnvironment()) return false;
+  try {
+    if (storage.getItem(retryKey) === login) return false;
+    storage.setItem(retryKey, login);
+    storage.removeItem(OD_SILENT_SIGNIN_PAGE_FALLBACK_KEY);
+    storage.removeItem(targetsKey);
+  } catch {
+    // Without a durable per-tab guard a failed handoff could loop on return.
+    return false;
+  }
+  writeStorage(OD_SILENT_SIGNIN_OPT_OUT_KEY, null);
+  initialResolutionHandled = false;
+  return startOdSilentSignInIfEligible() ?? false;
+}
+
 /** Records the first account resolution of this page so later 401s (expired sessions) never start a sync. */
 export function markOdSilentSignInResolved(): void {
   initialResolutionHandled = true;

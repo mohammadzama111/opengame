@@ -21,6 +21,8 @@ import {
   OD_SILENT_SIGNIN_PAGE_FALLBACK_KEY,
   OD_SILENT_SIGNIN_PAGE_FALLBACK_WINDOW_MS,
   optOutOfOdSilentSignIn,
+  recordMergedLogout,
+  retryMergedLogin,
   resetOdSilentSignInAfterSignIn,
   resetOdSilentSignInForTest,
   silentSignInFrameUrl,
@@ -470,4 +472,26 @@ describe('merged host page fallback', () => {
     expect(await signedOutVisit()).toBe(null);
     expect(navigations).toEqual([]);
   });
+});
+
+it('keeps the opt-out when logout leaves the previous account session active', async () => {
+  optOutOfOdSilentSignIn();
+  recordMergedLogout('old');
+  odSilentSignInFrame.run = vi.fn().mockResolvedValue(true);
+  expect(await retryMergedLogin('old', () => true)).toBe(false);
+  expect(isOdSilentSignInOptedOut()).toBe(true);
+  expect(odSilentSignInFrame.run).not.toHaveBeenCalled();
+  expect(await retryMergedLogin('new', () => true)).toBe(true);
+  expect(odSilentSignInFrame.run).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])('shares a pending frame and retries only a miss (success %s)', async success => {
+  const pending = Promise.withResolvers<boolean>();
+  odSilentSignInFrame.run = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(true);
+  const first = startOdSilentSignInIfEligible();
+  const login = retryMergedLogin('during-frame-' + success, () => true);
+  expect(startOdSilentSignInIfEligible()).toBe(first);
+  pending.resolve(success);
+  expect(await login).toBe(true);
+  expect(odSilentSignInFrame.run).toHaveBeenCalledTimes(success ? 1 : 2);
 });
