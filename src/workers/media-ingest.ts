@@ -105,9 +105,12 @@ import {
 import { DEFAULT_GALLERY_THUMBNAIL_SPEC } from '../../shared/asset-library.ts';
 import {
   deterministicUuid,
+  isShelfFileBytesLimit,
   locationColumns,
   movableVersionColumns,
   moveVersionToShelf,
+  SHELF_MAX_FILE_BYTES,
+  uploadLocalFileToWorkspaceBlob,
   versionLocation,
   writeLibraryFileTo,
   type LibraryFileLocation,
@@ -1040,7 +1043,7 @@ async function insertLibraryVersion(
     createAsset: boolean;
     name: string;
     probed: ProbedMediaInfo;
-    location: LibraryFileLocation;
+    location?: LibraryFileLocation | null;
     sha256: string;
     sizeBytes: number;
     parentVersionId: string | null;
@@ -1092,7 +1095,7 @@ async function insertLibraryVersion(
           }
         : {}),
       filename: `media.${input.probed.extension}`,
-      ...locationColumns(input.location),
+      ...(input.location ? locationColumns(input.location) : {}),
       displayName: input.name,
       sha256: input.sha256,
       sizeBytes: input.sizeBytes,
@@ -1267,6 +1270,7 @@ async function promoteFileToLibraryOrProject(
   // The asset and version IDs are fixed before the write so a retried job writes the same Shelf file once.
   const toLibrary = params.purpose === 'library_asset';
   let libraryLocation: LibraryFileLocation | undefined;
+  let storedInS3Fallback = false;
   const libraryIdSeed = params.libraryIdSeed ?? params.jobId;
   const libraryAssetId = toLibrary ? params.targetAssetId ?? deterministicUuid(`${libraryIdSeed}:asset`) : undefined;
   const libraryVersionId = toLibrary ? deterministicUuid(`${libraryIdSeed}:version`) : undefined;
@@ -1290,17 +1294,37 @@ async function promoteFileToLibraryOrProject(
       );
       if (!allowed) throw new CloudError('LIBRARY_QUOTA_EXCEEDED', 'Library quota is full', { status: 413 });
     }
-    libraryLocation = await commitLocalFileToLibrary({
-      library,
-      workspaceId: params.workspaceId,
-      assetId: libraryAssetId!,
-      versionId: libraryVersionId!,
-      filename: `media.${probed.extension}`,
-      filePath: params.filePath,
-      sha256,
-      sizeBytes,
-      contentType: mimeType,
-    });
+    const fallbackLibraryToS3 = async (reason: 'exceeds_shelf_max_file_bytes' | 'shelf_file_bytes_limit') => {
+      await uploadCasBlobs();
+      storedInS3Fallback = true;
+      deps.logger.info('media_ingest_library_s3_fallback', {
+        jobId: params.jobId,
+        workspaceId: params.workspaceId,
+        versionId: libraryVersionId,
+        sizeBytes,
+        reason,
+      });
+    };
+    if (sizeBytes > SHELF_MAX_FILE_BYTES) {
+      await fallbackLibraryToS3('exceeds_shelf_max_file_bytes');
+    } else {
+      try {
+        libraryLocation = await commitLocalFileToLibrary({
+          library,
+          workspaceId: params.workspaceId,
+          assetId: libraryAssetId!,
+          versionId: libraryVersionId!,
+          filename: `media.${probed.extension}`,
+          filePath: params.filePath,
+          sha256,
+          sizeBytes,
+          contentType: mimeType,
+        });
+      } catch (saveError) {
+        if (!isShelfFileBytesLimit(saveError)) throw saveError;
+        await fallbackLibraryToS3('shelf_file_bytes_limit');
+      }
+    }
   } else {
     await uploadCasBlobs();
   }
@@ -1317,7 +1341,7 @@ async function promoteFileToLibraryOrProject(
     )
     .digest('hex');
 
-  const committed = await retryOnBlobGcConflict(toLibrary ? async () => {} : uploadCasBlobs, () =>
+  const committed = await retryOnBlobGcConflict(toLibrary && !storedInS3Fallback ? async () => {} : uploadCasBlobs, () =>
     deps.db.transaction(async (tx) => {
       const deltas: BlobRefDelta[] = [
         {
@@ -1640,8 +1664,9 @@ async function promoteFileToLibraryOrProject(
         committedProjectVersionNumber = nextVersionNumber;
 
       } else {
-        // Library asset creation or new version append; the file is already in Shelf, so no CAS reference.
-        if (!probed || !libraryLocation || !libraryAssetId || !libraryVersionId) {
+        // Library asset creation or new version append; uses Shelf normally, or workspace S3 CAS when the file
+        // exceeds Shelf's per-file blob cap (OPEND-9284).
+        if (!probed || (!libraryLocation && !storedInS3Fallback) || !libraryAssetId || !libraryVersionId) {
           throw new CloudError('INVALID_ARGUMENT', 'Library assets must be image, video, or audio media', {
             status: 400,
           });
@@ -1685,6 +1710,10 @@ async function promoteFileToLibraryOrProject(
           }
         }
 
+        if (storedInS3Fallback) {
+          await applyDeltas(tx, params.workspaceId, normalizeBlobRefDeltas(deltas));
+        }
+
         await insertLibraryVersion(tx, {
           workspaceId: params.workspaceId,
           ownerUserId: params.ownerUserId ?? null,
@@ -1694,7 +1723,7 @@ async function promoteFileToLibraryOrProject(
           createAsset: !assetId,
           name: params.name,
           probed,
-          location: libraryLocation,
+          location: libraryLocation ?? null,
           sha256,
           sizeBytes,
           parentVersionId: params.parentVersionId ?? null,
@@ -3917,7 +3946,7 @@ export async function handleShelfIndexJob(
 export async function handleLibraryMoveJob(
   deps: MediaIngestDeps,
   payload: MediaIngestPayloadMap['library_move'],
-): Promise<{ status: 'moved' | 'already' | 'gone' }> {
+): Promise<{ status: 'moved' | 'already' | 'gone' | 'skipped' }> {
   if (!deps.library) {
     throw new CloudError('SERVICE_UNAVAILABLE', 'Library files need Shelf, which is not configured for this process', { status: 503 });
   }
@@ -3927,9 +3956,22 @@ export async function handleLibraryMoveJob(
     .where(and(eq(assetVersions.id, payload.versionId), eq(assetVersions.workspaceId, payload.workspaceId)))
     .limit(1);
   if (!row) return { status: 'gone' };
-  const result = await moveVersionToShelf({ db: deps.db, storage: deps.storage, library: deps.library }, row);
-  if (result.status === 'moved') deps.logger.info('Library version moved to Shelf', { versionId: row.id, bytes: Number(row.sizeBytes) });
-  return { status: result.status };
+  const bytes = Number(row.sizeBytes);
+  if (bytes > SHELF_MAX_FILE_BYTES) {
+    deps.logger.info('Skipping Shelf library move for oversized S3-backed version', { versionId: row.id, bytes });
+    return { status: 'skipped' };
+  }
+  try {
+    const result = await moveVersionToShelf({ db: deps.db, storage: deps.storage, library: deps.library }, row);
+    if (result.status === 'moved') deps.logger.info('Library version moved to Shelf', { versionId: row.id, bytes });
+    return { status: result.status };
+  } catch (error) {
+    if (isShelfFileBytesLimit(error)) {
+      deps.logger.info('Skipping Shelf library move after Shelf per-file size limit rejection', { versionId: row.id, bytes });
+      return { status: 'skipped' };
+    }
+    throw error;
+  }
 }
 
 export type LibraryCopyResult =
@@ -4000,60 +4042,98 @@ export async function handleLibraryCopyJob(
       );
       if (!allowed) throw new CloudError('LIBRARY_QUOTA_EXCEEDED', 'Library quota is full', { status: 413 });
     }
-    const location = library.putFile
-      ? await library.putFile({
-          workspaceId: payload.workspaceId,
-          assetId,
-          versionId,
-          filename: `media.${probed.extension}`,
-          filePath: localFile,
-          sha256: payload.sha256,
-          sizeBytes: streamed.bytes,
-          contentType: probed.mimeType,
-        })
-      : await library.put({
-          workspaceId: payload.workspaceId,
-          assetId,
-          versionId,
-          filename: `media.${probed.extension}`,
-          body: await readFile(localFile),
-          contentType: probed.mimeType,
-        });
+    const blobKey = workspaceBlobKey(payload.workspaceId, payload.sha256);
+    const applyDeltas = deps.applyBlobDeltas ?? applyWorkspaceBlobRefDeltas;
+    let location: LibraryFileLocation | null = null;
+    let storedInS3Fallback = false;
+    const markS3Fallback = (reason: 'exceeds_shelf_max_file_bytes' | 'shelf_file_bytes_limit') => {
+      storedInS3Fallback = true;
+      deps.logger.info('library_copy_s3_fallback', {
+        workspaceId: payload.workspaceId,
+        sourceId: payload.sourceId,
+        versionId,
+        sizeBytes: streamed.bytes,
+        reason,
+      });
+    };
+    if (streamed.bytes > SHELF_MAX_FILE_BYTES) {
+      markS3Fallback('exceeds_shelf_max_file_bytes');
+    } else {
+      try {
+        location = library.putFile
+          ? await library.putFile({
+              workspaceId: payload.workspaceId,
+              assetId,
+              versionId,
+              filename: `media.${probed.extension}`,
+              filePath: localFile,
+              sha256: payload.sha256,
+              sizeBytes: streamed.bytes,
+              contentType: probed.mimeType,
+            })
+          : await library.put({
+              workspaceId: payload.workspaceId,
+              assetId,
+              versionId,
+              filename: `media.${probed.extension}`,
+              body: await readFile(localFile),
+              contentType: probed.mimeType,
+            });
+      } catch (saveError) {
+        if (!isShelfFileBytesLimit(saveError)) throw saveError;
+        markS3Fallback('shelf_file_bytes_limit');
+      }
+    }
+    const reuploadCasBlob = async () => {
+      await uploadLocalFileToWorkspaceBlob(deps.storage, blobKey, localFile, streamed.bytes, probed.mimeType);
+    };
     // A failed transaction keeps the file: the retry writes the same version and records it. Removing it first would
     // let Shelf replay the original write for the retry's identical request, recording a file no longer current.
-    const outcome = await deps.db.transaction(async (tx) => {
-      await lockWorkspaceLibraryQuota(tx, payload.workspaceId);
-      const refreshed = await refreshLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, streamed.bytes, deps.libraryQuotaReservationTtlSec, copyQuotaLimitBytes, deps.libraryQuotaHardBlockEnabled, deps.libraryQuotaFailOpen); if (!refreshed && deps.libraryQuotaHardBlockEnabled) throw new CloudError('LIBRARY_QUOTA_EXCEEDED', 'Library quota reservation is no longer available', { status: 413 });
-      const same = await findLibraryCopy(tx, payload.workspaceId, payload.sha256, payload.ownerUserId);
-      if (same) { await settleLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, 'committed'); return { status: 'reused' as const, ...same }; }
-      await insertLibraryVersion(tx, {
-        workspaceId: payload.workspaceId,
-        ownerUserId: payload.ownerUserId ?? null,
-        ownerMemberId: payload.ownerMemberId ?? null,
-        assetId,
-        versionId,
-        createAsset: true,
-        name: payload.name,
-        probed,
-        location,
-        sha256: payload.sha256,
-        sizeBytes: streamed.bytes,
-        parentVersionId: null,
-        jobId: null,
-        requestId: null,
-        requestHash: null,
-        now: new Date(),
-      });
-      await settleLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, 'committed'); return { status: 'copied' as const, assetId, versionId };
-    }).catch(async (error: unknown) => {
+    const outcome = await retryOnBlobGcConflict(storedInS3Fallback ? reuploadCasBlob : async () => {}, () =>
+      deps.db.transaction(async (tx) => {
+        await lockWorkspaceLibraryQuota(tx, payload.workspaceId);
+        const refreshed = await refreshLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, streamed.bytes, deps.libraryQuotaReservationTtlSec, copyQuotaLimitBytes, deps.libraryQuotaHardBlockEnabled, deps.libraryQuotaFailOpen); if (!refreshed && deps.libraryQuotaHardBlockEnabled) throw new CloudError('LIBRARY_QUOTA_EXCEEDED', 'Library quota reservation is no longer available', { status: 413 });
+        const same = await findLibraryCopy(tx, payload.workspaceId, payload.sha256, payload.ownerUserId);
+        if (same) { await settleLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, 'committed'); return { status: 'reused' as const, ...same }; }
+        if (storedInS3Fallback) {
+          await applyDeltas(tx, payload.workspaceId, normalizeBlobRefDeltas([{
+            sha256: payload.sha256,
+            delta: 1,
+            sizeBytes: streamed.bytes,
+            mimeType: probed.mimeType,
+            s3Key: blobKey,
+            metadata: toBlobMetadata(probed),
+          }]));
+        }
+        await insertLibraryVersion(tx, {
+          workspaceId: payload.workspaceId,
+          ownerUserId: payload.ownerUserId ?? null,
+          ownerMemberId: payload.ownerMemberId ?? null,
+          assetId,
+          versionId,
+          createAsset: true,
+          name: payload.name,
+          probed,
+          location,
+          sha256: payload.sha256,
+          sizeBytes: streamed.bytes,
+          parentVersionId: null,
+          jobId: null,
+          requestId: null,
+          requestHash: null,
+          now: new Date(),
+        });
+        await settleLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, 'committed'); return { status: 'copied' as const, assetId, versionId };
+      }),
+    ).catch(async (error: unknown) => {
       // fail-open: cleanup is best effort while preserving the original quota or database error.
-      if (isCloudError(error) && error.code === 'LIBRARY_QUOTA_EXCEEDED') {
+      if (location && isCloudError(error) && error.code === 'LIBRARY_QUOTA_EXCEEDED') {
         await library.remove(payload.workspaceId, location, versionId).catch(() => { /* fail-open: Shelf cleanup is best effort. */ });
       }
       throw error;
     });
     // Another upload of the same content recorded its copy first; a retry of this job finds its own.
-    if (outcome.versionId !== versionId) {
+    if (location && outcome.versionId !== versionId) {
       await library.remove(payload.workspaceId, location, versionId).catch((error: unknown) => {
         deps.logger.warn('Unrecorded library copy left in Shelf', {
           workspaceId: payload.workspaceId,

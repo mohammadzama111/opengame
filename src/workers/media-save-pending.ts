@@ -34,14 +34,14 @@ export async function cleanupUncommittedShelfLocations(params: {
   workspaceId: string;
   claimToken: string;
   placements: ReadonlyArray<{ assetId: string; versionId: string }>;
-  locations: LibraryFileLocation[];
+  locations: Array<LibraryFileLocation | null>;
 }): Promise<void> {
   const { db, library, workspaceId, claimToken, placements, locations } = params;
   if (locations.length === 0) return;
   const toClean = locations.splice(0, locations.length);
   for (const [index, location] of toClean.entries()) {
     const versionId = placements[index]?.versionId;
-    if (!versionId) continue;
+    if (!location || !versionId) continue;
     // Fail-closed: only remove a partial Shelf file after verifying PG has no committed asset_version referencing it.
     let hasCommittedRef = true;
     try {
