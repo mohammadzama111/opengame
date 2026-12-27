@@ -13,12 +13,12 @@ import {
   useMyDesignProjects,
   useMyMotionProjects,
   useMyTvProjects,
-  useTrashedDesignProjects,
   type AssetVisibilityFilter,
   type MyDesignProjects,
   type MyMotionProjects,
   type MyTvProjects,
 } from './StudioProjectsSection';
+import { useTrashedDesignProjects } from './TrashedStudioProjectsSection';
 import { GameAssetsGrid, useMyGames, type MyGames } from './game/GameAssetsSection';
 import type { GameCard } from '../../../shared/game-contract';
 import { gameApi } from './game/gameCatalogRuntime';

@@ -16,6 +16,8 @@ import {
   type TvInternalEditorStitchResponse,
   type TvInternalInteractiveStoryGraph,
   type TvInternalJobRecord,
+  type TvInternalModelCapabilitiesResponse,
+  type TvInternalModelCapabilityHint,
   type TvInternalNodeOutputAsset,
   type TvInternalNodeOutputSummary,
   type TvInternalProduceResponse,
@@ -71,6 +73,7 @@ import {
   findAutoReadyEditorNodeIds,
   fingerprint,
   hasPricedModel,
+  inspectUnpricedNodesAgainstCatalog,
   parseQuoteNodeScope,
   planQuotedSteps,
   priceSelectedCanvasNodes,
@@ -689,11 +692,11 @@ export interface InternalSuperAgentRoutesOptions {
   /** Optional node cost estimator returning exact positive integer credits per priced node. */
   readonly estimateNodeCredits?: (
     node: { id: string; type?: string; data: Record<string, unknown> },
-    actor: { workspaceId: string; memberId: string; role: string },
+    actor: { workspaceId: string; memberId: string; role: string; appUserId?: string },
   ) => Promise<bigint>;
   /** Optional live cloud model catalog loader for validating authored media node models. */
   readonly listCloudModels?: (
-    actor: { workspaceId: string; memberId: string; role: string },
+    actor: { workspaceId: string; memberId: string; role: string; appUserId?: string },
   ) => Promise<readonly CloudCatalogModelEntry[] | undefined>;
   /** Optional storage override for S2S workspace asset ingestion and header sniffing. */
   readonly storage?: Storage;
@@ -759,6 +762,7 @@ export function internalSuperAgentRoutes(
             workspaceId: actor.workspaceId,
             memberId: actor.memberId,
             role: actor.role ?? 'editor',
+            ...(actor.appUserId ? { appUserId: actor.appUserId } : {}),
           });
           return list ? [...list] : [];
         },
@@ -862,6 +866,61 @@ export function internalSuperAgentRoutes(
     });
   });
 
+  // 0b. Read-only live model capability hints for deterministic canvas auditing
+  app.get('/models', async c => {
+    const workspaceId = c.req.query('workspaceId') || c.req.header('x-od-workspace-id') || '';
+    if (workspaceId && !workspaceIdStr.safeParse(workspaceId).success) {
+      return c.json({ error: 'invalid_workspace' }, 400);
+    }
+    const loadCatalog = options.listCloudModels ?? options.media?.catalog;
+    if (!loadCatalog) {
+      return c.json({ models: [] } satisfies TvInternalModelCapabilitiesResponse);
+    }
+    const memberId = c.req.header('x-od-member-id')?.trim() || 'system';
+    const role = c.req.header('x-od-member-role')?.trim() || 'editor';
+    const appUserId = c.req.header('x-od-app-user-id')?.trim() || '';
+    const catalog = await loadCatalog({
+      workspaceId,
+      memberId,
+      role,
+      appUserId,
+      writable: false,
+    });
+    const models: TvInternalModelCapabilityHint[] = [];
+    for (const entry of catalog ?? []) {
+      if (entry.modality !== 'image' && entry.modality !== 'video' && entry.modality !== 'audio') continue;
+      const maxInputImages = entry.capabilities?.maxInputImages;
+      const supportedDurations = entry.capabilities?.durations;
+      const supportsImageReference =
+        entry.modality === 'image'
+          ? entry.capabilities?.edits === false || maxInputImages === 0
+            ? false
+            : entry.capabilities?.edits === true || (typeof maxInputImages === 'number' && maxInputImages > 0)
+              ? true
+              : undefined
+          : undefined;
+      const supportsFirstLastFrame =
+        entry.modality === 'video'
+          ? entry.supportedModes?.includes('first-last-frame')
+            ? true
+            : typeof maxInputImages === 'number' && maxInputImages < 2
+              ? false
+              : undefined
+          : undefined;
+      models.push({
+        id: entry.id,
+        modality: entry.modality,
+        ...(entry.audioSubKind ? { audioSubKind: entry.audioSubKind } : {}),
+        ...(entry.supportedModes?.length ? { supportedModes: entry.supportedModes } : {}),
+        ...(maxInputImages !== undefined ? { maxInputImages } : {}),
+        ...(supportedDurations?.length ? { supportedDurations } : {}),
+        ...(supportsImageReference !== undefined ? { supportsImageReference } : {}),
+        ...(supportsFirstLastFrame !== undefined ? { supportsFirstLastFrame } : {}),
+      });
+    }
+    return c.json({ models } satisfies TvInternalModelCapabilitiesResponse);
+  });
+
   // 1. List TV projects + primary canvas metadata
   app.get('/projects', async c => {
     const resolved = resolveInternalScope(c);
@@ -960,12 +1019,14 @@ export function internalSuperAgentRoutes(
     let matchedInteractiveTemplate: (typeof INTERACTIVE_TEMPLATES)[number] | undefined;
     let extractedBundle: Awaited<ReturnType<typeof extractCloudTemplateBundle>>;
     if (templateId) {
+      const templateAppUserId = c.req.header('x-od-app-user-id')?.trim() || '';
+      const templateRole = c.req.header('x-od-member-role')?.trim() || 'editor';
       const templateActor: WorkspaceActor = {
-        appUserId: resolvedScope.scope.memberId || 'super-agent',
+        appUserId: templateAppUserId,
         memberId: resolvedScope.scope.memberId || 'super-agent',
         workspaceId,
         workspaceType: resolvedScope.scope.workspaceType,
-        role: 'editor',
+        role: templateRole,
         writable: true,
       };
       const workflowTemplates = await workflowTemplateCatalog(locale, templateActor);
@@ -996,6 +1057,7 @@ export function internalSuperAgentRoutes(
                   workspaceId,
                   memberId: templateActor.memberId,
                   role: templateActor.role,
+                  ...(templateAppUserId ? { appUserId: templateAppUserId } : {}),
                 }).catch(() => undefined)
               : undefined;
             extractedBundle = {
@@ -1472,13 +1534,15 @@ export function internalSuperAgentRoutes(
 
     const touchedModelNodeIds = collectTouchedModelNodeIds(input);
     const shouldCheckCatalog = touchedModelNodeIds === undefined || touchedModelNodeIds.size > 0;
+    const authorAppUserId = c.req.header('x-od-app-user-id')?.trim() || undefined;
     const liveCatalog =
       shouldCheckCatalog && options.listCloudModels
         ? await options
             .listCloudModels({
               workspaceId: input.workspaceId,
               memberId: input.memberId ?? c.req.header('x-od-member-id') ?? 'pilot',
-              role: c.req.header('x-od-member-role') ?? 'editor',
+              role: c.req.header('x-od-member-role')?.trim() || 'editor',
+              ...(authorAppUserId ? { appUserId: authorAppUserId } : {}),
             })
             .catch(() => undefined)
         : undefined;
@@ -1708,14 +1772,19 @@ export function internalSuperAgentRoutes(
           targetNodeIds: touchedModelNodeIds,
         });
         if (!modelValidation.ok) {
+          const status = modelValidation.retryable === false ? (403 as const) : (400 as const);
           return {
-            status: 400 as const,
+            status,
             body: {
               error: 'UNAVAILABLE_CLOUD_MODEL',
               code: 'UNAVAILABLE_CLOUD_MODEL',
               message: modelValidation.message,
               issues: modelValidation.issues,
               invalidNodes: modelValidation.violations,
+              ...(modelValidation.retryable === false ? { retryable: false } : {}),
+              ...(modelValidation.unavailableModalities?.length
+                ? { unavailableModalities: modelValidation.unavailableModalities }
+                : {}),
               ...(modelValidation.availableModels ? { availableModels: modelValidation.availableModels } : {}),
             },
           };
@@ -1816,7 +1885,8 @@ export function internalSuperAgentRoutes(
     if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status);
     const access = await checkInternalProjectAccess(db, resolved.scope, input.projectId, 'write');
     if (!access.ok) return c.json(access.body, access.status);
-    const role = c.req.header('x-od-member-role') || 'editor';
+    const role = c.req.header('x-od-member-role')?.trim() || 'editor';
+    const appUserId = c.req.header('x-od-app-user-id')?.trim() || '';
 
     const { rows: canvasRows } = await db.query<{
       graph: TvCanvasGraphDocument;
@@ -2030,12 +2100,43 @@ export function internalSuperAgentRoutes(
       }
     } catch (error) {
       if (error instanceof Denied && error.message === 'INVALID_BATCH') {
+        let availableHint = '';
+        if (error.unpricedNodeIds?.length) {
+          const loadCatalog = options.listCloudModels ?? options.media?.catalog;
+          const liveCatalog = loadCatalog
+            ? await loadCatalog({
+                workspaceId: input.workspaceId,
+                memberId: input.memberId,
+                role,
+                appUserId,
+                writable: true,
+              }).catch(() => undefined)
+            : undefined;
+          const inspection = inspectUnpricedNodesAgainstCatalog(nodes, error.unpricedNodeIds, liveCatalog);
+          if (inspection.unavailableModalities.length > 0) {
+            return c.json(
+              {
+                error: 'UNAVAILABLE_CLOUD_MODEL',
+                code: 'UNAVAILABLE_CLOUD_MODEL',
+                retryable: false,
+                unavailableModalities: inspection.unavailableModalities,
+                ...(inspection.availableModels ? { availableModels: inspection.availableModels } : {}),
+                unpricedNodeIds: error.unpricedNodeIds,
+                message: `UNAVAILABLE_CLOUD_MODEL: No cloud ${inspection.unavailableModalities.join('/')} models are currently available in this workspace (unpriced nodes: ${error.unpricedNodeIds.slice(0, 12).join(', ')}). Do not retry by guessing model IDs; inform the user that cloud media generation is unavailable in this workspace.`,
+              },
+              403,
+            );
+          }
+          if (inspection.availableHint) {
+            availableHint = ` ${inspection.availableHint}`;
+          }
+        }
         const availableIds = nodes.map(
           n => `${n.id}(${n.type ?? 'node'}${hasPricedModel(n) ? `:${String(n.data.model)}` : ':no-model'})`,
         );
         const reason = error.detail
-          ? `${error.detail} Canvas "${input.canvasId}" nodes: ${availableIds.slice(0, 12).join(', ') || 'none'}.`
-          : `INVALID_BATCH: Canvas "${input.canvasId}" has no valid priced nodes.`;
+          ? `${error.detail}${availableHint} Canvas "${input.canvasId}" nodes: ${availableIds.slice(0, 12).join(', ') || 'none'}.`
+          : `INVALID_BATCH: Canvas "${input.canvasId}" has no valid priced nodes.${availableHint}`;
         return c.json(
           {
             error: 'INVALID_BATCH',
@@ -2064,7 +2165,7 @@ export function internalSuperAgentRoutes(
             workspaceId: input.workspaceId,
             memberId: input.memberId,
             role,
-            appUserId: input.memberId,
+            appUserId,
             writable: true,
           },
         );
@@ -2102,6 +2203,7 @@ export function internalSuperAgentRoutes(
                 workspaceId: input.workspaceId,
                 memberId: input.memberId,
                 role,
+                ...(appUserId ? { appUserId } : {}),
               },
             );
           },
@@ -2512,8 +2614,11 @@ export function internalSuperAgentRoutes(
         if (intact) return { status: 202 as const, body: snapshot.response };
       }
       const actor = {
-        workspaceId: input.workspaceId, memberId: input.memberId, role: input.role ?? 'editor',
-        appUserId: input.memberId, writable: true,
+        workspaceId: input.workspaceId,
+        memberId: input.memberId,
+        role: input.role?.trim() || c.req.header('x-od-member-role')?.trim() || 'editor',
+        appUserId: c.req.header('x-od-app-user-id')?.trim() || '',
+        writable: true,
       };
       const needsCatalog = graph.nodes.some(node => ids.has(node.id) && hasPricedModel(node));
       const loadCatalog = options.listCloudModels ?? options.media?.catalog;
@@ -3282,9 +3387,10 @@ export function internalSuperAgentRoutes(
           for (const rawCl of rawTimelineClips) {
             if (!rawCl || typeof rawCl !== 'object') continue;
             const cl = rawCl as Record<string, unknown>;
-            if (cl.muted === true) continue;
             const track = String(cl.track ?? (cl.kind === 'audio' ? 'audio' : 'video')).trim().toLowerCase();
             const isVideoTrack = track === 'video' || track === 'image';
+            // Muted audio tracks are skipped; muted video tracks keep their picture and mute only clip audio.
+            if (!isVideoTrack && cl.muted === true) continue;
             const isAudioTrack =
               track === 'audio'
               || track.startsWith('audio-')
@@ -3821,7 +3927,7 @@ export function internalSuperAgentRoutes(
       if (!projAccess.ok) return c.json(projAccess.body, projAccess.status);
     }
 
-    const pilotHeaders = ['x-od-pilot-turn-id', 'x-od-auth-user-id', 'x-od-app-user-id']
+    const pilotHeaders = ['x-od-pilot-turn-id', 'x-od-auth-user-id']
       .some(name => c.req.header(name) !== undefined);
     if (pilot && (pilotHeaders || !['list', 'get', 'build_workflow'].includes(subAction))) {
       return pilot.invoke(c, { ...scope, role }, subAction, params);

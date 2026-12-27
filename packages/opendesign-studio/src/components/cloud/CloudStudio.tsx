@@ -1,6 +1,6 @@
 // The hosted frame loads the app without the Next layout.
 import 'open-design-ui/styles.css';
-import { Minimize, RefreshCw } from '../../shims/lucide-icons';
+import { Maximize, Minimize, RefreshCw } from '../../shims/lucide-icons';
 import { Button } from 'open-design-ui/button';
 import {
   RiArrowDownSLine, RiArrowLeftLine, RiCameraLine, RiCheckLine, RiCodeLine, RiComputerLine,
@@ -36,6 +36,8 @@ type StudioProps = Pick<CloudEditorProps, 'cloud' | 'state' | 'comments' | 'sour
   onFilesOpenChange: (open: boolean) => void;
   companion: boolean;
   embedded: boolean;
+  browserFullscreen?: boolean;
+  onToggleBrowserFullscreen?: () => void;
   theme?: 'dark' | 'light';
   onToggleFullscreen?: () => void;
   onSelectFile: (path: string) => void | boolean;
@@ -190,7 +192,7 @@ function CloudVisibilityQuickToggle({
 }
 
 export function CloudStudio({
-  editorRef, onFilesOpenChange, companion, embedded, theme, onToggleFullscreen, onReload, cloud, state, comments, source, onSourceChange, onSelectFile, manifest, path, panel, toggle,
+  editorRef, onFilesOpenChange, companion, embedded, browserFullscreen = false, onToggleBrowserFullscreen, theme, onToggleFullscreen, onReload, cloud, state, comments, source, onSourceChange, onSelectFile, manifest, path, panel, toggle,
   filesView = false, onFilesViewChange, viewport = 'desktop', onViewportChange, zoom = 100, onZoomChange, onCaptureScreenshot, capturingScreenshot = false,
   dirty, pending, revoked, historical, notices, children, exportMenu, versionMenu,
 }: StudioProps) {
@@ -379,6 +381,16 @@ export function CloudStudio({
             data-testid="cloud-preview-screenshot"
             disabled={revoked || pending || capturingScreenshot || access.viewerOnly}
             onClick={onCaptureScreenshot}
+          />
+        )}
+        {showPreviewTools && onToggleBrowserFullscreen && (
+          <CloudToolbarButton
+            label={browserFullscreen ? t('common.exitFullscreen') : t('common.fullscreen')}
+            icon={browserFullscreen ? <Minimize /> : <Maximize />}
+            data-testid="cloud-studio-fullscreen-toggle"
+            aria-pressed={browserFullscreen}
+            disabled={revoked}
+            onClick={onToggleBrowserFullscreen}
           />
         )}
         {!archived && !filesView && path && /\.html?$/i.test(path) && (

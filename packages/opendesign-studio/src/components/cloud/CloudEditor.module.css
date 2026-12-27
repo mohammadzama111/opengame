@@ -99,6 +99,12 @@
   font-size: 13px;
   font-weight: 500;
 }
+.editor:fullscreen {
+  width: 100%;
+  height: 100%;
+  background: var(--paper);
+  color: var(--text);
+}
 /* The unlayered legacy button rules in primitives.css otherwise beat the
    library's utility layer, even for padding and background on icon buttons. */
 .editor button:where([data-slot="button"], [data-slot="tabs-trigger"], [data-odui-component="button"]):where(:not([data-variant="plain"])) {
