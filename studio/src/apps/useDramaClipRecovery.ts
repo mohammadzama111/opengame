@@ -4,17 +4,25 @@ import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import { failedClipKeys, type WorkflowAppRunRecord } from '../../../shared/workflow-apps';
 import { useI18n } from '../i18n/I18n';
 import type { useDramaAdModels } from './useDramaAdModels';
-import { recoverWorkflowAppClips, rerollWorkflowAppShot, retryWorkflowAppStitch } from './workflowAppsClient';
+import {
+  recoverWorkflowAppClips,
+  rerollWorkflowAppShot,
+  retryWorkflowAppStitch,
+  type WorkflowAppSessionOwner,
+} from './workflowAppsClient';
 
 interface ClipRecoveryOptions {
   readonly activeSlug: string;
   readonly models: Pick<ReturnType<typeof useDramaAdModels>, 'selectedVideoModel' | 'catalogProviders' | 'openLockedModelGate'>;
   readonly applyRunChanges: (changes: WorkflowAppRunRecord[]) => void;
-  readonly showToast: (message: string) => void;
+  readonly sessionOwner: WorkflowAppSessionOwner | undefined;
+  readonly reportActionError: (error: unknown) => void;
   readonly notify: (message: string) => void;
 }
 
-export function useDramaClipRecovery({ activeSlug, models, applyRunChanges, showToast, notify }: ClipRecoveryOptions) {
+export function useDramaClipRecovery({
+  activeSlug, models, applyRunChanges, sessionOwner, reportActionError, notify,
+}: ClipRecoveryOptions) {
   const { t } = useI18n();
   const [recoveringClips, setRecoveringClips] = useState(false);
   const [retryingClips, setRetryingClips] = useState(false);
@@ -35,7 +43,7 @@ export function useDramaClipRecovery({ activeSlug, models, applyRunChanges, show
         retryAllFailed,
         retrySplits,
         ...(retryAllFailed && (run.status === 'running' || retrySplits) ? { expectedFailedClips: failedClipKeys(run) } : {}),
-      });
+      }, sessionOwner);
       applyRunChanges([updated]);
       if (retryAllFailed && !run.state.shots?.some(s => s.status === 'failed') && models.selectedVideoModel) {
         notify(t('Continue with {model} ({count})', {
@@ -63,7 +71,7 @@ export function useDramaClipRecovery({ activeSlug, models, applyRunChanges, show
         );
       }
     } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
+      reportActionError(error);
     } finally {
       setRetryingClips(false);
     }
@@ -73,10 +81,10 @@ export function useDramaClipRecovery({ activeSlug, models, applyRunChanges, show
     if (retryingClips || recoveringClips) return;
     setRecoveringClips(true);
     try {
-      const updated = await recoverWorkflowAppClips(activeSlug, run.runId);
+      const updated = await recoverWorkflowAppClips(activeSlug, run.runId, sessionOwner);
       applyRunChanges([updated]);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
+      reportActionError(error);
     } finally {
       setRecoveringClips(false);
     }
@@ -84,11 +92,11 @@ export function useDramaClipRecovery({ activeSlug, models, applyRunChanges, show
 
   const handleRetryStitch = async (run: WorkflowAppRunRecord) => {
     try {
-      const updated = await retryWorkflowAppStitch(activeSlug, run.runId);
+      const updated = await retryWorkflowAppStitch(activeSlug, run.runId, sessionOwner);
       applyRunChanges([updated]);
       notify(t('Retrying FFmpeg stitch (free; all clips preserved)...'));
     } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
+      reportActionError(error);
     }
   };
 

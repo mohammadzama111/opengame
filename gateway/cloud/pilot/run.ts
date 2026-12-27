@@ -815,18 +815,6 @@ async function followToEnd(input: {
         messageIdPrefix: 'pilot:tv-balance-guard',
         logLabel: 'TV 402 balance guard',
       }),
-      onTvMidTurnAutoMediaGuard: createTvGuardCanceller({
-        stopReason: 'tv_mid_turn_auto_media_guard',
-        noticeKind: 'mid_turn_approval',
-        messageIdPrefix: 'pilot:tv-approval-guard',
-        logLabel: 'TV mid-turn auto media guard',
-      }),
-      onTvCanvasBypassGuard: createTvGuardCanceller({
-        stopReason: 'tv_canvas_bypass_guard',
-        noticeKind: 'canvas_bypass',
-        messageIdPrefix: 'pilot:tv-canvas-bypass-guard',
-        logLabel: 'TV canvas bypass guard',
-      }),
       resume: input.resume,
       ...(input.game ? { gameId: input.game.gameId } : {}),
       onProgress: (cursor, replies) => {
@@ -1454,11 +1442,19 @@ export async function runPilotTurn(
       );
       const activeDesignArtifact = chat.artifacts.find(item => item.id === chat.activeArtifactId && item.kind === 'design-project');
       const activeDesignRecord = context.activeRecord?.studio === 'design' ? context.activeRecord : undefined;
+      const hasMotionProject =
+        context.activeRecord?.studio === 'motion'
+        || current.projects.some(item => item.studio === 'motion')
+        || chat.artifacts.some(item => item.kind === 'motion-project' || item.kind === 'motion-export')
+        || (turnUserMessage?.attachments ?? []).some(
+          item => item.kind === 'motion-project' || item.kind === 'motion-template',
+        );
       const designGuidance = pilotDesignRuntimeGuidance({
         entryMode,
         ...(designScenario ? { designScenario } : {}),
         hasWritableDesignProject: designMounts.some(item => item.access === 'rw'),
         hasReadOnlyDesignProject: designMounts.some(item => item.access === 'ro'),
+        hasMotionProject,
         hasGameProject: Boolean(current.game) || current.projects.some(item => item.studio === 'game'),
         hasPublishInstructions: Boolean(publishInstructions),
         activeDesignAccess: activeDesignRecord?.access,

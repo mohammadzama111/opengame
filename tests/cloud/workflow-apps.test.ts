@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +8,6 @@ import { promisify } from 'node:util';
 import { Hono } from 'hono';
 import { workflowAppsApiPath } from '../../shared/workflow-apps.ts';
 import type { AuthContext } from '../../src/contracts/auth.ts';
-import type { StoragePort } from '../../src/contracts/storage.ts';
 import type { MediaJobPort } from '../../src/routes/models.ts';
 import { createWorkflowAppRoutes, sanitizeZipFolderName } from '../../src/routes/workflow-apps.ts';
 import {
@@ -30,199 +28,9 @@ import {
 } from '../../src/services/workflow-app-stitcher.ts';
 import { parseMediaJobPayload } from '../../src/services/workflow-app-runner-helpers.ts';
 import { createMemoryWorkflowAppsStore } from '../../src/services/workflow-apps-store.ts';
+import { createFakeMediaJobs, createMemoryStorage, makeAuth, mountTestApp } from './workflow-apps-fixtures.ts';
 
 const execFileAsync = promisify(execFile);
-
-function makeAuth(overrides: Partial<AuthContext> = {}): AuthContext {
-  return {
-    userId: overrides.userId ?? '11111111-1111-4111-8111-111111111111',
-    workspaceId: overrides.workspaceId ?? '22222222-2222-4222-8222-222222222222',
-    workspaceType: 'personal',
-    role: 'owner',
-    authMode: 'dev',
-    scopes: ['assets:read', 'assets:write', 'media:generate'],
-    authMethod: 'session_cookie',
-    entry: 'web',
-    ...overrides,
-  };
-}
-
-interface FakeMediaJobRecord {
-  id: string;
-  requestId: string;
-  modality: string;
-  model: string;
-  prompt: string;
-  references: unknown[];
-  state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-  pollsRemaining: number;
-  assetId: string;
-  versionId: string;
-}
-
-function createFakeMediaJobs(pollsBeforeComplete = 1): {
-  port: Pick<MediaJobPort, 'submitGeneration' | 'getJob' | 'cancelJob'>;
-  jobsById: Map<string, FakeMediaJobRecord>;
-  submittedRequestIds: string[];
-  cancelledJobIds: string[];
-} {
-  const jobsById = new Map<string, FakeMediaJobRecord>();
-  const jobsByRequestId = new Map<string, FakeMediaJobRecord>();
-  const submittedRequestIds: string[] = [];
-  const cancelledJobIds: string[] = [];
-
-  const serialize = (job: FakeMediaJobRecord) => ({
-    job: {
-      id: job.id,
-      jobId: job.id,
-      state: job.state,
-      ...(job.state === 'running'
-        ? {
-            stage: 'generating',
-            progress: 55,
-          }
-        : {}),
-      ...(job.state === 'completed'
-        ? {
-            stage: 'completed',
-            progress: 100,
-            assetId: job.assetId,
-            versionId: job.versionId,
-            libraryAssets: [{ assetId: job.assetId, versionId: job.versionId }],
-          }
-        : {}),
-    },
-  });
-
-  const port: Pick<MediaJobPort, 'submitGeneration' | 'getJob' | 'cancelJob'> = {
-    async submitGeneration(_auth, input) {
-      const requestId = String(input.requestId ?? randomUUID());
-      submittedRequestIds.push(requestId);
-      const existing = jobsByRequestId.get(requestId);
-      if (existing) return serialize(existing);
-      const id = `job_${jobsById.size + 1}`;
-      const record: FakeMediaJobRecord = {
-        id,
-        requestId,
-        modality: String(input.modality),
-        model: String(input.model),
-        prompt: String(input.prompt),
-        references: Array.isArray(input.references) ? input.references : [],
-        state: pollsBeforeComplete === 0 ? 'completed' : 'running',
-        pollsRemaining: pollsBeforeComplete,
-        assetId: `asset_${id}`,
-        versionId: `ver_${id}`,
-      };
-      jobsById.set(id, record);
-      jobsByRequestId.set(requestId, record);
-      return serialize(record);
-    },
-
-    async getJob(_auth, jobId) {
-      const job = jobsById.get(jobId);
-      if (!job) throw new Error(`Unknown job ${jobId}`);
-      if (job.state === 'running') {
-        job.pollsRemaining -= 1;
-        if (job.pollsRemaining <= 0) {
-          job.state = 'completed';
-        }
-      }
-      return serialize(job);
-    },
-
-    async cancelJob(_auth, jobId) {
-      const job = jobsById.get(jobId);
-      if (job) {
-        job.state = 'cancelled';
-        cancelledJobIds.push(jobId);
-      }
-      return { job: { id: jobId, state: 'cancelled' } };
-    },
-  };
-
-  return { port, jobsById, submittedRequestIds, cancelledJobIds };
-}
-
-function createMemoryStorage(): {
-  storage: Pick<StoragePort, 'putObject' | 'getObjectBuffer'>;
-  objects: Map<string, Buffer>;
-} {
-  const objects = new Map<string, Buffer>();
-  return {
-    objects,
-    storage: {
-      async putObject(key, body) {
-        objects.set(key, Buffer.isBuffer(body) ? body : Buffer.from(String(body)));
-      },
-      async getObjectBuffer(key) {
-        const found = objects.get(key);
-        if (!found) throw new Error(`Missing storage key ${key}`);
-        return found;
-      },
-    },
-  };
-}
-
-function mountTestApp(options: {
-  authByHeader?: Record<string, AuthContext>;
-  defaultAuth: AuthContext;
-  pollsBeforeComplete?: number;
-  listModels?: () => Promise<[]>;
-  concurrencyLimit?: number;
-  readAssetBytes?: (input: { assetId: string; versionId: string }) => Promise<Buffer | null>;
-}) {
-  const store = createMemoryWorkflowAppsStore();
-  const media = createFakeMediaJobs(options.pollsBeforeComplete ?? 1);
-  const memStorage = createMemoryStorage();
-  const concurrencyLimit = options.concurrencyLimit ?? 3;
-  const readAssetBytes =
-    options.readAssetBytes ?? (async ({ assetId }: { assetId: string }) => Buffer.from(`mp4-bytes-${assetId}`));
-
-  const runner = new WorkflowAppRunner({
-    store,
-    mediaJobs: media.port,
-    listModels: options.listModels,
-    storage: memStorage.storage,
-    readAssetBytes,
-    concurrencyLimit,
-    stitcher: {
-      async stitchDramaAd({ workspaceId, runId, clips }) {
-        const cleanStorageKey = `workspaces/${workspaceId}/workflow-apps/${runId}/clean.mp4`;
-        const finalStorageKey = `workspaces/${workspaceId}/workflow-apps/${runId}/final.mp4`;
-        const cleanBuf = Buffer.concat(clips.map((c) => c.buffer));
-        const finalBuf = Buffer.concat([Buffer.from('SUBTITLED:'), cleanBuf]);
-        await memStorage.storage.putObject(cleanStorageKey, cleanBuf, 'video/mp4', cleanBuf.byteLength);
-        await memStorage.storage.putObject(finalStorageKey, finalBuf, 'video/mp4', finalBuf.byteLength);
-        return {
-          cleanStorageKey,
-          cleanBytes: cleanBuf.byteLength,
-          finalStorageKey,
-          finalBytes: finalBuf.byteLength,
-          usedFfmpeg: true,
-        };
-      },
-    },
-  });
-
-  const app = new Hono();
-  app.route(
-    workflowAppsApiPath(),
-    createWorkflowAppRoutes({
-      store,
-      runner,
-      storage: memStorage.storage,
-      readAssetBytes,
-      concurrencyLimit,
-      getAuth: (c) => {
-        const key = c.req.header('x-test-actor');
-        if (key && options.authByHeader?.[key]) return options.authByHeader[key];
-        return options.defaultAuth;
-      },
-    }),
-  );
-
-  return { app, store, runner, media, memStorage };
-}
 
 describe('Workflow Apps server-persisted batch orchestration (V1 Workbench + Chapter 6 APIs)', () => {
   it('runs drama-ad bootstrap, estimate, reroll-cast V1->V2, batch approve, 6-shot render, single-shot reroll, clone-variants, and ZIP export', async () => {
@@ -1459,5 +1267,123 @@ describe('Workflow Apps server-persisted batch orchestration (V1 Workbench + Cha
     assert.match(mediaStage, /\bfontconfig\b/);
     assert.match(mediaStage, /COPY --from=fonts-catalog --chown=node:node \/app\/fonts \/app\/fonts/);
     assert.match(mediaStage, /fc-cache -f/);
+  });
+
+  it('rejects billable mutations with 409 when tagged session user or workspace mismatches current auth (OPEND-9002)', async () => {
+    const userA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const userB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const ws1 = '11111111-1111-4111-8111-111111111111';
+    const ws2 = '22222222-2222-4222-8222-222222222222';
+    const authA1 = makeAuth({ userId: userA, workspaceId: ws1, email: 'alice@example.com' });
+    const authB1 = makeAuth({ userId: userB, workspaceId: ws1, email: 'bob@example.com' });
+    const authA2 = makeAuth({ userId: userA, workspaceId: ws2, email: 'alice@example.com' });
+    const authViewerB1 = makeAuth({ userId: userB, workspaceId: ws1, role: 'viewer', email: 'viewer@example.com' });
+
+    const { app, store } = mountTestApp({
+      defaultAuth: authA1,
+      authByHeader: { b1: authB1, a2: authA2, viewer: authViewerB1 },
+      pollsBeforeComplete: 0,
+    });
+
+    const postBatch = (headers: Record<string, string>) =>
+      app.request(workflowAppsApiPath('/drama-ad/runs'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          mode: 'confirm_turnaround',
+          items: [{ title: 'Session Guard Ad', script: 'Host: Check ownership' }],
+        }),
+      });
+
+    // 1. Matching session owner tags succeed (201).
+    const okRes = await postBatch({
+      'x-studio-draft-state': 'owned',
+      'x-studio-draft-user-id': userA,
+      'x-studio-draft-workspace-id': ws1,
+    });
+    assert.equal(okRes.status, 201);
+    const created = (await okRes.json()) as { runs: Array<{ runId: string }> };
+    const createdRunId = created.runs[0]!.runId;
+
+    // 2. Another tab switched accounts (userA -> userB in ws1) while stale tab still sends userA/ws1 -> 409 DRAFT_OWNER_MISMATCH.
+    const ownerConflictRes = await postBatch({
+      'x-test-actor': 'b1',
+      'x-studio-draft-state': 'owned',
+      'x-studio-draft-user-id': userA,
+      'x-studio-draft-workspace-id': ws1,
+    });
+    assert.equal(ownerConflictRes.status, 409);
+    assert.equal(ownerConflictRes.headers.get('cache-control'), 'private, no-store');
+    const ownerBody = (await ownerConflictRes.json()) as {
+      code: string;
+      current: { user: string; workspace: string; label: string };
+    };
+    assert.equal(ownerBody.code, 'DRAFT_OWNER_MISMATCH');
+    assert.deepEqual(ownerBody.current, { user: userB, workspace: ws1, label: 'bob@example.com' });
+
+    // Confirm no run was created under userB.
+    const runsForB = await store.listRuns({ workspaceId: ws1, userId: userB }, 'drama-ad', { limit: 20, scope: 'mine' });
+    assert.equal(runsForB.length, 0);
+
+    for (const action of ['confirm', 'shots/1/reroll', 'recover-clips', 'retry-stitch']) {
+      for (const [actor, code] of [['b1', 'DRAFT_OWNER_MISMATCH'], ['a2', 'DRAFT_WORKSPACE_MISMATCH']] as const) {
+        const response = await app.request(workflowAppsApiPath(`/drama-ad/runs/${createdRunId}/${action}`), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-test-actor': actor,
+            'x-studio-draft-state': 'owned',
+            'x-studio-draft-user-id': userA,
+            'x-studio-draft-workspace-id': ws1,
+          },
+          body: JSON.stringify({}),
+        });
+        assert.equal(response.status, 409, action);
+        const rejection = (await response.json()) as { code: string };
+        assert.equal(rejection.code, code, action);
+      }
+    }
+
+    // 3. Another tab switched workspace (ws1 -> ws2 for userA) while stale tab sends userA/ws1 -> 409 DRAFT_WORKSPACE_MISMATCH.
+    const wsConflictRes = await postBatch({
+      'x-test-actor': 'a2',
+      'x-studio-draft-state': 'owned',
+      'x-studio-draft-user-id': userA,
+      'x-studio-draft-workspace-id': ws1,
+    });
+    assert.equal(wsConflictRes.status, 409);
+    const wsBody = (await wsConflictRes.json()) as {
+      code: string;
+      current: { user: string; workspace: string; label: string };
+    };
+    assert.equal(wsBody.code, 'DRAFT_WORKSPACE_MISMATCH');
+    assert.deepEqual(wsBody.current, { user: userA, workspace: ws2, label: 'alice@example.com' });
+
+    const runsInWs2 = await store.listRuns({ workspaceId: ws2, userId: userA }, 'drama-ad', { limit: 20, scope: 'team' });
+    assert.equal(runsInWs2.length, 0);
+
+    // 4. Incomplete tagged headers fail closed with 409.
+    const malformedRes = await postBatch({
+      'x-test-actor': 'a2',
+      'x-studio-draft-state': 'owned',
+      'x-studio-draft-user-id': userA,
+    });
+    assert.equal(malformedRes.status, 409);
+
+    // 5. Untagged API/PAT callers keep existing behavior.
+    const untaggedRes = await postBatch({ 'x-test-actor': 'a2' });
+    assert.equal(untaggedRes.status, 201);
+
+    // 6. Role/scope authorization still takes precedence over 409 session-owner checks so read-only callers get 403.
+    const viewerConflictRes = await postBatch({
+      'x-test-actor': 'viewer',
+      'x-studio-draft-state': 'owned',
+      'x-studio-draft-user-id': userA,
+      'x-studio-draft-workspace-id': ws1,
+    });
+    assert.equal(viewerConflictRes.status, 403);
+    const viewerBody = (await viewerConflictRes.json()) as { code: string; current?: unknown };
+    assert.equal(viewerBody.code, 'FORBIDDEN');
+    assert.equal(viewerBody.current, undefined);
   });
 });

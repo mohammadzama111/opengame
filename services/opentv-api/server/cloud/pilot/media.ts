@@ -387,6 +387,7 @@ function isUnsupported3dCatalogRow(row: Record<string, unknown>, bare: string, k
 }
 
 export function normalizeCloudCatalogRow(row: Record<string, unknown>, env: NodeJS.ProcessEnv): CloudCatalogModelEntry | null {
+  if (row.enabled === false) return null;
   const rawCandidate = typeof row.model === 'string' ? row.model : typeof row.id === 'string' ? row.id : '';
   const rawModel = rawCandidate.trim();
   if (!rawModel) return null;
@@ -412,9 +413,29 @@ export function normalizeCloudCatalogRow(row: Record<string, unknown>, env: Node
           ? 'sfx'
           : 'tts'
       : undefined;
+  const caps = (row.capabilities && typeof row.capabilities === 'object' ? row.capabilities : {}) as Record<string, unknown>;
+  const speechVoices = audioSubKind === 'tts' ? catalogSpeechVoices(row, caps) : undefined;
+  const extractedCaps = extractCloudModelCapabilities(row);
+  const supportsRef2vVideo =
+    modality === 'video'
+    && (
+      (extractedCaps.maxInputImages !== undefined && extractedCaps.maxInputImages > 2)
+      || caps.multi_reference === true
+      || caps.reference_images === true
+      || (typeof caps.max_input_videos === 'number' && caps.max_input_videos > 0)
+    );
+  const supportsFlfVideo =
+    modality === 'video'
+    && extractedCaps.maxInputImages !== undefined
+    && extractedCaps.maxInputImages >= 2;
   const supportedModes =
     modality === 'video'
-      ? ['text-to-video', 'image-to-video']
+      ? [
+          'text-to-video',
+          ...(extractedCaps.maxInputImages === 0 ? [] : ['image-to-video']),
+          ...(supportsFlfVideo ? ['first-last-frame'] : []),
+          ...(supportsRef2vVideo ? ['reference-to-video'] : []),
+        ]
       : modality === 'audio'
         ? audioSubKind === 'music'
           ? ['text-to-music']
@@ -424,9 +445,6 @@ export function normalizeCloudCatalogRow(row: Record<string, unknown>, env: Node
         : modality === 'text'
           ? ['chat', 'director']
           : ['text-to-image', 'image-to-image'];
-  const caps = (row.capabilities && typeof row.capabilities === 'object' ? row.capabilities : {}) as Record<string, unknown>;
-  const speechVoices = audioSubKind === 'tts' ? catalogSpeechVoices(row, caps) : undefined;
-  const extractedCaps = extractCloudModelCapabilities(row);
   const mergedCapabilities = speechVoices && (speechVoices.voices.length > 0 || speechVoices.defaultVoice)
     ? {
         ...(extractedCaps ?? {}),
@@ -477,6 +495,14 @@ const DEFAULT_CLOUD_TEXT_MODELS: CloudCatalogModelEntry[] = [
     source: 'live',
   },
 ];
+
+export function hasCloudMediaModels(catalog: readonly CloudCatalogModelEntry[] | undefined): boolean {
+  return Boolean(
+    catalog?.some(
+      (entry) => entry.modality === 'image' || entry.modality === 'video' || entry.modality === 'audio',
+    ),
+  );
+}
 
 const DEFAULT_AMR_REQUEST_TIMEOUT_MS = 15_000;
 const TRANSIENT_AMR_RETRY_DELAY_MS = 250;
@@ -684,6 +710,7 @@ export function mediaRequest(
     let response: Response | undefined;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
+        const appUserId = typeof actor.appUserId === 'string' ? actor.appUserId.trim() : '';
         response = await request(new URL(standaloneApiPrefix + '/v1/media/' + path, origin), {
           method: body ? 'POST' : 'GET',
           body: body ? JSON.stringify(body) : undefined,
@@ -692,8 +719,12 @@ export function mediaRequest(
           headers: {
             'x-internal-token': env.AMR_INTERNAL_TOKEN,
             'x-workspace-team-id': actor.workspaceId,
+            'x-vela-workspace-id': actor.workspaceId,
             'x-workspace-member-id': actor.memberId,
             'x-workspace-role': actor.role,
+            ...(appUserId && actor.workspaceId && actor.memberId
+              ? { 'x-vela-product-app-user-id': appUserId }
+              : {}),
             ...(body ? { 'Content-Type': 'application/json' } : {}),
           },
         });

@@ -8,7 +8,7 @@ import { AssetPreview, assetProjectLabel } from './AssetBrowser';
 import { ResizablePane } from './ResizablePane';
 import { Tooltip } from '../components/ui/Tooltip';
 import './assetDetailContrast.css';
-import { RiAddLine, RiArrowLeftLine, RiCheckLine, RiClapperboardLine, RiDeleteBinLine, RiDownload2Line, RiEditLine, RiFilmLine, RiHistoryLine, RiLinksLine, RiLoader4Line, RiSparklingLine, RiUpload2Line } from 'open-design-ui/icons';
+import { RiAddLine, RiArrowLeftLine, RiCheckLine, RiClapperboardLine, RiDeleteBinLine, RiDownload2Line, RiEditLine, RiEraserLine, RiFileCopyLine, RiFilmLine, RiHistoryLine, RiLink, RiLinksLine, RiLoader4Line, RiSparklingLine, RiSunLine, RiUpload2Line } from 'open-design-ui/icons';
 
 function formatAssetSize(bytes: number): string {
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -128,7 +128,9 @@ function AssetVersionItem({
   );
 }
 
-export function AssetDetailWorkspace({ asset, versionId, active, uploading, saving = false, readOnly = false, navigation, editor, activity, taskControls, backLabel, modelDisplayName, voiceName, durationLabel, editLabel, onBack, onVersion, onUpdate, onDeleteVersion, onEdit, onReference, onFirstFrame, onContinueFromLastFrame, continuingLastFrame = false, onOpenReference, onUpload, onDownload }: {
+export type AssetQuickStudioAction = 'remove-background' | 'relight' | 'image-to-video';
+
+export function AssetDetailWorkspace({ asset, versionId, active, uploading, saving = false, readOnly = false, navigation, editor, activity, taskControls, backLabel, modelDisplayName, voiceName, durationLabel, editLabel, onBack, onVersion, onUpdate, onDeleteVersion, onEdit, onReference, onFirstFrame, onContinueFromLastFrame, continuingLastFrame = false, onOpenReference, onUpload, onDownload, onCopyImage, onCopyUrl, onQuickStudioAction }: {
   asset: LibraryAsset; versionId: string; active: boolean; uploading: boolean; saving?: boolean; readOnly?: boolean; navigation: ReactNode; editor?: ReactNode; activity?: ReactNode; taskControls?: ReactNode;
   backLabel?: string; modelDisplayName?: string; voiceName?: string; durationLabel?: string; editLabel?: string;
   onBack: () => void; onVersion: (id: string) => void;
@@ -137,6 +139,9 @@ export function AssetDetailWorkspace({ asset, versionId, active, uploading, savi
   onEdit?: () => void; onFirstFrame?: () => void; onReference?: () => void;
   onContinueFromLastFrame?: () => void; continuingLastFrame?: boolean;
   onOpenReference: (reference: AssetReference) => void; onUpload?: () => void; onDownload: () => void;
+  onCopyImage?: () => void;
+  onCopyUrl?: () => void;
+  onQuickStudioAction?: (sceneId: AssetQuickStudioAction) => void;
 }) {
   const { t, formatDate } = useI18n();
   const [confirmDeleteVersionId, setConfirmDeleteVersionId] = useState<string | null>(null);
@@ -157,7 +162,20 @@ export function AssetDetailWorkspace({ asset, versionId, active, uploading, savi
     <header className="om-asset-workspace-header">
       <Button variant="plain" className="om-nav-item" onClick={onBack}><RiArrowLeftLine size={16} />{backLabel ?? t('All assets')}</Button>
       <Tooltip label={asset.name} wrap><strong>{asset.name}</strong></Tooltip><span className="om-badge">V{number}</span>
-      <div className="om-asset-workspace-actions">{taskControls}<a className="om-button" href={assetMediaUrl(asset.id, version.id) + '?download=1'} download onClick={onDownload}><RiDownload2Line size={15} />{t('Download')}</a></div>
+      <div className="om-asset-workspace-actions">
+        {taskControls}
+        {asset.modality === 'image' && onCopyImage && (
+          <Button size="sm" variant="ghost" className="om-button h-auto" onClick={onCopyImage}>
+            <RiFileCopyLine size={15} />{t('Copy image')}
+          </Button>
+        )}
+        {onCopyUrl && (
+          <Button size="sm" variant="ghost" className="om-button h-auto" onClick={onCopyUrl}>
+            <RiLink size={15} />{t('Copy URL')}
+          </Button>
+        )}
+        <a className="om-button" href={assetMediaUrl(asset.id, version.id) + '?download=1'} download onClick={onDownload}><RiDownload2Line size={15} />{t('Download')}</a>
+      </div>
     </header>
     <div className="om-asset-workspace-body">
       <ResizablePane className="om-asset-filmstrip om-surface-divider" storageKey="motion-asset-filmstrip-width" initial={150} min={112} max={280} edge="right" label={t('Resize asset navigation')}>
@@ -178,6 +196,22 @@ export function AssetDetailWorkspace({ asset, versionId, active, uploading, savi
           {version.parameters && Object.keys(version.parameters).length > 0 && <details className="om-asset-provenance"><summary className="om-nav-item">{t('Generation settings')}</summary><pre>{JSON.stringify(version.parameters, null, 2)}</pre></details>}
           {version.references.length > 0 && <section className="om-asset-provenance"><h3 className="om-eyebrow">{t('References')}</h3>{version.references.map(ref => <Button variant="plain" className="om-nav-item" key={`${ref.assetId}/${ref.versionId}`} onClick={() => onOpenReference(ref)}><RiLinksLine size={14} />{t('View reference')} · {ref.assetId.slice(0, 8)}</Button>)}</section>}
           {!readOnly && !asset.trashedAt && ((asset.modality !== '3d' && onEdit) || onReference || onFirstFrame || onContinueFromLastFrame) && <div className="om-asset-version-actions">{asset.modality !== '3d' && onEdit && <AssetVersionAction label={editLabel ?? t('Edit as new version')} icon={<RiSparklingLine size={16} />} primary onClick={onEdit} />}{onReference && <AssetVersionAction label={t('Use as reference')} icon={<RiAddLine size={16} />} onClick={onReference} />}{onFirstFrame && <AssetVersionAction label={t('Use as first frame')} icon={<RiFilmLine size={16} />} onClick={onFirstFrame} />}{onContinueFromLastFrame && <AssetVersionAction label={t(continuingLastFrame ? 'Extracting last frame…' : 'Continue from last frame')} icon={(continuingLastFrame ? <RiLoader4Line size={16} /> : <RiClapperboardLine size={16} />)} onClick={onContinueFromLastFrame} />}</div>}
+          {!readOnly && !asset.trashedAt && asset.modality === 'image' && onQuickStudioAction && (
+            <section className="om-asset-quick-tools" aria-label={t('Quick tools')}>
+              <h3 className="om-eyebrow">{t('Quick tools')}</h3>
+              <div className="om-asset-quick-tools-grid">
+                <Button size="sm" variant="secondary" onClick={() => onQuickStudioAction('remove-background')}>
+                  <RiEraserLine size={14} />{t('Remove background')}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => onQuickStudioAction('relight')}>
+                  <RiSunLine size={14} />{t('Relight')}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => onQuickStudioAction('image-to-video')}>
+                  <RiFilmLine size={14} />{t('Image to video')}
+                </Button>
+              </div>
+            </section>
+          )}
           <section className="om-asset-versions" aria-label={t('Version history')}><div className="om-asset-inspector-title"><h3 className="om-subtitle">{t('Version history')}</h3><span className="om-eyebrow">{asset.versions.length}</span></div>
             <div className="om-asset-version-list">{[...asset.versions].reverse().map((item, i) => <AssetVersionItem key={item.id} preview={<AssetPreview asset={asset} version={item} />} selected={item.id === version.id} onSelect={() => onVersion(item.id)} onDelete={!readOnly && onDeleteVersion && asset.versions.length >= 2 && !asset.trashedAt ? () => setConfirmDeleteVersionId(item.id) : undefined} deleteLabel={t('Delete version')}><strong>V{asset.versions.length - i}{item.id === asset.currentVersionId && <span className="om-badge">{t('Current')}</span>}</strong><small>{formatDate(item.createdAt, { dateStyle: 'medium', timeStyle: 'short' })}</small><small>{t(assetSourceLabel(item.source, item.mimeType))}{item.parentVersionId ? ` · ${t('Based on')} V${asset.versions.findIndex(v => v.id === item.parentVersionId) + 1}` : ''}</small></AssetVersionItem>)}</div>
             {!readOnly && onUpdate && version.id !== asset.currentVersionId && <Button size="sm" variant="ghost" className="om-button h-auto" disabled={saving} onClick={() => void update({ currentVersionId: version.id })}><RiHistoryLine size={15} />{t('Make current version')}</Button>}

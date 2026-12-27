@@ -152,7 +152,7 @@ async function renderWorkbench(
   initialRuns: WorkflowAppRunRecord[] = [],
   intercept?: (url: string) => Promise<Response> | Response | undefined,
 ) {
-  const server = { runs: initialRuns };
+  const server = { runs: initialRuns, userId: 'user-1', workspaceId: 'ws-1' };
   const requests = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const response = intercept?.(url);
@@ -165,8 +165,8 @@ async function renderWorkbench(
     if (url === workflowAppsApiPath('/drama-ad/bootstrap') && method === 'GET') {
       return Response.json({
         bootstrap: {
-          workspaceId: 'ws-1',
-          userId: 'user-1',
+          workspaceId: server.workspaceId,
+          userId: server.userId,
           role: 'owner',
           concurrencyLimit: 3,
           activeRuns: server.runs.filter((run) => run.status === 'running').length,
@@ -199,6 +199,22 @@ async function renderWorkbench(
     );
   });
   return { requests, server };
+}
+
+function expectOwnedPost(
+  requests: Awaited<ReturnType<typeof renderWorkbench>>['requests'],
+  path: string,
+  userId = 'user-1',
+  workspaceId = 'ws-1',
+) {
+  const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST');
+  expect(posts.map(([url]) => url)).toEqual([path]);
+  expect(posts[0][1]?.headers).toMatchObject({
+    'x-studio-draft-state': 'owned',
+    'x-studio-draft-user-id': userId,
+    'x-studio-draft-workspace-id': workspaceId,
+  });
+  return posts[0][1];
 }
 
 function chargeDialog() {
@@ -245,8 +261,9 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     await act(async () => button('24h Queue').click());
     await act(async () => button('Alien & Crispy Yam Chips', queue()!).click());
     expect(stage()?.textContent).toContain('Alien & Crispy Yam Chips');
+    requests.mockClear();
     await act(async () => button('Confirm & render', stage()!).click());
-    expect(requests).toHaveBeenCalledWith(confirmPath, expect.objectContaining({ method: 'POST' }));
+    expectOwnedPost(requests, confirmPath);
   });
 
   it('defaults to valid script timing even with dense dialogue and sends an explicit opt-out', async () => {
@@ -515,100 +532,16 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
   });
 
   it('reuses CreationModelPicker from live catalog and submits chosen imageModel & videoModel', async () => {
-    const postedBodies: Array<Record<string, unknown>> = [];
-    const createdRun = makeSampleRun();
-    const appsRoot = workflowAppsApiPath();
-    const dramaRunsPath = workflowAppsApiPath('/drama-ad/runs');
-    const dramaBootstrapPath = workflowAppsApiPath('/drama-ad/bootstrap');
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        const method = (init?.method ?? 'GET').toUpperCase();
-
-        if (url === appsRoot && method === 'GET') {
-          return Response.json({ apps: BUILTIN_WORKFLOW_APPS });
-        }
-        if (url === dramaBootstrapPath && method === 'GET') {
-          return Response.json({
-            bootstrap: {
-              workspaceId: 'ws-1',
-              userId: 'user-1',
-              role: 'owner',
-              concurrencyLimit: 3,
-              activeRuns: 0,
-              todayCompleted: 0,
-              modelPresets: DRAMA_AD_MODEL_PRESETS,
-            },
-          });
-        }
-        if (url.startsWith(`${dramaRunsPath}?`) && method === 'GET') {
-          return Response.json({ runs: [] });
-        }
-        if (url.includes('/models/capabilities') || url.includes('/models/status')) {
-          return Response.json({
-            providers: [
-              {
-                id: 'opendesign',
-                label: 'OpenDesign',
-                enabled: true,
-                configured: true,
-                available: true,
-                credentialSource: 'environment',
-                verification: 'verified',
-                reason: 'Ready',
-                plan: 'pro',
-                mediaEntitlement: 'included',
-              },
-            ],
-            agents: [],
-            routes: {},
-            capabilities: [],
-          });
-        }
-        if ((url.includes('/models/catalog') || /\/models(?:\?|$)/.test(url)) && method === 'GET') {
-          return Response.json({
-            mode: 'opendesign',
-            models: [
-              {
-                id: 'opendesign:seedream-5.0-flash',
-                provider: 'opendesign',
-                modelId: 'seedream-5.0-flash',
-                label: 'Seedream 5.0 Flash',
-                modality: 'image',
-                source: 'live',
-                mode: 'text-to-image',
-              },
-              {
-                id: 'opendesign:magi-2',
-                provider: 'opendesign',
-                modelId: 'magi-2',
-                label: 'Magi 2',
-                modality: 'video',
-                source: 'live',
-                mode: 'text-to-video',
-              },
-            ],
-          });
-        }
-        if (url === dramaRunsPath && method === 'POST') {
-          postedBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
-          return Response.json({ batchId: 'batch_picker_01', runs: [createdRun] }, { status: 201 });
-        }
-        return Response.json({}, { status: 200 });
-      }),
-    );
-
-    await act(async () => {
-      root.render(
-        <I18nProvider>
-          <WorkflowAppPage slug="drama-ad" />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    const { requests } = await renderWorkbench([], url => {
+      if (url.includes('/models/catalog') || /\/models(?:\?|$)/.test(url)) {
+        return Response.json({ mode: 'opendesign', models: [
+          { id: 'opendesign:seedream-5.0-flash', provider: 'opendesign', modelId: 'seedream-5.0-flash',
+            label: 'Seedream 5.0 Flash', modality: 'image', source: 'live', mode: 'text-to-image' },
+          { id: 'opendesign:magi-2', provider: 'opendesign', modelId: 'magi-2',
+            label: 'Magi 2', modality: 'video', source: 'live', mode: 'text-to-video' },
+        ] });
+      }
+      return videoCatalog(url);
     });
 
     expect(container.textContent).toContain('Turnaround image model');
@@ -616,14 +549,13 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     expect(container.textContent).toContain('Magi 2');
 
     const editor = container.querySelector<HTMLTextAreaElement>('section[aria-label="Script Intake"] textarea')!;
-    await enterDialogue(editor, createdRun.input.script!);
+    await enterDialogue(editor, makeSampleRun().input.script!);
     const submitButton = button('Generate turnarounds & queue');
     expect(submitButton.disabled).toBe(false);
     await act(async () => submitButton.click());
 
-    expect(postedBodies).toHaveLength(1);
-    expect(postedBodies[0].imageModel).toBe('seedream-5.0-flash');
-    expect(postedBodies[0].videoModel).toBe('magi-2');
+    const post = expectOwnedPost(requests, dramaRunsPath);
+    expect(JSON.parse(String(post?.body))).toMatchObject({ imageModel: 'seedream-5.0-flash', videoModel: 'magi-2' });
   });
 
   function videoCatalog(url: string, includePhotoModel = false) {
@@ -774,7 +706,9 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     if (url === workflowAppsApiPath('/drama-ad/bootstrap')) {
       const otherRates = DRAMA_AD_MODEL_PRESETS.filter(preset => preset.modelId !== flashModel);
       const rate = { ...otherRates[0], id: 'workspace-flash', modelId: flashModel, shotUsd: 0.09 };
-      return Response.json({ bootstrap: { modelPresets: quoted ? [...otherRates, rate] : otherRates } });
+      return Response.json({ bootstrap: {
+        userId: 'user-1', workspaceId: 'ws-1', modelPresets: quoted ? [...otherRates, rate] : otherRates,
+      } });
     }
     if (url.includes('/models/catalog') || /\/models(?:\?|$)/.test(url)) {
       return Response.json({ mode: 'opendesign', models: [
@@ -960,9 +894,8 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     await act(async () => retry.click());
     expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
     await confirmCharge('Est. $0.07');
-    const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST');
-    expect(posts.map(([url]) => url)).toEqual([path]);
-    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ videoModel: 'doubao-seedance-2-6-261215' });
+    const post = expectOwnedPost(requests, path);
+    expect(JSON.parse(String(post?.body))).toEqual({ videoModel: 'doubao-seedance-2-6-261215' });
   });
 
   it('resumes only the unsubmitted clips after switching model on an interrupted automatic run', async () => {
@@ -983,9 +916,8 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     await act(async () => resume.click());
     expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
     await confirmCharge('Est. $0.07');
-    const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST');
-    expect(posts.map(([url]) => url)).toEqual([path]);
-    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ retryAllFailed: true, videoModel: 'doubao-seedance-2-6-261215' });
+    const post = expectOwnedPost(requests, path);
+    expect(JSON.parse(String(post?.body))).toEqual({ retryAllFailed: true, videoModel: 'doubao-seedance-2-6-261215' });
   });
 
   it('keeps authored scenes intact and never offers a paid split or recovery for an invalid render', async () => {
@@ -1051,9 +983,8 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
     expect(chargeDialog().textContent).toContain('Check clips 02, 03, 04, 05 · Magi 2 × 8');
     await confirmCharge('Est. $0.88');
-    const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST');
-    expect(posts.map(([url]) => url)).toEqual([path]);
-    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({
+    const post = expectOwnedPost(requests, path);
+    expect(JSON.parse(String(post?.body))).toEqual({
       videoModel: 'magi-2', retryAllFailed: true,
       expectedFailedClips: ['2:1:failed2', '3:1:failed3', '4:1:failed4', '5:1:failed5'],
       retrySplits: [
@@ -1094,9 +1025,8 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     expect(retry.textContent).toContain('Billed again');
     expect(retry.disabled).toBe(true);
     await act(async () => button('Check and recover original jobs', stage()!).click());
-    const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST');
-    expect(posts.map(([url]) => url)).toEqual([path]);
-    expect(posts[0][1]?.body).toBeUndefined();
+    const post = expectOwnedPost(requests, path);
+    expect(post?.body).toBeUndefined();
     expect(stage()?.textContent).not.toContain('Check and recover original jobs');
   });
 
@@ -1246,42 +1176,7 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
         ],
       },
     });
-    const appsRoot = workflowAppsApiPath();
-    const dramaBootstrapPath = workflowAppsApiPath('/drama-ad/bootstrap');
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url === appsRoot) return Response.json({ apps: BUILTIN_WORKFLOW_APPS });
-        if (url === dramaBootstrapPath) {
-          return Response.json({
-            bootstrap: {
-              workspaceId: 'ws-1',
-              userId: 'user-1',
-              role: 'owner',
-              concurrencyLimit: 3,
-              activeRuns: 1,
-              todayCompleted: 0,
-              modelPresets: DRAMA_AD_MODEL_PRESETS,
-            },
-          });
-        }
-        if (url.startsWith(`${dramaRunsPath}?`)) return Response.json({ runs: [runningRun] });
-        return Response.json({}, { status: 200 });
-      }),
-    );
-
-    await act(async () => {
-      root.render(
-        <I18nProvider>
-          <WorkflowAppPage slug="drama-ad" />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await renderWorkbench([runningRun]);
 
     await act(async () => button('24h Queue').click());
     await act(async () => button('Alien & Crispy Yam Chips', queue()!).click());
@@ -1405,62 +1300,15 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
   });
 
   it('populates pricing comparison rows from live catalog, labels close as Close, and uses layout-agnostic queue empty copy', async () => {
-    const bootstrapPath = workflowAppsApiPath('/drama-ad/bootstrap');
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        const method = (init?.method ?? 'GET').toUpperCase();
-        if (url === workflowAppsApiPath() && method === 'GET') {
-          return Response.json({ apps: BUILTIN_WORKFLOW_APPS });
-        }
-        if (url === bootstrapPath && method === 'GET') {
-          return Response.json({
-            bootstrap: {
-              workspaceId: 'ws-1',
-              userId: 'user-1',
-              role: 'owner',
-              concurrencyLimit: 3,
-              activeRuns: 0,
-              todayCompleted: 0,
-              modelPresets: DRAMA_AD_MODEL_PRESETS,
-            },
-          });
-        }
-        if (url.startsWith(`${dramaRunsPath}?`) && method === 'GET') {
-          return Response.json({ runs: [] });
-        }
-        if (url.includes('/models/capabilities') || url.includes('/models/status')) {
-          return Response.json({
-            providers: [{ id: 'opendesign', label: 'OpenDesign', enabled: true, configured: true, available: true, credentialSource: 'environment', verification: 'verified', reason: 'Ready', plan: 'pro', mediaEntitlement: 'included' }],
-            agents: [],
-            routes: {},
-            capabilities: [],
-          });
-        }
-        if ((url.includes('/models/catalog') || /\/models(?:\?|$)/.test(url)) && method === 'GET') {
-          return Response.json({
-            mode: 'opendesign',
-            models: [
-              { id: 'opendesign:magi-2', provider: 'opendesign', modelId: 'magi-2', label: 'Magi 2 Live', modality: 'video', source: 'live', mode: 'text-to-video', recommendedCapabilities: ['high_quality'] },
-              { id: 'opendesign:flash', provider: 'opendesign', modelId: 'doubao-seedance-2-5-flash-261115', label: 'Seedance 2.5 Flash', modality: 'video', source: 'live', mode: 'text-to-video', nativeOptions: { first_frame_requires_adaptive_ratio: false } },
-              { id: 'opendesign:wan-2.7', provider: 'opendesign', modelId: 'wan-2.7', label: 'Wan 2.7 Live', modality: 'video', source: 'live', mode: 'text-to-video', description: 'Balanced cinematic motion', nativeOptions: { first_frame_requires_adaptive_ratio: false } },
-            ],
-          });
-        }
-        return Response.json({}, { status: 200 });
-      }),
-    );
-
-    await act(async () => {
-      root.render(
-        <I18nProvider>
-          <WorkflowAppPage slug="drama-ad" />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    await renderWorkbench([], url => {
+      if (url.includes('/models/catalog') || /\/models(?:\?|$)/.test(url)) {
+        return Response.json({ mode: 'opendesign', models: [
+          { id: 'opendesign:magi-2', provider: 'opendesign', modelId: 'magi-2', label: 'Magi 2 Live', modality: 'video', source: 'live', mode: 'text-to-video', recommendedCapabilities: ['high_quality'] },
+          { id: 'opendesign:flash', provider: 'opendesign', modelId: 'doubao-seedance-2-5-flash-261115', label: 'Seedance 2.5 Flash', modality: 'video', source: 'live', mode: 'text-to-video', nativeOptions: { first_frame_requires_adaptive_ratio: false } },
+          { id: 'opendesign:wan-2.7', provider: 'opendesign', modelId: 'wan-2.7', label: 'Wan 2.7 Live', modality: 'video', source: 'live', mode: 'text-to-video', description: 'Balanced cinematic motion', nativeOptions: { first_frame_requires_adaptive_ratio: false } },
+        ] });
+      }
+      return videoCatalog(url);
     });
 
     await act(async () => button('24h Queue').click());
@@ -1482,6 +1330,133 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     expect(row('Wan 2.7 Live')).not.toContain('$');
     const footerBtn = dialog.querySelector('.od-wa-modal-ft button')!;
     expect(footerBtn.textContent?.trim()).toBe('Close');
+  });
+
+  it.each(['userId', 'workspaceId'])('keeps the draft and blocks submission if bootstrap lacks %s', async missing => {
+    const { requests } = await renderWorkbench([], url =>
+      url === workflowAppsApiPath('/drama-ad/bootstrap')
+        ? Response.json({ bootstrap: {
+            userId: 'user-1', workspaceId: 'ws-1', modelPresets: DRAMA_AD_MODEL_PRESETS, [missing]: undefined,
+          } })
+        : undefined);
+    const editor = container.querySelector<HTMLTextAreaElement>('section[aria-label="Script Intake"] textarea')!;
+    const script = 'Host: Save this until my workspace is verified.';
+    await enterDialogue(editor, script);
+    await act(async () => button('Generate turnarounds & queue').click());
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    expect(document.body.textContent).toContain('Could not verify the account and workspace. Please try again.');
+    expect(editor.value).toBe(script);
+    expect(queue()).toBeNull();
+  });
+
+  const accountConflict = {
+    code: 'DRAFT_OWNER_MISMATCH',
+    error: 'The signed-in account changed.',
+    current: { user: 'user-2', workspace: 'ws-1', label: 'bob@example.com' },
+    message: 'Account switched to bob@example.com. Refresh the page before submitting; your scripts have been kept.',
+  };
+  const workspaceConflict = {
+    code: 'DRAFT_WORKSPACE_MISMATCH',
+    error: 'Your workspace changed.',
+    current: { user: 'user-1', workspace: 'ws-2', label: 'alice@example.com' },
+    message: 'Your workspace changed. Refresh the page before submitting; your scripts have been kept.',
+  };
+
+  it.each([accountConflict, workspaceConflict])(
+    'keeps the script and never retries a batch on 409 $code (OPEND-9002)',
+    async ({ code, current, error, message }) => {
+      const { requests } = await renderWorkbench([], url =>
+        url === dramaRunsPath ? Response.json({ code, current, error }, { status: 409 }) : undefined);
+      const editor = container.querySelector<HTMLTextAreaElement>('section[aria-label="Script Intake"] textarea')!;
+      const dialogue = 'Host: Do not lose this script on account switch.';
+      await enterDialogue(editor, dialogue);
+      await act(async () => button('Generate turnarounds & queue').click());
+
+      expectOwnedPost(requests, dramaRunsPath);
+      expect(editor.value).toBe(dialogue);
+      expect(queue()).toBeNull();
+      expect(document.body.textContent).toContain(message);
+    },
+  );
+
+  it('pins a draft to its author across a cross-tab account switch until cleared (OPEND-9002)', async () => {
+    const { requests, server } = await renderWorkbench();
+    const editor = container.querySelector<HTMLTextAreaElement>('section[aria-label="Script Intake"] textarea')!;
+    await enterDialogue(editor, 'Host: Authored while signed in as user-1.');
+    server.userId = 'user-2';
+    await act(async () => dispatchPrivateAccountChanged(false, true));
+    expect(requests.mock.calls.filter(([url]) => url === workflowAppsApiPath('/drama-ad/bootstrap')).length)
+      .toBeGreaterThanOrEqual(2);
+    await act(async () => button('Generate turnarounds & queue').click());
+    expectOwnedPost(requests, dramaRunsPath);
+
+    await enterDialogue(editor, '');
+    await enterDialogue(editor, 'Host: Brand-new script under user-2.');
+    requests.mockClear();
+    await act(async () => button('Generate turnarounds & queue').click());
+    expectOwnedPost(requests, dramaRunsPath, 'user-2');
+  });
+
+  it.each([accountConflict, workspaceConflict])(
+    'keeps the original session when it changes during paid retry confirmation and never retries on $code',
+    async ({ code, current, error, message }) => {
+      const run = interruptedVideo('failed');
+      const path = `${dramaRunsPath}/${run.runId}/shots/2/reroll`;
+      const { requests, server } = await renderWorkbench([run], url =>
+        url === path ? Response.json({ code, current, error }, { status: 409 }) : videoCatalog(url));
+      await act(async () => button('24h Queue').click());
+      await act(async () => button(run.title, queue()!).click());
+      await act(async () => button('Retry · Billed again', stage()!).click());
+      expect(chargeDialog().textContent).toContain('Check clips 02 · Seedance 2.6 × 1');
+
+      server.userId = current.user;
+      server.workspaceId = current.workspace;
+      requests.mockClear();
+      await act(async () => dispatchPrivateAccountChanged(false, true));
+      expect(requests).toHaveBeenCalledWith(workflowAppsApiPath('/drama-ad/bootstrap'), expect.anything());
+      expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+      await confirmCharge('Est. $0.07');
+      const post = expectOwnedPost(requests, path);
+      expect(JSON.parse(String(post?.body))).toEqual({ videoModel: 'doubao-seedance-2-6-261215' });
+      expect(document.body.textContent).toContain(message);
+    },
+  );
+
+  it('sends a confirmed cast reroll under the original account after a cross-tab sign-in', async () => {
+    const run = makeSampleRun();
+    const path = `${dramaRunsPath}/${run.runId}/reroll-cast`;
+    const { code, error, current, message } = accountConflict;
+    const { requests, server } = await renderWorkbench([run], url =>
+      url === path ? Response.json({ code, current, error }, { status: 409 }) : videoCatalog(url, true));
+    await act(async () => button('24h Queue').click());
+    await act(async () => button(run.title, queue()!).click());
+    await act(async () => button('Reroll', stage()!).click());
+    server.userId = current.user;
+    await act(async () => dispatchPrivateAccountChanged(false, true));
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    await confirmCharge('Est. $0.04');
+    expectOwnedPost(requests, path);
+    expect(document.body.textContent).toContain(message);
+  });
+
+  it('preserves the stage workspace for a free re-stitch and does not queue new clips on conflict', async () => {
+    const sample = makeSampleRun();
+    const run = withFinalVideo({
+      ...sample,
+      state: { ...sample.state, shots: sample.state.shots!.map(shot => ({ ...shot, status: 'succeeded' })) },
+    });
+    const path = `${dramaRunsPath}/${run.runId}/retry-stitch`;
+    const { code, error, current, message } = workspaceConflict;
+    const { requests, server } = await renderWorkbench([run], url =>
+      url === path ? Response.json({ code, current, error }, { status: 409 }) : undefined);
+    await act(async () => button('24h Queue').click());
+    await act(async () => button(run.title, queue()!).click());
+    server.workspaceId = current.workspace;
+    await act(async () => dispatchPrivateAccountChanged(false, true));
+    await act(async () => button('Re-stitch (free)', stage()!).click());
+    const post = expectOwnedPost(requests, path);
+    expect(JSON.parse(String(post?.body))).toEqual({});
+    expect(document.body.textContent).toContain(message);
   });
 
   it('reserves --stage-inset clearance on .od-wa-page so floating collapsed/top-right Studio bars never overlap the workbench topbar', () => {

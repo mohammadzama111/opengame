@@ -24,6 +24,14 @@ export function isPilotGameTool(name: string, studio: unknown): boolean {
   return (studio ?? 'game') === 'game';
 }
 
+/** Merges tool-level MCP `_meta` fields while preserving any existing metadata entries. */
+export function mergeToolMeta(
+  existing: Record<string, unknown> | undefined,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  return { ...existing, ...patch };
+}
+
 function buildScopedKernelTool(
   name: string,
   description: string,
@@ -37,6 +45,7 @@ function buildScopedKernelTool(
     paramsProperties?: Args;
     extraProperties?: Args;
     requiredExtra?: readonly string[];
+    meta?: Record<string, unknown>;
   } = {},
 ): KernelToolDefinition {
   const tool = getKernelTool(name)!;
@@ -79,6 +88,7 @@ function buildScopedKernelTool(
     ...Object.keys(selectors),
     ...(options.requiredExtra?.filter(key => key !== 'studio_optional') ?? []),
   ];
+  const mergedMeta = options.meta ? mergeToolMeta(tool._meta, options.meta) : tool._meta;
   return {
     ...tool,
     description,
@@ -88,6 +98,7 @@ function buildScopedKernelTool(
       required,
       additionalProperties: false,
     },
+    ...(mergedMeta ? { _meta: mergedMeta } : {}),
   };
 }
 
@@ -234,11 +245,12 @@ export const pilotTurnKernelTools: readonly KernelToolDefinition[] = [
       studios: ['game', 'design', 'motion', 'tv'],
       includeProjectId: false,
       requiredExtra: ['studio_optional'],
+      meta: { 'opendesign/shelfCommit': false },
     },
   ),
   buildScopedKernelTool(
     'opendesign_project_read',
-    'Read workspace projects without mutating state. Game: action=list lists mounted conversation games, action=get reads a mounted game and file inventory, action=versions returns current Shelf revision info. Design: action=list lists mounted conversation design projects, action=get with projectId returns mount and access. Motion: action=list|get|versions lists projects, reads metadata/files/exportJobId/workId, or lists saved versions. TV: action=list lists projects, action=get returns <=250B compact summary or 1-hop neighborhood with nodeId, action=outputs returns generated node media URLs and error states.',
+    'Read workspace projects without mutating state. Game: action=list lists mounted conversation games, action=get reads a mounted game and file inventory, action=versions returns current Shelf revision info. Design: action=list lists mounted conversation design projects, action=get with projectId returns mount and access. Motion: action=list|get|versions lists projects, reads metadata/files/exportJobId/workId, or lists saved versions. TV: action=list lists projects, action=get returns <=250B compact summary or 1-hop neighborhood with nodeId, action=outputs returns generated node media URLs and error states. Pass studio="tv", projectId and output assetId to opendesign_present.',
     ['canvasId', 'nodeId', 'sessionId', 'trashed', 'cursor', 'limit', 'exportJobId', 'workId', 'expectedRevision'],
     { action: ['get', 'list', 'versions', 'outputs'] },
     { studios: ['game', 'design', 'motion', 'tv'], projectIdRequired: false },
@@ -248,7 +260,7 @@ export const pilotTurnKernelTools: readonly KernelToolDefinition[] = [
     'Read UTF-8 source files or list file inventory inside a workspace Motion project (studio defaults to "motion"; pass projectId). Omit path to list files, or pass relative path with optional offset/length. Game and HTML files live directly under /workspace/projects/ instead.',
     ['path', 'offset', 'length'],
     {},
-    { studios: ['motion'], projectIdRequired: true, requiredExtra: ['studio_optional'] },
+    { studios: ['motion'], projectIdRequired: true, requiredExtra: ['studio_optional'], meta: { 'opendesign/shelfCommit': false } },
   ),
   buildScopedKernelTool(
     'opendesign_asset_read',
@@ -301,7 +313,7 @@ export const pilotTurnKernelTools: readonly KernelToolDefinition[] = [
   ),
   buildScopedKernelTool(
     'opendesign_file_write',
-    'Write UTF-8 source files into a workspace Motion project (studio defaults to "motion"). Always pass projectId, expectedRevision, and expectedVersionId; omit requestId (auto-generated per payload) so follow-up edits never collide. Keep each write concise (<=12 KB); parallel writes to distinct files auto-coordinate. Edit Game and HTML files directly under /workspace/projects/ instead.',
+    'Write UTF-8 source files into a workspace Motion project (studio defaults to "motion"). Always pass projectId, expectedRevision, and expectedVersionId; requestId is optional (auto-generated per payload when omitted, preserved when explicit; use unique IDs per edit). Keep each write concise (<=12 KB); parallel writes to distinct files auto-coordinate. Edit Game and HTML files directly under /workspace/projects/ instead.',
     ['requestId', 'expectedRevision', 'expectedVersionId', 'files', 'summary', 'params'],
     { action: ['write'] },
     {
@@ -319,7 +331,7 @@ export const pilotTurnKernelTools: readonly KernelToolDefinition[] = [
   ),
   buildScopedKernelTool(
     'opendesign_studio_action',
-    'Game: capture_cover; tune (get|apply_draft|propose_presets|commit|reset); customize (get|save under assets/remix/); search_game_props; import_game_prop; trailer (start|status). Motion: export (request|record_review|cancel; omit requestId), canvas (ratio/fit), work_round. TV: canvas_author (params.{expectedRevision?,graph|operations}; text|script|image|video|audio|director|editor|stage3d; priced: data.model), bind_node_asset (nodeId+assetId|uploadId|blobSha256), stage_produce (projectId required; dryRun|quoteId|free subAction=stitch; nodeId/nodeIds), adapt_drama, sculta_3d, interactive_story (params.subAction+story).',
+    'Game: capture_cover; tune(get|apply_draft|propose_presets|commit|reset); customize(get|save assets/remix/); search_game_props; import_game_prop; trailer(start|status). Motion: export(request|record_review|cancel; requestId optional/auto on request, required for cancel), canvas(ratio/fit), work_round. TV: canvas_author(params.{expectedRevision?,graph|operations}; text|script|image|video|audio|director|editor|stage3d; priced:data.model), bind_node_asset(nodeId+assetId|uploadId|blobSha256), stage_produce(projectId required; dryRun|quoteId|free subAction=stitch; nodeId/nodeIds), adapt_drama, sculta_3d, interactive_story(params.subAction+story).',
     ['canvasId', 'requestId', 'params'],
     {
       action: Object.keys(PILOT_STUDIO_ACTION_OWNER),
@@ -384,13 +396,16 @@ export const pilotTurnKernelTools: readonly KernelToolDefinition[] = [
   ),
   buildScopedKernelTool(
     'opendesign_present',
-    'Read-only host presentation adapter for Studio right-pane previews and workspace surfaces. target=artifact with studio+projectId (game, design, motion, or tv; optional canvasId or storyId for tv) or assetId(+versionId) returns a live preview handoff and artifact payload; target=workspace_surface with surface=explore|templates|providers opens workspace discovery or sign-in/upgrade cards (pass entry with surface=providers).',
+    'Read-only Studio previews. For TV canvas media including stitched videos, use target="artifact", studio="tv", projectId and assetId from opendesign_project_read(action="outputs"), optionally canvasId. For a whole project use target="artifact" with studio+projectId (optional canvasId or storyId for TV). For workspace library assets use assetId(+versionId) alone. target=workspace_surface with surface=explore|templates|providers opens workspace discovery or sign-in/upgrade cards (pass entry with surface=providers).',
     ['canvasId', 'storyId', 'sessionId', 'assetId', 'versionId', 'animation', 'surface', 'entry', 'presentation', 'embedded', 'expectedRevision', 'expectedVersionId'],
     { target: ['artifact', 'workspace_surface'] },
     {
       studios: ['game', 'design', 'motion', 'tv'],
       includeProjectId: true,
       projectIdRequired: false,
+      extraProperties: {
+        assetId: { type: 'string', minLength: 1, maxLength: 1024, description: 'Workspace asset UUID or TV output ID, relative path or filename.' },
+      },
       requiredExtra: ['studio_optional'],
     },
   ),
@@ -500,7 +515,22 @@ const DESIGN_CREATE_FIELDS = new Set(['studio', 'action', 'requestId', 'title', 
 export function pilotDesignCreation(name: string, raw: Args): PilotDesignCreation | undefined {
   if (name !== 'opendesign_project_write' || raw.studio !== 'design') return undefined;
   if (raw.action !== 'create') {
-    throw new ToolInputError('Design projects take only action="create"; edit the files in the mounted directory.', 'action', 'invalid_enum');
+    const actionLabel = typeof raw.action === 'string' && raw.action.trim() ? raw.action.trim() : String(raw.action ?? '');
+    throw new CloudError(
+      'INVALID_ARGUMENT',
+      `UNSUPPORTED_ACTION: Action "${actionLabel}" is not supported for opendesign_project_write(studio="design"). Design projects only support action="create" (e.g. opendesign_project_write(studio="design", action="create", requestId="<id>", title="<title>", scenario="prototype")); to update an existing project, edit files directly in its mounted directory and call opendesign_present(target="artifact", studio="design", projectId="<projectId>").`,
+      {
+        status: 400,
+        applied: false,
+        details: {
+          legacyCode: 'UNSUPPORTED_ACTION',
+          studio: 'design',
+          action: actionLabel,
+          supportedActions: ['create'],
+          example: 'opendesign_project_write(studio="design", action="create", requestId="<id>", title="<title>", scenario="prototype")',
+        },
+      },
+    );
   }
   const extra = Object.keys(raw).find(key => !DESIGN_CREATE_FIELDS.has(key) && raw[key] !== undefined);
   if (extra) throw new ToolInputError(`${extra} is not used to create a design project.`, extra, 'invalid_combination');

@@ -962,7 +962,7 @@ it('shows the landscape home blocks in order and keeps media examples and the Sk
   const { modelHubs } = await import('./modelHubs');
   expect([...explore.querySelectorAll<HTMLElement>('.om-home-model')].map(card => card.dataset.hub)).toEqual(modelHubs.map(hub => hub.id));
   expect([...explore.querySelector('.om-home-templates')!.children].map(node => node.getAttribute('aria-label') ?? node.getAttribute('aria-labelledby')))
-    .toEqual(['explore-claude', 'Game templates', 'explore-seedance-banner', 'Motion templates', 'Design templates', 'om-home-news-title']);
+    .toEqual(['explore-claude', 'Game templates', 'explore-seedance-banner', 'Motion templates', 'Design templates', 'Skills', 'om-home-news-title']);
   expect(explore.querySelector('.om-capability-index')).not.toBeNull();
   // The previous home blocks are gone from home.
   expect(explore.querySelector('.om-feature-carousel, .om-explore-sections, [aria-labelledby="explore-featured-studios"]')).toBeNull();
@@ -2075,8 +2075,8 @@ it.each([
   ['Marketing Studio', 'Create an ad clip', 'marketing', 'text-to-video', 'Video'],
   ['Explainer Studio', 'Create an explainer clip', 'explainer', 'text-to-video', 'Video'],
 ])('opens %s through %s in the unified editor without selecting a Skill', async (title, action, id, scene, tab) => {
-  await mount();
-  await clickSearchWorkspace(title);
+  if (id === 'marketing') history.replaceState(null, '', firstUrl.replace('#', '&page=marketing#'));
+  await mount(); if (id !== 'marketing') await clickSearchWorkspace(title);
   await click(action);
   expect(page()).toMatchObject({ studio: { landing: true, scene: { id: scene } }, specialty: null, skill: null });
   expect(location.pathname).toBe(`/create/${scene}`);

@@ -356,3 +356,16 @@ export async function deleteLibraryAssetVersion(assetId: string, versionId: stri
   );
   invalidateAssetListCache();
 }
+
+export async function updateLibraryAssetVisibility(
+  assetId: string,
+  visibility: 'private' | 'team',
+): Promise<{ asset: LibraryAsset }> {
+  const result = await gatewayRequest<{ asset: LibraryAsset }>(
+    `assets/${encodeURIComponent(assetId)}/visibility`,
+    'PATCH',
+    { visibility },
+  );
+  invalidateAssetListCache();
+  return result;
+}

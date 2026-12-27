@@ -80,7 +80,7 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
     authorizeWorkspaceAssetAccess(c, deps.getAuth, options);
   const readOnly = { write: false } as const;
   const writeMeta = { write: true } as const;
-  const writeBillable = { write: true, requireMediaGenerate: true } as const;
+  const writeBillable = { write: true, requireMediaGenerate: true, verifySessionOwner: true } as const;
 
   // A teammate can act on an existing run. Check their own access, in addition
   // to the runner rechecking the creator's access when submitting generation.

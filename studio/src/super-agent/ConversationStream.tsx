@@ -98,6 +98,7 @@ import {
 import guideHandUrl from '../motion/game/art/guide-hand.webp';
 import { communityRemixPrompt, composeBrief, gameApi, gameRemixIntent, firstSendRequestId, isPlayableRemixDraft, genreLabels, genrePlaceholders, rememberInstruction, settingLabels, styleLabels } from '../motion/game/gameCatalogRuntime';
 import {
+  buildGameBriefUserPrompt,
   buildGameContextTags,
   buildGameHiddenInstructions,
   buildGameUserPrompt,
@@ -170,7 +171,7 @@ import {
 } from './ModeComposerControls';
 import type { SuperAgentMotionHandoffOptions } from '../../../shared/capability-hub';
 import { CreationHome } from './CreationHome';
-import { getCachedCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
+import { getCachedCloudDisklessMode, useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { getPrivateSwrIdentity } from '../motion/swrCache';
 import { startAccountLogin } from '../motion/accountLogin';
 import { currentReturnToPath, matchesAuthReturnPath } from '../motion/authRecoveryStore';
@@ -332,6 +333,7 @@ export function ConversationStream({
   onResourcesUploaded,
   onAttachmentsChange,
   onOpenArtifactId,
+  onOpenMediaArtifact,
   onFocusTvCanvasNodes,
   onOpenChangedFile,
   onPreviewAttachment,
@@ -487,6 +489,7 @@ export function ConversationStream({
   onResourcesUploaded?: () => void;
   onAttachmentsChange: (next: SuperAgentResourceAttachment[]) => void;
   onOpenArtifactId: (artifactId: string) => void;
+  onOpenMediaArtifact?: (artifact: SuperAgentArtifact, gallery?: readonly SuperAgentArtifact[]) => void;
   onFocusTvCanvasNodes?: (payload: TvStageQuoteFocusPayload) => void;
   onOpenChangedFile?: (file: SuperAgentFileOperation) => void;
   onPreviewAttachment: (attachment: SuperAgentResourceAttachment) => void;
@@ -1000,7 +1003,7 @@ export function ConversationStream({
       ?? runtimes[0];
   }, [runtimes, selection.runtimeId]);
 
-  const cloud = activeRuntime?.id === PILOT_RUNTIME_ID || getCachedCloudDisklessMode();
+  const cloud = useCloudDisklessMode() || activeRuntime?.id === PILOT_RUNTIME_ID;
   const effectiveAgents = activeRuntime ? activeRuntime.agents : agents;
   const runtimeOnline = !activeRuntime || (activeRuntime.status !== 'offline' && activeRuntime.status !== 'disabled');
 
@@ -1069,7 +1072,7 @@ export function ConversationStream({
     : 'general';
   const randomInspirations = useMemo(() => {
     if (!starterStudio) return [];
-    if (starterStudio === 'design') return getDesignScenarioInspirations(designScenarioKey, locale);
+    if (starterStudio === 'design') return getDesignScenarioInspirations(designScenarioKey, locale, t);
     return getStudioRandomInspirations(starterStudio, locale, t);
   }, [starterStudio, designScenarioKey, locale, t]);
   const isHomeComposer = !chat && !effectivePendingSubmission && starterStudio === 'default';
@@ -1410,15 +1413,15 @@ export function ConversationStream({
 
   const hasBrowserAnnotation = attachments.some(att => att.kind === 'browser-annotation');
   const hasAttachedGameProject = attachments.some(att => att.kind === 'game-project');
-  const gameBrief = activeMode?.id === 'game'
-    ? composeBrief({
-        prompt: text,
-        genre: modeOptions.explicitOptionKeys?.includes('gameGenre') ? modeOptions.gameGenre : null,
-        style: modeOptions.explicitOptionKeys?.includes('gameStyle') ? modeOptions.gameStyle : null,
-        setting: modeOptions.explicitOptionKeys?.includes('gameSetting') ? modeOptions.gameSetting : null,
-        multiplayer: false,
-      })
-    : '';
+  const gameBriefOptions = {
+    prompt: text,
+    genre: modeOptions.explicitOptionKeys?.includes('gameGenre') ? modeOptions.gameGenre : null,
+    style: modeOptions.explicitOptionKeys?.includes('gameStyle') ? modeOptions.gameStyle : null,
+    setting: modeOptions.explicitOptionKeys?.includes('gameSetting') ? modeOptions.gameSetting : null,
+    multiplayer: false,
+  };
+  const gameBrief = activeMode?.id === 'game' ? composeBrief(gameBriefOptions) : '';
+  const localizedGameBrief = activeMode?.id === 'game' ? buildGameBriefUserPrompt(gameBriefOptions, locale, t) : '';
   // Picking a template or new parameters after a one-click copy starts a fresh remix, so it is sendable without text.
   const copyReplacedByOptions = Boolean(
     latestRemixedGame
@@ -2346,6 +2349,15 @@ export function ConversationStream({
       }
       if (!mountedRef.current || effectiveScopeKeyRef.current !== scopeAtStart) return;
       const templatePrompt = submitMode?.id === 'game' && selectedGameTemplate ? getGameRemixPrompt(selectedGameTemplate) : '';
+      const submitGameBrief = submitMode?.id === 'game'
+        ? buildGameBriefUserPrompt({
+            prompt: snapText,
+            genre: activeModeOptions.explicitOptionKeys?.includes('gameGenre') ? activeModeOptions.gameGenre : null,
+            style: activeModeOptions.explicitOptionKeys?.includes('gameStyle') ? activeModeOptions.gameStyle : null,
+            setting: activeModeOptions.explicitOptionKeys?.includes('gameSetting') ? activeModeOptions.gameSetting : null,
+            multiplayer: false,
+          }, locale, t)
+        : '';
       // Only a local template copy is made before the first turn in the cloud: the cloud Agent creates every other
       // game itself, with the composer's options in its turn context. Local agents also scaffold community remixes.
       const isLocalTemplateRemix = Boolean(selectedGameTemplate && !selectedGameTemplate.external);
@@ -2372,7 +2384,7 @@ export function ConversationStream({
         const selectedTemplate = selectedGameTemplate;
         const firstSendId = gameFirstSendId!;
         const pendingGameText = getCachedCloudDisklessMode() ? snapText.trim() || (selectedTemplate
-          ? homeGameLabel ?? t('Remix · {title}', { title: localizedGameTitle(selectedTemplate, locale) }) : gameBrief) : '';
+          ? homeGameLabel ?? t('Remix · {title}', { title: localizedGameTitle(selectedTemplate, locale) }) : submitGameBrief) : '';
         if (pendingGameText) {
           setPendingSubmission({ id: firstSendId, text: pendingGameText, segments: outgoingSegments,
             attachments: cappedAttachments, startedAt: Date.now(), preparingGame: true });
@@ -2432,7 +2444,7 @@ export function ConversationStream({
                       requestId: firstSendId,
                     }
                   : {
-                      prompt: snapText.trim() || gameBrief,
+                      prompt: snapText.trim() || submitGameBrief,
                       genre: activeModeOptions.gameGenre,
                       style: activeModeOptions.gameStyle,
                       setting: activeModeOptions.gameSetting,
@@ -2614,7 +2626,7 @@ export function ConversationStream({
         : '';
       const cloudGameFirstSendId = getCachedCloudDisklessMode() ? gameFirstSendId : undefined;
       const rawBody = [snapText.trim(), communityRemix].filter(Boolean).join('\n\n')
-        || annotationSummary || cloneUrl || templatePrompt || (submitMode?.id === 'game' ? gameBrief : '')
+        || annotationSummary || cloneUrl || templatePrompt || (submitMode?.id === 'game' ? submitGameBrief : '')
         || snap.mentions.map(item => `@${item.title}`).join(' ')
         || (hasMotionMedia ? cappedAttachments.filter(isMotionMedia).map(item => `@${item.title}`).join(' ') : '');
       const bodySegments = outgoingSegments && communityRemix
@@ -3710,6 +3722,7 @@ export function ConversationStream({
               activeViewerArtifactId={activeViewerArtifactId}
               failedExportIds={failedExportIds}
               onOpenArtifactId={onOpenArtifactId}
+              onOpenMediaArtifact={onOpenMediaArtifact}
               onFocusTvCanvasNodes={onFocusTvCanvasNodes}
               onAdjustTvQuote={request => {
                 applyDraftExample(request);
@@ -3771,7 +3784,7 @@ export function ConversationStream({
               agentRecovery={authRecovery}
               onSignInAgent={signInTarget ? () => setSignInAgentId(signInTarget.id) : undefined}
               onSwitchAgent={engineId => void resendFailedTurn(engineId)}
-              onRetryTurn={() => resendFailedTurn()}
+              onRetryTurn={() => resendFailedTurn()} onResendTurn={msg => (msg.text.trim() ? onSend(msg.text, buildResendTurnOptions(msg)) : false)}
             />
             <SuspenseMountSignal onMount={scrollTimelineToBottom} />
           </Suspense>
@@ -3969,7 +3982,7 @@ export function ConversationStream({
         {agentsLoaded && !runnableEngines.length && showHostHandoff && launchHostAgent && (
           <HostAppHandoff
             hostAgent={launchHostAgent}
-            idea={gameBrief || text}
+            idea={text.trim() || localizedGameBrief}
             onCopied={copied => onHostPromptCopied?.(copied)}
             onConfigure={onOpenAgentSettings}
           />
@@ -4644,7 +4657,7 @@ export function ConversationStream({
 
             <div className="om-sa-composer-send" data-compact-agent={compactAgentPicker || undefined}>
               {compactAgentPicker && agentModelPicker}
-              <Popover
+              {!cloud && <Popover
                 open={approvalMenuOpen}
                 onOpenChange={setApprovalMenuOpen}
                 side="top"
@@ -4692,7 +4705,7 @@ export function ConversationStream({
                       </Button>
                     </div>
                   </div>
-                  {!cloud && <div className="om-sa-popover-links">
+                  <div className="om-sa-popover-links">
                     <Button
                       variant="plain"
                       type="button"
@@ -4723,9 +4736,9 @@ export function ConversationStream({
                       <span>{t('MCP guide')}</span>
                       <RiArrowRightUpLine size={14} />
                     </Button>
-                  </div>}
+                  </div>
                 </div>
-              </Popover>
+              </Popover>}
 
               {busy ? (
                 <Button

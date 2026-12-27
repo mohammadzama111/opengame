@@ -28,11 +28,12 @@ import type { CloudAssetIndexCall } from '../../src/mcp/tool-dispatcher.ts';
 import type { PilotShelfRevisions, PilotTurnClaims } from '../../src/auth/pilot-turn-token.ts';
 import type { ChatProjectRecord, ChatProjectStores } from '../../src/contracts/agent-chat-projects.ts';
 import { GameBundleFiles, type GameFileLocation } from '../../src/services/game-bundle-files.ts';
-import { designProjectsFor } from '../../design-projects.ts';
+import { designProjectsFor, type DesignProjects } from '../../design-projects.ts';
+import { isUnmodifiedDesignStarterPlaceholder, normalizeDesignScenario, type DesignProjectDetail } from '../../shared/design-project.ts';
+export { isUnmodifiedDesignStarterPlaceholder };
 import { analyzeImageFrame, copyGameRevision, dispatchGameTool, GameError, gameProjectsFor, validateSelfTestReportInput, type GameProjects, type GameRevisionCopy } from '../../game-projects.ts';
 import { projectMountPath } from '../../shared/agent-projects.ts';
 import { isCloudDataOwner, type CloudDataOwner } from '../../shared/cloud-data-dir.ts';
-import { normalizeDesignScenario } from '../../shared/design-project.ts';
 import type { GameSelfTestReport } from '../../shared/game-contract.ts';
 import type { GameRuntimeKitId } from '../../shared/game-runtime-kit.ts';
 import { remixStateCustomization } from '../../shared/game-remix-inject.ts';
@@ -333,7 +334,7 @@ export function createCloudGameTools(options: CloudGameToolsOptions): CloudGameT
     }
     if (isOutputsId) {
       return fail(
-        `${label} ${requestedId} is not mounted in this conversation: it refers to the conversation outputs folder (${OUTPUTS_MOUNT}), which is only for standalone media and loose files, not a ${studio} project. Call ${createHint} first to create and mount a real ${studio} project, copy or write your files into the returned mount path, then retry.`,
+        `OUTPUTS_NOT_A_PROJECT: ${label} ${requestedId} is not mounted in this conversation: it refers to the conversation outputs folder (${OUTPUTS_MOUNT}), which is only for standalone media and loose files, not a ${studio} project. To index standalone media in ${OUTPUTS_MOUNT}, call opendesign_asset_write(action="import", params={ source: "conversation_outputs", path: "assets/<file>" }); otherwise call ${createHint} first to create and mount a real ${studio} project, copy or write your files into the returned mount path, then retry.`,
         403,
         'project_not_mounted',
       );
@@ -743,18 +744,22 @@ export function createCloudGameTools(options: CloudGameToolsOptions): CloudGameT
       if (!mounted) throw await notMountedError(owner, claims.chatId, 'design', projectId, mountedList);
       const store = await storeFor(owner);
       const designs = designProjectsFor(store.directory);
-      let detail;
+      let detail: DesignProjectDetail;
+      let contentChanged: boolean | undefined;
       if (options?.syncAgentChange && mounted.access === 'rw') {
         try {
-          detail = (await designs.recordAgentChange(projectId, '', {
+          const recorded = await designs.recordAgentChange(projectId, '', {
             chatId: claims.chatId, pilotRequestId: claims.turnId,
-          })).project;
+          });
+          detail = recorded.project;
+          contentChanged = recorded.contentChanged;
         } catch {
           detail = await designs.get(projectId);
         }
       } else {
         detail = await designs.get(projectId);
       }
+      const isStarterPlaceholder = await isUnmodifiedDesignStarterPlaceholder(designs, detail);
       return {
         studio: 'design',
         projectId: detail.id,
@@ -763,6 +768,8 @@ export function createCloudGameTools(options: CloudGameToolsOptions): CloudGameT
         entry: detail.entry,
         revision: detail.revision,
         ...(detail.previewBase ? { previewBase: detail.previewBase } : {}),
+        ...(contentChanged !== undefined ? { contentChanged } : {}),
+        isStarterPlaceholder,
         access: mounted.access,
         mount: {
           path: projectMountPath(projectId, mounted.access),
@@ -776,9 +783,9 @@ export function createCloudGameTools(options: CloudGameToolsOptions): CloudGameT
       if (!isCloudDataOwner(owner)) throw fail('Invalid workspace', 400, 'INVALID_WORKSPACE');
       if (!projects) throw fail('Conversation projects are unavailable.', 503, 'projects_unavailable');
       if (!shelf) throw fail('Shelf storage is not configured', 503, 'shelf_unavailable');
-      const mounted = (await projects.forOwner(owner).list(claims.chatId))
-        .find(project => project.studio === 'design' && project.projectId === call.projectId);
-      if (!mounted) throw fail(`Design project ${call.projectId} is not mounted in this conversation.`, 403, 'project_not_mounted');
+      const mountedList = await projects.forOwner(owner).list(claims.chatId);
+      const mounted = mountedList.find(project => project.studio === 'design' && project.projectId === call.projectId);
+      if (!mounted) throw await notMountedError(owner, claims.chatId, 'design', call.projectId, mountedList);
       if (mounted.access !== 'rw') throw fail(`Design project ${call.projectId} is mounted read-only.`, 403, 'project_read_only');
       const store = await storeFor(owner);
       const designs = designProjectsFor(store.directory);

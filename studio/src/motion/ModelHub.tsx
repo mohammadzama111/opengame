@@ -468,7 +468,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   const grantState = account.error || account.account?.billingUnavailable || gateway?.signupGrantState === 'unknown'
     ? 'unknown' : signupGrantState(grant);
   const summaryText = nb3FreeView
-    ? t('Nano Banana 3 Lite generates 1K images. Upgrade for the flagship model and up to 8K resolution.')
+    ? t('Nano Banana 3 Lite generates 1K images. Upgrade for the flagship model and up to 4K resolution.')
     : t(hub.summary);
   const nb3GrantText = !nb3FreeView || (signedIn && account.account?.plan === 'go') || account.error ? undefined
     : account.account?.state === 'signed-out'
@@ -1018,7 +1018,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
               const entryId = newTrackingId();
               track('hub_hero', 'sign_in', { hookId: 'model_hub_signin', entryId });
               if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-                openEntitlementModal({ mode: 'guest', hookId: 'model_hub_signin', entryId });
+                openEntitlementModal({ mode: 'guest', hookId: 'model_hub_signin', entryId }, { signInClickReported: true });
                 return;
               }
               setPendingAttribution('sign_in', 'model_hub_signin', entryId);
