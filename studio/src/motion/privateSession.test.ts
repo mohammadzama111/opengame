@@ -74,19 +74,20 @@ it.each(['one', 'two'])('holds a known owner’s late read across a covered rech
   expect(delivered).toHaveBeenCalledWith(owner === 'one' ? expect.any(Response) : expect.objectContaining({ name: 'AbortError' }));
 });
 
-it('keeps checking a covered view every fifteen seconds and stops when the same owner returns', async () => {
+it('caps covered retries at five seconds and stops when the same owner returns', async () => {
   vi.useFakeTimers();
   network.mockResolvedValueOnce(response('one')).mockImplementation(async () => response(undefined, {}, 503));
   await studioApiFetch(projects);
   verifyPrivateSession(true);
-  await vi.advanceTimersByTimeAsync(39200);
-  expect(network).toHaveBeenCalledTimes(7);
+  await vi.advanceTimersByTimeAsync(33200);
+  // One immediate check, then 0.8, 3.2 and five-second intervals through 33.2s.
+  expect(network.mock.calls.filter(([path]) => path === '/auth/me')).toHaveLength(9);
   expect(readPrivateView()).toMatchObject({ masked: true, revision: 0 });
   network.mockResolvedValueOnce(me('one'));
-  await vi.advanceTimersByTimeAsync(15000);
+  await vi.advanceTimersByTimeAsync(5000);
   expect(readPrivateView()).toEqual({ owner: 'one', masked: false, revision: 0, guest: false });
   await vi.advanceTimersByTimeAsync(60000);
-  expect(network).toHaveBeenCalledTimes(8);
+  expect(network).toHaveBeenCalledTimes(11);
 });
 
 it('pauses covered retries in the background and checks immediately on return', async () => {
@@ -307,4 +308,23 @@ it('keeps asset reads pending during a covered switch without allowing writes on
   await list;
   expect(delivered).toHaveBeenCalledWith(expect.any(Response));
   expect(network).toHaveBeenCalledTimes(3);
+});
+
+it('includes the time spent on an unanswered probe in the five-second retry interval', async () => {
+  vi.useFakeTimers();
+  network.mockResolvedValueOnce(me('one'))
+    .mockResolvedValueOnce(response(undefined, {}, 503))
+    .mockResolvedValueOnce(response(undefined, {}, 503))
+    .mockImplementationOnce((_, init) => new Promise((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('Timed out', 'AbortError')));
+    }))
+    .mockResolvedValueOnce(me('two'));
+  await studioApiFetch(summary);
+  verifyPrivateSession(true);
+  await vi.advanceTimersByTimeAsync(8199);
+  expect(network).toHaveBeenCalledTimes(4);
+  expect(readPrivateView().masked).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(network).toHaveBeenCalledTimes(5);
+  expect(readPrivateView()).toMatchObject({ owner: 'two', masked: false });
 });

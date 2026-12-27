@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { createHash } from 'node:crypto';
 import { act, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -40,6 +41,7 @@ const account = (id: string) => Response.json({
   authenticated: true, user: { id }, activeWorkspace: { id: 'workspace' },
 }, { headers: { 'X-Studio-Owner': id } });
 const finish = vi.fn();
+let privateResponse: Response | undefined;
 let nextSummary: () => Promise<Response>;
 let current: string | null;
 let focusResponse: Promise<Response> | undefined;
@@ -59,6 +61,7 @@ beforeEach(() => {
   setCachedCloudDisklessMode(true);
   setCloudAuthHint('guest');
   current = null;
+  privateResponse = undefined;
   focusResponse = undefined;
   session = undefined;
   recheck = undefined;
@@ -68,6 +71,7 @@ beforeEach(() => {
   nextSummary = async () => account(current!);
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const path = new URL(String(input), location.href).pathname;
+    if (privateResponse && (path.endsWith('/write') || path.endsWith('/projects'))) return privateResponse;
     if (path === '/auth/session') await session;
     if (recheck && (path === '/auth/me' || path.endsWith('/account/summary'))) await recheck;
     if (path === '/auth/me' && focusResponse) return focusResponse;
@@ -413,4 +417,67 @@ it.each([false, true])('covers a different scope until the same account is verif
   await act(async () => { focusTab('online'); });
   expect(readPrivateView()).toMatchObject({ masked: false, owner: 'first', revision: 0 });
   expect(getPrivateSwrIdentity()).toBe('first:workspace');
+});
+
+it.each([false, true])('keeps the same user editing across a workspace notification (refresh: %s)', async refresh => {
+  current = 'first';
+  await studioApiFetch(apiUrl('account/summary'));
+  focusResponse = Promise.resolve(new Response(null, { status: 503 }));
+  await act(async () => { remoteScope('first:next', refresh); });
+  expect(readPrivateView()).toMatchObject({ masked: false, owner: 'first', revision: 0 });
+  privateResponse = labeled('first', 'next');
+  const result = studioApiFetch(apiUrl('design/projects/fixture/write'), { method: 'POST' });
+  await expect(result).resolves.toBe(privateResponse);
+  expect(readPrivateView()).toMatchObject({ masked: false, revision: 0 });
+});
+
+it.each(['document', 'probe'])('keeps an empty guest view visible during a remote login (%s)', async source => {
+  if (source === 'probe') await confirmGuest();
+  focusResponse = Promise.resolve(new Response(null, { status: 503 }));
+  await act(async () => { remoteScope('second:workspace', false); });
+  expect(readPrivateView().masked).toBe(false);
+  expect(readPrivateView().owner).toBe(source === 'probe' ? null : undefined);
+});
+
+it.each(['first', 'first:', 'first:next:extra', 'first:bad scope', 'first-other:next'])(
+  'keeps the cover for an ambiguous or different account scope (%s)', async scope => {
+    current = 'first';
+    await studioApiFetch(apiUrl('account/summary'));
+    focusResponse = Promise.resolve(new Response(null, { status: 503 }));
+    await act(async () => { remoteScope(scope, true); });
+    expect(readPrivateView().masked).toBe(true);
+    await expect(studioApiFetch(apiUrl('design/projects/fixture/write'), { method: 'POST' })).rejects.toMatchObject({ name: 'AbortError' });
+  },
+);
+
+function labeled(user: string, workspace: string) {
+  const label = createHash('sha256').update(JSON.stringify([user, workspace])).digest('hex');
+  return Response.json({}, { headers: { 'X-Studio-Owner': label } });
+}
+
+it.each(['document', 'probe'])('keeps a guest visible when the new list beats the identity service (%s)', async source => {
+  if (source === 'probe') await confirmGuest();
+  focusResponse = Promise.resolve(new Response(null, { status: 503 }));
+  await act(async () => { remoteScope('second:workspace', false); });
+  expect(readPrivateView().masked).toBe(false);
+  privateResponse = labeled('second', 'workspace');
+  await expect(studioApiFetch(apiUrl('projects'))).resolves.toBe(privateResponse);
+  expect(readPrivateView()).toMatchObject({ masked: false, owner: privateResponse.headers.get('X-Studio-Owner') });
+  expect(getHostedAccountState()).not.toBe('signed-in');
+  remoteScope('third:workspace', false);
+  expect(readPrivateView().masked).toBe(true);
+});
+
+it('does not trust a matching user marker over a different response owner', async () => {
+  current = 'first';
+  await studioApiFetch(apiUrl('account/summary'));
+  focusResponse = Promise.resolve(new Response(null, { status: 503 }));
+  await act(async () => { remoteScope('first:next', false); });
+  privateResponse = labeled('second', 'next');
+  const list = expect(studioApiFetch(apiUrl('projects'))).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.waitFor(() => expect(readPrivateView().masked).toBe(true));
+  expect(readPrivateView().owner).toBe('first');
+  focusResponse = Promise.resolve(account('second'));
+  await act(async () => { focusTab('online'); });
+  await list;
 });

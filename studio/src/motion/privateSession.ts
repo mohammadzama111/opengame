@@ -1,6 +1,8 @@
 import { apiUrl } from '../../../shared/api-paths';
 import { externalMediaTools } from '../../../shared/external-media-mcp';
 import { readPublicBase } from '../../../shared/public-base';
+import { isKnownCloudGuest } from '../utils/cloudRuntime';
+import { getPrivateSwrIdentity } from './swrCache';
 import type { CloudSummaryApiResponse } from './cloudAccountTypes';
 
 export type Identity = CloudSummaryApiResponse & { activeWorkspaceId?: string };
@@ -16,7 +18,8 @@ export const summaryChange = (data: Identity | null) => data ? summaryChanges.ge
 
 const listeners = new Set<() => void>();
 let view: View = { revision: 0, masked: false, guest: false };
-let check: ((explicit: boolean, mask: boolean) => void) | undefined;
+type Cover = boolean | 'scope';
+let check: ((explicit: boolean, mask: Cover) => void) | undefined;
 
 export const privateSessionEnabled = () => Boolean(check);
 export const readPrivateView = () => view;
@@ -28,7 +31,7 @@ export function subscribePrivateView(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 /** Account notifications invalidate outstanding summaries even when the view stays visible. */
-export function verifyPrivateSession(explicit = false, mask = explicit) {
+export function verifyPrivateSession(explicit = false, mask: Cover = explicit) {
   check?.(explicit, mask);
 }
 
@@ -38,7 +41,8 @@ function publish(next: View) {
   for (const listener of listeners) listener();
 }
 
-const retryDelays = [800, 2400, 6000];
+const retryDelays = [800, 2400];
+const maxProbeInterval = 5000;
 const cancelled = () => new DOMException('Stale account request', 'AbortError');
 
 // During a rolling upgrade only an authenticated identity response can supply a missing header.
@@ -46,8 +50,10 @@ async function identityOwner(response: Response, account: Identity) {
   const user = account?.user?.id;
   const workspace = account?.activeWorkspaceId ?? account?.activeWorkspace?.id;
   if (!user || !workspace || account.authenticated !== true || account.state && account.state !== 'signed-in') return;
-  const label = response.headers.get('X-Studio-Owner');
-  if (label) return label;
+  return response.headers.get('X-Studio-Owner') || ownerLabel(user, workspace);
+}
+
+async function ownerLabel(user: string, workspace: string) {
   const pair = JSON.stringify([user, workspace]);
   if (!crypto.subtle) return pair;
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pair));
@@ -70,6 +76,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
   const base = readPublicBase();
   if (!base) return () => {};
   const original = window.fetch;
+  const initialGuest = isKnownCloudGuest();
   let userId: string | undefined;
   let probeGeneration = 0;
   let accountNotice = 0;
@@ -112,14 +119,22 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
       if (controller === current) controller = undefined;
     }
     if (probeId === probeGeneration && view.masked && !document.hidden) {
+      const remaining = maxProbeInterval - (performance.now() - lastProbe);
       retry = setTimeout(() => {
         if (probeId === probeGeneration && view.masked && !document.hidden) pending = probe(attempt + 1, probeId);
-      }, retryDelays[attempt] ?? 15000);
+      }, Math.min(retryDelays[attempt] ?? maxProbeInterval, remaining));
     }
+  }
+
+  function compatibleScope() {
+    const scope = /^([a-zA-Z0-9_-]+):([a-zA-Z0-9_-]+)$/.exec(getPrivateSwrIdentity() ?? '');
+    const emptyGuest = view.guest || (view.owner === undefined && initialGuest);
+    return scope && (emptyGuest || scope[1] === userId) ? { user: scope[1], workspace: scope[2] } : undefined;
   }
 
   check = (explicit, mask) => {
     if (explicit) accountNotice++;
+    if (mask === 'scope') mask = !compatibleScope();
     if (mask) publish({ ...view, masked: true });
     clearTimeout(retry);
     controller?.abort();
@@ -146,6 +161,14 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     }
     const label = response.headers.get('X-Studio-Owner');
     if (!label) return response;
+    // A marker never binds an identity. Require the server label to match
+    // the same user's new workspace, or the first payload on an empty guest page.
+    const scope = label !== view.owner && compatibleScope();
+    if (scope && label === await ownerLabel(scope.user, scope.workspace)
+      && !view.masked && notice === accountNotice && revision === view.revision && order > confirmed) {
+      if (view.owner == null) publish({ ...view, owner: label, guest: false });
+      return response;
+    }
     // A new owner mismatch shares the covered retry schedule instead of sending
     // callers into an immediate abort / reload loop during an identity outage.
     const conflict = retryRead && view.owner !== undefined && label !== view.owner

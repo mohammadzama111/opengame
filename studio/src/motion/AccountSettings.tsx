@@ -596,7 +596,7 @@ subscribeRemoteAccountChange(change => {
   if (privateSessionEnabled()) {
     const leaving = change === 'signed-out' || change === 'scope-changed';
     if (leaving) advanceHostedAccount();
-    return verifyPrivateSession(true, leaving);
+    return verifyPrivateSession(true, change === 'scope-changed' ? 'scope' : leaving);
   }
   if (change === 'signed-out') {
     confirmHostedLogout();
