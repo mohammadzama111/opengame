@@ -44,6 +44,7 @@ export interface ConfirmedNodeSnapshot {
   unitCredits: string;
   batchCount: number;
   estimateBody: Record<string, unknown> | null;
+  planDigest?: string;
   stepBodySha256: string;
   effectiveSpec: ConfirmedEffectiveSpec;
   references: ConfirmedReferenceBinding[];
@@ -254,7 +255,7 @@ export function collectReferencedAssetIds(
   const ids = new Set<string>();
   for (const step of steps) {
     for (const input of step.mediaInputs ?? []) {
-      const resolved = resolveNodeOutputAssetId(nodeDataById.get(input.sourceNodeId));
+      const resolved = step.parents.includes(input.sourceNodeId) ? null : resolveNodeOutputAssetId(nodeDataById.get(input.sourceNodeId));
       if (resolved?.assetId) ids.add(resolved.assetId);
     }
     for (const asset of step.staticAssets ?? []) {
@@ -300,8 +301,8 @@ export async function loadQuoteProducedAssetIds(
   quoteId: string,
   executionId: string | null | undefined,
 ): Promise<Set<string>> {
-  const res = await db.query<{ job_id: string }>(
-    `SELECT DISTINCT j.job_id
+  const res = await db.query<{ job_id: string; node_id: string }>(
+    `SELECT DISTINCT j.job_id, j.node_id
      FROM tv_jobs j
      LEFT JOIN tv_video_orders o ON o.workspace_id = j.workspace_id AND o.job_id = j.job_id
      WHERE j.workspace_id = $1
@@ -310,7 +311,7 @@ export async function loadQuoteProducedAssetIds(
   );
   const out = new Set<string>();
   for (const row of res?.rows ?? []) {
-    if (typeof row?.job_id === 'string' && row.job_id) out.add(row.job_id);
+    if (typeof row?.job_id === 'string' && row.job_id) out.add(JSON.stringify([row.node_id, row.job_id]));
   }
   return out;
 }
@@ -328,7 +329,7 @@ export function resolveStepReferences(
   }
   const refs: ConfirmedReferenceBinding[] = [];
   for (const input of step.mediaInputs ?? []) {
-    const resolved = resolveNodeOutputAssetId(nodeDataById.get(input.sourceNodeId));
+    const resolved = step.parents.includes(input.sourceNodeId) ? null : resolveNodeOutputAssetId(nodeDataById.get(input.sourceNodeId));
     const assetId = resolved?.assetId ?? null;
     const digestInfo = assetId ? assetDigests.get(assetId) : undefined;
     refs.push({
@@ -390,6 +391,7 @@ export function buildConfirmedQuoteSnapshot(input: {
       unitCredits: String(unitCredits),
       batchCount: step.batchCount ?? spec?.batchCount ?? 1,
       estimateBody: spec ? spec.amrBody : null,
+      planDigest: spec?.planDigest,
       stepBodySha256: digest(step.body),
       effectiveSpec,
       references: resolveStepReferences(input.graph, step, input.assetDigests),
@@ -512,6 +514,8 @@ export function verifyConfirmedNodesParity(input: {
   allowEditorSkip?: boolean;
   /** Internal flag used by `verifyRetakeNodesParity` when validating the canonical pre-writeback step body. */
   skipReferences?: boolean;
+  /** Retakes check the canonical body and live source bindings separately after writeback. */
+  retake?: boolean;
 }): QuoteParityResult {
   const { snapshot, graph, steps, assetDigests, liveUnitCosts, liveSpecs, quoteProducedAssetIds } = input;
   const executionNodeIdSet = new Set(snapshot.executionNodeIds);
@@ -567,6 +571,13 @@ export function verifyConfirmedNodesParity(input: {
       };
     }
 
+    // Legacy snapshots lack the resolved pricing contract. Never authorize a new paid job from them.
+    if (liveSpec?.planDigest && !confirmed.planDigest && modality !== 'text') {
+      return { ok: false, reason: 'spec_changed', nodeId: step.nodeId, detail: 'Legacy quote. Request a new quote.' };
+    }
+    if (!input.retake && liveSpec?.planDigest && confirmed.planDigest !== liveSpec.planDigest) {
+      return { ok: false, reason: 'spec_changed', nodeId: step.nodeId, detail: 'Resolved generation plan changed. Request a new quote.' };
+    }
     if (liveSpec !== undefined && stableJson(liveSpec.amrBody) !== stableJson(confirmed.estimateBody)) {
       return {
         ok: false,
@@ -629,7 +640,7 @@ export function verifyConfirmedNodesParity(input: {
         const isQuoteProduced =
           isIntraBatchDynamic
           && liveRef.assetId !== null
-          && Boolean(quoteProducedAssetIds?.has(liveRef.assetId));
+          && Boolean(quoteProducedAssetIds?.has(JSON.stringify([liveRef.sourceNodeId, liveRef.assetId])));
 
         if (isQuoteProduced) {
           continue;
@@ -695,6 +706,7 @@ export function verifyRetakeNodesParity(input: {
     assetDigests: input.assetDigests,
     liveUnitCosts: input.liveUnitCosts,
     liveSpecs: input.liveSpecs,
+    retake: true,
     quoteProducedAssetIds: input.quoteProducedAssetIds,
     allowEditorSkip: input.allowEditorSkip,
     skipReferences: true,
@@ -715,6 +727,7 @@ export function verifyRetakeNodesParity(input: {
     assetDigests: input.assetDigests,
     liveUnitCosts: input.liveUnitCosts,
     liveSpecs: input.liveSpecs,
+    retake: true,
     quoteProducedAssetIds: input.quoteProducedAssetIds,
     allowEditorSkip: input.allowEditorSkip,
   });

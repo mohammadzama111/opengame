@@ -15,7 +15,7 @@ import {
   fingerprint as pilotQuoteFingerprint,
   signQuoteCard,
 } from '../pilot/quotes.ts';
-import { media as pilotMedia } from '../pilot/media.ts';
+import { media as pilotMedia, type CloudCatalogModelEntry } from '../pilot/media.ts';
 import { pilot as openTvPilotRouter } from '../pilot/index.ts';
 import { storySchema } from './interactive/schema.ts';
 import type { Transport } from '../workers/gen/queue.ts';
@@ -24,6 +24,8 @@ import { dispatch as dispatchVideoOrder } from '../workers/gen/orders.ts';
 import { writeTake } from '../workers/gen/media.ts';
 import type { Amr } from '../auth/amr.ts';
 import { migrate } from '../../db/migrate.ts';
+
+const videoCatalog = (id: string) => [{ id, modality: 'video' } as CloudCatalogModelEntry];
 
 describe('OpenTV Internal SuperAgent Contract #2 Routes & Hardening', () => {
   it('enforces auth, single-write canvas create, author normalization, quote/retake parity with 0 jobs on failure, honest sculta/adapt, canonical interactive stories, and legacy deprecation', async () => {
@@ -354,6 +356,7 @@ describe('OpenTV Internal SuperAgent Contract #2 Routes & Hardening', () => {
     const app = internalSuperAgentRoutes(mockPool, token, {
       bus: mockBus,
       estimateNodeCredits: defaultEstimateNodeCredits,
+      listCloudModels: async () => videoCatalog('happywan'),
     });
 
     // 0. Production fail-closed pricing: omitting estimateNodeCredits MUST return 503 PRICING_UNAVAILABLE
@@ -1435,6 +1438,7 @@ describe('OpenTV Internal SuperAgent Contract #2 Routes & Hardening', () => {
     };
     const app = internalSuperAgentRoutes(mockPool, token, {
       estimateNodeCredits: defaultEstimateNodeCredits,
+      listCloudModels: async () => videoCatalog('happywan'),
       fetchTemplates: offlineTemplateFetch,
       bus: { save: async () => {}, load: async () => ({ steps: [] }), client: { publish: async () => 1 } } as unknown as Transport,
     });
@@ -1981,6 +1985,7 @@ describe('OpenTV Internal SuperAgent Contract #2 Routes & Hardening', () => {
     } as unknown as Transport;
     const workerApp = internalSuperAgentRoutes(workerPool, token, {
       bus: workerBus,
+      listCloudModels: async () => videoCatalog('happywan'),
     });
 
     const produceOkRes = await workerApp.request('/projects/p-w1/produce', {
@@ -3357,7 +3362,8 @@ describe('confirmed conversation production', () => {
       bus,
       listCloudModels: async () => {
         calls.push('catalog');
-        return [{ id: 'elevenlabs-v3', modality: 'audio', voices: [faults.voice] }] as import('../pilot/media.ts').CloudCatalogModelEntry[];
+        return [{ id: 'clip', modality: 'video' }, { id: 'picture', modality: 'image' },
+          { id: 'elevenlabs-v3', modality: 'audio', voices: [faults.voice] }] as import('../pilot/media.ts').CloudCatalogModelEntry[];
       },
       estimateNodeCredits: async node => {
         if (revokeDuringEstimate) confirmed = false;
@@ -3661,7 +3667,7 @@ async function postgresProduction(t: TestContext, options: {
   } as unknown as Transport;
   const token = randomUUID();
   const app = internalSuperAgentRoutes(pool, token, {
-    bus, listCloudModels: async () => { await options.beforeCatalog?.(); return options.catalog ?? []; },
+    bus, listCloudModels: async () => { await options.beforeCatalog?.(); return options.catalog ?? videoCatalog('clip'); },
     estimateNodeCredits: async () => 10n,
   });
   const produce = (extra = {}) => app.request('/projects/project/produce', {
@@ -3679,6 +3685,16 @@ async function postgresProduction(t: TestContext, options: {
   const retake = () => produce({ stage: 'retake', targetNodeId: 'shot' });
   return { pool, request, bus, tickets, state, produce, retake, dispatch, submit, ledger };
 }
+
+it('blocks new PostgreSQL orders without the confirmed media model even for legacy quotes',
+  { skip: !testDatabaseUrl }, async t => {
+    for (const catalog of [[], videoCatalog('other')]) {
+      const f = await postgresProduction(t, { catalog });
+      assert.equal((await f.produce()).status, catalog.length ? 403 : 503);
+      assert.equal((await f.ledger()).length, 0);
+      assert.deepEqual(f.tickets, []);
+    }
+  });
 
 it('replays queued PostgreSQL orders with task_id or uncertain_since only while the original plan exists',
   { skip: !testDatabaseUrl }, async t => {

@@ -173,6 +173,7 @@ async function parseUpstreamClientError(response: Response): Promise<Denied> {
 async function parseUpstreamServerError(response: Response): Promise<Denied> {
   const { rawCode, rawMessage } = await parseUpstreamErrorBody(response);
   const safeCode = normalizeUpstreamCode(rawCode, '');
+  if (safeCode === 'MODEL_UNPRICED') return new Denied(409, safeCode);
   const safeMessage = sanitizeSafeText(rawMessage);
   const detail = safeCode && safeMessage && !safeMessage.toUpperCase().includes(safeCode)
     ? sanitizeSafeText(`${safeCode}: ${safeMessage}`)
@@ -516,6 +517,7 @@ function resolveAmrRequestTimeoutMs(env: NodeJS.ProcessEnv): number {
 }
 
 export interface PreparedMediaEstimateSpec {
+  planDigest?: string;
   modality: 'image' | 'video' | 'audio' | 'text';
   bareModel: string;
   batchCount: number;
@@ -613,12 +615,8 @@ export function prepareMediaEstimateSpec(
     resolution = resolvedImage.resolution;
     if (effectiveRatioInput) effectiveRatio = resolvedImage.aspect_ratio;
   } else if (modality === 'video') {
-    const fallbackVideoRes = bareModel === 'minimax-h3' ? '768p' : '720p';
-    const requestedVideoRes =
-      bareModel === 'minimax-h3' && spec.resolution?.toLowerCase() === '720p' && !caps?.resolutions?.length
-        ? '768p'
-        : spec.resolution;
-    resolution = resolveCloudVideoResolution(requestedVideoRes, caps, fallbackVideoRes);
+    const legacyH3 = !caps && bareModel === 'minimax-h3';
+    resolution = resolveCloudVideoResolution(legacyH3 && spec.resolution === '720p' ? '768p' : spec.resolution, caps, legacyH3 ? '768p' : '720p');
   } else {
     resolution = spec.resolution;
   }
@@ -649,7 +647,7 @@ export function prepareMediaEstimateSpec(
       : undefined;
   const duration =
     modality === 'video'
-      ? resolveCloudVideoDuration(spec.durationSec ?? 5, caps)
+      ? resolveCloudVideoDuration(spec.durationSec ?? caps?.defaultDuration ?? 5, caps)
       : isMusicModel || isSfxModel
         ? (spec.durationSec ?? 5)
         : spec.durationSec;
@@ -945,9 +943,9 @@ export function media(
       actor: WorkspaceActor,
       data: unknown,
       catalogEntry?: Pick<CloudCatalogModelEntry, 'capabilities'>,
+      planned?: PreparedMediaEstimateSpec,
     ) {
-      const prepared = prepareMediaEstimateSpec(data, env, catalogEntry);
-      return estimatePreparedUnit(actor, prepared);
+      return estimatePreparedUnit(actor, planned ?? prepareMediaEstimateSpec(data, env, catalogEntry));
     },
     async estimate(
       actor: WorkspaceActor,

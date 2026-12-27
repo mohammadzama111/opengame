@@ -166,10 +166,15 @@ export function createCachedModelEstimator(
       && (initialPrepared.modality === 'image' || initialPrepared.modality === 'video' || initialPrepared.modality === 'audio')
       && mediaService.catalog
     ) {
-      catalog = await mediaService.catalog(actor).catch(() => undefined);
+      catalog = await mediaService.catalog(actor).catch(() => []);
     }
     const catalogEntry = findCatalogModel(catalog, initialPrepared.bareModel, initialPrepared.modality);
-    const prepared = catalogEntry ? mediaService.prepareEstimate(spec, catalogEntry) : initialPrepared;
+    if (!catalog?.length) throw new Denied(503, 'CATALOG_UNAVAILABLE');
+    if (!catalogEntry) throw new Denied(403, 'MODEL_UNAVAILABLE');
+    const prepared = mediaService.prepareEstimate(spec, catalogEntry);
+    if (input.resolution && String(prepared.amrBody?.resolution).toLowerCase() !== input.resolution.toLowerCase()) {
+      throw new Denied(422, 'INVALID_RESOLUTION');
+    }
 
     const extraKey = JSON.stringify({
       inputImages: input.inputImages ?? 0,
@@ -264,7 +269,7 @@ export function modelEstimateRoutes(mediaService?: EstimateMediaService) {
     const actor = c.get('actor');
     const items = parsed.data.items;
     const preloadedCatalog = mediaService?.catalog
-      ? await mediaService.catalog(actor).catch(() => undefined)
+      ? await mediaService.catalog(actor).catch(() => [])
       : undefined;
     const results: ModelEstimateResponse[] = new Array(items.length);
     let cursor = 0;
