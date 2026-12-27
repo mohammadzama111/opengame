@@ -121,6 +121,12 @@ export function App() {
   }, [api, slug, queueScope, notify]);
 
   useEffect(() => {
+    if (host.guest) {
+      setAuthRequired(true);
+      setRuns([]);
+      return;
+    }
+    setAuthRequired(false);
     void loadAll();
     void api.listModels(slug).then((live) => {
       if (live.length > 0) {
@@ -133,7 +139,7 @@ export function App() {
     }).catch(() => {
       // fail-open: preset fallback list remains active when live models cannot load.
     });
-  }, [loadAll, api, slug, host.workspaceId]);
+  }, [loadAll, api, slug, host.workspaceId, host.guest]);
 
   // Bounded visibility-aware polling while runs are active
   useEffect(() => {
@@ -451,12 +457,13 @@ export function App() {
                   </select>
                 </label>
 
-                <label>
+                <div>
                   <div className="wf-between" style={{ marginBottom: 4 }}>
-                    <span className="wf-muted">{t('Video model engine')}</span>
+                    <label htmlFor="wf-video-model" className="wf-muted">{t('Video model engine')}</label>
                     <button type="button" className="wf-tab" onClick={() => setPricingOpen(true)}>{t('Compare pricing')}</button>
                   </div>
                   <select
+                    id="wf-video-model"
                     className="wf-select"
                     value={videoModelId}
                     onChange={(e) => {
@@ -470,7 +477,7 @@ export function App() {
                       ? videoModels.map((m) => <option key={m.id} value={m.modelId}>{m.label}</option>)
                       : DRAMA_AD_MODEL_PRESETS.map((p) => <option key={p.id} value={p.modelId}>{p.label}</option>)}
                   </select>
-                </label>
+                </div>
 
                 <input
                   className="wf-input"

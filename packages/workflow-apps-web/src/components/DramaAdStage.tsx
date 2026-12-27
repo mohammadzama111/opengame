@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { WorkflowAppRunRecord } from '@open-design/workflow-apps-contracts';
 import type { createWorkflowAppsClient } from '../lib/api.ts';
 
@@ -31,18 +31,38 @@ export function DramaAdStage({
   onOpenClone,
   onClose,
 }: DramaAdStageProps) {
-  const [tab, setTab] = useState<'delivery' | 'turnaround' | 'shots'>(
-    run.status === 'awaiting_confirmation' ? 'turnaround' : run.state.outputs.final ? 'delivery' : 'shots',
-  );
+  const shots = run.state.shots ?? [];
+  const [tab, setTab] = useState<'delivery' | 'turnaround' | 'shots'>(() => {
+    if (run.state.outputs.final) return 'delivery';
+    if (run.status === 'awaiting_confirmation' || shots.length === 0) return 'turnaround';
+    return 'shots';
+  });
   const [deliverMode, setDeliverMode] = useState<'final' | 'clean' | 'turnaround'>('final');
   const [castNote, setCastNote] = useState('');
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const prevStatusRef = useRef(run.status);
+  const prevStepRef = useRef(run.currentStep);
+
+  useEffect(() => {
+    const prevStatus = prevStatusRef.current;
+    const prevStep = prevStepRef.current;
+    prevStatusRef.current = run.status;
+    prevStepRef.current = run.currentStep;
+
+    if (prevStatus !== 'awaiting_confirmation' && run.status === 'awaiting_confirmation') {
+      setTab('turnaround');
+    } else if (prevStatus !== 'succeeded' && run.status === 'succeeded' && run.state.outputs.final) {
+      setTab('delivery');
+      setDeliverMode('final');
+    } else if (prevStep !== 'shots' && run.currentStep === 'shots' && run.status === 'running') {
+      setTab('shots');
+    }
+  }, [run.status, run.currentStep, run.state.outputs.final]);
 
   const finalArt = run.state.outputs.final;
   const cleanArt = run.state.outputs.clean;
   const turnArt = run.state.outputs.turnaround;
   const subsArt = run.state.outputs.subtitles;
-  const shots = run.state.shots ?? [];
   const failedShots = shots.filter((s) => s.status === 'failed');
 
   const turnaroundVersion = run.state.turnaround?.version ?? 1;
@@ -212,6 +232,9 @@ export function DramaAdStage({
                 </button>
               </div>
             )}
+            {shots.length === 0 ? (
+              <div className="wf-card wf-muted">{statusLabel(run.status)}...</div>
+            ) : (
             <div className="wf-shots-grid">
               {shots.map((shot) => (
                 <div key={shot.slot} className="wf-card">
@@ -242,6 +265,7 @@ export function DramaAdStage({
                 </div>
               ))}
             </div>
+            )}
           </>
         )}
       </div>
