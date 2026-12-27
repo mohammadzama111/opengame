@@ -111,7 +111,7 @@ export function buildSubtitleBurnCommand(
     '-i',
     cleanPath,
     '-vf',
-    `subtitles='${escapeFilterPath(srtPath)}'${fontsDirClause}:force_style='${fontPrefix}FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=1.5,MarginV=42'`,
+    `subtitles='${escapeFilterPath(srtPath)}'${fontsDirClause}:force_style='${fontPrefix}FontSize=13,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=1.2,Shadow=0.5,Alignment=2,MarginL=16,MarginR=16,MarginV=32'`,
     '-c:v',
     'libx264',
     '-preset',

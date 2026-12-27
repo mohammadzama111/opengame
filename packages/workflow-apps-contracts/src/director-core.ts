@@ -341,13 +341,54 @@ export function formatSrtTimestamp(totalSeconds: number): string {
   return `${p2(hours)}:${p2(minutes)}:${p2(seconds)},${p3(Math.min(999, millis))}`;
 }
 
+function wrapSubtitleText(raw: string): string {
+  const clean = raw.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const hasCjk = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(clean);
+  if (!hasCjk) {
+    if (clean.length <= 34) return clean;
+    const words = clean.split(' ');
+    const lines: string[] = [];
+    let current = '';
+    for (const w of words) {
+      if (current && current.length + 1 + w.length > 34) {
+        lines.push(current);
+        current = w;
+      } else {
+        current = current ? `${current} ${w}` : w;
+      }
+    }
+    if (current) lines.push(current);
+    return lines.join('\n');
+  }
+  const maxUnits = 11;
+  if (clean.length <= maxUnits) return clean;
+  const lines: string[] = [];
+  let remaining = clean;
+  while (remaining.length > maxUnits) {
+    let splitAt = -1;
+    const window = remaining.slice(0, maxUnits + 1);
+    for (let i = window.length - 1; i >= 5; i -= 1) {
+      if (/[\uFF0C\u3002\uFF01\uFF1F\u3001\uFF1B\uFF1A,!?;:\s]/.test(window[i])) {
+        splitAt = i + 1;
+        break;
+      }
+    }
+    if (splitAt <= 0) splitAt = maxUnits;
+    lines.push(remaining.slice(0, splitAt).trim());
+    remaining = remaining.slice(splitAt).trim();
+  }
+  if (remaining) lines.push(remaining);
+  return lines.join('\n');
+}
+
 export function buildSrtFromBeats(beats: readonly Pick<WorkflowAppPlanBeat, 'durationSec' | 'dialogue' | 'lines'>[]): string {
   const cues: string[] = [];
   let cursor = 0;
   let seq = 1;
   for (const beat of beats) {
     const dur = Math.max(1, Number.isFinite(beat.durationSec) ? beat.durationSec : 5);
-    const text = beat.dialogue?.trim();
+    const text = wrapSubtitleText(beat.dialogue ?? '');
     if (text) {
       const start = cursor;
       const end = cursor + dur - 0.08;

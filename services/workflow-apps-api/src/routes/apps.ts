@@ -51,6 +51,16 @@ export function sanitizeArchiveSegment(raw: string): string {
   return cleaned || 'workflow-export';
 }
 
+export function buildAttachmentDisposition(filename: string): string {
+  const safeName = filename.replace(/[\r\n]/g, '').trim() || 'download';
+  const asciiFallback = safeName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_') || 'download';
+  const encoded = encodeURIComponent(safeName).replace(
+    /['()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+}
+
 function parseByteRange(header: string | undefined, totalLength: number): { start: number; end: number } | null {
   if (!header || totalLength <= 0) return null;
   const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
@@ -386,6 +396,7 @@ export function mountWorkflowAppsRoutes(
     const actor = c.get('actor');
     const shotIndex = Number.parseInt(c.req.param('index'), 10);
     const body = await readJsonBody<{ retryAllFailed?: boolean; videoModel?: string }>(c);
+    const nextVideoModel = typeof body?.videoModel === 'string' && body.videoModel.trim() ? body.videoModel.trim() : undefined;
     const updated = await deps.store.mutateRunForRequeue(
       actor,
       c.req.param('slug'),
@@ -400,6 +411,7 @@ export function mountWorkflowAppsRoutes(
             : shot;
         }),
       }),
+      nextVideoModel ? (run) => ({ ...run.input, videoModel: nextVideoModel }) : undefined,
     );
     if (!updated) return c.json({ code: 'NOT_FOUND', error: 'Run not found' }, 404);
     return c.json({ run: updated });
@@ -510,7 +522,7 @@ export function mountWorkflowAppsRoutes(
       'Content-Length': String(opened.contentLength),
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=300',
-      ...(download ? { 'Content-Disposition': `attachment; filename="${filename}"` } : {}),
+      ...(download ? { 'Content-Disposition': buildAttachmentDisposition(filename) } : {}),
     };
     if (parsedRange) {
       headers['Content-Range'] = `bytes ${parsedRange.start}-${parsedRange.end}/${opened.totalLength}`;
@@ -557,7 +569,7 @@ export function mountWorkflowAppsRoutes(
       status: 200,
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': `attachment; filename="${folder}.zip"`,
+        'Content-Disposition': buildAttachmentDisposition(`${folder}.zip`),
         'Content-Length': String(zipped.byteLength),
       },
     });

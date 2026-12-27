@@ -65,7 +65,9 @@ function interpolateTemplate(template: string, values: Record<string, string>): 
 
 async function resolveTaskBinary(
   amr: CloudAmrClient,
-  task: { status: string; b64Json?: string; assetUrl?: string; mimeType?: string },
+  actor: AmrAttribution,
+  kind: 'image' | 'video',
+  task: { taskId?: string; status: string; b64Json?: string; assetUrl?: string; mimeType?: string },
   fallbackMime: string,
 ): Promise<{ bytes: Buffer; mimeType: string }> {
   if (task.b64Json) {
@@ -73,6 +75,9 @@ async function resolveTaskBinary(
   }
   if (task.assetUrl) {
     return amr.downloadBinary(task.assetUrl);
+  }
+  if (kind === 'video' && task.taskId) {
+    return amr.downloadVideoContent(actor, task.taskId);
   }
   throw new Error('Generation succeeded without media URL or base64 payload');
 }
@@ -342,7 +347,7 @@ export class StandaloneWorkflowRunner {
         aspect_ratio: '3:2',
       });
       const settled = await this.pollUntilSettled(actor, 'image', submitted);
-      const { bytes, mimeType } = await resolveTaskBinary(this.#deps.amr, settled, 'image/png');
+      const { bytes, mimeType } = await resolveTaskBinary(this.#deps.amr, actor, 'image', settled, 'image/png');
       const turnaroundKey = `workflow-apps/${run.workspaceId}/${run.runId}/turnaround_v${version}.png`;
       await this.#deps.storage.putObject(turnaroundKey, bytes, mimeType);
       const tUrl = artifactUrl(run.appSlug, run.runId, 'turnaround');
@@ -495,7 +500,7 @@ export class StandaloneWorkflowRunner {
               }
             }
             const settled = await this.pollUntilSettled(actor, 'video', submitted);
-            const { bytes, mimeType } = await resolveTaskBinary(this.#deps.amr, settled, 'video/mp4');
+            const { bytes, mimeType } = await resolveTaskBinary(this.#deps.amr, actor, 'video', settled, 'video/mp4');
             const clipKey = `workflow-apps/${run.workspaceId}/${run.runId}/${shot.slot}_v${shot.version}.mp4`;
             await this.#deps.storage.putObject(clipKey, bytes, mimeType);
             const url = artifactUrl(run.appSlug, run.runId, shot.slot);
@@ -671,6 +676,8 @@ export class StandaloneWorkflowRunner {
       const settled = await this.pollUntilSettled(actor, spec.kind, submitted);
       const { bytes, mimeType } = await resolveTaskBinary(
         this.#deps.amr,
+        actor,
+        spec.kind,
         settled,
         spec.kind === 'image' ? 'image/png' : 'video/mp4',
       );

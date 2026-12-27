@@ -53,6 +53,7 @@ export interface CreateRunEntry {
 export interface UpdateRunProgressPatch {
   readonly status?: WorkflowAppRunStatus;
   readonly currentStep?: string;
+  readonly input?: WorkflowAppRunInput;
   readonly state?: WorkflowAppRunState;
   readonly errorMessage?: string | null;
   readonly creditsCharged?: number;
@@ -106,6 +107,7 @@ export interface WorkflowAppsStore {
     runId: string,
     nextStep: string,
     mutate: (run: WorkflowAppRunRecord) => WorkflowAppRunState,
+    mutateInput?: (run: WorkflowAppRunRecord) => WorkflowAppRunInput,
   ): Promise<WorkflowAppRunRecord | null>;
   cancelRun(
     actor: Pick<CloudWorkspaceActor, 'workspaceId' | 'userId'>,
@@ -376,6 +378,10 @@ export function createPgWorkflowAppsStore(pool: Pool): WorkflowAppsStore {
         sets.push(`current_step = $${idx++}`);
         params.push(patch.currentStep);
       }
+      if (patch.input !== undefined) {
+        sets.push(`input_json = $${idx++}`);
+        params.push(JSON.stringify(patch.input));
+      }
       if (patch.state !== undefined) {
         sets.push(`state = $${idx++}`);
         params.push(JSON.stringify(patch.state));
@@ -425,13 +431,15 @@ export function createPgWorkflowAppsStore(pool: Pool): WorkflowAppsStore {
       });
     },
 
-    async mutateRunForRequeue(actor, appSlug, runId, nextStep, mutate) {
+    async mutateRunForRequeue(actor, appSlug, runId, nextStep, mutate, mutateInput) {
       const existing = await this.getRun(actor, appSlug, runId);
       if (!existing) return null;
       const nextState = mutate(existing);
+      const nextInput = mutateInput ? mutateInput(existing) : undefined;
       return this.updateRunProgress(actor.workspaceId, runId, {
         status: 'queued',
         currentStep: nextStep,
+        ...(nextInput ? { input: nextInput } : {}),
         state: nextState,
         errorMessage: null,
         releaseLease: true,
@@ -641,6 +649,7 @@ export function createMemoryWorkflowAppsStore(): WorkflowAppsStore {
         ...row.run,
         ...(patch.status !== undefined ? { status: patch.status } : {}),
         ...(patch.currentStep !== undefined ? { currentStep: patch.currentStep } : {}),
+        ...(patch.input !== undefined ? { input: patch.input } : {}),
         ...(patch.state !== undefined ? { state: patch.state } : {}),
         ...(patch.errorMessage !== undefined ? { errorMessage: patch.errorMessage } : {}),
         ...(patch.creditsCharged !== undefined ? { creditsCharged: patch.creditsCharged } : {}),
@@ -673,12 +682,14 @@ export function createMemoryWorkflowAppsStore(): WorkflowAppsStore {
         releaseLease: true,
       });
     },
-    async mutateRunForRequeue(actor, appSlug, runId, nextStep, mutate) {
+    async mutateRunForRequeue(actor, appSlug, runId, nextStep, mutate, mutateInput) {
       const existing = await this.getRun(actor, appSlug, runId);
       if (!existing) return null;
+      const nextInput = mutateInput ? mutateInput(existing) : undefined;
       return this.updateRunProgress(actor.workspaceId, runId, {
         status: 'queued',
         currentStep: nextStep,
+        ...(nextInput ? { input: nextInput } : {}),
         state: mutate(existing),
         errorMessage: null,
         releaseLease: true,

@@ -17,7 +17,7 @@ import { createMemoryWorkflowAppsStore } from '../src/db/store.ts';
 import { createReadinessProbes } from '../src/health.ts';
 import { buildSafeMediaEnv, buildSubtitleBurnCommand, createStandaloneStitcher, pickCjkFontFamily } from '../src/media/stitcher.ts';
 import { StandaloneWorkflowRunner } from '../src/orchestrator/runner.ts';
-import { sanitizeArchiveSegment } from '../src/routes/apps.ts';
+import { buildAttachmentDisposition, sanitizeArchiveSegment } from '../src/routes/apps.ts';
 import { createMemoryObjectStorage } from '../src/storage/s3.ts';
 
 describe('cloud-amr-kit: session resolver & direct AMR client', () => {
@@ -105,6 +105,18 @@ describe('cloud-amr-kit: session resolver & direct AMR client', () => {
         if (href.endsWith('/v1/chat/completions')) {
           return Response.json({ choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }] });
         }
+        if (href.endsWith('/api/v1/media/videos/tasks/vid_nested')) {
+          return Response.json({ task_id: 'vid_nested', status: 'succeeded', result: { video_url: 'https://cdn.test/v.mp4' } });
+        }
+        if (href.endsWith('/api/v1/media/videos/tasks/vid_stream/content')) {
+          return new Response(null, { status: 302, headers: { location: 'https://cdn.test/redirected.mp4' } });
+        }
+        if (href === 'https://cdn.test/redirected.mp4') {
+          return new Response(new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]), {
+            status: 200,
+            headers: { 'content-type': 'video/mp4' },
+          });
+        }
         return Response.json({}, { status: 404 });
       }) as typeof fetch,
     });
@@ -114,7 +126,11 @@ describe('cloud-amr-kit: session resolver & direct AMR client', () => {
     assert.equal(assetId, 'amr_asset_99');
     const chat = await client.chatCompletion(actor, { model: 'gemini-3.8-flash', prompt: 'hi' });
     assert.equal(chat.text, '{"ok":true}');
-    assert.equal(seenUrls.length, 4);
+    const nested = await client.inspectVideoTask(actor, 'vid_nested');
+    assert.equal(nested.assetUrl, 'https://cdn.test/v.mp4');
+    const downloaded = await client.downloadVideoContent(actor, 'vid_stream');
+    assert.equal(downloaded.bytes.byteLength, 8);
+    assert.equal(seenUrls.length, 7);
   });
 });
 
@@ -361,5 +377,9 @@ describe('workflow-apps-api standalone end-to-end lifecycle & UI hosting', () =>
     assert.ok(firstClaim);
     const secondBlocked = await store.claimNextQueuedRun('w2', 60_000, 1);
     assert.equal(secondBlocked, null, 'Second queued run must wait while workspace is at concurrencyLimit=1');
+
+    // RFC 5987 Content-Disposition keeps HTTP headers ASCII-safe for non-ASCII titles
+    const disposition = buildAttachmentDisposition('\u5e7f\u544a\u811a\u672c_01.zip');
+    assert.match(disposition, /^attachment; filename="[A-Za-z0-9_.-]+"; filename\*=UTF-8''/);
   });
 });

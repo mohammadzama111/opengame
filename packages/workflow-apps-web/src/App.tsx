@@ -549,25 +549,44 @@ export function App() {
                     {t('Add or import scripts in Script Intake to queue a 24h cloud batch.')}
                   </div>
                 ) : (
-                  filteredRuns.map((run) => (
-                    <div
-                      key={run.runId}
-                      className="wf-card"
-                      data-active={String(selectedRun?.runId === run.runId)}
-                      style={{ cursor: 'pointer' }}
-                      onClick={() => {
-                        setSelectedRunId(run.runId);
-                        setStageOpen(true);
-                      }}
-                    >
-                      <div className="wf-between">
-                        <strong>{run.title}</strong>
-                        <span className="wf-badge" data-status={run.status}>{run.status}</span>
+                  filteredRuns.map((run) => {
+                    const shots = run.state.shots ?? [];
+                    const doneShots = shots.filter((s) => s.status === 'succeeded').length;
+                    const badgeText =
+                      run.status === 'awaiting_confirmation'
+                        ? t('Awaiting turnaround review')
+                        : run.status === 'succeeded'
+                          ? t('Completed')
+                          : run.status === 'failed'
+                            ? t('Failed')
+                            : run.status === 'cancelled'
+                              ? t('Cancelled')
+                              : run.status === 'queued'
+                                ? t('Queued')
+                                : t('Running');
+                    return (
+                      <div
+                        key={run.runId}
+                        className="wf-card"
+                        data-active={String(selectedRun?.runId === run.runId)}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setSelectedRunId(run.runId);
+                          setStageOpen(true);
+                        }}
+                      >
+                        <div className="wf-between">
+                          <strong>{run.title}</strong>
+                          <span className="wf-badge" data-status={run.status}>{badgeText}</span>
+                        </div>
+                        <div className="wf-muted">
+                          {run.input.videoModel ?? run.input.modelPresetId ?? 'seedance26'}
+                          {shots.length > 0 ? ` · ${doneShots}/${shots.length}` : ''}
+                        </div>
+                        {run.errorMessage && <div style={{ color: 'var(--wf-danger)', fontSize: 11.5 }}>{run.errorMessage}</div>}
                       </div>
-                      <div className="wf-muted">{run.input.videoModel ?? run.input.modelPresetId ?? 'seedance26'}</div>
-                      {run.errorMessage && <div style={{ color: 'var(--wf-danger)', fontSize: 11.5 }}>{run.errorMessage}</div>}
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </section>
@@ -575,6 +594,7 @@ export function App() {
 
           {stageOpen && selectedRun && (
             <DramaAdStage
+              key={selectedRun.runId}
               slug={slug}
               run={selectedRun}
               api={api}
@@ -599,7 +619,7 @@ export function App() {
               }
               onRerollShot={(run, shotIndex, retryAllFailed) =>
                 void api
-                  .rerollShot(slug, run.runId, shotIndex, retryAllFailed)
+                  .rerollShot(slug, run.runId, shotIndex, retryAllFailed, videoModelId || undefined)
                   .then(() => {
                     notify(t('Queued shot reroll.'));
                     return loadAll();

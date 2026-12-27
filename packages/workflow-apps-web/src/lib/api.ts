@@ -99,10 +99,16 @@ export function createWorkflowAppsClient(getWorkspaceId: () => string | undefine
       );
       return res.run;
     },
-    async rerollShot(slug: string, runId: string, shotIndex: number, retryAllFailed = false): Promise<WorkflowAppRunRecord> {
+    async rerollShot(
+      slug: string,
+      runId: string,
+      shotIndex: number,
+      retryAllFailed = false,
+      videoModel?: string,
+    ): Promise<WorkflowAppRunRecord> {
       const res = await request<{ run: WorkflowAppRunRecord }>(
         `/${encodeURIComponent(slug)}/runs/${encodeURIComponent(runId)}/shots/${shotIndex}/reroll`,
-        { method: 'POST', body: JSON.stringify({ retryAllFailed }) },
+        { method: 'POST', body: JSON.stringify({ retryAllFailed, ...(videoModel ? { videoModel } : {}) }) },
       );
       return res.run;
     },
@@ -127,11 +133,15 @@ export function createWorkflowAppsClient(getWorkspaceId: () => string | undefine
       );
       return res.run;
     },
-    artifactUrl(slug: string, runId: string, slot: string, download = false): string {
+    artifactUrl(slug: string, runId: string, slot: string, download = false, cacheBust?: string | number): string {
       const base = workflowAppsStandaloneApiPath(
         `/${encodeURIComponent(slug)}/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(slot)}`,
       );
-      return download ? `${base}?download=1` : base;
+      const params = new URLSearchParams();
+      if (download) params.set('download', '1');
+      if (cacheBust !== undefined) params.set('v', String(cacheBust));
+      const qs = params.toString();
+      return qs ? `${base}?${qs}` : base;
     },
     exportZipUrl(slug: string, runId: string, includes: readonly string[]): string {
       const base = workflowAppsStandaloneApiPath(

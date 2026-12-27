@@ -45,6 +45,12 @@ export function DramaAdStage({
   const shots = run.state.shots ?? [];
   const failedShots = shots.filter((s) => s.status === 'failed');
 
+  const turnaroundVersion = run.state.turnaround?.version ?? 1;
+  const deliveryVersion = run.updatedAtMs;
+  const turnaroundSrc = api.artifactUrl(slug, run.runId, 'turnaround', false, turnaroundVersion);
+  const finalSrc = api.artifactUrl(slug, run.runId, 'final', false, deliveryVersion);
+  const cleanSrc = api.artifactUrl(slug, run.runId, 'clean', false, deliveryVersion);
+
   const statusLabel = (s: string) => {
     if (s === 'awaiting_confirmation') return t('Awaiting turnaround review');
     if (s === 'succeeded') return t('Completed');
@@ -120,21 +126,21 @@ export function DramaAdStage({
               turnArt ? (
                 <img
                   className="wf-img"
-                  src={api.artifactUrl(slug, run.runId, 'turnaround')}
+                  src={turnaroundSrc}
                   alt={turnArt.label}
-                  onClick={() => setLightboxUrl(api.artifactUrl(slug, run.runId, 'turnaround'))}
+                  onClick={() => setLightboxUrl(turnaroundSrc)}
                 />
               ) : (
                 <div className="wf-card wf-muted">{t('Running')}...</div>
               )
             ) : (deliverMode === 'final' ? finalArt : cleanArt) ? (
               <video
-                key={`${run.runId}-${deliverMode}`}
+                key={`${run.runId}-${deliverMode}-${deliveryVersion}`}
                 className="wf-video"
                 controls
                 playsInline
                 preload="metadata"
-                src={api.artifactUrl(slug, run.runId, deliverMode)}
+                src={deliverMode === 'final' ? finalSrc : cleanSrc}
               />
             ) : (
               <div className="wf-card wf-muted">{statusLabel(run.status)}</div>
@@ -165,9 +171,9 @@ export function DramaAdStage({
             {turnArt ? (
               <img
                 className="wf-img"
-                src={api.artifactUrl(slug, run.runId, 'turnaround')}
+                src={turnaroundSrc}
                 alt={turnArt.label}
-                onClick={() => setLightboxUrl(api.artifactUrl(slug, run.runId, 'turnaround'))}
+                onClick={() => setLightboxUrl(turnaroundSrc)}
               />
             ) : (
               <div className="wf-muted">{t('Running')}...</div>
@@ -218,12 +224,13 @@ export function DramaAdStage({
                   {shot.error && <div style={{ color: 'var(--wf-danger)', fontSize: 12 }}>{shot.error}</div>}
                   {shot.status === 'succeeded' && run.state.outputs[shot.slot] && (
                     <video
+                      key={`${run.runId}-${shot.slot}-${shot.version}`}
                       className="wf-video"
                       style={{ maxHeight: 220 }}
                       controls
                       playsInline
                       preload="metadata"
-                      src={api.artifactUrl(slug, run.runId, shot.slot)}
+                      src={api.artifactUrl(slug, run.runId, shot.slot, false, shot.version)}
                     />
                   )}
                   <div className="wf-between">

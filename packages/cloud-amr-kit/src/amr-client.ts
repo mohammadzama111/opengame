@@ -76,6 +76,7 @@ export interface CloudAmrClient {
     payload: Record<string, unknown>,
   ): Promise<AmrMediaTaskResult>;
   inspectVideoTask(actor: AmrAttribution, taskId: string): Promise<AmrMediaTaskResult>;
+  downloadVideoContent(actor: AmrAttribution, taskId: string): Promise<{ bytes: Buffer; mimeType: string }>;
   downloadBinary(url: string): Promise<{ bytes: Buffer; mimeType: string }>;
 }
 
@@ -142,13 +143,30 @@ function parseMediaTaskPayload(raw: Record<string, unknown>, rawStatus?: number)
   const rawState = typeof raw.status === 'string' ? raw.status.trim().toLowerCase() : '';
   const items = Array.isArray(raw.assets) ? raw.assets : Array.isArray(raw.data) ? raw.data : [];
   const first = (items[0] && typeof items[0] === 'object' ? items[0] : null) as Record<string, unknown> | null;
-  const assetUrl =
-    (typeof first?.url === 'string' && first.url.trim()) ||
-    (typeof raw.video_url === 'string' && raw.video_url.trim()) ||
-    (typeof raw.image_url === 'string' && raw.image_url.trim()) ||
-    undefined;
-  const b64Json = typeof first?.b64_json === 'string' && first.b64_json.trim() ? first.b64_json.trim() : undefined;
-  const mimeType = typeof first?.mime_type === 'string' ? first.mime_type : undefined;
+  const resultObj = raw.result && typeof raw.result === 'object' ? (raw.result as Record<string, unknown>) : null;
+  const outputObj = raw.output && typeof raw.output === 'object' ? (raw.output as Record<string, unknown>) : null;
+  const firstStr = (...candidates: unknown[]): string | undefined => {
+    for (const c of candidates) {
+      if (typeof c === 'string' && c.trim()) return c.trim();
+    }
+    return undefined;
+  };
+  const assetUrl = firstStr(
+    first?.url,
+    first?.video_url,
+    first?.image_url,
+    resultObj?.video_url,
+    resultObj?.image_url,
+    resultObj?.url,
+    outputObj?.video_url,
+    outputObj?.image_url,
+    outputObj?.url,
+    raw.video_url,
+    raw.image_url,
+    raw.url,
+  );
+  const b64Json = firstStr(first?.b64_json, resultObj?.b64_json, outputObj?.b64_json, raw.b64_json);
+  const mimeType = firstStr(first?.mime_type, resultObj?.mime_type, outputObj?.mime_type, raw.mime_type);
   const progress = typeof raw.progress === 'number' && Number.isFinite(raw.progress) ? raw.progress : undefined;
   const errObj = raw.error && typeof raw.error === 'object' ? (raw.error as Record<string, unknown>) : null;
   const errorMessage =
@@ -421,6 +439,32 @@ export function createAmrClient(options: AmrClientOptions): CloudAmrClient {
       return parseMediaTaskPayload((await response.json()) as Record<string, unknown>, response.status);
     },
 
+    async downloadVideoContent(actor, taskId) {
+      const response = await fetchImpl(
+        new URL(`${VIDEO_TASKS_PATH}/${encodeURIComponent(taskId)}/content`, apiBase),
+        {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(120_000),
+          headers: buildHeaders(actor),
+        },
+      );
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location')?.trim();
+        void response.body?.cancel().catch(() => {
+          // fail-open: drain redirect body cleanly before following Location.
+        });
+        if (!location) {
+          throw new AmrUpstreamError(502, 'MISSING_CONTENT_REDIRECT', 'Video content redirect lacked Location header');
+        }
+        return this.downloadBinary(location);
+      }
+      if (!response.ok) throw await parseErrorResponse(response);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const mimeType = detectMediaMimeType(bytes, response.headers.get('content-type') ?? 'video/mp4');
+      return { bytes, mimeType };
+    },
+
     async downloadBinary(url) {
       const response = await fetchImpl(url, {
         method: 'GET',
@@ -523,6 +567,9 @@ export function createMockAmrClient(): CloudAmrClient {
     },
     async inspectVideoTask(_actor, taskId) {
       return { taskId, status: 'succeeded', progress: 100, assetUrl: `mock://video/${taskId}`, mimeType: 'video/mp4' };
+    },
+    async downloadVideoContent() {
+      return { bytes: Buffer.from(MOCK_MP4_BYTES), mimeType: 'video/mp4' };
     },
     async downloadBinary(url) {
       if (url.startsWith('mock://image/')) {

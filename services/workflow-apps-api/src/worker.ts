@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
@@ -48,6 +49,7 @@ export async function startWorkerProcess() {
     storage,
     amr,
     stitcher: createStandaloneStitcher(storage),
+    workerId: process.env.WORKFLOW_APPS_WORKER_ID?.trim() || os.hostname(),
     defaultLlmModel: config.defaultLlmModel,
     concurrencyLimit: config.concurrencyLimit,
     metrics,
