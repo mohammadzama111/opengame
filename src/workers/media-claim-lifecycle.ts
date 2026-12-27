@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { V2BillingRoute, V2Caller } from '../../tracking/v2/enums.ts';
 import { CloudError } from '../contracts/errors.ts';
 import type { JobProgressEvent } from '../contracts/events.ts';
@@ -9,7 +9,7 @@ import { asUpdate } from '../db/helpers.ts';
 import type { AssetModality } from '../db/schema/blobs-assets.ts';
 import { jobs } from '../db/schema/jobs.ts';
 import type { Logger } from '../infra/logger.ts';
-import type { GatewaySubmissionKey } from '../services/model-gateway.ts';
+import { claimInterruptedSubmission, type SubmissionCheckpoint } from './media-submission-checkpoint.ts';
 import type { LibraryFileLocation } from '../services/shelf-asset-store.ts';
 import { parseLocation } from './media-location.ts';
 import type { MediaQueueCoordinationStore } from './media-queue-coordination.ts';
@@ -205,19 +205,6 @@ export function parseMediaGenerationInput(raw: Record<string, unknown>): ParsedG
   };
 }
 
-type SubmissionCheckpoint = GatewaySubmissionKey & { attemptNo: number; accountId?: string };
-
-function readSubmissionCheckpoint(row: typeof jobs.$inferSelect): SubmissionCheckpoint | undefined {
-  const saved = row.inputPayload?.__velaSubmission as Partial<SubmissionCheckpoint> | undefined;
-  if (!saved || typeof saved.idempotencyKey !== 'string' || !saved.idempotencyKey
-    || saved.idempotencyKey !== row.inputPayload.__submitIdempotencyKey
-    || typeof saved.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(saved.fingerprint)
-    || typeof saved.binding !== 'string' || !/^[a-f0-9]{64}$/.test(saved.binding)
-    || (saved.operation !== 'videos.tasks' && saved.operation !== 'images.generations' && saved.operation !== 'images.edits')
-    || typeof saved.attemptNo !== 'number' || !Number.isSafeInteger(saved.attemptNo) || saved.attemptNo < 1) return;
-  return saved as SubmissionCheckpoint;
-}
-
 export type ClaimMediaJobOutcome =
   | { kind: 'claimed'; row: typeof jobs.$inferSelect; recovering?: SubmissionCheckpoint }
   | { kind: 'submission_leased'; delayMs: number }
@@ -285,66 +272,12 @@ export async function claimOrTakeOverMediaJob(params: {
     return { kind: 'skipped' };
   }
 
-  // BullMQ may redeliver before the database lease expires. Keep that wakeup
-  // without taking the lease or changing the original submission timestamp.
-  const checkpoint = name === 'generate_media' && !snapshot.remoteId
-    && (snapshot.stage === 'submitting' || snapshot.state === 'cancelling')
-    ? readSubmissionCheckpoint(snapshot) : undefined;
-  if (checkpoint && params.canDeferPollWakeup && snapshot.claimToken && snapshot.updatedAt instanceof Date
-    && !isStale(snapshot)) {
-    return { kind: 'submission_leased', delayMs: Math.max(10, snapshot.updatedAt.getTime() + staleClaimTimeoutMs - now.getTime()) };
-  }
-
   let candidate = snapshot;
-  if (isStale(snapshot) && !snapshot.remoteId) {
-    // Acquire the stale lease before looking up the receipt. A second interruption
-    // leaves the same checkpoint eligible for another GET, never another POST.
-    if (checkpoint && snapshot.state === 'running') {
-      const [claimed] = await db.update(jobs)
-        .set(asUpdate(jobs, { workerId, claimToken, updatedAt: now }))
-        .where(and(
-          eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId), eq(jobs.state, 'running'),
-          eq(jobs.claimToken, snapshot.claimToken!), isNull(jobs.remoteId), eq(jobs.updatedAt, snapshot.updatedAt),
-        ))
-        .returning();
-      return claimed ? { kind: 'claimed', row: claimed, recovering: checkpoint } : { kind: 'skipped' };
-    }
-    const unknownMsg =
-      'Worker interrupted before upstream task confirmation; check workspace assets before retrying';
-    const failedUnknown = await db
-      .update(jobs)
-      .set(
-        asUpdate(jobs, {
-          state: 'failed',
-          stage: 'failed',
-          failureStage: 'generate',
-          remoteTerminal: false,
-          savePending: false,
-          errorCode: 'request_state_unknown',
-          errorMessage: unknownMsg,
-          workerId: null,
-          claimToken: null,
-          terminalAt: now,
-          updatedAt: now,
-        }),
-      )
-      .where(
-        and(
-          eq(jobs.id, jobId),
-          eq(jobs.workspaceId, workspaceId),
-          eq(jobs.state, snapshot.state),
-          eq(jobs.claimToken, snapshot.claimToken!),
-          isNull(jobs.remoteId),
-          // SQL now() on cancellation can retain microseconds lost in JS Date.
-          checkpoint && snapshot.state === 'cancelling'
-            ? lte(jobs.updatedAt, new Date(now.getTime() - staleClaimTimeoutMs))
-            : eq(jobs.updatedAt, snapshot.updatedAt),
-        ),
-      )
-      .returning();
-    if (failedUnknown.length > 0) {
-      return { kind: 'crashed_pre_submit', row: snapshot, message: unknownMsg };
-    }
+  if (!snapshot.remoteId) {
+    const stale = isStale(snapshot);
+    const outcome = await claimInterruptedSubmission(params, snapshot, now, stale);
+    if (outcome) return outcome;
+    if (!stale) return { kind: 'skipped' };
     // The owner may have persisted an ID or yielded to polling since our read.
     const latest = await readCandidate();
     if (!latest?.remoteId) {

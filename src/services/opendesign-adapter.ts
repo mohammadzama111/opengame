@@ -12,14 +12,13 @@ import {
   type Fetcher,
 } from '../../gateway/network.ts';
 import { OPEN_DESIGN_MEDIA_MODELS_PATH } from '../../gateway/opendesign.ts';
-import { parseErrorBody, signupRestrictionError } from './amr-error.ts';
+import { httpGatewayError, isTimeoutErrorLike, parseErrorBody, readErrorDetails } from './amr-error.ts';
 import { signupRestrictionMessage } from './signup-restriction.ts';
 import { signupGrantImageModel, parseSignupGrant, parseSignupGrantOffer, parseSignupGrantUsage, type SignupGrantOffer } from '../../shared/signup-grant.ts';
 import { currentProductId, type ProductId } from '../../shared/product-identity.ts';
 import { buildAmrUpstreamHeaders } from './amr-upstream-headers.ts';
 import type { Modality, Model } from '../../shared/gateway.ts';
 import { classifyAudioKind } from '../../shared/audio-kind.ts';
-import { readAmrValidation } from './amr-validation.ts';
 import { buildAmrVideoSubmitPayload } from './amr-video-adaptation.ts';
 import { generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../../shared/generation-options.ts';
 import { buildImageSubmitRequest, normalizeImageParameters } from './image-profile-compat.ts';
@@ -145,46 +144,6 @@ function normalizeCapabilities(row: Record<string, unknown>): Partial<Model> {
       ? { supportsImageReference: false }
       : {}),
   };
-}
-
-function readErrorDetails(body: Record<string, unknown>, headerRetryAfterMs?: number) {
-  const error = body.error && typeof body.error === 'object' && !Array.isArray(body.error)
-    ? body.error as Record<string, unknown>
-    : undefined;
-  const rawCode = [error?.code, error?.error_code, body.error_code, body.code, body.error].find(
-    (code): code is string => typeof code === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(code),
-  );
-  const status = error?.status ?? body.status;
-  const retryAfterMs = headerRetryAfterMs ?? readBodyRetryAfterMs(body, error);
-  return {
-    rawCode,
-    ...readAmrValidation(body, error),
-    status: typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined,
-    retryable: typeof error?.retryable === 'boolean' ? error.retryable : undefined,
-    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-  };
-}
-
-function httpGatewayError(status: number, body: Record<string, unknown> = {}, headerRetryAfterMs?: number): GatewayError {
-  const restriction = signupRestrictionError(status, body);
-  if (restriction) return restriction;
-  const details = readErrorDetails(body, headerRetryAfterMs);
-  const error = classifyGatewayError({
-    ...details,
-    status,
-    retryable: details.retryable ?? (status === 408 || status === 429 || status >= 500),
-  });
-  return new GatewayError(error.code, error.message, { ...error, status, invalidParams: details.invalidParams, invalidReason: details.invalidReason });
-}
-
-function isTimeoutErrorLike(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 3 && current && typeof current === 'object'; depth++) {
-    const candidate = current as { name?: unknown; cause?: unknown };
-    if (candidate.name === 'TimeoutError') return true;
-    current = candidate.cause;
-  }
-  return false;
 }
 
 function bufferToStream(buf: Buffer): ReadableStream<Uint8Array> {

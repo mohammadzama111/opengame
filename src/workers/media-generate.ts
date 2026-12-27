@@ -1,4 +1,4 @@
-import { preserveReferenceDimensions, type ReferenceUpload } from '../services/vela-reference.ts';
+import { preserveReferenceDimensions } from '../services/vela-reference.ts';
 import { generationFailureDetails, persistedGenerationRejection, type TerminalMediaJobError } from './media-job-failure.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
@@ -10,7 +10,6 @@ import { pipeline } from 'node:stream/promises';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { MAX_MEDIA_BYTES, mediaType } from '../../gateway/network.ts';
 import { DEFAULT_GALLERY_THUMBNAIL_SPEC, type AssetReference } from '../../shared/asset-library.ts';
-import type { Model } from '../../shared/gateway.ts';
 import { normalizeClientApp, normalizeStudio, normalizeWorkType, normalizeWorkspaceType, sanitizeV2EntityId, sanitizeV2UpstreamErrorCode } from '../../tracking/v2/contract.ts';
 import type { V2FailureCategory, V2GenerationFailureCode, V2GenerationFailureStage, V2Modality } from '../../tracking/v2/enums.ts';
 import type { CloudTrackingHandle } from '../cloud-tracking.ts';
@@ -30,7 +29,15 @@ import type { Logger } from '../infra/logger.ts';
 import { cancelChannel, jobChannel, type RedisEventBus } from '../infra/redis.ts';
 import { thumbnailKey, workspaceBlobKey } from '../infra/storage.ts';
 import type { ThumbnailFormat } from '../services/image-thumbnail.ts';
-import { GatewayError, type GatewaySubmissionKey, type GatewayRecoveryInput } from '../services/model-gateway.ts';
+import {
+  GatewayError,
+  type GatewayCallContext as ModelGatewayContext,
+  type GatewayTaskOutput,
+  type GatewayTaskPollResult,
+  type GatewayUploadedInput,
+  type PlatformModelGateway as ModelGateway,
+} from '../services/model-gateway.ts';
+import { saveSubmissionCheckpoint } from './media-submission-checkpoint.ts';
 import {
   deterministicUuid,
   locationColumns,
@@ -89,75 +96,13 @@ export {
   type MediaDownloadSemaphore,
   type MediaQueueCoordinationStore,
 } from './media-queue-coordination.ts';
-export interface GatewayCallContext {
-  readonly workspaceId: string;
-  readonly externalWorkspaceId?: string;
-  readonly externalUserId?: string;
-  readonly appUserId?: string;
-  readonly amrWorkspaceMemberId?: string;
-  readonly amrWorkspaceRole?: 'owner' | 'admin' | 'member';
-  readonly amrWorkspaceLifecycleState?: string;
-  readonly signal: AbortSignal;
-  readonly idempotencyKey?: string;
-}
-export interface GatewayUploadedInput {
-  readonly remoteAssetId: string;
-  readonly role?: 'first_frame' | 'last_frame' | 'reference';
-}
-export interface GatewaySubmitInput {
-  readonly requireSignupGrant?: boolean;
-  readonly jobId: string;
-  readonly modality: AssetModality;
-  readonly mode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
-  readonly modelId: string;
-  readonly prompt: string;
-  readonly parameters: Record<string, unknown>;
-  readonly inputs: readonly GatewayUploadedInput[];
-}
-export interface GatewayTaskOutput {
-  readonly remoteAssetId?: string;
-  readonly downloadUrl?: string;
-  readonly contentPath?: string;
-  readonly inlineBytes?: Buffer;
-  readonly mimeType?: string;
-  readonly sizeBytes?: number;
-}
-export interface GatewayTaskPollResult {
-  readonly remoteTaskId: string;
-  readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-  readonly outputs?: readonly GatewayTaskOutput[];
-  readonly metadata?: Record<string, unknown>;
-  readonly error?: {
-    readonly code: string;
-    readonly message: string;
-    readonly retryable?: boolean;
-    readonly outcomeUnknown?: boolean;
-    readonly upstreamCode?: string;
-    readonly retryAfterMs?: number;
-  };
-}
-export interface PlatformModelGateway {
-  readonly providerId: 'opendesign';
-  listMediaModels(ctx: GatewayCallContext): Promise<Model[]>;
-  uploadReference(
-    ctx: GatewayCallContext,
-    input: ReferenceUpload,
-  ): Promise<{ remoteAssetId: string }>;
-  recoverTask?(ctx: GatewayCallContext, input: GatewayRecoveryInput, key: GatewaySubmissionKey): Promise<string | undefined>;
-  submitTask(
-    ctx: GatewayCallContext,
-    input: GatewaySubmitInput,
-    save?: (key: GatewaySubmissionKey) => Promise<void>,
-  ): Promise<{ remoteTaskId: string }>;
-  pollTask(
-    ctx: GatewayCallContext,
-    input: { modality: AssetModality; remoteTaskId: string },
-  ): Promise<GatewayTaskPollResult>;
-  downloadOutput(
-    ctx: GatewayCallContext,
-    output: GatewayTaskOutput,
-  ): Promise<ReadableStream<Uint8Array>>;
-}
+
+export type { GatewaySubmitInput, GatewayTaskOutput, GatewayTaskPollResult, GatewayUploadedInput } from '../services/model-gateway.ts';
+export type GatewayCallContext = ModelGatewayContext & { readonly signal: AbortSignal };
+export type PlatformModelGateway = Pick<ModelGateway,
+  'providerId' | 'listMediaModels' | 'uploadReference' | 'recoverTask' | 'submitTask' | 'pollTask' | 'downloadOutput'
+>;
+
 export interface MediaGenerateDeps {
   readonly db: Database;
   readonly storage: StoragePort;
@@ -757,22 +702,12 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             inputs: uploadedInputs,
           }, async key => {
             callCtx.signal.throwIfAborted();
-            const [saved] = await deps.db.update(jobs)
-              .set(asUpdate(jobs, {
-                stage: 'submitting',
-                inputPayload: {
-                  ...rawInputRecord,
-                  __submitIdempotencyKey: activeSubmitIdempotencyKey,
-                  __velaSubmission: { ...key, attemptNo: spec.attemptNo, accountId: spec.accountId },
-                },
-                updatedAt: new Date(),
-              }))
-              .where(and(
-                eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId), eq(jobs.claimToken, claimToken),
-                eq(jobs.state, 'running'), isNull(jobs.remoteId),
-              ))
-              .returning({ id: jobs.id });
-            if (!saved) throw new Error('CLAIM_TOKEN_LOST');
+            await saveSubmissionCheckpoint(
+              { db: deps.db, jobId, workspaceId, claimToken },
+              rawInputRecord,
+              activeSubmitIdempotencyKey,
+              { ...key, attemptNo: spec.attemptNo, accountId: spec.accountId },
+            );
             checkpointed = true;
             callCtx.signal.throwIfAborted();
           }).catch((error: unknown) => {
