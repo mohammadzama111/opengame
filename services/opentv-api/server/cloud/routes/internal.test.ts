@@ -16,15 +16,13 @@ import {
   signQuoteCard,
 } from '../pilot/quotes.ts';
 import { media as pilotMedia, type CloudCatalogModelEntry } from '../pilot/media.ts';
-import { kernel } from '../pilot/kernel.ts';
 import { pilot as openTvPilotRouter } from '../pilot/index.ts';
 import { storySchema } from './interactive/schema.ts';
-import { advance, type Transport } from '../workers/gen/queue.ts';
+import type { Transport } from '../workers/gen/queue.ts';
 import type { Plan } from '../workers/gen/plan.ts';
 import { dispatch as dispatchVideoOrder } from '../workers/gen/orders.ts';
 import { writeTake } from '../workers/gen/media.ts';
 import type { Amr } from '../auth/amr.ts';
-import { reconcileRetakes, releaseRetake } from '../pilot/retake-budget.ts';
 import { migrate } from '../../db/migrate.ts';
 
 const videoCatalog = (id: string) => [{ id, modality: 'video' } as CloudCatalogModelEntry];
@@ -3323,10 +3321,6 @@ describe('confirmed conversation production', () => {
             pending_hash: j.status === 'queued' || j.status === 'failed' ? j.pending_hash : null,
           })));
         }
-        if (sql.includes('INSERT INTO tv_retake_reservations')) {
-          Object.assign(jobs.find(j => j.job_id === p[4])!, { binding_sha256: p[5], amount: String(p[3]) });
-        }
-        if (sql.includes('UPDATE tv_retake_reservations')) return result([]);
         if (sql.includes('UPDATE tv_quote_confirmations')) reserved.push(String(p[4]));
         if (sql.includes('INSERT INTO tv_jobs')) jobs.push({ job_id: String(p[1]), node_id: String(p[3]), has_order: false, status: 'queued' });
         if (sql.includes("UPDATE tv_jobs SET status = 'queued'") && sql.includes('GENERATION_PLAN_MISSING')) {
@@ -3432,7 +3426,6 @@ describe('confirmed conversation production', () => {
     it(`restores the original retake after a failed plan save ${swept ? 'after' : 'before'} reconciliation`, async () => {
       const f = fixture();
       const request = { stage: 'retake', targetNodeId: 'shot' };
-      f.graph.edges.length = 0;
       f.faults.failSave = true;
       assert.equal((await f.produce(request)).status, 503);
       assert.equal(f.orders.length, 1);
@@ -3444,7 +3437,7 @@ describe('confirmed conversation production', () => {
       assert.equal((await f.produce(request)).status, 202);
       assert.deepEqual(f.tickets, [job.job_id]);
       assert.deepEqual(f.reserved, ['10']);
-      assert.deepEqual(f.estimates, [1, 1]);
+      assert.deepEqual(f.estimates, [1]);
       assert.equal(f.orders.length, 1);
       assert.equal(f.plans.length, 1);
       assert.equal(createHash('sha256').update(f.plans[0]!.steps[0]!.body).digest('hex'), job.pending_hash);
@@ -3697,6 +3690,56 @@ async function postgresProduction(t: TestContext, options: {
     WHERE modality IS DISTINCT FROM 'editor' ORDER BY job_id, order_seq`)).rows;
   const retake = () => produce({ stage: 'retake', targetNodeId: 'shot' });
   return { pool, request, bus, tickets, state, produce, retake, dispatch, submit, ledger, cancel, uploadMedia };
+}
+
+it('rejects an in-batch asset from a different run before upload', { skip: !testDatabaseUrl }, async t => {
+  const f = await postgresProduction(t, { graph: { nodes: [
+    { id: 'src', type: 'video', data: { model: 'clip', prompt: 'A', outputAssets: [{ id: 'foreign', kind: 'video' }] } },
+    { id: 'shot', type: 'video', data: { model: 'clip', prompt: 'B' } },
+  ], edges: [{ source: 'src', target: 'shot' }] } });
+  assert.equal((await f.produce()).status, 202);
+  await f.pool.query("UPDATE tv_jobs SET status='succeeded' WHERE node_id='src'");
+  const job = (await f.pool.query("SELECT job_id FROM tv_jobs WHERE node_id='shot'")).rows[0];
+  await f.dispatch(job.job_id, async () => ({ bytes: Buffer.from('asset'), contentType: 'video/mp4' }));
+  assert.equal(f.uploadMedia.mock.callCount(), 0);
+  assert.equal(f.submit.mock.callCount(), 0);
+  assert.equal((await f.pool.query("SELECT error_code FROM tv_jobs WHERE node_id='shot'")).rows[0].error_code, 'UPSTREAM_ASSET_CHANGED');
+});
+
+it('dispatches generated in-batch speech using the actual cleaned text', { skip: !testDatabaseUrl }, async t => {
+  const f = await postgresProduction(t, { graph: { nodes: [
+    { id: 'words', type: 'text', data: { model: 'writer', prompt: 'Hello' } },
+    { id: 'speech', type: 'audio', data: { model: 'elevenlabs-v3', voiceId: 'alex' } },
+  ], edges: [{ source: 'words', target: 'speech' }] }, catalog: [{ id: 'elevenlabs-v3', modality: 'audio' } as CloudCatalogModelEntry] });
+  assert.equal((await f.produce()).status, 202);
+  await f.pool.query("UPDATE tv_jobs SET status='succeeded' WHERE node_id='words'");
+  await f.pool.query(`UPDATE tv_canvases SET graph=jsonb_set(jsonb_set(graph,'{nodes,0,data,outputText}','"[quietly] Hello everyone"'),
+    '{nodes,0,data,lastJobId}', (SELECT to_jsonb(job_id) FROM tv_jobs WHERE node_id='words'))`);
+  await f.dispatch((await f.pool.query("SELECT job_id FROM tv_jobs WHERE node_id='speech'")).rows[0].job_id);
+  assert.equal(f.submit.mock.callCount(), 1);
+  assert.equal(JSON.parse((f.submit.mock.calls[0].arguments as unknown as string[])[2]).parameters.text, 'Hello everyone');
+});
+
+for (const outputText of ['World', '   ']) {
+  it(`uses current in-batch speech after a later attempt when the canvas text is ${outputText.trim() ? 'present' : 'empty'}`,
+    { skip: !testDatabaseUrl }, async t => {
+      const f = await postgresProduction(t, { graph: { nodes: [
+        { id: 'words', type: 'text', data: { model: 'writer', prompt: 'Hello' } },
+        { id: 'speech', type: 'audio', data: { model: 'elevenlabs-v3', voiceId: 'alex' } },
+      ], edges: [{ source: 'words', target: 'speech' }] }, catalog: [{ id: 'elevenlabs-v3', modality: 'audio' } as CloudCatalogModelEntry] });
+      assert.equal((await f.produce()).status, 202);
+      await f.pool.query("UPDATE tv_jobs SET status='succeeded' WHERE node_id='words'");
+      await f.pool.query(`UPDATE tv_canvases SET graph=jsonb_set(jsonb_set(graph,'{nodes,0,data,outputText}',to_jsonb($1::text)),
+        '{nodes,0,data,lastJobId}', '"later-failed-attempt"')`, [outputText]);
+      await f.dispatch((await f.pool.query("SELECT job_id FROM tv_jobs WHERE node_id='speech'")).rows[0].job_id);
+      if (outputText.trim()) {
+        assert.equal(f.submit.mock.callCount(), 1);
+        assert.equal(JSON.parse((f.submit.mock.calls[0].arguments as unknown as string[])[2]).parameters.text, outputText);
+      } else {
+        assert.equal(f.submit.mock.callCount(), 0);
+        assert.equal((await f.pool.query("SELECT error_code FROM tv_jobs WHERE node_id='speech'")).rows[0].error_code, 'MISSING_UPSTREAM_ASSET');
+      }
+    });
 }
 
 it('blocks new PostgreSQL orders without the confirmed media model even for legacy quotes',
@@ -3973,7 +4016,7 @@ it('rejects edited PostgreSQL inputs even after a worker records a plan failure'
     const changed = await f.retake();
     assert.equal(changed.status, 409);
     assert.equal((await changed.json() as { error: string }).error, 'REVISION_CONFLICT');
-    assert.deepEqual(await f.ledger(), [{ ...before[0], reserved_cost:'0' }]);
+    assert.deepEqual(await f.ledger(), before);
     assert.equal(f.submit.mock.callCount(), 0);
     assert.equal(f.tickets.length, 1);
   });
@@ -4219,173 +4262,4 @@ it('SHD-1074: returns non-retryable 403 UNAVAILABLE_CLOUD_MODEL on empty workspa
   });
   assert.equal(staticRes.status, 400);
   assert.equal(((await staticRes.json()) as { error?: string }).error, 'INVALID_BATCH');
-});
-
-for (const reason of ['missing', 'mismatch', 'session', 'membership', 'cancel', 'skipped']) {
-  it(`releases a PostgreSQL retake exactly once across 16 concurrent replays after ${reason}`,
-    { skip: !testDatabaseUrl }, async t => {
-      const f = await postgresProduction(t);
-      assert.equal((await f.retake()).status, 202);
-      const [jobId] = f.tickets;
-      const run = (await f.pool.query('SELECT run_id FROM tv_jobs')).rows[0].run_id;
-      if (reason === 'missing') f.state.plan = undefined;
-      if (reason === 'session') await f.pool.query('UPDATE tv_auth_sessions SET revoked_at=now()');
-      if (reason === 'membership') await f.pool.query("UPDATE tv_jobs SET amr_workspace_role='owner'");
-      if (reason === 'skipped') f.state.plan!.steps[0].parents = ['failed'];
-      if (reason === 'mismatch') f.state.plan!.steps[0].body = '{}';
-      if (['session', 'membership', 'mismatch'].includes(reason)) await f.dispatch(jobId);
-      await Promise.all(Array.from({ length: 16 }, () =>
-        advance(f.pool, f.bus, 'ws', run, reason === 'cancel' ? jobId : undefined)));
-      assert.equal(f.submit.mock.callCount(), 0);
-      assert.equal((await f.ledger())[0].reserved_cost, '0');
-      assert.equal((await f.pool.query("SELECT * FROM tv_retake_reservations WHERE state='released' AND amount=10")).rowCount, 1);
-    });
-}
-
-it('reacquires a released reservation on repair and rejects a repair above the cap',
-  { skip: !testDatabaseUrl }, async t => {
-    const f = await postgresProduction(t);
-    assert.equal((await f.retake()).status, 202);
-    f.state.plan = undefined;
-    await f.dispatch(f.tickets[0]);
-    assert.equal((await f.ledger())[0].reserved_cost, '0');
-    await f.pool.query('UPDATE tv_quote_confirmations SET reserved_cost=20');
-    const over = await f.retake();
-    assert.equal(over.status, 409);
-    assert.equal((await over.json() as {error:string}).error, 'RETAKE_BUDGET_EXCEEDED');
-    assert.equal((await f.pool.query('SELECT status FROM tv_jobs')).rows[0].status, 'failed');
-    await f.pool.query('UPDATE tv_quote_confirmations SET reserved_cost=0');
-    const results = await Promise.all(Array.from({ length:16 }, () => f.retake()));
-    assert.ok(results.some(r => r.status === 202));
-    assert.equal((await f.ledger())[0].reserved_cost, '10');
-    assert.equal((await f.pool.query('SELECT status FROM tv_jobs')).rows[0].status, 'queued');
-    assert.equal(f.submit.mock.callCount(), 0);
-  });
-
-for (const outcome of ['400', 'task-failed', 'timeout', 'disconnect', 'server', 'success', 'retry']) {
-  it(`keeps the PostgreSQL reservation after submit with ${outcome}`, { skip: !testDatabaseUrl }, async t => {
-    const f = await postgresProduction(t);
-    assert.equal((await f.retake()).status, 202);
-    f.submit.mock.mockImplementation(async () => {
-      if (outcome === 'disconnect') throw new TypeError('connection closed');
-      if (outcome === 'timeout') throw new DOMException('timeout', 'TimeoutError');
-      if (outcome === 'success') return Response.json({ task_id:'accepted', status:'succeeded' });
-      if (outcome === 'task-failed') return Response.json({ task_id:'accepted', status:'failed', error:{ code:'invalid_request' } });
-      return Response.json({ error:{ code:outcome === 'retry' ? 'rate_limit_exceeded' : 'invalid_request' } },
-        { status: outcome === '400' ? 400 : outcome === 'retry' ? 429 : 503 });
-    });
-    await f.dispatch(f.tickets[0]);
-    assert.equal(f.submit.mock.callCount(), 1);
-    if (outcome === 'retry') {
-      await f.pool.query('UPDATE tv_video_orders SET uncertain_since=NULL, inspect_at=now()');
-      f.state.plan = undefined;
-      await f.dispatch(f.tickets[0]);
-    }
-    assert.equal((await f.ledger())[0].reserved_cost, '10');
-    assert.equal((await f.pool.query("SELECT * FROM tv_retake_reservations WHERE state='committed'")).rowCount, 1);
-  });
-}
-
-it('serializes PostgreSQL sweep, release and repair and leaves historical jobs untouched',
-  { skip: !testDatabaseUrl }, async t => {
-    const f = await postgresProduction(t);
-    assert.equal((await f.retake()).status, 202);
-    const { run_id: run } = (await f.pool.query('SELECT run_id FROM tv_jobs')).rows[0];
-    const failBeforeSubmit = async () => {
-      f.state.plan = undefined;
-      await f.pool.query("UPDATE tv_jobs SET status='failed', error_code='GENERATION_PLAN_MISSING'");
-      await f.pool.query("UPDATE tv_video_orders SET status='failed'");
-    };
-    await failBeforeSubmit();
-    const [repair] = await Promise.all([f.retake(), reconcileRetakes(f.pool),
-      ...Array.from({ length: 16 }, () => releaseRetake(f.pool, 'ws', run))]);
-    assert.equal(repair.status, 202);
-    assert.equal((await f.ledger())[0].reserved_cost, '10');
-    assert.equal((await f.pool.query('SELECT state FROM tv_retake_reservations')).rows[0].state, 'reserved');
-    await f.pool.query('DELETE FROM tv_retake_reservations');
-    await failBeforeSubmit();
-    await reconcileRetakes(f.pool);
-    assert.equal((await f.ledger())[0].reserved_cost, '10');
-  });
-
-for (const entry of ['internal', 'pat', 'missing asset', 'read exception', 'cancel during read', 'cancel during upload']) {
-  it(`checks the PostgreSQL retake submission boundary for ${entry}`, { skip: !testDatabaseUrl }, async t => {
-    const f = await postgresProduction(t, { graph: { edges: [], nodes: [
-      { id: 'shot', type: 'video', data: { model: 'clip', prompt: 'Rain', inputAssets: [{ kind: 'image', id: 'ref-asset' }] } },
-    ] } });
-    assert.equal((await f.retake()).status, 202);
-    const [jobId] = f.tickets;
-    const cancel = async () => assert.equal((await f.cancel(jobId)).status, 200);
-    if (entry === 'pat') {
-      await f.pool.query(`INSERT INTO tv_mcp_credentials
-        (credential_id,token_sha256,auth_user_id,app_user_id,workspace_id,workspace_member_id,project_id,can_write)
-        VALUES ('local',$1,'auth','app','ws','member','project',true)`, ['c'.repeat(64)]);
-      const client = kernel(f.pool, {} as ReturnType<typeof pilotMedia>, {
-        ...f.request, credentialId: 'local', credentialRevision: '1', authUserId: 'auth', appUserId: 'app',
-        writable: true, role: 'editor', workspaceType: 'personal',
-      });
-      await client.execute('tv_get_job', { jobId, cancel: true, canvasId: 'canvas', expectedRevision: '1', requestId: 'cancel' });
-    } else if (entry === 'internal') await cancel();
-    if (entry === 'cancel during upload') {
-      f.uploadMedia.mock.mockImplementation(async () => {
-        await advance(f.pool, f.bus, 'ws', (await f.pool.query('SELECT run_id FROM tv_jobs')).rows[0].run_id, jobId);
-        return 'uploaded';
-      });
-    }
-    await f.dispatch(jobId, async () => {
-      if (entry === 'cancel during read') await cancel();
-      if (entry === 'missing asset') return null;
-      if (entry === 'read exception') throw new Error('local read failed');
-      return { bytes: Buffer.from('asset'), contentType: 'image/png' };
-    });
-    await reconcileRetakes(f.pool);
-    const committed = entry === 'cancel during upload';
-    assert.equal(f.submit.mock.callCount(), 0);
-    assert.equal(f.uploadMedia.mock.callCount(), committed ? 1 : 0);
-    assert.equal((await f.ledger())[0].reserved_cost, committed ? '10' : '0');
-    if (entry === 'internal' || entry === 'pat') {
-      assert.equal((await f.pool.query('SELECT status FROM tv_video_orders')).rows[0].status, 'cancelled');
-    }
-  });
-}
-
-it('rejects an in-batch asset from a different run before upload', { skip: !testDatabaseUrl }, async t => {
-  const f = await postgresProduction(t, { graph: { nodes: [
-    { id: 'src', type: 'video', data: { model: 'clip', prompt: 'A', outputAssets: [{ id: 'foreign', kind: 'video' }] } },
-    { id: 'shot', type: 'video', data: { model: 'clip', prompt: 'B' } },
-  ], edges: [{ source: 'src', target: 'shot' }] } });
-  assert.equal((await f.produce()).status, 202);
-  await f.pool.query("UPDATE tv_jobs SET status='succeeded' WHERE node_id='src'");
-  const job = (await f.pool.query("SELECT job_id FROM tv_jobs WHERE node_id='shot'")).rows[0];
-  await f.dispatch(job.job_id, async () => ({ bytes: Buffer.from('asset'), contentType: 'video/mp4' }));
-  assert.equal(f.uploadMedia.mock.callCount(), 0);
-  assert.equal(f.submit.mock.callCount(), 0);
-  assert.equal((await f.pool.query("SELECT error_code FROM tv_jobs WHERE node_id='shot'")).rows[0].error_code, 'UPSTREAM_ASSET_CHANGED');
-});
-
-it('dispatches generated in-batch speech using the actual cleaned text', { skip: !testDatabaseUrl }, async t => {
-  const f = await postgresProduction(t, { graph: { nodes: [
-    { id: 'words', type: 'text', data: { model: 'writer', prompt: 'Hello' } },
-    { id: 'speech', type: 'audio', data: { model: 'elevenlabs-v3', voiceId: 'alex' } },
-  ], edges: [{ source: 'words', target: 'speech' }] }, catalog: [{ id: 'elevenlabs-v3', modality: 'audio' } as CloudCatalogModelEntry] });
-  assert.equal((await f.produce()).status, 202);
-  await f.pool.query("UPDATE tv_jobs SET status='succeeded' WHERE node_id='words'");
-  await f.pool.query(`UPDATE tv_canvases SET graph=jsonb_set(jsonb_set(graph,'{nodes,0,data,outputText}','"[quietly] Hello everyone"'),
-    '{nodes,0,data,lastJobId}', (SELECT to_jsonb(job_id) FROM tv_jobs WHERE node_id='words'))`);
-  await f.dispatch((await f.pool.query("SELECT job_id FROM tv_jobs WHERE node_id='speech'")).rows[0].job_id);
-  assert.equal(f.submit.mock.callCount(), 1);
-  assert.equal(JSON.parse((f.submit.mock.calls[0].arguments as unknown as string[])[2]).parameters.text, 'Hello everyone');
-});
-
-it('refuses to restore an unverified legacy retake after its plan disappears', { skip: !testDatabaseUrl }, async t => {
-  const f = await postgresProduction(t);
-  assert.equal((await f.retake()).status, 202);
-  f.state.plan = undefined;
-  await f.dispatch(f.tickets[0]);
-  await f.pool.query('UPDATE tv_retake_reservations SET amount=9');
-  assert.equal((await f.retake()).status, 409);
-  await f.pool.query('UPDATE tv_retake_reservations SET amount=10, binding_sha256=NULL');
-  assert.equal((await f.retake()).status, 409);
-  assert.equal((await f.ledger())[0].reserved_cost, '0');
-  assert.equal(f.state.plan, undefined);
 });

@@ -37,6 +37,7 @@ interface Order extends Attribution {
   run_age_ms?: number | null;
   prior_error_code?: string | null;
   pendingReconciliation?: boolean;
+  parentOutputs?: ReadonlyMap<string, readonly string[]>;
 }
 
 const DEFAULT_MAX_ASYNC_TASK_RUNTIME_MS = 20 * 60_000;
@@ -460,8 +461,7 @@ async function buildRuntimeMediaBody(
   services: Services,
   order: Order,
   step: Step,
-  produced: ReadonlySet<string>,
-): Promise<{ body: string } | { failure: JobFailure } | { upload: () => Promise<string> }> {
+): Promise<{ body: string } | { failure: JobFailure }> {
   const isMediaModality = step.modality === 'image' || step.modality === 'video';
   const isTextMultimodal = step.modality === 'text';
   const hasDynamicMedia = Boolean(step.mediaInputs?.length) && (isMediaModality || isTextMultimodal);
@@ -495,7 +495,7 @@ async function buildRuntimeMediaBody(
 
   const canvas = await loadCanvasGraph(db, order.workspaceId, order);
   if (!canvas) {
-    if (hasBoundRefs || (hasDynamicMedia && mediaAccessReady)) {
+    if (hasBoundRefs || (hasDynamicMedia && mediaAccessReady) || (hasDynamicPrompt && step.modality === 'audio')) {
       return {
         failure: {
           code: 'MISSING_UPSTREAM_CANVAS',
@@ -518,8 +518,9 @@ async function buildRuntimeMediaBody(
         ? srcData.outputText.trim()
         : undefined;
       const inBatch = step.parents.includes(src.sourceNodeId);
-      if (inBatch && order.quote_id && liveOutput && !produced.has(JSON.stringify([src.sourceNodeId, srcData?.lastJobId]))) {
-        return { failure: { code: 'UPSTREAM_ASSET_CHANGED', message: 'The generated text belongs to another run.' } };
+      // A later failed attempt can change lastJobId without replacing the selected narration.
+      if (inBatch && typeof parsed.voice === 'string' && !liveOutput) {
+        return { failure: { code: 'MISSING_UPSTREAM_ASSET', message: 'Generate the missing narration before creating speech.' } };
       }
       const piece = (inBatch ? liveOutput : undefined) ?? src.fallbackText;
       if (piece) resolvedParts.push(piece);
@@ -599,7 +600,7 @@ async function buildRuntimeMediaBody(
     }
     if ((input.expectedAssetId && resolved.assetId !== input.expectedAssetId) ||
         (order.quote_id && step.parents.includes(input.sourceNodeId) &&
-          !produced.has(JSON.stringify([input.sourceNodeId, resolved.assetId])))) {
+          !order.parentOutputs?.get(input.sourceNodeId)?.includes(resolved.assetId))) {
       return {
         failure: {
           code: 'UPSTREAM_ASSET_CHANGED',
@@ -684,6 +685,10 @@ async function buildRuntimeMediaBody(
     return { body: bodyMutated ? JSON.stringify(parsed) : step.body };
   }
 
+  const uploadedImageIds: string[] = [];
+  const uploadedVideoImages: Array<{ asset_id: string; role: CloudVideoImageRole; key: string }> = [];
+  const uploadedVideos: Array<{ asset_id: string; role: string }> = [];
+
   // Respect dynamic catalog image edit limits before uploading unnecessary assets.
   const effectivePending = retainedReferences(step, pendingAssets);
 
@@ -706,20 +711,6 @@ async function buildRuntimeMediaBody(
     if (digestFailure) return { failure: digestFailure };
     verifiedAssets.push({ ref, assetData });
   }
-
-  return { upload: () => uploadReferences(api, order, step, parsed, bodyMutated, verifiedAssets) };
-}
-
-async function uploadReferences(
-  api: Amr, order: Order, step: Step, parsed: Record<string, unknown>, bodyMutated: boolean,
-  verifiedAssets: Array<{
-    ref: { role: CloudVideoImageRole | 'video_ref'; assetId: string; slot: string };
-    assetData: { bytes: Uint8Array; contentType: string };
-  }>,
-) {
-  const uploadedImageIds: string[] = [];
-  const uploadedVideoImages: Array<{ asset_id: string; role: CloudVideoImageRole; key: string }> = [];
-  const uploadedVideos: Array<{ asset_id: string; role: string }> = [];
 
   for (const { ref, assetData } of verifiedAssets) {
     const amrAssetId = await api.uploadMedia(
@@ -759,7 +750,7 @@ async function uploadReferences(
       bodyMutated = true;
     }
   }
-  return bodyMutated ? JSON.stringify(parsed) : step.body;
+  return { body: bodyMutated ? JSON.stringify(parsed) : step.body };
 }
 
 async function requeueTransientOrder(
@@ -1311,27 +1302,9 @@ async function send(
   quoteCapabilities?: Step['quoteCapabilities'],
 ): Promise<number | SubmitOutcome | undefined> {
   await saveReceiptRef(services, order, order.idempotency_key, body);
-  const submit = () => api.submit(order, order.idempotency_key, body, modality);
-  let pending: Promise<Response> | undefined;
-  if (services && order.quote_id) {
-    // Start the request under the cancellation lock, then release it before waiting on the network.
-    const status = await transaction(db, async client => {
-      const gate = await client.query('SELECT status FROM tv_jobs WHERE workspace_id=$1 AND job_id=$2 FOR UPDATE',
-        [order.workspaceId, order.job_id]);
-      if (gate.rows[0]?.status === 'submitting') {
-        pending = submit();
-        void pending.catch(() => {}); // The request may reject before COMMIT completes.
-      }
-      return gate.rows[0]?.status;
-    });
-    if (!pending) {
-      if (status === 'cancelling') await finish(db, order, 'cancelled', null, services, { modality });
-      return;
-    }
-  }
   let response: Response;
   try {
-    response = await (pending ?? submit());
+    response = await api.submit(order, order.idempotency_key, body, modality);
   } catch (error) {
     await recordUncertainOutcome(db, order, services, modality, requestFailure(error), 'submit');
     if (!services) throw error;
@@ -1663,7 +1636,6 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
     });
     return;
   }
-  const produced = new Set<string>();
   if (step.parents.length > 0) {
     const parents = await db.query(`SELECT node_id, array_agg(job_id) FILTER (WHERE status='succeeded') AS outputs
       FROM tv_jobs WHERE workspace_id=$1 AND run_id=$2
@@ -1672,9 +1644,7 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
         AND NOT bool_or(status IN ('queued','submitting','running','cancelling'))`,
       [ws, order.run_id, step.parents]);
     if (parents.rowCount !== step.parents.length) return;
-    for (const parent of parents.rows) {
-      for (const job of parent.outputs ?? []) produced.add(JSON.stringify([parent.node_id, job]));
-    }
+    order.parentOutputs = new Map(parents.rows.map(parent => [parent.node_id, parent.outputs]));
   }
 
   // Reserve a workspace concurrency slot BEFORE calling AMR identity/upload/submit (OPEND-8353).
@@ -1711,14 +1681,6 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
     return;
   }
 
-  const prepared = await buildRuntimeMediaBody(db, api, services, order, step, produced).catch(() => ({
-    failure: { code: 'UPSTREAM_MEDIA_UPLOAD_FAILED', message: 'Could not read reference media before submission.' },
-  }));
-  if ('failure' in prepared) {
-    await finish(db, order, 'failed', null, services, { modality: step.modality }, prepared.failure);
-    return;
-  }
-
   const claimed = await transaction(db, async cx => {
     const result = await cx.query(`UPDATE tv_jobs SET status='submitting'
       WHERE workspace_id=$1 AND job_id=$2 AND status='queued' AND EXISTS (
@@ -1732,10 +1694,6 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
       WHERE idempotency_key=$1 AND status='queued' AND task_id IS NULL AND inspect_at<=now()`,
       [order.idempotency_key, step.modality ?? 'video']);
     if (!updated.rowCount) throw new Error('Order not claimable');
-    // Never clear this on retries, including attempts whose task ID or receipt was lost.
-    if (order.quote_id) await cx.query(
-      `UPDATE tv_retake_reservations SET state='committed'
-       WHERE workspace_id=$1 AND run_id=$2 AND state='reserved'`, [ws, order.run_id]);
     return true;
   });
   if (!claimed) {
@@ -1760,7 +1718,12 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
 
   let outgoingBody = step.body;
   try {
-    outgoingBody = 'upload' in prepared ? await prepared.upload() : prepared.body;
+    const resolved = await buildRuntimeMediaBody(db, api, services, order, step);
+    if ('failure' in resolved) {
+      await finish(db, order, 'failed', null, services, { modality: step.modality }, resolved.failure);
+      return;
+    }
+    outgoingBody = resolved.body;
   } catch (err) {
     if (
       err instanceof TransientAmrError
