@@ -26,7 +26,7 @@ type PreparedRequest = { operation: Operation; request: WireRequest; rule_versio
 type PrepareOptions = { signal?: AbortSignal; headers: Record<string, string> };
 type SubmissionKey = { idempotencyKey: string; fingerprint: string };
 type RecoveredReceipt = { taskId: string; status: string };
-type SubmitOptions = PrepareOptions & { idempotencyKey: string; onSubmissionKey?: (key: SubmissionKey) => void };
+type SubmitOptions = PrepareOptions & { idempotencyKey: string; onSubmissionKey?: (key: SubmissionKey) => void | Promise<void> };
 
 /** Structural dependency so public installations do not need the private SDK. */
 export interface VelaPrepareClient {
@@ -153,7 +153,7 @@ export function paidSubmissionError(error: GatewayError): GatewayError {
 export async function submitPreparedTask(
   client: VelaPrepareClient,
   prepared: PreparedRequest,
-  { signal, headers, idempotencyKey }: SubmitOptions,
+  { signal, headers, idempotencyKey, onSubmissionKey }: SubmitOptions,
 ): Promise<string> {
   signal?.throwIfAborted();
   if (!client.submitPrepared) throw new GatewayError('provider_error');
@@ -164,9 +164,14 @@ export async function submitPreparedTask(
       signal, headers, idempotencyKey,
       // The SDK computes this from the final serialized POST and actual job header.
       onSubmissionKey(sent) {
-        if (sent.idempotencyKey === idempotencyKey && /^[a-f0-9]{64}$/.test(sent.fingerprint)) {
-          key = { ...sent };
+        if (sent.idempotencyKey !== idempotencyKey || !/^[a-f0-9]{64}$/.test(sent.fingerprint)) {
+          if (onSubmissionKey) throw new Error('Invalid submission key');
+          return;
         }
+        const original = { idempotencyKey, fingerprint: sent.fingerprint };
+        const saved = onSubmissionKey?.(original);
+        if (saved) return saved.then(() => { key = original; });
+        key = original;
       },
     });
     if (typeof receipt.taskId === 'string' && VALID_REMOTE_ID_REGEX.test(receipt.taskId)) return receipt.taskId;
@@ -202,7 +207,7 @@ export async function submitPreparedTask(
 }
 
 /** Read the original receipt once. An inconclusive lookup never authorizes a new submission. */
-async function recoverPreparedTask(
+export async function recoverPreparedTask(
   client: VelaPrepareClient,
   operation: Operation,
   key: SubmissionKey,

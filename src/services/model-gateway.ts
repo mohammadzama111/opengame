@@ -54,6 +54,15 @@ export interface GatewayUploadedInput {
   readonly role?: 'first_frame' | 'last_frame' | 'reference';
 }
 
+export interface GatewaySubmissionKey {
+  operation: 'images.generations' | 'images.edits' | 'videos.tasks';
+  idempotencyKey: string;
+  fingerprint: string;
+  binding: string;
+}
+
+export type GatewayRecoveryInput = Pick<GatewaySubmitInput, 'jobId' | 'requireSignupGrant' | 'modality' | 'modelId'>;
+
 export interface GatewaySubmitInput {
   readonly requireSignupGrant?: boolean;
   readonly jobId: string;
@@ -130,7 +139,12 @@ export interface PlatformModelGateway {
     ctx: GatewayCallContext,
     input: ReferenceUpload,
   ): Promise<{ remoteAssetId: string }>;
-  submitTask(ctx: GatewayCallContext, input: GatewaySubmitInput): Promise<{ remoteTaskId: string }>;
+  recoverTask?(ctx: GatewayCallContext, input: GatewayRecoveryInput, key: GatewaySubmissionKey): Promise<string | undefined>;
+  submitTask(
+    ctx: GatewayCallContext,
+    input: GatewaySubmitInput,
+    save?: (key: GatewaySubmissionKey) => Promise<void>,
+  ): Promise<{ remoteTaskId: string }>;
   pollTask(
     ctx: GatewayCallContext,
     input: { modality: Modality; remoteTaskId: string },

@@ -1,5 +1,6 @@
 import { fitVelaReference, type ReferenceUpload } from './vela-reference.ts';
 import { normalizePlanTier } from './billing-plan.ts';
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import {
   ProviderError,
@@ -24,7 +25,7 @@ import { generationOptions, resolveGenerationParameters, validateGenerationOptio
 import { buildImageSubmitRequest, normalizeImageParameters } from './image-profile-compat.ts';
 import { createVelaCloudClient } from './vela-cloud-client.ts';
 import {
-  paidSubmissionError, prepareVelaRequest, submitPreparedTask, VALID_REMOTE_ID_REGEX,
+  paidSubmissionError, prepareVelaRequest, recoverPreparedTask, submitPreparedTask, VALID_REMOTE_ID_REGEX,
   type VelaMediaEndpoint, type VelaPrepareClient,
 } from './vela-prepare.ts';
 import { buildAudioSubmitRequest } from './opendesign-audio-routing.ts';
@@ -44,6 +45,8 @@ import {
   type GatewayCallContext,
   type GatewayMediaTaskEndpoint,
   type GatewayObservedMediaTask,
+  type GatewayRecoveryInput,
+  type GatewaySubmissionKey,
   type GatewaySubmitInput,
   type GatewayTaskOutput,
   type GatewayTaskPollResult,
@@ -682,6 +685,33 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     }
   }
 
+  private submissionHeaders(input: GatewayRecoveryInput): Record<string, string> {
+    return {
+      ...(input.requireSignupGrant ? { 'x-vela-require-signup-grant': 'true' } : {}),
+      ...(this.apiUrl === 'https://amr-api.open-design.ai' && { 'X-Source-Product': this.clientSource, 'X-OpenMotion-Job-Id': input.jobId }),
+    };
+  }
+
+  // Detect a changed route, principal or attempt before looking up a paid receipt.
+  private submissionBinding(ctx: GatewayCallContext, input: GatewayRecoveryInput, key: Omit<GatewaySubmissionKey, 'binding'>) {
+    return createHash('sha256').update(JSON.stringify([
+      this.apiUrl, this.clientSource, this.workspaceHeaderName, this.userHeaderName,
+      ctx.workspaceId, ctx.externalWorkspaceId, ctx.externalUserId, ctx.appUserId,
+      ctx.amrWorkspaceMemberId, ctx.amrWorkspaceRole, ctx.amrWorkspaceLifecycleState,
+      input.jobId, input.modality, input.modelId, !!input.requireSignupGrant,
+      key.operation, key.idempotencyKey, key.fingerprint,
+    ])).digest('hex');
+  }
+
+  async recoverTask(ctx: GatewayCallContext, input: GatewayRecoveryInput, key: GatewaySubmissionKey) {
+    if (!this.velaClient || ctx.signal?.aborted || key.idempotencyKey !== ctx.idempotencyKey
+      || !/^[a-f0-9]{64}$/.test(key.fingerprint) || key.binding !== this.submissionBinding(ctx, input, key)) return;
+    const { operation, idempotencyKey, fingerprint } = key;
+    return recoverPreparedTask(this.velaClient(ctx), operation, { idempotencyKey, fingerprint }, {
+      signal: ctx.signal, headers: this.submissionHeaders(input),
+    });
+  }
+
   /**
    * Submit a paid generation task with stable `Idempotency-Key`.
    * NEVER wrapped in automatic retry to prevent silent double-billing.
@@ -689,6 +719,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
   async submitTask(
     ctx: GatewayCallContext,
     input: GatewaySubmitInput,
+    save?: (key: GatewaySubmissionKey) => Promise<void>,
   ): Promise<{ remoteTaskId: string }> {
     const inferredAudioKind =
       input.modality === 'audio' ? classifyAudioKind(input.modelId, input.mode) : undefined;
@@ -758,17 +789,18 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
 
     const client = this.velaClient?.(ctx);
     const idempotencyKey = ctx.idempotencyKey ?? input.jobId;
-    // Custom gateways keep their existing idempotency protocol. Official AMR uses
-    // the same job header for both products and validates it as a UUID.
-    const headers = {
-      ...(input.requireSignupGrant ? { 'x-vela-require-signup-grant': 'true' } : {}),
-      ...(this.apiUrl === 'https://amr-api.open-design.ai' && { 'X-Source-Product': this.clientSource, 'X-OpenMotion-Job-Id': input.jobId }),
-    };
+    const headers = this.submissionHeaders(input);
     const prepared = client && await prepareVelaRequest(client, endpoint, payload, { signal: ctx.signal, headers });
     let submitted: Record<string, unknown>;
     try {
       if (prepared && client?.submitPrepared) {
-        const remoteTaskId = await submitPreparedTask(client, prepared, { idempotencyKey, signal: ctx.signal, headers });
+        const { operation } = prepared;
+        const remoteTaskId = await submitPreparedTask(client, prepared, {
+          idempotencyKey, signal: ctx.signal, headers,
+          ...(save && (operation === 'images.generations' || operation === 'images.edits' || operation === 'videos.tasks')
+            ? { onSubmissionKey: key => save({ ...key, operation, binding: this.submissionBinding(ctx, input, { ...key, operation }) }) }
+            : {}),
+        });
         return { remoteTaskId };
       }
       submitted = await this.requestJson(`${mediaApi}${endpoint}`, {
