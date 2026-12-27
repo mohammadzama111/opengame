@@ -83,6 +83,7 @@ export interface StandaloneRunnerDeps {
   readonly amr: CloudAmrClient;
   readonly stitcher: VideoStitchPort;
   readonly defaultLlmModel?: string;
+  readonly concurrencyLimit?: number;
   readonly metrics?: WorkflowAppsMetrics;
   readonly workerId?: string;
   readonly leaseMs?: number;
@@ -129,7 +130,11 @@ export class StandaloneWorkflowRunner {
   }
 
   async tickOnce(): Promise<boolean> {
-    const claimed = await this.#deps.store.claimNextQueuedRun(this.#workerId, this.#leaseMs);
+    const claimed = await this.#deps.store.claimNextQueuedRun(
+      this.#workerId,
+      this.#leaseMs,
+      this.#deps.concurrencyLimit,
+    );
     if (!claimed) return false;
     const { run, actorSnapshot } = claimed;
 

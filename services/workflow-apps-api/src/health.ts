@@ -12,6 +12,7 @@ export interface ReadinessProbes {
 export function createReadinessProbes(options: {
   readonly pool?: Pool;
   readonly redisUrl?: string;
+  readonly requirePostgres?: boolean;
 }): ReadinessProbes {
   let redis: Redis | undefined;
   if (options.redisUrl) {
@@ -40,7 +41,7 @@ export function createReadinessProbes(options: {
           checks.postgres = false;
         }
       } else {
-        checks.postgres = true;
+        checks.postgres = !options.requirePostgres;
       }
       if (redis) {
         try {

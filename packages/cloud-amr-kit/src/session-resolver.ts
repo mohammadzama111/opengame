@@ -13,9 +13,15 @@ export interface CloudWorkspaceActor {
   readonly memberId: string;
   readonly role: 'owner' | 'admin' | 'member';
   readonly writable: boolean;
+  readonly authMethod: 'session' | 'pat' | 'dev';
+  readonly scopes: readonly string[];
   readonly lifecycleState: string;
   readonly email?: string | null;
   readonly displayName?: string;
+}
+
+export function hasActorScope(actor: Pick<CloudWorkspaceActor, 'scopes'>, scope: string): boolean {
+  return actor.scopes.includes('*') || actor.scopes.includes(scope);
 }
 
 export interface SessionResolveHeaders {
@@ -49,7 +55,7 @@ export function verifySameOriginCsrf(
   allowedOrigins: readonly string[],
 ): boolean {
   if (SAFE_HTTP_METHODS.has(method.toUpperCase())) return true;
-  if (allowedOrigins.length === 0) return true;
+  if (allowedOrigins.length === 0) return false;
   if (headers.origin !== undefined) {
     return allowedOrigins.includes(headers.origin);
   }
@@ -198,6 +204,19 @@ export function createHostSessionResolver(options: HostSessionResolverOptions): 
       throw new CloudAuthError(403, 'WORKSPACE_FORBIDDEN', 'Requested workspace is not accessible.');
     }
 
+    const rawAuthMethod = raw.authMethod;
+    const isPat = rawAuthMethod === 'pat' || (typeof raw.sessionId === 'string' && raw.sessionId.startsWith('pat:'));
+    const authMethod: 'session' | 'pat' | 'dev' = isPat
+      ? 'pat'
+      : rawAuthMethod === 'dev' || raw.mode === 'dev'
+        ? 'dev'
+        : 'session';
+    const scopes = Array.isArray(raw.scopes)
+      ? raw.scopes.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      : isPat
+        ? []
+        : ['*'];
+
     const writable =
       matched.effectiveWriteAccess === 'writable' &&
       matched.lifecycleState !== 'locked' &&
@@ -213,6 +232,8 @@ export function createHostSessionResolver(options: HostSessionResolverOptions): 
       memberId: matched.workspaceMemberId,
       role: matched.role,
       writable,
+      authMethod,
+      scopes,
       lifecycleState: matched.lifecycleState,
       email: typeof user.email === 'string' ? user.email : null,
       displayName: typeof user.displayName === 'string' ? user.displayName : '',
@@ -265,6 +286,8 @@ export function createDevSessionResolver(
     memberId: overrides?.memberId ?? 'dev-member-001',
     role: overrides?.role ?? 'owner',
     writable: overrides?.writable ?? true,
+    authMethod: overrides?.authMethod ?? 'dev',
+    scopes: overrides?.scopes ?? ['*'],
     lifecycleState: overrides?.lifecycleState ?? 'active',
     email: overrides?.email ?? 'dev@local.test',
     displayName: overrides?.displayName ?? 'Local Developer',

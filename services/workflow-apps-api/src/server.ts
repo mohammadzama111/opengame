@@ -20,6 +20,17 @@ import { createMemoryObjectStorage, createS3ObjectStorage } from './storage/s3.t
 
 export async function startApiServer() {
   const config = loadServiceConfig();
+  if (config.authMode !== 'dev') {
+    const missing: string[] = [];
+    if (!config.databaseUrl) missing.push('DATABASE_URL');
+    if (!config.s3Bucket) missing.push('S3_BUCKET');
+    if (!config.hostInternalBaseUrl) missing.push('OPENGAME_INTERNAL_BASE_URL');
+    if (!config.hostSessionResolveToken) missing.push('OPENGAME_SESSION_RESOLVE_TOKEN');
+    if (config.allowedOrigins.length === 0) missing.push('APP_PUBLIC_ORIGIN');
+    if (missing.length > 0) {
+      throw new Error(`Missing required production workflow-apps-api config: ${missing.join(', ')}`);
+    }
+  }
   const pool = config.databaseUrl ? new Pool({ connectionString: config.databaseUrl, max: 15 }) : undefined;
   const store = pool ? createPgWorkflowAppsStore(pool) : createMemoryWorkflowAppsStore();
   const storage = config.s3Bucket
@@ -51,7 +62,11 @@ export async function startApiServer() {
         });
 
   const metrics = createWorkflowAppsMetrics();
-  const readiness = createReadinessProbes({ pool, redisUrl: config.redisUrl });
+  const readiness = createReadinessProbes({
+    pool,
+    redisUrl: config.redisUrl,
+    requirePostgres: config.authMode !== 'dev',
+  });
   const { app, uiMounted } = createWorkflowAppsHttpApp({
     store,
     storage,
@@ -83,6 +98,7 @@ export async function startApiServer() {
       amr,
       stitcher: createStandaloneStitcher(storage),
       defaultLlmModel: config.defaultLlmModel,
+      concurrencyLimit: config.concurrencyLimit,
       metrics,
       pollIntervalMs: config.workerPollIntervalMs,
       idleIntervalMs: config.workerIdleIntervalMs,

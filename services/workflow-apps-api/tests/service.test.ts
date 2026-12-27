@@ -9,10 +9,12 @@ import {
   createHostSessionResolver,
   createMockAmrClient,
   detectMediaMimeType,
+  verifySameOriginCsrf,
 } from '@open-design/cloud-amr-kit';
 import { WORKFLOW_APPS_API_PREFIX, WORKFLOW_APPS_UI_PREFIX } from '@open-design/workflow-apps-contracts';
 import { createWorkflowAppsHttpApp } from '../src/app.ts';
 import { createMemoryWorkflowAppsStore } from '../src/db/store.ts';
+import { createReadinessProbes } from '../src/health.ts';
 import { buildSafeMediaEnv, buildSubtitleBurnCommand, createStandaloneStitcher, pickCjkFontFamily } from '../src/media/stitcher.ts';
 import { StandaloneWorkflowRunner } from '../src/orchestrator/runner.ts';
 import { sanitizeArchiveSegment } from '../src/routes/apps.ts';
@@ -255,5 +257,109 @@ describe('workflow-apps-api standalone end-to-end lifecycle & UI hosting', () =>
     assert.equal(safeEnv.AMR_INTERNAL_TOKEN, undefined);
     assert.equal(safeEnv.HOST_SESSION_RESOLVE_TOKEN, undefined);
     assert.equal(safeEnv.PATH, '/usr/bin');
+  });
+
+  it('enforces PAT scopes, session-owner tags, fail-closed CSRF, concurrency cap, and strict readiness', async () => {
+    assert.equal(verifySameOriginCsrf('POST', { origin: 'https://apps.example.com' }, []), false);
+    assert.equal(verifySameOriginCsrf('GET', {}, []), true);
+    assert.equal(verifySameOriginCsrf('POST', { origin: 'https://apps.example.com' }, ['https://apps.example.com']), true);
+
+    const prodReadiness = createReadinessProbes({ requirePostgres: true });
+    const readyState = await prodReadiness.checkReady();
+    assert.equal(readyState.ok, false);
+    assert.equal(readyState.checks.postgres, false);
+
+    const store = createMemoryWorkflowAppsStore();
+    const storage = createMemoryObjectStorage();
+    const amr = createMockAmrClient();
+    const patOnlyProjects = createDevSessionResolver({
+      authMethod: 'pat',
+      scopes: ['projects:write'],
+      writable: true,
+    });
+    const { app: patApp } = createWorkflowAppsHttpApp({
+      store,
+      storage,
+      amr,
+      sessionResolver: patOnlyProjects,
+      allowedOrigins: ['https://apps.example.com'],
+      concurrencyLimit: 1,
+    });
+
+    const deniedRead = await patApp.request(`${WORKFLOW_APPS_API_PREFIX}/drama-ad/runs`, {
+      headers: { authorization: 'Bearer pat_limited' },
+    });
+    assert.equal(deniedRead.status, 403);
+
+    const deniedBillable = await patApp.request(`${WORKFLOW_APPS_API_PREFIX}/drama-ad/runs`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer pat_limited', 'content-type': 'application/json' },
+      body: JSON.stringify({ items: [{ title: 'Blocked', script: 'A: hi' }] }),
+    });
+    assert.equal(deniedBillable.status, 403);
+
+    const patAssetsOnly = createDevSessionResolver({
+      authMethod: 'pat',
+      scopes: ['assets:read', 'assets:write'],
+      writable: true,
+    });
+    const { app: noMediaApp } = createWorkflowAppsHttpApp({
+      store,
+      storage,
+      amr,
+      sessionResolver: patAssetsOnly,
+      allowedOrigins: ['https://apps.example.com'],
+      concurrencyLimit: 1,
+    });
+    const allowedRead = await noMediaApp.request(`${WORKFLOW_APPS_API_PREFIX}/drama-ad/runs`, {
+      headers: { authorization: 'Bearer pat_assets' },
+    });
+    assert.equal(allowedRead.status, 200);
+    const deniedNoMedia = await noMediaApp.request(`${WORKFLOW_APPS_API_PREFIX}/drama-ad/runs`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer pat_assets', 'content-type': 'application/json' },
+      body: JSON.stringify({ items: [{ title: 'NoMediaScope', script: 'A: hi' }] }),
+    });
+    assert.equal(deniedNoMedia.status, 403);
+
+    const { app: sessionApp } = createWorkflowAppsHttpApp({
+      store,
+      storage,
+      amr,
+      sessionResolver: createDevSessionResolver({ userId: 'u_real', workspaceId: 'ws_real' }),
+      allowedOrigins: ['https://apps.example.com'],
+      concurrencyLimit: 1,
+    });
+    const ownerMismatch = await sessionApp.request(`${WORKFLOW_APPS_API_PREFIX}/drama-ad/runs`, {
+      method: 'POST',
+      headers: {
+        origin: 'https://apps.example.com',
+        'content-type': 'application/json',
+        'x-studio-draft-state': 'owned',
+        'x-studio-draft-user-id': 'u_stale',
+        'x-studio-draft-workspace-id': 'ws_real',
+      },
+      body: JSON.stringify({ items: [{ title: 'StaleTab', script: 'A: hi' }] }),
+    });
+    assert.equal(ownerMismatch.status, 409);
+
+    const queued = await sessionApp.request(`${WORKFLOW_APPS_API_PREFIX}/drama-ad/runs`, {
+      method: 'POST',
+      headers: {
+        origin: 'https://apps.example.com',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        items: [
+          { title: 'Job 1', script: 'A: one' },
+          { title: 'Job 2', script: 'A: two' },
+        ],
+      }),
+    });
+    assert.equal(queued.status, 201);
+    const firstClaim = await store.claimNextQueuedRun('w1', 60_000, 1);
+    assert.ok(firstClaim);
+    const secondBlocked = await store.claimNextQueuedRun('w2', 60_000, 1);
+    assert.equal(secondBlocked, null, 'Second queued run must wait while workspace is at concurrencyLimit=1');
   });
 });

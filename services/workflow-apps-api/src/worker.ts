@@ -16,6 +16,9 @@ export async function startWorkerProcess() {
   if (!config.databaseUrl) {
     throw new Error('DATABASE_URL is required for dedicated workflow-apps-worker');
   }
+  if (config.authMode !== 'dev' && !config.s3Bucket) {
+    throw new Error('S3_BUCKET is required for dedicated workflow-apps-worker in production mode');
+  }
   const pool = new Pool({ connectionString: config.databaseUrl, max: 10 });
   const store = createPgWorkflowAppsStore(pool);
   const storage = config.s3Bucket
@@ -39,13 +42,14 @@ export async function startWorkerProcess() {
         });
 
   const metrics = createWorkflowAppsMetrics();
-  const readiness = createReadinessProbes({ pool, redisUrl: config.redisUrl });
+  const readiness = createReadinessProbes({ pool, redisUrl: config.redisUrl, requirePostgres: true });
   const runner = new StandaloneWorkflowRunner({
     store,
     storage,
     amr,
     stitcher: createStandaloneStitcher(storage),
     defaultLlmModel: config.defaultLlmModel,
+    concurrencyLimit: config.concurrencyLimit,
     metrics,
     pollIntervalMs: config.workerPollIntervalMs,
     idleIntervalMs: config.workerIdleIntervalMs,

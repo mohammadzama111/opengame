@@ -83,7 +83,11 @@ export interface WorkflowAppsStore {
   ): Promise<WorkflowAppRunRecord[]>;
   countActiveRuns(workspaceId: string, appSlug?: string): Promise<number>;
   countTodayCompleted(workspaceId: string, appSlug: string): Promise<number>;
-  claimNextQueuedRun(workerId: string, leaseMs: number): Promise<ClaimedWorkflowRun | null>;
+  claimNextQueuedRun(
+    workerId: string,
+    leaseMs: number,
+    concurrencyLimit?: number,
+  ): Promise<ClaimedWorkflowRun | null>;
   renewRunLease(workspaceId: string, runId: string, workerId: string, leaseMs: number): Promise<boolean>;
   updateRunProgress(
     workspaceId: string,
@@ -307,14 +311,31 @@ export function createPgWorkflowAppsStore(pool: Pool): WorkflowAppsStore {
       return Number(res.rows[0]?.cnt ?? 0);
     },
 
-    async claimNextQueuedRun(workerId, leaseMs) {
+    async claimNextQueuedRun(workerId, leaseMs, concurrencyLimit) {
       const nowMs = Date.now();
       const leaseUntil = new Date(nowMs + leaseMs).toISOString();
+      const limit = concurrencyLimit && concurrencyLimit > 0 ? concurrencyLimit : null;
       const res = await pool.query(
         `WITH candidate AS (
-           SELECT workspace_id, run_id FROM workflow_app_runs
-           WHERE (status = 'queued' OR (status = 'running' AND (lease_until IS NULL OR lease_until < NOW())))
-           ORDER BY created_at_ms ASC
+           SELECT workspace_id, run_id FROM workflow_app_runs q
+           WHERE (
+             (q.status = 'running' AND (q.lease_until IS NULL OR q.lease_until < NOW()))
+             OR (
+               q.status = 'queued'
+               AND (
+                 $4::int IS NULL
+                 OR (
+                   SELECT COUNT(*)::int
+                   FROM workflow_app_runs active
+                   WHERE active.workspace_id = q.workspace_id
+                     AND active.status = 'running'
+                     AND active.lease_until IS NOT NULL
+                     AND active.lease_until >= NOW()
+                 ) < $4::int
+               )
+             )
+           )
+           ORDER BY q.created_at_ms ASC
            LIMIT 1
            FOR UPDATE SKIP LOCKED
          )
@@ -323,7 +344,7 @@ export function createPgWorkflowAppsStore(pool: Pool): WorkflowAppsStore {
          FROM candidate c
          WHERE r.workspace_id = c.workspace_id AND r.run_id = c.run_id
          RETURNING r.*`,
-        [workerId, leaseUntil, nowMs],
+        [workerId, leaseUntil, nowMs, limit],
       );
       if (!res.rows[0]) return null;
       return {
@@ -568,14 +589,30 @@ export function createMemoryWorkflowAppsStore(): WorkflowAppsStore {
       }
       return count;
     },
-    async claimNextQueuedRun(workerId, leaseMs) {
+    async claimNextQueuedRun(workerId, leaseMs, concurrencyLimit) {
       const now = Date.now();
+      const activeByWorkspace = new Map<string, number>();
+      if (concurrencyLimit && concurrencyLimit > 0) {
+        for (const row of runs.values()) {
+          if (row.run.status === 'running' && row.leaseUntilMs !== null && row.leaseUntilMs >= now) {
+            activeByWorkspace.set(
+              row.run.workspaceId,
+              (activeByWorkspace.get(row.run.workspaceId) ?? 0) + 1,
+            );
+          }
+        }
+      }
       const candidates = [...runs.values()]
-        .filter(
-          (row) =>
-            row.run.status === 'queued' ||
-            (row.run.status === 'running' && (row.leaseUntilMs === null || row.leaseUntilMs < now)),
-        )
+        .filter((row) => {
+          if (row.run.status === 'running' && (row.leaseUntilMs === null || row.leaseUntilMs < now)) {
+            return true;
+          }
+          if (row.run.status !== 'queued') return false;
+          if (concurrencyLimit && concurrencyLimit > 0) {
+            return (activeByWorkspace.get(row.run.workspaceId) ?? 0) < concurrencyLimit;
+          }
+          return true;
+        })
         .sort((a, b) => a.run.createdAtMs - b.run.createdAtMs);
       const next = candidates[0];
       if (!next) return null;

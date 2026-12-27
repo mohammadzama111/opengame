@@ -5,6 +5,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { Readable } from 'node:stream';
 import {
   CloudAuthError,
+  hasActorScope,
   verifySameOriginCsrf,
   type CloudAmrClient,
   type CloudSessionResolver,
@@ -86,7 +87,11 @@ export function mountWorkflowAppsRoutes(
   },
 ): void {
   const authMiddleware: MiddlewareHandler<AppsEnv> = async (c, next) => {
+    const hasBearerOnly = Boolean(c.req.header('authorization')?.trim()) && !c.req.header('cookie')?.trim();
+    const devNoOriginBypass = deps.sessionResolver.mode === 'dev' && deps.allowedOrigins.length === 0;
     if (
+      !hasBearerOnly &&
+      !devNoOriginBypass &&
       !verifySameOriginCsrf(
         c.req.method,
         { origin: c.req.header('origin'), referer: c.req.header('referer') },
@@ -114,13 +119,55 @@ export function mountWorkflowAppsRoutes(
     }
   };
 
-  const requireWritable = (c: Context<AppsEnv>) => {
+  const authorize = (
+    c: Context<AppsEnv>,
+    options: { readonly write: boolean; readonly requireMediaGenerate?: boolean; readonly verifySessionOwner?: boolean },
+  ) => {
     const actor = c.get('actor');
-    if (!actor.writable) {
+    if (options.write && !actor.writable) {
       return c.json({ code: 'WORKSPACE_READ_ONLY', error: 'Workspace is currently read-only' }, 403);
+    }
+    const baseScope = options.write ? 'assets:write' : 'assets:read';
+    if (!hasActorScope(actor, baseScope)) {
+      return c.json({ code: 'INSUFFICIENT_SCOPE', error: `Missing required scope: ${baseScope}` }, 403);
+    }
+    if (options.requireMediaGenerate && !hasActorScope(actor, 'media:generate')) {
+      return c.json({ code: 'INSUFFICIENT_SCOPE', error: 'Missing required scope: media:generate' }, 403);
+    }
+    if (options.verifySessionOwner) {
+      const expectedState = c.req.header('x-studio-draft-state');
+      const expectedUserId = c.req.header('x-studio-draft-user-id');
+      const expectedWorkspaceId = c.req.header('x-studio-draft-workspace-id');
+      if (expectedState !== undefined || expectedUserId !== undefined || expectedWorkspaceId !== undefined) {
+        const userOnly = expectedState === 'user-only' && expectedWorkspaceId === undefined;
+        const invalidState =
+          !userOnly && expectedState !== undefined && expectedState !== 'owned' && expectedState !== 'confirmed';
+        const userMismatch = expectedUserId !== actor.userId;
+        const workspaceMismatch = !userOnly && expectedWorkspaceId !== actor.workspaceId;
+        if (userMismatch || workspaceMismatch || invalidState) {
+          const code = userMismatch ? 'DRAFT_OWNER_MISMATCH' : 'DRAFT_WORKSPACE_MISMATCH';
+          return c.json(
+            {
+              code,
+              error: userMismatch
+                ? 'The signed-in account changed. Refresh the page and submit again.'
+                : 'Your workspace changed. Refresh the page and submit again.',
+              current: {
+                user: actor.userId,
+                workspace: actor.workspaceId,
+                label: actor.email || actor.displayName || actor.userId,
+              },
+            },
+            409,
+          );
+        }
+      }
     }
     return null;
   };
+  const readOnly = { write: false } as const;
+  const writeMeta = { write: true } as const;
+  const writeBillable = { write: true, requireMediaGenerate: true, verifySessionOwner: true } as const;
 
   const sub = app.basePath(WORKFLOW_APPS_API_PREFIX);
   sub.use('*', authMiddleware);
@@ -128,13 +175,15 @@ export function mountWorkflowAppsRoutes(
   const tooLarge = (c: Context) => c.json({ code: 'PAYLOAD_TOO_LARGE', error: 'Request payload too large' }, 413);
 
   sub.get('/', async (c) => {
+    const blocked = authorize(c, readOnly);
+    if (blocked) return blocked;
     const actor = c.get('actor');
     const apps = await deps.store.listApps(actor.workspaceId);
     return c.json({ apps });
   });
 
   sub.post('/', bodyLimit({ maxSize: 256 * 1024, onError: tooLarge }), async (c) => {
-    const blocked = requireWritable(c);
+    const blocked = authorize(c, writeMeta);
     if (blocked) return blocked;
     const actor = c.get('actor');
     const body = await readJsonBody<CreateWorkflowAppInput>(c);
@@ -156,6 +205,8 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.get('/:slug', async (c) => {
+    const blocked = authorize(c, readOnly);
+    if (blocked) return blocked;
     const actor = c.get('actor');
     const def = await deps.store.getApp(actor.workspaceId, c.req.param('slug'));
     if (!def) return c.json({ code: 'NOT_FOUND', error: 'Workflow app not found' }, 404);
@@ -163,6 +214,8 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.get('/:slug/bootstrap', async (c) => {
+    const blocked = authorize(c, readOnly);
+    if (blocked) return blocked;
     const actor = c.get('actor');
     const slug = c.req.param('slug');
     const def = await deps.store.getApp(actor.workspaceId, slug);
@@ -185,6 +238,8 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.get('/:slug/models', async (c) => {
+    const blocked = authorize(c, readOnly);
+    if (blocked) return blocked;
     const actor = c.get('actor');
     try {
       const models = await deps.amr.listMediaModels(actor);
@@ -200,6 +255,8 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.post('/:slug/estimate', bodyLimit({ maxSize: 32 * 1024, onError: tooLarge }), async (c) => {
+    const blocked = authorize(c, readOnly);
+    if (blocked) return blocked;
     const body = await readJsonBody<{
       modelPresetId?: string;
       mode?: WorkflowAppRunMode;
@@ -214,6 +271,8 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.get('/:slug/runs', async (c) => {
+    const blocked = authorize(c, readOnly);
+    if (blocked) return blocked;
     const actor = c.get('actor');
     const limit = Number.parseInt(c.req.query('limit') ?? '50', 10) || 50;
     const scope: WorkflowAppQueueScope = c.req.query('scope') === 'mine' ? 'mine' : 'team';
@@ -222,7 +281,7 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.post('/:slug/runs', bodyLimit({ maxSize: 2 * 1024 * 1024, onError: tooLarge }), async (c) => {
-    const blocked = requireWritable(c);
+    const blocked = authorize(c, writeBillable);
     if (blocked) return blocked;
     const actor = c.get('actor');
     const slug = c.req.param('slug');
@@ -263,7 +322,7 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.post('/:slug/runs/approve-batch', bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }), async (c) => {
-    const blocked = requireWritable(c);
+    const blocked = authorize(c, writeBillable);
     if (blocked) return blocked;
     const actor = c.get('actor');
     const slug = c.req.param('slug');
@@ -278,6 +337,8 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.get('/:slug/runs/:runId', async (c) => {
+    const blocked = authorize(c, readOnly);
+    if (blocked) return blocked;
     const actor = c.get('actor');
     const run = await deps.store.getRun(actor, c.req.param('slug'), c.req.param('runId'));
     if (!run) return c.json({ code: 'NOT_FOUND', error: 'Run not found' }, 404);
@@ -285,7 +346,7 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.post('/:slug/runs/:runId/confirm', bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }), async (c) => {
-    const blocked = requireWritable(c);
+    const blocked = authorize(c, writeBillable);
     if (blocked) return blocked;
     const actor = c.get('actor');
     const body = await readJsonBody<{ feedback?: string }>(c);
@@ -295,7 +356,7 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.post('/:slug/runs/:runId/reroll-cast', bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }), async (c) => {
-    const blocked = requireWritable(c);
+    const blocked = authorize(c, writeBillable);
     if (blocked) return blocked;
     const actor = c.get('actor');
     const body = await readJsonBody<{ feedback?: string }>(c);
@@ -320,7 +381,7 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.post('/:slug/runs/:runId/shots/:index/reroll', bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }), async (c) => {
-    const blocked = requireWritable(c);
+    const blocked = authorize(c, writeBillable);
     if (blocked) return blocked;
     const actor = c.get('actor');
     const shotIndex = Number.parseInt(c.req.param('index'), 10);
@@ -345,7 +406,7 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.post('/:slug/runs/:runId/retry-stitch', bodyLimit({ maxSize: 16 * 1024, onError: tooLarge }), async (c) => {
-    const blocked = requireWritable(c);
+    const blocked = authorize(c, writeBillable);
     if (blocked) return blocked;
     const actor = c.get('actor');
     const updated = await deps.store.mutateRunForRequeue(
@@ -363,7 +424,7 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.post('/:slug/runs/:runId/clone', bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }), async (c) => {
-    const blocked = requireWritable(c);
+    const blocked = authorize(c, writeBillable);
     if (blocked) return blocked;
     const actor = c.get('actor');
     const slug = c.req.param('slug');
@@ -407,7 +468,7 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.post('/:slug/runs/:runId/cancel', async (c) => {
-    const blocked = requireWritable(c);
+    const blocked = authorize(c, writeMeta);
     if (blocked) return blocked;
     const actor = c.get('actor');
     const cancelled = await deps.store.cancelRun(actor, c.req.param('slug'), c.req.param('runId'));
@@ -416,6 +477,8 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.get('/:slug/runs/:runId/artifacts/:slot', async (c) => {
+    const blocked = authorize(c, readOnly);
+    if (blocked) return blocked;
     const actor = c.get('actor');
     const run = await deps.store.getRun(actor, c.req.param('slug'), c.req.param('runId'));
     if (!run) return c.json({ code: 'NOT_FOUND', error: 'Run not found' }, 404);
@@ -458,6 +521,8 @@ export function mountWorkflowAppsRoutes(
   });
 
   sub.get('/:slug/runs/:runId/export.zip', async (c) => {
+    const blocked = authorize(c, readOnly);
+    if (blocked) return blocked;
     const actor = c.get('actor');
     const run = await deps.store.getRun(actor, c.req.param('slug'), c.req.param('runId'));
     if (!run) return c.json({ code: 'NOT_FOUND', error: 'Run not found' }, 404);

@@ -5,6 +5,7 @@ import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import '../motion/assets.css';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
+import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { WorkflowAppsHostPage } from './WorkflowAppsHostPage';
 import { DramaAdIntakePanel } from './DramaAdIntakePanel';
 import { DramaAdModals } from './DramaAdModals';
@@ -23,8 +24,9 @@ interface WorkflowAppPageProps {
 }
 
 export function WorkflowAppPage({ slug, onSelectApp }: WorkflowAppPageProps) {
+  const cloudDiskless = useCloudDisklessMode();
   const standaloneEnabled = useCloudFeatureEnabled('workflowAppsStandalone');
-  if (standaloneEnabled) {
+  if (cloudDiskless && standaloneEnabled) {
     return <WorkflowAppsHostPage slug={slug} onSelectApp={onSelectApp} />;
   }
   return <LegacyWorkflowAppPage slug={slug} />;
