@@ -309,7 +309,7 @@ test('account media hints distinguish personal tiers, invalid balances and unfet
     assert.equal(hint.mediaEntitlement, 'not-included', String(balance)); assert.equal(hint.hasBalance, undefined);
   }
   // Free and Go entitle text models only; credits (signup grants, Go allowances, top-ups) never unlock media.
-  for (const [plan, balance, hasBalance] of [['free', '-0.25', false], ['free', '5.00', true], [' Go ', '8.00', true], ['go', '0', false]] as const) {
+  for (const [plan, balance, hasBalance] of [['free', '-0.25', false], ['free', '5.00', true], [' Go ', '8.00', true], ['go', '0', false], ['team_basic', '0', false], ['team_go', '0', false]] as const) {
     const hint = accountMediaState({ ...summary, plan, balance });
     assert.equal(hint.mediaEntitlement, 'not-included', plan + balance); assert.equal(hint.hasBalance, hasBalance, plan + balance);
     assert.equal(hint.reason, 'Signed in; multimodal generation requires OpenDesign Plus or above');
