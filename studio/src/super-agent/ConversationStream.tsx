@@ -4177,7 +4177,8 @@ export function ConversationStream({
                   onAccept: () => {
                     trackStarterPromptTabAccept({
                       examplePrompt, placeholderIdx: motionTab ? motionTabIndex : starterPlaceholderIndex % placeholderPrompts.length,
-                      defaultMotionPrompt, starterStudio, activeModeId: activeMode?.id, isHomeComposer, routeCtx, locale, t,
+                      defaultMotionPrompt, starterStudio, activeModeId: activeMode?.id,
+                      gameGenre: showGameLandingTabs ? modeOptions.gameGenre : null, isHomeComposer, routeCtx, locale, t,
                     });
                     setStarterHandDismissed(true);
                     setSelectedStarter(null);

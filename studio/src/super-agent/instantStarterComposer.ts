@@ -145,19 +145,22 @@ export function trackStarterPromptTabAccept(params: {
   defaultMotionPrompt: boolean | null;
   starterStudio: PromptStarterStudio | null;
   activeModeId?: SuperAgentCreationModeId;
+  gameGenre?: string | null;
   isHomeComposer: boolean;
   routeCtx: RouteTrackingCtx;
   locale: string;
   t: Translate;
 }) {
-  const { examplePrompt, placeholderIdx, defaultMotionPrompt, starterStudio, activeModeId, isHomeComposer, routeCtx, locale, t } = params;
+  const { examplePrompt, placeholderIdx, defaultMotionPrompt, starterStudio, activeModeId, gameGenre, isHomeComposer, routeCtx, locale, t } = params;
   const studioKey = sanitizeSnakeEnum(starterStudio ?? activeModeId ?? 'agent') ?? 'agent';
   const acceptedMatch = resolveInstantStarterMatch({ text: examplePrompt, studio: starterStudio, locale, translateFn: t });
   const acceptedMeta = acceptedMatch ? resolveInstantStarterTrackingMeta(acceptedMatch) : null;
   const optionValue = acceptedMeta?.starterId
     ?? (isHomeComposer
       ? HOME_PLACEHOLDER_IDS[placeholderIdx] ?? `home_placeholder_${placeholderIdx + 1}`
-      : `${defaultMotionPrompt ? 'motion_default' : studioKey}_${placeholderIdx + 1}`);
+      : gameGenre
+        ? `game_${sanitizeSnakeEnum(gameGenre) ?? 'other'}`
+        : `${defaultMotionPrompt ? 'motion_default' : studioKey}_${placeholderIdx + 1}`);
   trackV2ElementClicked(
     {
       page: isHomeComposer ? 'home' : routeCtx.page,
