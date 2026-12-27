@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
+import { createCloudTracking } from '../../src/cloud-tracking.ts';
 import { serializeJob } from '../../src/entrypoints/media-job-response.ts';
 import { GatewayError, type GatewaySubmitInput } from '../../src/services/model-gateway.ts';
 import { OpenDesignModelGateway } from '../../src/services/opendesign-adapter.ts';
@@ -54,9 +55,22 @@ it('prefers one SDK preflight, preserving actor, grant, validated payload order 
   assert.deepEqual(calls, ['images.generations', 'submit']);
 });
 
-for (const action of ['upgrade', 'topup'] as const) {
-  it(`persists safe ${action} guidance through the worker without switching models or submitting`, async () => {
-    const code = action === 'upgrade' ? 'signup_grant_restricted' : 'insufficient_balance';
+for (const [action, stage, code] of [
+  ['upgrade', 'preflight', 'signup_grant_restricted'],
+  ['topup', 'preflight', 'insufficient_balance'],
+  ['topup', 'submit', 'insufficient_credits'],
+] as const) {
+  it(`persists safe ${action} guidance after ${stage} rejection without additional submissions`, async t => {
+    const events: Array<{ event: string; properties: Record<string, unknown> }> = [];
+    const cloudTracking = createCloudTracking('2.2.0', {
+      APP_TRACKING_ENABLED: '1', APP_TRACKING_ENV: 'test', APP_POSTHOG_TOKEN: ['phc', 't'.repeat(16)].join('_'),
+    }, {
+      posthogFetch: async (_url, init) => {
+        events.push(...JSON.parse(String(init?.body)).batch);
+        return Response.json({ status: 1 });
+      },
+    });
+    t.after(() => cloudTracking.shutdown());
     const candidate = { model: 'image', parameters: { resolution: '1K' }, provisional: false };
     const alternatives: Array<{ model: string; parameters: Record<string, string>; provisional: boolean; prompt?: string }> = action === 'upgrade' ? [
       { ...candidate, prompt: 'private prompt' },
@@ -67,34 +81,47 @@ for (const action of ['upgrade', 'topup'] as const) {
     const gateway = new OpenDesignModelGateway({
       ...options,
       velaClient: () => ({
-        guidanceFor: () => ({
+        guidanceFor: rawCode => rawCode !== code ? undefined : ({
           action, upgradeUrl: 'https://account.example.test/pricing/',
           ...(action === 'topup' ? { rechargeUrl: 'https://account.example.test/cloud/dashboard?workspaceId=team%26billing%3Dother&billing=recharge' } : {}),
         }),
         async preflight(envelope) {
           calls.push(envelope.operation);
+          if (stage === 'submit') return { ok: true, prepared: { ...envelope, rule_version: 'v1' } };
           return { ok: false, code, action, alternatives, guidance: { upgradeUrl: 'https://untrusted.invalid' } };
         },
         async prepare() { assert.fail('Unexpected prepare'); },
-        async submitPrepared() { calls.push('submit'); return { taskId: 'unexpected' }; },
+        async submitPrepared() {
+          calls.push('submit');
+          throw { code, status: 402, guidance: { rechargeUrl: 'https://untrusted.invalid' } };
+        },
       }),
     });
-    const row = makeJobRow({ inputPayload: { ...input, ...ctx, assetName: 'Image', caller: 'own_agent' } });
+    const row = makeJobRow({ inputPayload: { ...input, ...ctx, appUserId: 'actor', assetName: 'Image', caller: 'own_agent' } });
     await assert.rejects(processMediaGenerateJob({
       db: createStatefulJobDb({ row }), storage: {} as never,
       library: new FakeLibraryFileStore(),
       eventBus: { publish: async () => 1, subscribe: async () => async () => {} },
       workerId: 'preflight-worker', logger: SILENT_LOGGER,
-      gateway,
+      gateway, cloudTracking,
     }, 'generate_media', { jobId: JID, workspaceId: WID }), (err: unknown) => {
       assert.ok(err instanceof TerminalMediaJobError);
       assert.equal(err.rejected, true);
       assert.ok(err.cause instanceof GatewayError);
+      assert.equal(err.cause.status, action === 'topup' ? 402 : 403);
+      assert.equal(err.cause.upstreamCode, code);
+      assert.equal(err.cause.outcomeUnknown, false);
       assert.equal(err.cause.preflight?.action, action);
       assert.equal(err.cause.retryable, false);
       return true;
     });
-    assert.deepEqual(calls, ['images.generations']);
+    assert.deepEqual(calls, stage === 'submit' ? ['images.generations', 'submit'] : ['images.generations']);
+    await cloudTracking.flush();
+    assert.deepEqual(events.map(e => [e.event, e.properties.outcome]), [['generation_finished', 'failure']]);
+    if (stage === 'submit') {
+      assert.equal(events[0]!.properties.failure_code, 'insufficient_balance');
+      assert.equal(row.errorCode, 'insufficient_balance');
+    }
     assert.equal(row.state, 'failed');
     assert.equal(row.remoteId, null);
     assert.deepEqual(row.inputPayload.parameters, { resolution: '4K' });
@@ -103,6 +130,7 @@ for (const action of ['upgrade', 'topup'] as const) {
     assert.equal(job.upgradeUrl, 'https://account.example.test/pricing/');
     assert.equal(job.topupUrl, action === 'topup'
       ? 'https://account.example.test/cloud/dashboard?workspaceId=team%26billing%3Dother&billing=recharge' : undefined);
+    if (action === 'topup') assert.partialDeepStrictEqual(job.topup, { url: job.topupUrl });
     assert.deepEqual(job.alternatives, action === 'upgrade' ? [candidate] : []);
     assert.deepEqual(job.preflight, row.resultJson?.preflight);
     assert.doesNotMatch(JSON.stringify([row.resultJson, row.errorMessage]), /private|untrusted/);
@@ -125,3 +153,31 @@ it('fails closed on a changed preflight payload even if the legacy prepare metho
   await assert.rejects(gateway.submitTask(ctx, input), { status: 502 });
   assert.deepEqual(calls, ['preflight']);
 });
+
+for (const code of ['request_state_unknown', 'unexpected_business_code', undefined]) {
+  it(`does not infer billing guidance from an HTTP 402 with ${code ?? 'no code'}`, async () => {
+    const calls: string[] = [];
+    const gateway = new OpenDesignModelGateway({
+      ...options,
+      velaClient: () => ({
+        async prepare(envelope) { return { ...envelope, rule_version: 'v1' }; },
+        async submitPrepared(_prepared, controls) {
+          calls.push('submit');
+          controls.onSubmissionKey?.({ idempotencyKey: controls.idempotencyKey, fingerprint: 'a'.repeat(64) });
+          throw { code, status: 402, guidance: { action: 'topup', rechargeUrl: 'https://untrusted.invalid' } };
+        },
+        guidanceFor() { calls.push('guidance'); return undefined; },
+        images: { async recover() { calls.push('recover'); return { status: 'pending', taskId: 'unconfirmed' }; } },
+      }),
+    });
+    await assert.rejects(gateway.submitTask(ctx, input), (error: unknown) => {
+      assert.ok(error instanceof GatewayError);
+      assert.equal(error.status, 402);
+      assert.equal(error.outcomeUnknown, code === 'request_state_unknown');
+      assert.equal(error.preflight, undefined);
+      assert.doesNotMatch(error.message, /untrusted/);
+      return true;
+    });
+    assert.deepEqual(calls, code === 'request_state_unknown' ? ['submit', 'recover'] : code ? ['submit', 'guidance'] : ['submit']);
+  });
+}

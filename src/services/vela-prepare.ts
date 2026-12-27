@@ -179,6 +179,17 @@ export async function submitPreparedTask(
     }
     if (status && status >= 400) {
       failure = paidSubmissionError(velaGatewayError(details, status, rawCode));
+      // A balance check can fail after preflight. Only the workspace-bound SDK
+      // helper can authorize links, never the remote error or HTTP status alone.
+      if (!failure.outcomeUnknown && status === 402 && rawCode) {
+        const guidance = client.guidanceFor?.(rawCode);
+        if (guidance?.action === 'topup' && guidance.rechargeUrl) {
+          const { action, rechargeUrl, upgradeUrl } = guidance;
+          throw new GatewayError(failure.code, `${failure.message} Top up at ${rechargeUrl} before retrying.`, {
+            ...failure, retryable: false, preflight: { action, code: rawCode, alternatives: [], rechargeUrl, upgradeUrl },
+          });
+        }
+      }
       if (!failure.outcomeUnknown) throw failure;
     }
     if (rawCode === 'aborted' || rawCode === 'cancelled') key = undefined;
