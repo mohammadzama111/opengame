@@ -324,7 +324,10 @@ it('opens the guest onboarding modal instead of redirecting directly when the mo
       hookId: 'studio_generate',
       attribution: { studioId: 'game' },
     });
-    expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
+    // Kept from the moment the dialog opens, for a refresh only.
+    expect(JSON.parse(readStorage('session', DRAFT_KEY)!)).toMatchObject({
+      text: 'Build a cozy island farming game', refresh: { identity: null },
+    });
     expect(modalRequests[0].preferPopup).toBeFalsy();
     expect(modalRequests[0].onAuthSuccess).toBeUndefined();
     // The confirmation persists the draft just before document navigation.
@@ -526,7 +529,7 @@ it('opens media sign-in in place and preserves the template model if sign-in red
     expect(onSend).not.toHaveBeenCalled();
     expect(startAccountLogin).not.toHaveBeenCalled();
     expect(modalRequests[0]).toMatchObject({ mode: 'guest', hookId: 'studio_generate', preferPopup: true });
-    expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(JSON.parse(sessionStorage.getItem(DRAFT_KEY)!).refresh).toBeTruthy();
     modalRequests[0].onBeforeAuthRedirect?.();
     expect(JSON.parse(sessionStorage.getItem(DRAFT_KEY)!)).toMatchObject({
       text: expect.stringContaining('a young witch'),
@@ -635,3 +638,91 @@ it.each(['cancelled', 'expired', 'logged out', 'unknown return'])(
     }
   },
 );
+
+const editorText = () => container!.querySelector('.om-sa-composer-editor')?.textContent ?? '';
+const reload = () => {
+  act(() => { root!.unmount(); });
+  root = createRoot(container!);
+};
+const cloudSend = {
+  runtimes: [{
+    id: PILOT_RUNTIME_ID, kind: 'remote-service', name: 'Cloud', status: 'online',
+    agents: [{
+      id: PILOT_AGENT_ID, label: 'Cloud', bin: PILOT_AGENT_ID, icon: 'cloud', website: '', installed: true, auth: 'signed-in',
+      models: [{ id: 'cloud-model', label: 'Cloud model', source: 'cli', default: true }],
+    }],
+    runnableAgentIds: [PILOT_AGENT_ID],
+  } satisfies AgentRuntimeInfo],
+  selection: { runtimeId: PILOT_RUNTIME_ID, engine: PILOT_AGENT_ID, model: 'cloud-model', reasoning: 'default' } satisfies AgentSelection,
+};
+
+it('keeps the prompt when a guest refreshes repeatedly behind the sign-in dialog', async () => {
+  const requests: EntitlementModalRequest[] = [];
+  const unsubscribe = subscribeEntitlementModal(request => requests.push(request));
+  try {
+    render('Keep this prompt after a refresh');
+    await flush();
+    await act(async () => { sendButton()!.click(); });
+    expect(requests).toHaveLength(1);
+
+    // No pagehide here: a crashed tab still has the copy saved when the dialog opened.
+    reload();
+    const first = render();
+    await flush();
+    expect(editorText()).toContain('Keep this prompt after a refresh');
+    expect(first.onSend).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
+
+    window.dispatchEvent(new Event('pagehide'));
+    reload();
+    const second = render();
+    await flush();
+    expect(editorText()).toContain('Keep this prompt after a refresh');
+    expect(second.onSend).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+  }
+});
+
+it('restores but never sends when sign-in finishes while the page reloads', async () => {
+  render('Review me after signing in');
+  await flush();
+  window.dispatchEvent(new Event('pagehide'));
+  reload();
+  cloudState.guest = false;
+  const { onSend } = render(undefined, undefined, cloudSend);
+  await flush();
+  expect(editorText()).toContain('Review me after signing in');
+  expect(onSend).not.toHaveBeenCalled();
+  expect(readStorage('session', DRAFT_KEY)).toBeNull();
+});
+
+it('drops a refresh draft after an account sign-out', async () => {
+  render('Text from the previous visitor');
+  await flush();
+  window.dispatchEvent(new Event('pagehide'));
+  expect(readStorage('session', DRAFT_KEY)).not.toBeNull();
+  reload();
+  writeStorage('local', 'om:studio-logout-revision', 'signed-out');
+  render();
+  await flush();
+  expect(editorText()).not.toContain('previous visitor');
+  expect(readStorage('session', DRAFT_KEY)).toBeNull();
+});
+
+it('does not back up text still on screen after an account signs out', async () => {
+  render('Typed while signed in');
+  await flush();
+  writeStorage('local', 'om:studio-logout-revision', 'signed-out-in-place');
+  window.dispatchEvent(new Event('pagehide'));
+  expect(readStorage('session', DRAFT_KEY)).toBeNull();
+});
+
+it('does not replace a sign-in draft when the page unloads', async () => {
+  render('A later edit');
+  await flush();
+  const pending = JSON.stringify({ text: 'Sent with sign-in', sendTicket: 'ticket', revision: null, returnTo: '/' });
+  writeStorage('session', DRAFT_KEY, pending);
+  window.dispatchEvent(new Event('pagehide'));
+  expect(readStorage('session', DRAFT_KEY)).toBe(pending);
+});

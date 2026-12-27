@@ -1,4 +1,4 @@
-import { CARRY_STUDIO_DRAFTS_KEY, STUDIO_DRAFT_OWNER_KEY as ownerKey } from '../../../shared/draft-carry';
+import { CARRY_PENDING_DRAFT_KEY, CARRY_STUDIO_DRAFTS_KEY, STUDIO_DRAFT_OWNER_KEY as ownerKey } from '../../../shared/draft-carry';
 import { hostedPopupApi } from '../utils/hostedPopup';
 import { guestDraftOwner, guestOwnerKey } from './studioDraftOwner';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
@@ -105,10 +105,26 @@ export function bindStudioStorage(storage: Storage, shared: Storage | null, scop
   storage.setItem(ownerKey, binding);
 }
 
+// A Home brief is saved as soon as sign-in opens, so it can outlive the account that later adopted it.
+function discardHomeBrief(storage: Storage) {
+  const raw = storage.getItem(CARRY_PENDING_DRAFT_KEY);
+  if (raw === null) return;
+  try {
+    const action = (JSON.parse(raw) as { action?: string } | null)?.action;
+    if (action !== 'create_brief' && action !== 'create_game') return;
+  } catch {
+    // An unreadable draft cannot be restored. Remove it with the rest of the session.
+  }
+  removeStoredValue(storage, CARRY_PENDING_DRAFT_KEY);
+}
+
 function retireStudioDrafts() {
   try {
     const storage = safeSessionStorage();
-    if (storage) discardSession(storage);
+    if (storage) {
+      discardSession(storage);
+      discardHomeBrief(storage);
+    }
   } finally {
     for (const listener of listeners) listener();
   }

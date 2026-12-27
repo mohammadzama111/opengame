@@ -1350,7 +1350,7 @@ export function ConversationStream({
     pickerStudioId,
     routeCtx, guestDraftIdentity, resourceIdentity, uploadState, incompleteUploads,
     hasAttachments: Boolean(attachments.length || inlineMentions.length || localMotionFiles.length),
-    mountedRef, activeRef, sendVersion, effectiveScopeKey, isHomeComposer, cloudGuest, notifyUnsent, cloneUrl,
+    active, mountedRef, activeRef, sendVersion, effectiveScopeKey, isHomeComposer, cloudGuest, notifyUnsent, cloneUrl,
   });
 
   // Coding turns run without OpenMotion media tools on every engine, so the media hint does not apply.
@@ -1607,6 +1607,8 @@ export function ConversationStream({
       setText(saved.text);
       composerRef.current?.setPlainText(saved.text);
     }
+    // A page refresh is not a return from sign-in.
+    if (saved.refresh) return;
     resumeAgentReturn(saved, returnOwner, Boolean(picked));
     const restoredWorkId = picked ? sanitizeV2EntityId(picked.id) : undefined;
     if (!routeCtx.suppressed) {

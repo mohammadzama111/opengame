@@ -267,6 +267,37 @@ it.each(['signed in', 'guest sign-in', 'cancelled sign-in', 'retry'])('sends a h
   expect(readAuthPendingDraft()).toBeNull();
 });
 
+it.each(['guest', 'next account'])('keeps an open Home brief across a refresh for the %s only when it is theirs', async visitor => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-09T12:00:00+08:00'));
+  vi.stubGlobal('__OM_SOURCE_PRODUCT__', 'opengame');
+  setCloudFeatureOverridesForTest({ gameStudio: true });
+  setCloudAuthHint('guest');
+  stubGuestApi();
+  history.replaceState(null, '', '/explore');
+  await mountApp();
+  const input = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Create anything"]')!;
+  const prompt = 'Race gliders through a canyon.';
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), prompt);
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => host.querySelector<HTMLButtonElement>('.om-home-agent button[aria-label="Send"]')!.click());
+  // Saved with the dialog still open, before any sign-in method is chosen.
+  expect(readAuthPendingDraft()).toMatchObject({ action: 'create_brief', instruction: prompt });
+  expect(readAuthPendingDraft()?.autoResume).toBeUndefined();
+  if (visitor === 'next account') {
+    const { setPrivateSwrIdentity } = await import('./swrCache');
+    setPrivateSwrIdentity({ userId: 'first', workspaceId: 'w' });
+    setPrivateSwrIdentity(null);
+  }
+  act(() => root.unmount());
+  host.remove();
+  await mountApp();
+  expect(input().value).toBe(visitor === 'guest' ? prompt : '');
+  expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => init?.method === 'POST' && /\/(games|chats|turn)$/.test(String(url)))).toEqual([]);
+});
+
 it.each(['email mismatch', 'blocked provider'])('handles a pending favorite on a signed-in return after %s', async reason => {
   const popup = await import('../utils/hostedPopup');
   const api = vi.spyOn(popup, 'hostedPopupApi', 'get').mockReturnValue('https://accounts.example.test');

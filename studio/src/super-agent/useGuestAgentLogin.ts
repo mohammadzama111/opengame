@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { GameCard } from '../../../shared/game-contract';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import { useI18n } from '../i18n/I18n';
@@ -26,6 +26,8 @@ type GuestSendDraft = {
   owner?: DraftOwner;
   revision?: string | null;
   reviewOwner?: boolean;
+  /** An unsent draft kept only for a page refresh. It restores text and never authorizes a send. */
+  refresh?: { identity: string | null; revision: string | null };
   text: string;
   example: boolean;
   gameTemplate: GameCard | null;
@@ -50,12 +52,28 @@ function storeAgentDraft(draft: GuestSendDraft) {
   }
 }
 
+function canRestoreAfterRefresh(saved: GuestSendDraft, cloudGuest: boolean) {
+  if (!saved.refresh || saved.refresh.revision !== logoutRevision()) return false;
+  if (saved.refresh.identity === getPrivateSwrIdentity()) return true;
+  // The guest finished signing in while the page was reloading.
+  return !cloudGuest && saved.refresh.identity === null && Boolean(saved.savedAt && Date.now() - saved.savedAt < agentTtl);
+}
+
 export function retireAgentBackup(text: string) {
   try {
     const saved = JSON.parse(readStorage('session', GUEST_SEND_DRAFT_KEY) ?? 'null');
     if (saved?.owner && saved.text === text && ownsDraft(saved.owner)) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
   } catch {
     console.warn('[auth] Could not remove the saved Agent draft.');
+  }
+}
+
+function readRevision(): string | null | undefined {
+  try {
+    return logoutRevision();
+  } catch {
+    // fail-open: Without a readable revision there is no safe owner for a refresh draft.
+    return undefined;
   }
 }
 
@@ -75,6 +93,11 @@ export function readAgentDraft(
     saved = JSON.parse(raw) as GuestSendDraft;
     if (!saved || (saved.returnTo && !matchesAuthReturnPath(saved.returnTo))) return;
     if (typeof saved.text !== 'string') return;
+    if (saved.refresh) {
+      writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
+      if (!canRestoreAfterRefresh(saved, cloudGuest)) return;
+      return { saved, returnOwner };
+    }
     if (saved.sendTicket && !saved.owner && !saved.reviewOwner && cloudGuest && cancelledLoginReturn() &&
         !getPrivateSwrIdentity() && saved.revision === logoutRevision() &&
         saved.savedAt && Date.now() - saved.savedAt < agentTtl) {
@@ -121,6 +144,7 @@ interface GuestLoginOptions {
   uploadState: RefObject<{ resourceIdentity: string }>;
   incompleteUploads: () => boolean;
   hasAttachments: boolean;
+  active: boolean;
   mountedRef: RefObject<boolean>;
   activeRef: RefObject<boolean>;
   sendVersion: RefObject<number>;
@@ -133,7 +157,7 @@ interface GuestLoginOptions {
 
 export function useGuestAgentLogin({
   getDraft, pickerStudioId, routeCtx, guestDraftIdentity, resourceIdentity, uploadState,
-  incompleteUploads, hasAttachments, mountedRef, activeRef, sendVersion, effectiveScopeKey,
+  incompleteUploads, hasAttachments, active, mountedRef, activeRef, sendVersion, effectiveScopeKey,
   isHomeComposer, cloudGuest, notifyUnsent, cloneUrl,
 }: GuestLoginOptions) {
   const { t } = useI18n();
@@ -144,6 +168,36 @@ export function useGuestAgentLogin({
   const guestSignInIntentRef = useRef<string | null>(null);
   const guestDraftIdentityRef = useRef(guestDraftIdentity);
   guestDraftIdentityRef.current = guestDraftIdentity;
+  // An account change while this composer is mounted may leave the previous user's text in the editor.
+  const [mountRevision] = useState(readRevision);
+  const draftRef = useRef({ getDraft, cloneUrl });
+  draftRef.current = { getDraft, cloneUrl };
+  // Unlike a sign-in draft, this copy only survives a refresh. It must not replace a sign-in in progress.
+  function saveRefreshDraft() {
+    if (mountRevision === undefined) return;
+    try {
+      const raw = readStorage('session', GUEST_SEND_DRAFT_KEY);
+      if (raw !== null && !(JSON.parse(raw) as GuestSendDraft | null)?.refresh) return;
+      const revision = logoutRevision();
+      const { getDraft: read, cloneUrl: url } = draftRef.current;
+      const draft = read();
+      const hasDraft = Boolean(draft.text.trim() || draft.gameTemplate || draft.projectStarterId || url);
+      writeStorage('session', GUEST_SEND_DRAFT_KEY, hasDraft && revision === mountRevision ? JSON.stringify({
+        ...draft, returnTo: currentReturnToPath(), savedAt: Date.now(),
+        refresh: { identity: getPrivateSwrIdentity(), revision },
+      } satisfies GuestSendDraft) : null);
+    } catch {
+      console.warn('[auth] Could not keep the Agent draft for a refresh.');
+    }
+  }
+  const saveRefreshDraftRef = useRef(saveRefreshDraft);
+  saveRefreshDraftRef.current = saveRefreshDraft;
+  useEffect(() => {
+    if (!active || !cloudGuest) return;
+    const onPageHide = () => saveRefreshDraftRef.current();
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [active, cloudGuest]);
   async function startSignInToSend(pickerEntryId?: string) {
     const snapshot = getDraft();
     const { text, gameTemplate } = snapshot;
@@ -187,6 +241,7 @@ export function useGuestAgentLogin({
         && guestSignInIntentRef.current === entryId && guestDraftIdentityRef.current === guestDraftIdentity;
       const agentSend = hostedPopupApi && !pickerEntryId && isHomeComposer && !gameTemplate && text.trim();
       const initialOwner = getPrivateSwrIdentity();
+      saveRefreshDraft();
       openEntitlementModal({
         mode: 'guest',
         hookId,
@@ -229,7 +284,8 @@ export function useGuestAgentLogin({
         onAuthCancel: () => {
           if (guestSignInIntentRef.current === entryId) guestSignInIntentRef.current = null;
           try {
-            if (readStorage('session', GUEST_SEND_DRAFT_KEY) === serializedDraft) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
+            const saved = readStorage('session', GUEST_SEND_DRAFT_KEY);
+            if (saved !== null && (saved === serializedDraft || JSON.parse(saved)?.refresh)) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
           } catch {
             console.warn('[auth] Could not clear the cancelled Agent draft.');
           }
