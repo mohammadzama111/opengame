@@ -108,7 +108,7 @@ export async function fakeFeishu(t: TestContext, request: typeof fetch = globalT
 export const pgOnly = { skip: !runtimeEnv.source.OPENMOTION_TEST_DATABASE_URL };
 export async function pgReview(t: TestContext, autoApproveEnabled = false,
   seoLlmConfig?: import('../../src/services/html-community/seo-enrichment.ts').HtmlSeoLlmConfig,
-  options: { review?: ReviewConfig; schemaVersion?: 37 } = {}) {
+  options: { review?: ReviewConfig; schemaVersion?: 39 } = {}) {
   const url = new URL(runtimeEnv.source.OPENMOTION_TEST_DATABASE_URL!);
   const schema = 'review_' + randomBytes(10).toString('hex');
   url.searchParams.set('options', '-c search_path=' + schema);
@@ -119,8 +119,8 @@ export async function pgReview(t: TestContext, autoApproveEnabled = false,
     await Promise.allSettled(background);
     try { await pool.query('DROP SCHEMA ' + schema + ' CASCADE'); } finally { await close(); }
   });
-  const migrations = ['0035_html_community', '0036_html_community_deployments', '0037_html_community_seo_enrichment'];
-  if (options.schemaVersion !== 37) migrations.push('0038_html_review_cards');
+  const migrations = ['0037_html_community', '0038_html_community_deployments', '0039_html_community_seo_enrichment'];
+  if (options.schemaVersion !== 39) migrations.push('0040_html_review_cards');
   for (const name of migrations) {
     await pool.query(await readFile(new URL('../../src/db/migrations/' + name + '.sql', import.meta.url), 'utf8'));
   }

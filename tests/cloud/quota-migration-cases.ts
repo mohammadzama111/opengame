@@ -83,6 +83,10 @@ export function registerQuotaMigrationTests(base: string | undefined) {
     assert.equal(Number(complete[35].created_at), 1798617600000);
     assert.equal(Number(complete[36].created_at), 1798704000000);
     assert.equal(Number(complete[37].created_at), 1798790400000);
+    assert.equal(Number(complete[38].created_at), 1798876800000);
+    assert.equal(Number(complete[39].created_at), 1798963200000);
+    assert.equal(Number(complete[40].created_at), 1799049600000);
+    assert.equal(Number(complete[41].created_at), 1799136000000);
   });
 
   test('a second migration process waits beyond the DDL lock timeout and exits without replaying SQL', { skip: !base }, async t => {

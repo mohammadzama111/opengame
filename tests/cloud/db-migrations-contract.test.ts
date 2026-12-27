@@ -65,7 +65,7 @@ function stripSqlComments(sqlText: string): string {
 
 describe('Database migrations contract', () => {
   it('matches community tables across the schema, migration and live contract', async () => {
-    const communityMigrations = ['0035_html_community.sql', '0036_html_community_deployments.sql'];
+    const communityMigrations = ['0037_html_community.sql', '0038_html_community_deployments.sql'];
     const sql = stripSqlComments((await Promise.all(communityMigrations.map(file => readFile(path.join(MIGRATIONS_DIR, file), 'utf8')))).join('\n'));
     const created = [...sql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?"(html_community_\w+)"/gi)].map(match => match[1]).sort();
     const expected = Object.values(communitySchema).map(table => getTableName(table)).sort();
@@ -296,7 +296,7 @@ describe('auth_sessions.lineage_root (merged-site sign-in lineage)', () => {
  */
 const ROLLBACK_SQL = [
   'DROP TABLE IF EXISTS "studio_products"',
-  `DELETE FROM drizzle."__drizzle_migrations" WHERE created_at IN (1798272000000, 1798358400000, 1798444800000, 1798531200000, 1798617600000, 1798704000000, 1798790400000, 1798876800000, 1798963200000)`,
+  `DELETE FROM drizzle."__drizzle_migrations" WHERE created_at >= 1798272000000`,
 ];
 
 const product = (id: string, overrides: Partial<StudioProduct> = {}): StudioProduct => ({
@@ -331,12 +331,15 @@ describe('studio_products table', { skip: !ONLINE_DB_URL }, () => {
         const handle = createDbHandle({ connectionString });
         try {
           const journal = JSON.parse(await readFile(JOURNAL_PATH, 'utf8'));
-          // The original journal used the deployment timestamp for SEO and the next one for cards.
+          // Recreate the pre-cloud HTML fork with the original timestamps and unchanged SQL.
+          const html = journal.entries.splice(37, 5);
+          journal.entries.length = 35;
           if (legacy) {
-            journal.entries[36].tag = '0037_html_community_seo_enrichment';
-            journal.entries[37].tag = '0038_html_review_cards';
+            html.splice(1, 1); // SEO and cards occupied the next two slots before the ledger existed.
           }
-          journal.entries.length = legacy ? 38 : 39;
+          for (const [offset, entry] of (legacy ? html.slice(0, 3) : html).entries()) {
+            journal.entries.push({ ...entry, idx: 35 + offset, when: 1798617600000 + offset * 86400000 });
+          }
           await mkdir(path.join(folder, 'meta'));
           for (const { tag } of journal.entries) {
             await copyFile(path.join(MIGRATIONS_DIR, tag + '.sql'), path.join(folder, tag + '.sql'));
@@ -371,6 +374,7 @@ describe('studio_products table', { skip: !ONLINE_DB_URL }, () => {
         const journalRows = () => query('SELECT id, hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id');
         try {
           const journal = JSON.parse(await readFile(JOURNAL_PATH, 'utf8'));
+          const expectedTail = journal.entries.slice(32).map((entry: { when: number }) => entry.when);
           const site = history === 'site' || history === 'unknown';
           journal.entries.length = history === 'production' ? 29 : site ? 31 : 30;
           await mkdir(path.join(folder, 'meta'));
@@ -418,8 +422,8 @@ describe('studio_products table', { skip: !ONLINE_DB_URL }, () => {
           const migrated = await journalRows();
           assert.deepEqual(migrated.slice(0, original.length), original);
           assert.deepEqual(
-            migrated.slice(-8).map(row => Number(row.created_at)),
-            [1798358400000, 1798444800000, 1798531200000, 1798617600000, 1798704000000, 1798790400000, 1798876800000, 1798963200000],
+            migrated.filter(row => Number(row.created_at) >= 1798358400000).map(row => Number(row.created_at)),
+            expectedTail,
           );
           await runMigrations({ connectionString });
           assert.deepEqual(await journalRows(), migrated);

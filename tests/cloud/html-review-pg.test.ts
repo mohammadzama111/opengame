@@ -273,15 +273,15 @@ test('an old lease cannot overwrite a later delivery after manual retry', pgOnly
   assert.equal(h.messages.size, 1);
 });
 
-test('disabled delivery accepts submissions before migration 0037', pgOnly, async t => {
-  const h = await pgReview(t, false, undefined, { review: {}, schemaVersion: 37 });
+test('disabled delivery accepts submissions before migration 0040', pgOnly, async t => {
+  const h = await pgReview(t, false, undefined, { review: {}, schemaVersion: 39 });
   const { submission } = await h.service.uploadAndDeploy(author, bundle);
   assert.equal(submission.moderationStatus, 'pending');
   assert.equal(await h.store.countPendingModeration(), 1);
   assert.equal((await h.pool.query("SELECT to_regclass('html_review_cards') AS name")).rows[0].name, null);
 });
 
-test('an invalid reviewer entry disables all review work while screening still records a hold on 0036', pgOnly, async t => {
+test('an invalid reviewer entry disables all review work while screening still records a hold on 0039', pgOnly, async t => {
   const review = { ...config, FEISHU_HTML_REVIEW_OPEN_IDS: reviewerA + ',invalid' };
   const h = await pgReview(t, true, {
     enabled: true, model: 'fixture', apiKey: crypto.randomUUID(), baseUrl: 'https://example.invalid/internal/v1',
@@ -289,7 +289,7 @@ test('an invalid reviewer entry disables all review work while screening still r
       category: 'other', tags: null, seoTitle: 'Orbital overview', seoDescription: null, seoOverview: null,
       faqs: null, i18n: null, moderationHint: 'review',
     }) } }] }),
-  }, { review, schemaVersion: 37 });
+  }, { review, schemaVersion: 39 });
   const finish = t.mock.method(h.store, 'finishReviewScreening');
   const { submission } = await h.service.uploadAndDeploy(author, bundle);
   await h.screening();
