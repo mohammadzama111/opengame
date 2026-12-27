@@ -191,7 +191,7 @@
 }
 
 .od-wa-render-label .od-wa-mono {
-  font-size: 11px;
+  font-size: var(--od-text-xs);
   font-weight: 400;
 }
 
