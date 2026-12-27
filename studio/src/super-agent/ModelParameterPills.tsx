@@ -17,8 +17,7 @@ import {
   resolutionLockedTier,
   resolveLockedResolutionUpgradeTarget,
 } from '../motion/ModelPickerMenu';
-import { newCampaignEntryId, useBlackFridayActive } from '../motion/campaignAttribution';
-import { ResolutionBarExposure, trackResolutionBarClick } from '../motion/resolutionBarTracking';
+import { useBlackFridayActive } from '../motion/campaignAttribution';
 import {
   applyModelParamChange,
   effectiveFieldValue,
@@ -74,7 +73,6 @@ export function ModelParameterPills({
   onChange: (nextValues: Record<string, unknown>, chosenField?: string) => void;
 }) {
   const { t } = useI18n();
-  const [resBarEntryId, setResBarEntryId] = useState(newCampaignEntryId);
   const campaign = useBlackFridayActive();
   const inline = Boolean(inlineParameters);
 
@@ -110,10 +108,12 @@ export function ModelParameterPills({
 
   const hasVisibleLockedResolution = Boolean(
     isLockedResolution
-      && (inline || openMenu === 'param-all')
+      && (inline
+        || openMenu === 'param-all'
+        || (openMenu === 'param-geometry' && Boolean(geometryField && isResolutionParameterField(geometryField))))
       && schema.fields.some(field =>
         field.kind === 'choice'
-        && (field.key === 'resolution' || field.standardKey === 'resolution')
+        && isResolutionParameterField(field)
         && (field.choices ?? []).some(option => typeof option.value === 'string' && isLockedResolution(option.value)),
       ),
   );
@@ -233,12 +233,7 @@ export function ModelParameterPills({
                   copy={campaign
                     ? t('Year-End 60% off · Unlock {res}', { res: upgradeTarget.unlockLabel })
                     : t('Upgrade to {plan} to unlock {res}', { plan: upgradeTarget.planLabel, res: upgradeTarget.unlockLabel })}
-                  exposure={<ResolutionBarExposure entryId={resBarEntryId} viewKey="model_param_resolution_bar" />}
-                  onClick={() => {
-                    trackResolutionBarClick(resBarEntryId);
-                    setResBarEntryId(newCampaignEntryId());
-                    onLockedResolutionClick(upgradeTarget.primaryValue, upgradeTarget.unlockLabel);
-                  }}
+                  onClick={() => onLockedResolutionClick(upgradeTarget.primaryValue, upgradeTarget.unlockLabel)}
                 />
               </div>
             )}
