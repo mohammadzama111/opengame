@@ -352,6 +352,13 @@ describe('studio_products table', { skip: !ONLINE_DB_URL }, () => {
           const store = createPgHtmlCommunityStore(handle.db);
           if (!legacy) await store.recordDeployment('creator');
           await runMigrations({ connectionString });
+          const visibility = await handle.pool.query(`SELECT table_name FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name IN ('assets', 'games', 'projects')
+              AND column_name = 'visibility' ORDER BY table_name`);
+          assert.deepEqual(visibility.rows.map(row => row.table_name), ['assets', 'games', 'projects']);
+          const indexes = await handle.pool.query(`SELECT indexname FROM pg_indexes WHERE schemaname = 'public'
+            AND indexname IN ('idx_games_workspace_visibility', 'uq_games_workspace_game_team')`);
+          assert.equal(indexes.rowCount, 2);
           assert.equal(await store.countAuthorDailyDeploys('creator', 0), 1);
           assert.equal((await store.getSubmission('old'))?.moderationStatus, 'taken_down');
           await store.recordDeployment('creator');
