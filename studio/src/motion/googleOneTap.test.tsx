@@ -1420,7 +1420,9 @@ it.each(['user_cancel', 'tap_outside'] as const)('settles without sign-in on One
     cancel: vi.fn(),
   } } };
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url === '/auth/one-tap/challenge') return Response.json({ challengeId: 'dismiss', nonce: 'dismiss-nonce', clientId: 'client' });
+    if (url === '/auth/one-tap/challenge') return Response.json({
+      challengeId: 'dismiss', nonce: 'dismiss-nonce', clientId: 'client', expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    });
     throw new Error('Unexpected One Tap fixture request');
   }));
   const onPromptSettled = vi.fn();
