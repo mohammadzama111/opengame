@@ -1684,6 +1684,10 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
       WHERE idempotency_key=$1 AND status='queued' AND task_id IS NULL AND inspect_at<=now()`,
       [order.idempotency_key, step.modality ?? 'video']);
     if (!updated.rowCount) throw new Error('Order not claimable');
+    // Never clear this on retries, including attempts whose task ID or receipt was lost.
+    if (order.quote_id) await cx.query(
+      `UPDATE tv_retake_reservations SET state='committed'
+       WHERE workspace_id=$1 AND run_id=$2 AND state='reserved'`, [ws, order.run_id]);
     return true;
   });
   if (!claimed) {

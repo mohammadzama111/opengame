@@ -1279,6 +1279,7 @@ describe('OPEND-8891: confirmed quote snapshot, post-confirm drift detection, an
     const migDir = join(import.meta.dirname, '../../db/migrations');
     for (const file of readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort()) {
       await admin.query(readFileSync(join(migDir, file), 'utf8'));
+      if (file.endsWith('_retake_reservations.sql')) await admin.query(readFileSync(join(migDir, file), 'utf8'));
     }
 
     const anchorSha = sha256Hex('real-pg-anchor-v1');
@@ -1540,6 +1541,14 @@ describe('OPEND-8891: confirmed quote snapshot, post-confirm drift detection, an
       [ACTOR.workspaceId, card.quoteId],
     );
     assert.equal(budgetRow!.reserved_cost, '20');
+    const reservations = await pool.query('SELECT run_id, amount, state FROM tv_retake_reservations');
+    assert.equal(reservations.rowCount, 2);
+    const { executedRunId } = await pilotRetakeRes.json() as { executedRunId:string };
+    assert.ok(reservations.rows.every(r => r.state === 'reserved' && r.amount === '10'));
+    savedPlans.delete(executedRunId);
+    const { advance } = await import('../workers/gen/queue.ts');
+    await advance(pool, bus, ACTOR.workspaceId, executedRunId);
+    assert.equal((await pool.query('SELECT reserved_cost FROM tv_quote_confirmations')).rows[0].reserved_cost, '10');
   });
 
   it('loads live catalog upfront during quote preview/confirm so catalog-default models match /models/estimate and never fail retakes with unit price drift', async () => {

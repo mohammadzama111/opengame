@@ -23,6 +23,7 @@ import {
 } from './catalog-guard.ts';
 import { graphSchema, type CloudCatalogModelEntry, type Media, type PreparedMediaEstimateSpec } from './media.ts';
 import { plannedEstimate, requireCatalogModels } from './quote-plan.ts';
+import { recordRetake } from './retake-budget.ts';
 import { findCatalogModel } from './model-capabilities.ts';
 import { resolveKnownLegacyTemplateModelSlug } from './template-models.ts';
 import { normalizeBatchCount, priceNodesWithDedup } from './quote-pricing.ts';
@@ -1253,6 +1254,7 @@ export function quotes(
             if (!current.rowCount) throw new Denied(409, 'REVISION_CONFLICT');
             const scope = [workspaceId, quote, project, memberId];
             const runId = digest(JSON.stringify(['retake', quote, order.requestId]));
+            await client.query('SELECT 1 FROM tv_quote_confirmations WHERE workspace_id=$1 AND quote_id=$2 FOR UPDATE', [workspaceId, quote]);
             if (await queue(client, actor, project, { ...order, expectedRevision: liveCanvas.revision }, runId, [order.targetNodeId])) {
               const reserved = await client.query(
                 `UPDATE tv_quote_confirmations SET reserved_cost=reserved_cost+$5
@@ -1262,6 +1264,7 @@ export function quotes(
                 [...scope, retakeCost],
               );
               if (!reserved.rowCount) throw new Denied(409, 'RETAKE_BUDGET_EXCEEDED');
+              await recordRetake(client, workspaceId, quote, runId, retakeCost);
               if (await stageOrders(client, actor, project, order, quote, runId, liveCheck.boundSteps)) {
                 dispatchRef.current = { runId, steps: liveCheck.boundSteps };
               }
@@ -1353,6 +1356,7 @@ export function quotes(
           const cost = costs.get(order.targetNodeId);
           if (cost === undefined) throw new Denied(400, 'INVALID_RETAKE');
           const runId = digest(JSON.stringify(['retake', quote, order.requestId]));
+          await client.query('SELECT 1 FROM tv_quote_confirmations WHERE workspace_id=$1 AND quote_id=$2 FOR UPDATE', [workspaceId, quote]);
           // Insert and reserve in one transaction. A replay never consumes budget twice.
           if (await queue(client, actor, project, input, runId, [order.targetNodeId])) {
             const reserved = await client.query(
@@ -1363,6 +1367,7 @@ export function quotes(
               [...scope, cost],
             );
             if (!reserved.rowCount) throw new Denied(409, 'RETAKE_BUDGET_EXCEEDED');
+            await recordRetake(client, workspaceId, quote, runId, cost);
             const retakeSteps = planSteps(parsedGraph, order.targetNodeId, catalog);
             if (await stageOrders(client, actor, project, input, quote, runId, retakeSteps)) {
               dispatchRef.current = { runId, steps: retakeSteps };

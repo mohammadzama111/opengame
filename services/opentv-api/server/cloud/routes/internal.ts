@@ -52,6 +52,7 @@ import {
   type PreparedMediaEstimateSpec,
 } from '../pilot/media.ts';
 import { requireCatalogModels } from '../pilot/quote-plan.ts';
+import { reacquireRetake, recordRetake } from '../pilot/retake-budget.ts';
 import { findCatalogModel } from '../pilot/model-capabilities.ts';
 import {
   canonicalizeGraphInputs,
@@ -2808,6 +2809,7 @@ export function internalSuperAgentRoutes(
         for (const group of byNode.values()) {
           for (const job of group) {
             if (!job.pending_hash || job.status !== 'failed') continue;
+            if (target) await reacquireRetake(client, input.workspaceId, dbQuoteId, runId);
             const restored = await client.query(
               `UPDATE tv_video_orders SET status = 'queued', inspect_at = now()
                WHERE workspace_id = $1 AND job_id = $2 AND order_seq = $3 AND status = 'failed'
@@ -2840,6 +2842,7 @@ export function internalSuperAgentRoutes(
               [input.workspaceId, input.projectId, dbQuoteId, input.memberId, String(retakeCost)],
             );
             if (!reserved.rowCount) throw new Denied(409, 'RETAKE_BUDGET_EXCEEDED');
+            await recordRetake(client, input.workspaceId, dbQuoteId, runId, retakeCost);
           }
         }
         const latest = await client.query<{ seq: string }>(

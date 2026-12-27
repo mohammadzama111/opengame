@@ -18,11 +18,12 @@ import {
 import { media as pilotMedia, type CloudCatalogModelEntry } from '../pilot/media.ts';
 import { pilot as openTvPilotRouter } from '../pilot/index.ts';
 import { storySchema } from './interactive/schema.ts';
-import type { Transport } from '../workers/gen/queue.ts';
+import { advance, type Transport } from '../workers/gen/queue.ts';
 import type { Plan } from '../workers/gen/plan.ts';
 import { dispatch as dispatchVideoOrder } from '../workers/gen/orders.ts';
 import { writeTake } from '../workers/gen/media.ts';
 import type { Amr } from '../auth/amr.ts';
+import { reconcileRetakes, releaseRetake } from '../pilot/retake-budget.ts';
 import { migrate } from '../../db/migrate.ts';
 
 const videoCatalog = (id: string) => [{ id, modality: 'video' } as CloudCatalogModelEntry];
@@ -3321,6 +3322,7 @@ describe('confirmed conversation production', () => {
             pending_hash: j.status === 'queued' || j.status === 'failed' ? j.pending_hash : null,
           })));
         }
+        if (sql.includes('UPDATE tv_retake_reservations')) return result([]);
         if (sql.includes('UPDATE tv_quote_confirmations')) reserved.push(String(p[4]));
         if (sql.includes('INSERT INTO tv_jobs')) jobs.push({ job_id: String(p[1]), node_id: String(p[3]), has_order: false, status: 'queued' });
         if (sql.includes("UPDATE tv_jobs SET status = 'queued'") && sql.includes('GENERATION_PLAN_MISSING')) {
@@ -3662,7 +3664,7 @@ async function postgresProduction(t: TestContext, options: {
   const bus = {
     save: async (_ws: string, _run: string, value: Plan) => { await options.beforeSave?.(); state.plan = value; },
     load: async () => state.plan,
-    enqueue: async (_ws: string, id: string) => { tickets.push(id); },
+    enqueue: async (_ws: string, id: string) => { tickets.push(id); }, queue: { remove: async () => {} },
     reserve: async () => true, release: async () => 1, client: { publish: async () => 1 },
   } as unknown as Transport;
   const token = randomUUID();
@@ -3677,7 +3679,7 @@ async function postgresProduction(t: TestContext, options: {
   const submit = t.mock.fn(async () => Response.json({ task_id: 'paid-task', status: 'running' }));
   const dispatch = (jobId: string) => dispatchVideoOrder(pool, {
     membership: async () => ({ ...request, appUserId: 'app', role: 'editor', writable: true }), submit,
-  } as unknown as Amr, { bus } as Parameters<typeof dispatchVideoOrder>[2], { workspaceId: 'ws', jobId });
+  } as unknown as Amr, { bus, media: { cancel: async () => {}, save: async () => ({ sha:'a'.repeat(64), size: 1 }) } } as Parameters<typeof dispatchVideoOrder>[2], { workspaceId: 'ws', jobId });
   const ledger = async () => (await pool.query(`
     SELECT job_id, order_seq, idempotency_key, request_body_sha256, reserved_cost
     FROM tv_video_orders CROSS JOIN tv_quote_confirmations
@@ -3960,7 +3962,7 @@ it('rejects edited PostgreSQL inputs even after a worker records a plan failure'
     const changed = await f.retake();
     assert.equal(changed.status, 409);
     assert.equal((await changed.json() as { error: string }).error, 'REVISION_CONFLICT');
-    assert.deepEqual(await f.ledger(), before);
+    assert.deepEqual(await f.ledger(), [{ ...before[0], reserved_cost:'0' }]);
     assert.equal(f.submit.mock.callCount(), 0);
     assert.equal(f.tickets.length, 1);
   });
@@ -4207,3 +4209,90 @@ it('SHD-1074: returns non-retryable 403 UNAVAILABLE_CLOUD_MODEL on empty workspa
   assert.equal(staticRes.status, 400);
   assert.equal(((await staticRes.json()) as { error?: string }).error, 'INVALID_BATCH');
 });
+
+for (const reason of ['missing', 'mismatch', 'session', 'membership', 'cancel', 'skipped']) {
+  it(`releases a PostgreSQL retake exactly once across 16 concurrent replays after ${reason}`,
+    { skip: !testDatabaseUrl }, async t => {
+      const f = await postgresProduction(t);
+      assert.equal((await f.retake()).status, 202);
+      const [jobId] = f.tickets;
+      const run = (await f.pool.query('SELECT run_id FROM tv_jobs')).rows[0].run_id;
+      if (reason === 'missing') f.state.plan = undefined;
+      if (reason === 'session') await f.pool.query('UPDATE tv_auth_sessions SET revoked_at=now()');
+      if (reason === 'membership') await f.pool.query("UPDATE tv_jobs SET amr_workspace_role='owner'");
+      if (reason === 'skipped') f.state.plan!.steps[0].parents = ['failed'];
+      if (reason === 'mismatch') f.state.plan!.steps[0].body = '{}';
+      if (['session', 'membership', 'mismatch'].includes(reason)) await f.dispatch(jobId);
+      await Promise.all(Array.from({ length: 16 }, () =>
+        advance(f.pool, f.bus, 'ws', run, reason === 'cancel' ? jobId : undefined)));
+      assert.equal(f.submit.mock.callCount(), 0);
+      assert.equal((await f.ledger())[0].reserved_cost, '0');
+      assert.equal((await f.pool.query("SELECT * FROM tv_retake_reservations WHERE state='released' AND amount=10")).rowCount, 1);
+    });
+}
+
+it('reacquires a released reservation on repair and rejects a repair above the cap',
+  { skip: !testDatabaseUrl }, async t => {
+    const f = await postgresProduction(t);
+    assert.equal((await f.retake()).status, 202);
+    f.state.plan = undefined;
+    await f.dispatch(f.tickets[0]);
+    assert.equal((await f.ledger())[0].reserved_cost, '0');
+    await f.pool.query('UPDATE tv_quote_confirmations SET reserved_cost=20');
+    const over = await f.retake();
+    assert.equal(over.status, 409);
+    assert.equal((await over.json() as {error:string}).error, 'RETAKE_BUDGET_EXCEEDED');
+    assert.equal((await f.pool.query('SELECT status FROM tv_jobs')).rows[0].status, 'failed');
+    await f.pool.query('UPDATE tv_quote_confirmations SET reserved_cost=0');
+    const results = await Promise.all(Array.from({ length:16 }, () => f.retake()));
+    assert.ok(results.some(r => r.status === 202));
+    assert.equal((await f.ledger())[0].reserved_cost, '10');
+    assert.equal((await f.pool.query('SELECT status FROM tv_jobs')).rows[0].status, 'queued');
+    assert.equal(f.submit.mock.callCount(), 0);
+  });
+
+for (const outcome of ['400', 'task-failed', 'timeout', 'disconnect', 'server', 'success', 'retry']) {
+  it(`keeps the PostgreSQL reservation after submit with ${outcome}`, { skip: !testDatabaseUrl }, async t => {
+    const f = await postgresProduction(t);
+    assert.equal((await f.retake()).status, 202);
+    f.submit.mock.mockImplementation(async () => {
+      if (outcome === 'disconnect') throw new TypeError('connection closed');
+      if (outcome === 'timeout') throw new DOMException('timeout', 'TimeoutError');
+      if (outcome === 'success') return Response.json({ task_id:'accepted', status:'succeeded' });
+      if (outcome === 'task-failed') return Response.json({ task_id:'accepted', status:'failed', error:{ code:'invalid_request' } });
+      return Response.json({ error:{ code:outcome === 'retry' ? 'rate_limit_exceeded' : 'invalid_request' } },
+        { status: outcome === '400' ? 400 : outcome === 'retry' ? 429 : 503 });
+    });
+    await f.dispatch(f.tickets[0]);
+    assert.equal(f.submit.mock.callCount(), 1);
+    if (outcome === 'retry') {
+      await f.pool.query('UPDATE tv_video_orders SET uncertain_since=NULL, inspect_at=now()');
+      f.state.plan = undefined;
+      await f.dispatch(f.tickets[0]);
+    }
+    assert.equal((await f.ledger())[0].reserved_cost, '10');
+    assert.equal((await f.pool.query("SELECT * FROM tv_retake_reservations WHERE state='committed'")).rowCount, 1);
+  });
+}
+
+it('serializes PostgreSQL sweep, release and repair and leaves historical jobs untouched',
+  { skip: !testDatabaseUrl }, async t => {
+    const f = await postgresProduction(t);
+    assert.equal((await f.retake()).status, 202);
+    const { run_id: run } = (await f.pool.query('SELECT run_id FROM tv_jobs')).rows[0];
+    const failBeforeSubmit = async () => {
+      f.state.plan = undefined;
+      await f.pool.query("UPDATE tv_jobs SET status='failed', error_code='GENERATION_PLAN_MISSING'");
+      await f.pool.query("UPDATE tv_video_orders SET status='failed'");
+    };
+    await failBeforeSubmit();
+    const [repair] = await Promise.all([f.retake(), reconcileRetakes(f.pool),
+      ...Array.from({ length: 16 }, () => releaseRetake(f.pool, 'ws', run))]);
+    assert.equal(repair.status, 202);
+    assert.equal((await f.ledger())[0].reserved_cost, '10');
+    assert.equal((await f.pool.query('SELECT state FROM tv_retake_reservations')).rows[0].state, 'reserved');
+    await f.pool.query('DELETE FROM tv_retake_reservations');
+    await failBeforeSubmit();
+    await reconcileRetakes(f.pool);
+    assert.equal((await f.ledger())[0].reserved_cost, '10');
+  });
