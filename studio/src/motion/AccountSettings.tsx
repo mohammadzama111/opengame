@@ -553,19 +553,16 @@ export function acceptVerifiedSession(account: Identity | null, changed: boolean
     else if (getHostedAccountState() !== 'signed-out') markHostedAccountSignedOut();
     return;
   }
-  if (!changed && hostedAccountSummary?.state === 'signed-in') return hostedAccountChange;
   const workspaceId = account.activeWorkspaceId ?? account.activeWorkspace?.id;
-  const value = normalizeAccountSummary({ ...account, activeWorkspace: account.activeWorkspace ?? account.workspaces?.find(w => w.id === workspaceId) });
   const guestLogin = getHostedAccountState() === 'signed-out' && !getPrivateSwrIdentity();
+  setPrivateSwrIdentity({ userId: account.user?.id, workspaceId });
+  if (!changed && hostedAccountSummary?.state === 'signed-in') return hostedAccountChange;
+  const value = normalizeAccountSummary({ ...account, activeWorkspace: account.activeWorkspace ?? account.workspaces?.find(w => w.id === workspaceId) });
   const change = changed ? advanceHostedAccount() : hostedAccountChange;
-  if (changed) {
-    invalidateCloudAccountSummary();
-    invalidateCloudBillingSummary();
-  }
+  if (changed) { invalidateCloudAccountSummary(); invalidateCloudBillingSummary(); }
   setCloudAuthHint('authenticated');
   markAuthenticatedSession(true);
   setMotionSignedIn(true);
-  setPrivateSwrIdentity({ userId: value.userId, workspaceId });
   publishHostedAccount(value);
   if (changed) dispatchVerifiedAccountChanged(guestLogin ? value.appUserId ?? undefined : undefined);
   return change;
@@ -595,9 +592,12 @@ function checkMergedSession(state: MergedSessionState, source: MergedSessionSour
 subscribeMergedSessionChanges(checkMergedSession, {
   isSignedOut: () => !hostedPopupPending() && getHostedAccountState() === 'signed-out' && !hadAuthenticatedSession() && !(privateSessionEnabled() && isOneTapAccountCheckPending()),
 });
-
 subscribeRemoteAccountChange(change => {
-  if (privateSessionEnabled()) return verifyPrivateSession(true, change === 'signed-out');
+  if (privateSessionEnabled()) {
+    const leaving = change === 'signed-out' || change === 'scope-changed';
+    if (leaving) advanceHostedAccount();
+    return verifyPrivateSession(true, leaving);
+  }
   if (change === 'signed-out') {
     confirmHostedLogout();
     // Leave private routes after the originating tab purges storage.

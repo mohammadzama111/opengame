@@ -240,3 +240,71 @@ it('reuses the visibility check on a cached restore but interrupts it on an acco
   expect(signal?.aborted).toBe(true);
   await vi.waitFor(() => expect(readPrivateView().owner).toBe('two'));
 });
+
+it('blocks writes before dispatch while the account is covered and never replays them', async () => {
+  const check = Promise.withResolvers<Response>();
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(check.promise).mockResolvedValue(response());
+  await studioApiFetch(summary);
+  verifyPrivateSession(true);
+  const write = apiUrl('project/write');
+  await expect(studioApiFetch(write, { method: 'POST', body: 'draft' })).rejects.toMatchObject({ name: 'AbortError' });
+  check.resolve(me('one'));
+  await vi.waitFor(() => expect(readPrivateView().masked).toBe(false));
+  expect(network).toHaveBeenCalledTimes(2);
+  expect(readPrivateView().revision).toBe(0);
+});
+
+it('bounds conflicting reads to one shared check and its backoff until identity recovers', async () => {
+  vi.useFakeTimers();
+  let offline = true;
+  network.mockResolvedValueOnce(me('one')).mockImplementation(async input =>
+    input === '/auth/me' ? offline ? response(undefined, {}, 503) : me('two') : response('two'));
+  await studioApiFetch(summary);
+  const settled = vi.fn();
+  const reads = [projects, apiUrl('project/status')].map(url => studioApiFetch(url).then(settled, settled));
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(settled).not.toHaveBeenCalled();
+  expect(network.mock.calls.filter(([url]) => url === '/auth/me')).toHaveLength(2);
+  expect(network).toHaveBeenCalledTimes(5);
+  offline = false;
+  await vi.advanceTimersByTimeAsync(700);
+  await Promise.all(reads);
+  expect(readPrivateView()).toMatchObject({ owner: 'two', masked: false, revision: 1 });
+  expect(network).toHaveBeenCalledTimes(6);
+});
+
+it('shares an unfinished restore check with a late focus and reconnect', async () => {
+  vi.useFakeTimers();
+  const check = Promise.withResolvers<Response>();
+  network.mockReturnValueOnce(check.promise).mockResolvedValue(response(undefined, {}, 503));
+  document.body.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true, bubbles: true }));
+  await vi.advanceTimersByTimeAsync(315);
+  document.body.dispatchEvent(new Event('focus', { bubbles: true }));
+  document.body.dispatchEvent(new Event('online', { bubbles: true }));
+  expect(network).toHaveBeenCalledOnce();
+  expect(network.mock.calls[0][1]?.signal?.aborted).toBe(false);
+  check.resolve(me('two'));
+  await vi.advanceTimersByTimeAsync(135);
+  expect(readPrivateView().owner).toBe('two');
+});
+
+it('keeps asset reads pending during a covered switch without allowing writes on the same endpoint', async () => {
+  const check = Promise.withResolvers<Response>();
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(check.promise).mockImplementation(async (_, init) =>
+    response(String(init?.body).includes('list') ? 'two' : undefined));
+  await studioApiFetch(summary);
+  verifyPrivateSession(true);
+  const call = (action: string) => studioApiFetch(apiUrl('phase1/call'), {
+    method: 'POST', body: JSON.stringify({ name: 'openmotion_assets_use', arguments: { action } }),
+  });
+  await expect(call('generate')).rejects.toMatchObject({ name: 'AbortError' });
+  expect(network).toHaveBeenCalledTimes(2);
+  const delivered = vi.fn();
+  const list = call('list').then(delivered, delivered);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(delivered).not.toHaveBeenCalled();
+  check.resolve(me('two'));
+  await list;
+  expect(delivered).toHaveBeenCalledWith(expect.any(Response));
+  expect(network).toHaveBeenCalledTimes(3);
+});

@@ -53,6 +53,17 @@ async function identityOwner(response: Response, account: Identity) {
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// The asset gateway also transports reads over POST. Only its read-only calls
+// can cross a covered interval, subject to the same response check as GET.
+function canReadWhileCovered(method: string, path: string, body: RequestInit['body']) {
+  if (method === 'GET' || method === 'HEAD') return true;
+  if (method !== 'POST' || path !== apiUrl('phase1/call') || typeof body !== 'string') return false;
+  try {
+    const call = JSON.parse(body);
+    return call?.name === 'openmotion_assets_use' && ['list', 'get', 'jobs'].includes(call.arguments?.action);
+  } catch { return false; }
+}
+
 /** Keep public-base routing underneath this guard so internal Studio URLs work unchanged. */
 export function installPrivateSession(onIdentity: (account: Identity | null, changed: boolean) => number | void) {
   const base = readPublicBase();
@@ -119,6 +130,8 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     const path = url.pathname.startsWith(base.apiPrefix + '/') ? url.pathname.slice(base.apiPrefix.length) : url.pathname;
     if (url.origin !== location.origin || !/^\/(?:motion-api|cloud-api|api)\//.test(path)) return original.call(window, input, init);
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    if (view.masked && !canReadWhileCovered(method, path, init?.body)) throw cancelled();
     const order = ++sequence, probeId = probeGeneration, revision = view.revision, notice = accountNotice;
     const response = await original.call(window, input, init);
     if (response.status === 401 && probeId === probeGeneration && !controller && !view.masked && performance.now() - lastProbe > 800) verifyPrivateSession();
@@ -132,6 +145,11 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     }
     const label = response.headers.get('X-Studio-Owner');
     if (!label) return response;
+    // A new owner mismatch shares the covered retry schedule instead of sending
+    // callers into an immediate abort / reload loop during an identity outage.
+    const conflict = retryRead && view.owner !== undefined && label !== view.owner
+      && probeId === probeGeneration && order > confirmed && !view.masked && !controller;
+    if (conflict) verifyPrivateSession(false, true);
     // A sibling can refresh the shared cache while identity verification is in flight.
     // Compare with the verified result before discarding a matching list response.
     while (view.masked || controller && (probeId !== probeGeneration || label !== view.owner)) {
@@ -141,24 +159,20 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
         });
       } else await pending;
     }
+    if (conflict && revision !== view.revision) throw cancelled();
     if (view.owner === undefined) publish({ ...view, owner: label });
     // A response may cross the current verification, never an entire A → B → A cycle.
     if (label === view.owner && view.revision <= revision + 1) return response;
-    if (retryRead && probeId === probeGeneration && order > confirmed) {
-      verifyPrivateSession();
-      await pending;
-    }
     if (revision !== view.revision) throw cancelled();
     // First binding need not invalidate a mounted list. Repeat a read once, never a write.
-    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-    if (retryRead && view.owner && method.toUpperCase() === 'GET') return guarded(input, init, false);
+    if (retryRead && view.owner && method === 'GET') return guarded(input, init, false);
     throw cancelled();
   };
   window.fetch = guarded;
   const onPageHide = () => { checkedSinceHide = false; };
   const onReturn = (event: Event) => {
     if (document.hidden) clearTimeout(retry);
-    else if (event.type !== 'focus' || performance.now() - lastProbe > 250) verifyPrivateSession();
+    else if (!controller && (event.type !== 'focus' || performance.now() - lastProbe > 250)) verifyPrivateSession();
   };
   // A cached restore can fire visibilitychange first. Keep its check alive and only fill a missing probe.
   const onPageShow = (event: PageTransitionEvent) => { if (event.persisted && !checkedSinceHide) onReturn(event); };

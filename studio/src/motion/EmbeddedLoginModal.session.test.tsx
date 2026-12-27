@@ -11,6 +11,7 @@ import { acceptVerifiedSession, getHostedAccountState, resetAccountSummaryCacheF
 import { EntitlementPromoModal } from './EntitlementPromoModal';
 import { EmbeddedLoginModal } from './EmbeddedLoginModal';
 import { installPrivateSession, readPrivateView, verifyPrivateSession } from './privateSession';
+import { PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
 import { clearPrivateSwrCache, getPrivateSwrIdentity } from './swrCache';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -43,6 +44,7 @@ let nextSummary: () => Promise<Response>;
 let current: string | null;
 let focusResponse: Promise<Response> | undefined;
 let focusTab: (event?: 'focus' | 'online' | 'visibilitychange') => void;
+let session: Promise<void> | undefined;
 let recheck: Promise<void> | undefined;
 let dispose: () => void;
 let host: HTMLDivElement;
@@ -58,6 +60,7 @@ beforeEach(() => {
   setCloudAuthHint('guest');
   current = null;
   focusResponse = undefined;
+  session = undefined;
   recheck = undefined;
   popup.mockReset();
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -65,6 +68,7 @@ beforeEach(() => {
   nextSummary = async () => account(current!);
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const path = new URL(String(input), location.href).pathname;
+    if (path === '/auth/session') await session;
     if (recheck && (path === '/auth/me' || path.endsWith('/account/summary'))) await recheck;
     if (path === '/auth/me' && focusResponse) return focusResponse;
     if (path === '/auth/me') return current ? account(current) : Response.json({ errorCode: 'auth_required' }, { status: 401 });
@@ -368,4 +372,45 @@ it.each([
   expect(finish).not.toHaveBeenCalled();
   expect(success).not.toHaveBeenCalled();
   expect(complete).not.toHaveBeenCalled();
+});
+
+function remoteScope(scope: string, refresh: boolean) {
+  const storage = safeLocalStorage()!;
+  storage.setItem(PRIVATE_SCOPE_STORAGE_KEY, scope);
+  if (refresh) storage.setItem('om:account-change', JSON.stringify({ revision: crypto.randomUUID(), signedOut: false }));
+  const page: EventTarget = window;
+  page.dispatchEvent(new StorageEvent('storage', { key: PRIVATE_SCOPE_STORAGE_KEY }));
+}
+
+it.each([false, true])('rejects the embedded attempt if another tab takes over during the session probe (refresh: %s)', async refresh => {
+  const pending = Promise.withResolvers<void>();
+  session = pending.promise;
+  await login();
+  expect(current).toBe('first');
+  expect(finish).not.toHaveBeenCalled();
+  current = 'second';
+  await act(async () => { remoteScope('second:workspace', refresh); });
+  expect(readPrivateView().owner).toBe('second');
+  await act(async () => { pending.resolve(); });
+  expect(getPrivateSwrIdentity()).toBe('second:workspace');
+  expect(finish).not.toHaveBeenCalled();
+  expect(host.querySelector('dialog[open]')).not.toBeNull();
+});
+
+it.each([false, true])('covers a different scope until the same account is verified again (refresh: %s)', async refresh => {
+  current = 'first';
+  await studioApiFetch(apiUrl('account/summary'));
+  focusResponse = Promise.resolve(new Response(null, { status: 503 }));
+  remoteScope('first:workspace', true);
+  expect(readPrivateView().masked).toBe(false);
+  focusTab('online');
+  expect(readPrivateView().masked).toBe(false);
+  remoteScope('second:workspace', refresh);
+  expect(readPrivateView().masked).toBe(true);
+  await act(async () => {});
+  expect(readPrivateView().masked).toBe(true);
+  focusResponse = undefined;
+  await act(async () => { focusTab('online'); });
+  expect(readPrivateView()).toMatchObject({ masked: false, owner: 'first', revision: 0 });
+  expect(getPrivateSwrIdentity()).toBe('first:workspace');
 });

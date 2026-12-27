@@ -446,7 +446,7 @@ if (typeof window !== 'undefined') {
         if (nextScope === null) scopeVerifiedInTab = false;
         activePrivateScope = nextScope;
         const leavingRemoteAccount = signedOut || (scopeChanged && previousScope != null);
-        notifyRemoteAccountChange(signedOut ? 'signed-out' : 'account-changed');
+        notifyRemoteAccountChange(signedOut ? 'signed-out' : scopeChanged && nextScope ? 'scope-changed' : 'account-changed');
         invalidatePrivateAccountCaches(true, scopeChanged || signedOut, leavingRemoteAccount, leavingRemoteAccount);
         if (scopeChanged) notifyPrivateIdentityChanged();
         dispatchPrivateAccountChanged(signedOut, true);
