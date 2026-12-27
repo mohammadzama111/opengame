@@ -173,7 +173,8 @@
   background: color-mix(in srgb, color-mix(in srgb, var(--motion-danger) 62%, var(--motion-warning)) 14%, transparent);
   color: color-mix(in srgb, var(--motion-danger) 68%, var(--motion-warning));
 }
-:is(.om-home-topnav-link, .om-app-sidebar-item)[data-badge='NEW']::after {
+:is(.om-home-topnav-link, .om-app-sidebar-item)[data-badge='NEW']::after,
+[data-theme='paper'] :is(.om-home-topnav-link, .om-app-sidebar-item)[data-badge='NEW']::after {
   background: var(--motion-accent-soft);
   color: var(--motion-accent);
 }

@@ -24,6 +24,8 @@ export function FlyoutReadyFocus({
     if (!keyboardRef.current) return;
     const host = hostRef.current;
     if (!host) return;
+    // Move focus to the first interactive item once a lazy flyout resolves if
+    // initial keyboard open landed on the empty dialog wrapper.
     const active = document.activeElement;
     if (active && host.contains(active) && active.getAttribute('role') !== 'dialog') return;
     const focusable = host.querySelector<HTMLElement>(
