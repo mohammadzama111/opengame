@@ -762,3 +762,11 @@ export function adaptVideoBodyFromAmrError(bodyStr: string, errorMessage: string
   const serialized = JSON.stringify(next);
   return serialized === bodyStr ? null : serialized;
 }
+
+// Historical canvases stored a video placeholder on images and the pre-catalog H3 tier.
+export function matchesCloudResolution(requested: unknown, resolved: unknown, model: string, modality?: string) {
+  const input = typeof requested === 'string' ? requested.trim().toLowerCase() : '';
+  const output = String(resolved).toLowerCase();
+  return !input || input === output || (input === '720p' &&
+    (modality === 'image' || (model === 'minimax-h3' && output === '768p')));
+}

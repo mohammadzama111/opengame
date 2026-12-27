@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { TV_MAX_BATCH_COUNT } from '../../../../../packages/opentv-contracts/quote-scope.ts';
-import { sanitizeSafeText } from '../../../../../packages/opentv-contracts/text-sanitize.ts';
 import { standaloneApiPrefix } from '../../../../../packages/opentv-shared/api-prefix.ts';
 import type { WorkspaceActor } from '../../../../../packages/opentv-shared/cloud-contracts.ts';
 import {
@@ -166,19 +165,15 @@ async function parseUpstreamClientError(response: Response): Promise<Denied> {
     response.status === 404 && (normalizedCode === 'MODEL_NOT_FOUND' || normalizedCode === 'NOT_FOUND')
       ? defaults.code
       : normalizedCode;
-  const detail = sanitizeSafeText(rawMessage) || defaults.fallbackMessage;
+  const detail = /unsupported resolution/i.test(rawMessage) ? 'Unsupported resolution.' : defaults.fallbackMessage;
   return new Denied(defaults.status, code, { detail });
 }
 
 async function parseUpstreamServerError(response: Response): Promise<Denied> {
-  const { rawCode, rawMessage } = await parseUpstreamErrorBody(response);
+  const { rawCode } = await parseUpstreamErrorBody(response);
   const safeCode = normalizeUpstreamCode(rawCode, '');
   if (safeCode === 'MODEL_UNPRICED') return new Denied(409, safeCode);
-  const safeMessage = sanitizeSafeText(rawMessage);
-  const detail = safeCode && safeMessage && !safeMessage.toUpperCase().includes(safeCode)
-    ? sanitizeSafeText(`${safeCode}: ${safeMessage}`)
-    : safeMessage || safeCode || undefined;
-  return new Denied(503, 'MEDIA_UNAVAILABLE', detail ? { detail } : undefined);
+  return new Denied(503, 'MEDIA_UNAVAILABLE');
 }
 
 const VIDEO_MODEL_RE = /happywan|seedance|kling|minimax-h3|magi|pixverse|wan\d|wan-/i;
@@ -518,6 +513,7 @@ function resolveAmrRequestTimeoutMs(env: NodeJS.ProcessEnv): number {
 
 export interface PreparedMediaEstimateSpec {
   planDigest?: string;
+  estimated?: boolean;
   modality: 'image' | 'video' | 'audio' | 'text';
   bareModel: string;
   batchCount: number;
@@ -766,11 +762,10 @@ export function mediaRequest(
           });
         }
         if (normalizedCode === 'INSUFFICIENT_BALANCE') {
-          const safeMsg = sanitizeSafeText(rawMessage);
-          throw new Denied(402, 'INSUFFICIENT_BALANCE', safeMsg ? { detail: safeMsg } : undefined);
+          const amount = /balance is (\$\d+\.\d{2})\b/i.exec(rawMessage)?.[1];
+          throw new Denied(402, 'INSUFFICIENT_BALANCE', amount ? { detail: `Workspace balance is ${amount}.` } : undefined);
         }
-        const safeMsg = sanitizeSafeText(rawMessage);
-        throw new Denied(503, 'MEDIA_UNAVAILABLE', safeMsg ? { detail: safeMsg } : undefined);
+        throw new Denied(503, 'MEDIA_UNAVAILABLE');
       }
       const denied =
         response.status >= 400 && response.status < 500

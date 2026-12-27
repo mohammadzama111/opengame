@@ -3,8 +3,8 @@ import { resolveNodeOutputAssetId } from '../workers/gen/media.ts';
 import type { Step } from '../workers/gen/plan.ts';
 import { retainedReferences } from '../workers/gen/references.ts';
 import { Denied } from './access.ts';
-import type { CloudCatalogModelEntry, PreparedMediaEstimateSpec } from './media.ts';
-import { findCatalogModel } from './model-capabilities.ts';
+import { DEFAULT_TTS_ESTIMATE_CHARACTERS, type CloudCatalogModelEntry, type PreparedMediaEstimateSpec } from './media.ts';
+import { findCatalogModel, matchesCloudResolution } from './model-capabilities.ts';
 
 export function requireCatalogModels(steps: readonly Step[], catalog: readonly CloudCatalogModelEntry[]) {
   if (!catalog.length) throw new Denied(503, 'CATALOG_UNAVAILABLE');
@@ -40,12 +40,12 @@ export function plannedEstimate(
   const known = seconds > 0 && seconds <= 3600;
   if (videos.length && !known) console.warn('OpenTV quote omits unknown reference video duration', { nodeId: step.nodeId });
   const resolution = output.resolution;
-  if (typeof requested.resolution === 'string' && requested.resolution.trim() && resolution &&
-      requested.resolution.trim().toLowerCase() !== resolution.toLowerCase()) {
+  if (resolution && !matchesCloudResolution(requested.resolution, resolution, body.model, step.modality)) {
     throw new Denied(422, 'INVALID_RESOLUTION', { detail: 'Select a published resolution for this model and aspect ratio.' });
   }
   const ratio = output.aspect_ratio ?? body.ratio;
-  const duration = body.duration ?? body.parameters?.duration_seconds;
+  const duration = body.duration ?? body.parameters?.duration_seconds ?? (step.modality === 'audio' && !body.voice ? 5 : undefined);
+  const estimated = body.voice && step.promptSources?.sources.some(src => step.parents.includes(src.sourceNodeId));
   const prompt = body.parameters?.text ?? body.parameters?.prompt ?? body.prompt;
   const payload = { model: body.model, nodeType: step.modality, prompt, resolution, aspectRatio: ratio,
     durationSec: duration, generateAudio: body.generate_audio, inputImages: images,
@@ -58,12 +58,18 @@ export function plannedEstimate(
     ...(images > 0 && { input_images: images }),
     ...(videos.length > 0 && { has_video_input: true }),
     ...(known && { input_video_seconds: seconds }),
-    ...(body.voice && { input_characters: Array.from(String(prompt)).length }),
+    ...(body.voice && { input_characters: Array.from(String(prompt)).length || DEFAULT_TTS_ESTIMATE_CHARACTERS }),
   };
   const spec: PreparedMediaEstimateSpec = {
     bareModel: body.model, modality: step.modality === 'editor' ? 'text' : step.modality ?? 'video',
     batchCount: step.batchCount ?? 1, amrBody, cacheKey: JSON.stringify(amrBody),
-    planDigest: digest(JSON.stringify([step.body, refs, amrBody])),
+    ...(estimated && { estimated: true }),
+    planDigest: digest(JSON.stringify([step.body, refs, amrBody, ...(estimated ? ['estimated'] : [])])),
   };
   return { payload, spec };
+}
+
+export function speechEstimateFields(specs?: ReadonlyMap<string, PreparedMediaEstimateSpec>) {
+  const estimatedNodeIds = Array.from(specs ?? []).filter(([, spec]) => spec.estimated).map(([id]) => id);
+  return estimatedNodeIds.length ? { estimatedNodeIds } : {};
 }

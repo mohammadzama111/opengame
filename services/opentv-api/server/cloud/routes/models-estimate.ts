@@ -8,7 +8,7 @@ import type { WorkspaceActor } from '../../../../../packages/opentv-shared/cloud
 import type { CloudEnv } from '../auth/session.ts';
 import { Denied } from '../pilot/access.ts';
 import { CREDITS_PER_USD, type CloudCatalogModelEntry, type DetailedMediaEstimate, type Media } from '../pilot/media.ts';
-import { findCatalogModel } from '../pilot/model-capabilities.ts';
+import { findCatalogModel, matchesCloudResolution } from '../pilot/model-capabilities.ts';
 
 const MAX_CACHE_ENTRIES = 2_000;
 const DEFAULT_CACHE_TTL_MS = 60_000;
@@ -172,7 +172,7 @@ export function createCachedModelEstimator(
     if (!catalog?.length) throw new Denied(503, 'CATALOG_UNAVAILABLE');
     if (!catalogEntry) throw new Denied(403, 'MODEL_UNAVAILABLE');
     const prepared = mediaService.prepareEstimate(spec, catalogEntry);
-    if (input.resolution && String(prepared.amrBody?.resolution).toLowerCase() !== input.resolution.toLowerCase()) {
+    if (!matchesCloudResolution(input.resolution, prepared.amrBody?.resolution, prepared.bareModel, prepared.modality)) {
       throw new Denied(422, 'INVALID_RESOLUTION');
     }
 

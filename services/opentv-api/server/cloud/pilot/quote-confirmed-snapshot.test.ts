@@ -1124,7 +1124,7 @@ describe('OPEND-8891: confirmed quote snapshot, post-confirm drift detection, an
             };
           }
           if (sql.includes('SELECT status FROM tv_jobs')) {
-            return { rows: [{ status: 'submitting' }], rowCount: 1 };
+            return { rows: [{ status: orderRow.status }], rowCount: 1 };
           }
           if (sql.includes('UPDATE tv_jobs SET status=$3, error_code=$4')) {
             recordedFailures.push({ code: String(params[3]), message: String(params[4]) });
@@ -1279,7 +1279,7 @@ describe('OPEND-8891: confirmed quote snapshot, post-confirm drift detection, an
     const migDir = join(import.meta.dirname, '../../db/migrations');
     for (const file of readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort()) {
       await admin.query(readFileSync(join(migDir, file), 'utf8'));
-      if (file.endsWith('_retake_reservations.sql')) await admin.query(readFileSync(join(migDir, file), 'utf8'));
+      if (file.endsWith('_retake_reservations.sql') || file.endsWith('_retake_job_binding.sql')) await admin.query(readFileSync(join(migDir, file), 'utf8'));
     }
 
     const anchorSha = sha256Hex('real-pg-anchor-v1');
@@ -1338,6 +1338,7 @@ describe('OPEND-8891: confirmed quote snapshot, post-confirm drift detection, an
           data: {
             model: 'opendesign:nano-banana-3',
             prompt: 'PG keyframe',
+            inputAssets: [makeAsset('asset-anchor-pg')],
             batchCount: 2,
           },
         },
@@ -1516,7 +1517,7 @@ describe('OPEND-8891: confirmed quote snapshot, post-confirm drift detection, an
     assert.equal(pilotRetakeRes.status, 200);
     assert.equal(await ordersCount(), beforeRetakes + 1);
 
-    const internalRetakeRes = await internalApp.request('http://opentv.test/projects/p1/produce', {
+    const retake = () => internalApp.request('http://opentv.test/projects/p1/produce', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-internal-service-token': INTERNAL_TOKEN },
       body: JSON.stringify({
@@ -1533,6 +1534,7 @@ describe('OPEND-8891: confirmed quote snapshot, post-confirm drift detection, an
         requestId: 'pg-req-internal-ok',
       }),
     });
+    const internalRetakeRes = await retake();
     assert.equal(internalRetakeRes.status, 202);
     assert.equal(await ordersCount(), beforeRetakes + 2);
 
@@ -1548,6 +1550,31 @@ describe('OPEND-8891: confirmed quote snapshot, post-confirm drift detection, an
     savedPlans.delete(executedRunId);
     const { advance } = await import('../workers/gen/queue.ts');
     await advance(pool, bus, ACTOR.workspaceId, executedRunId);
+    assert.equal((await pool.query('SELECT reserved_cost FROM tv_quote_confirmations')).rows[0].reserved_cost, '10');
+    const { executedRunId: run } = await internalRetakeRes.json() as { executedRunId: string };
+    catalog[0].capabilities!.edits = false;
+    assert.equal((await retake()).status, 202, 'intact replay does not reprice');
+    savedPlans.get(run)!.steps[0].staticAssets = [];
+    assert.equal((await retake()).status, 409, 'a stripped binding cannot qualify for intact replay');
+    savedPlans.delete(run);
+    await advance(pool, bus, ACTOR.workspaceId, run);
+    const rejectRepair = async () => {
+      const res = await retake();
+      assert.equal(res.status, 409);
+      assert.equal((await res.json() as { error: string }).error, 'QUOTE_CHANGED');
+      assert.equal((await pool.query('SELECT reserved_cost FROM tv_quote_confirmations')).rows[0].reserved_cost, '0');
+      assert.equal(savedPlans.has(run), false);
+    };
+    await rejectRepair();
+    delete catalog[0].capabilities!.edits;
+    await pool.query('UPDATE tv_project_assets SET blob_sha256=$1', [tamperedSha]);
+    await rejectRepair();
+    await pool.query('UPDATE tv_project_assets SET blob_sha256=$1', [anchorSha]);
+    media.estimateUnit = async () => 11n;
+    await rejectRepair();
+    media.estimateUnit = async () => 10n;
+    assert.equal((await retake()).status, 202);
+    assert.equal(savedPlans.get(run)!.steps[0].staticAssets![0].expectedSha256, anchorSha);
     assert.equal((await pool.query('SELECT reserved_cost FROM tv_quote_confirmations')).rows[0].reserved_cost, '10');
   });
 
@@ -1803,6 +1830,49 @@ describe('Plan-based estimates', () => {
       assert.equal(videoOptions([{ model: video.id, kind: 'video', capabilities: {
         resolutions, durations: { values: [5] }, ratios: { values: ['16:9'] },
       } }])[0]?.resolution, expected);
+    }
+  });
+  it('maps legacy 720p values to the same supported H3 and image tiers as dispatch', async () => {
+    const high = await price([vid('v', { model: 'minimax-h3', resolution: '720p' })],
+      [makeCatalogEntry('minimax-h3', 'video', { resolutions: ['768p'] })]);
+    assert.equal(high.body('v').resolution, '768p');
+    assert.equal(high.step('v').resolution, '768p');
+    const picture = await price([img('i', { resolution: '720p' })],
+      [makeCatalogEntry('nano-banana-3', 'image', { resolutions: ['1K', '2K'] })]);
+    assert.equal(picture.body('i').resolution, '1K');
+    assert.equal(picture.step('i').output.resolution, '1K');
+  });
+  it('keeps upstream implementation details out of pricing errors', async () => {
+    for (const status of [400, 409, 422, 500]) {
+      const client = media({ AMR_API_INTERNAL_URL: 'http://localhost', AMR_INTERNAL_TOKEN: randomUUID() },
+        async () => Response.json({ error: { code: 'model_unpriced', message: 'pricing.internal table private_rates' } }, { status }));
+      await assert.rejects(client.estimateUnit(ACTOR, { model: video.id, nodeType: 'video' }), (e: Error & { detail?: string }) =>
+        e.message === 'MODEL_UNPRICED' && !/pricing.internal|private_rates/.test(e.detail ?? ''));
+    }
+  });
+  it('marks only in-batch speech as estimated and prices the planned characters', async () => {
+    const nodes = [makeNode('words', 'text', { model: 'writer', prompt: 'Hello' }),
+      makeNode('tts', 'audio', { model: 'elevenlabs-tts', voiceId: 'alex' })];
+    const f = createQuoteFixture({ nodes, edges: [edge('words', 'tts')],
+      catalog: [makeCatalogEntry('elevenlabs-tts', 'audio', {})], unitPrices: { 'elevenlabs-tts': 10n } });
+    const { card } = await f.previewAndConfirm();
+    assert.deepEqual((card as { estimatedNodeIds?: string[] }).estimatedNodeIds, ['tts']);
+    const speech = f.state.confirmations.get(card.quoteId)!.confirmedSnapshot!.nodes.tts;
+    assert.equal(speech.estimateBody?.input_characters, 5);
+    assert.equal(speech.estimated, true);
+    const single = await f.pilotApp.request('http://opentv.test/projects/p1/quote-confirmations', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ canvasId: 'c1', expectedRevision: '1', batchId: 'single', nodeId: 'tts' }),
+    });
+    assert.equal(single.status, 200);
+    assert.equal((await single.json() as { estimatedNodeIds?: string[] }).estimatedNodeIds, undefined);
+  });
+  it('uses shared audio pricing defaults for empty speech, music and sound effects', async () => {
+    for (const [model, mode] of [['elevenlabs-tts', 'tts'], ['elevenlabs-music', 'text-to-music'], ['audio-sfx', 'sfx']]) {
+      const entry = makeCatalogEntry(model, 'audio', {});
+      const node = makeNode('audio', 'audio', { model, mode, voiceId: 'alex' });
+      const { body } = await price([node], [entry]);
+      assert.deepEqual(body('audio'), prepareMediaEstimateSpec({ model, nodeType: 'audio', mode }, process.env, entry).amrBody);
     }
   });
   it('charges for cleaned speech', async () => {

@@ -22,7 +22,7 @@ import {
   type GuardedMediaModality,
 } from './catalog-guard.ts';
 import { graphSchema, type CloudCatalogModelEntry, type Media, type PreparedMediaEstimateSpec } from './media.ts';
-import { plannedEstimate, requireCatalogModels } from './quote-plan.ts';
+import { plannedEstimate, requireCatalogModels, speechEstimateFields } from './quote-plan.ts';
 import { recordRetake } from './retake-budget.ts';
 import { findCatalogModel } from './model-capabilities.ts';
 import { resolveKnownLegacyTemplateModelSlug } from './template-models.ts';
@@ -967,6 +967,7 @@ async function price(
     quoteId: inputFingerprint + signature,
     inputFingerprint,
     baselineCost: String(baseline),
+    ...speechEstimateFields(specs),
     retakeCap: String(baseline / 5n),
     canvasId: input.canvasId,
     expectedRevision: input.expectedRevision,
@@ -1005,13 +1006,13 @@ async function queue(
         expandedNodeIds.push(nodeId);
       }
     }
-    await client.query(
+    return client.query(
       `INSERT INTO tv_jobs (workspace_id,job_id,run_id,node_id,amr_workspace_member_id,amr_workspace_role)
-      SELECT $1,gen_random_uuid()::text,$2,node_id,$3,$4 FROM unnest($5::text[]) AS node_id`,
+      SELECT $1,gen_random_uuid()::text,$2,node_id,$3,$4 FROM unnest($5::text[]) AS node_id RETURNING job_id`,
       [actor.workspaceId, runId, actor.memberId, actor.role, expandedNodeIds],
     );
   }
-  return Boolean(created.rowCount);
+  return null;
 }
 
 export function quoteBatchCounts(graph: QuoteGraph, selected: { has(id: string): boolean }) {
@@ -1255,7 +1256,8 @@ export function quotes(
             const scope = [workspaceId, quote, project, memberId];
             const runId = digest(JSON.stringify(['retake', quote, order.requestId]));
             await client.query('SELECT 1 FROM tv_quote_confirmations WHERE workspace_id=$1 AND quote_id=$2 FOR UPDATE', [workspaceId, quote]);
-            if (await queue(client, actor, project, { ...order, expectedRevision: liveCanvas.revision }, runId, [order.targetNodeId])) {
+            const queued = await queue(client, actor, project, { ...order, expectedRevision: liveCanvas.revision }, runId, [order.targetNodeId]);
+            if (queued) {
               const reserved = await client.query(
                 `UPDATE tv_quote_confirmations SET reserved_cost=reserved_cost+$5
                 WHERE workspace_id=$1 AND quote_id=$2 AND project_id=$3 AND member_id=$4
@@ -1264,7 +1266,7 @@ export function quotes(
                 [...scope, retakeCost],
               );
               if (!reserved.rowCount) throw new Denied(409, 'RETAKE_BUDGET_EXCEEDED');
-              await recordRetake(client, workspaceId, quote, runId, retakeCost);
+              await recordRetake(client, workspaceId, quote, runId, retakeCost, queued.rows[0]?.job_id, liveCheck.boundSteps[0]);
               if (await stageOrders(client, actor, project, order, quote, runId, liveCheck.boundSteps)) {
                 dispatchRef.current = { runId, steps: liveCheck.boundSteps };
               }
@@ -1358,7 +1360,8 @@ export function quotes(
           const runId = digest(JSON.stringify(['retake', quote, order.requestId]));
           await client.query('SELECT 1 FROM tv_quote_confirmations WHERE workspace_id=$1 AND quote_id=$2 FOR UPDATE', [workspaceId, quote]);
           // Insert and reserve in one transaction. A replay never consumes budget twice.
-          if (await queue(client, actor, project, input, runId, [order.targetNodeId])) {
+          const queued = await queue(client, actor, project, input, runId, [order.targetNodeId]);
+          if (queued) {
             const reserved = await client.query(
               `UPDATE tv_quote_confirmations SET reserved_cost=reserved_cost+$5
               WHERE workspace_id=$1 AND quote_id=$2 AND project_id=$3 AND member_id=$4
@@ -1367,8 +1370,8 @@ export function quotes(
               [...scope, cost],
             );
             if (!reserved.rowCount) throw new Denied(409, 'RETAKE_BUDGET_EXCEEDED');
-            await recordRetake(client, workspaceId, quote, runId, cost);
             const retakeSteps = planSteps(parsedGraph, order.targetNodeId, catalog);
+            await recordRetake(client, workspaceId, quote, runId, cost, queued.rows[0]?.job_id, retakeSteps[0]);
             if (await stageOrders(client, actor, project, input, quote, runId, retakeSteps)) {
               dispatchRef.current = { runId, steps: retakeSteps };
             }

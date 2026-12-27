@@ -460,7 +460,8 @@ async function buildRuntimeMediaBody(
   services: Services,
   order: Order,
   step: Step,
-): Promise<{ body: string } | { failure: JobFailure }> {
+  produced: ReadonlySet<string>,
+): Promise<{ body: string } | { failure: JobFailure } | { upload: () => Promise<string> }> {
   const isMediaModality = step.modality === 'image' || step.modality === 'video';
   const isTextMultimodal = step.modality === 'text';
   const hasDynamicMedia = Boolean(step.mediaInputs?.length) && (isMediaModality || isTextMultimodal);
@@ -478,7 +479,7 @@ async function buildRuntimeMediaBody(
   const mediaAccessReady = isTextMultimodal ? canReadAsset : canUploadMedia;
   const needsMedia = (hasDynamicMedia || hasStaticMedia) && mediaAccessReady;
   const hasBoundRefs = hasQuotedPortraits(step) || hasBoundMediaInputs(step);
-  if (hasBoundRefs && !mediaAccessReady) {
+  if ((hasBoundRefs || (order.quote_id && hasDynamicMedia)) && !mediaAccessReady) {
     return {
       failure: {
         code: 'UPSTREAM_MEDIA_UPLOAD_FAILED',
@@ -516,7 +517,11 @@ async function buildRuntimeMediaBody(
       const liveOutput = typeof srcData?.outputText === 'string' && srcData.outputText.trim()
         ? srcData.outputText.trim()
         : undefined;
-      const piece = liveOutput ?? src.fallbackText;
+      const inBatch = step.parents.includes(src.sourceNodeId);
+      if (inBatch && order.quote_id && liveOutput && !produced.has(JSON.stringify([src.sourceNodeId, srcData?.lastJobId]))) {
+        return { failure: { code: 'UPSTREAM_ASSET_CHANGED', message: 'The generated text belongs to another run.' } };
+      }
+      const piece = (inBatch ? liveOutput : undefined) ?? src.fallbackText;
       if (piece) resolvedParts.push(piece);
     }
     if (step.promptSources.ownPrompt) resolvedParts.push(step.promptSources.ownPrompt);
@@ -531,9 +536,9 @@ async function buildRuntimeMediaBody(
           : {};
         const originalText = params.text;
         params.text = typeof parsed.voice === 'string' ? sanitizeSpokenTtsText(hydratedPrompt) : hydratedPrompt;
-        if (order.quote_id && typeof parsed.voice === 'string' &&
-            Array.from(String(params.text)).length !== Array.from(String(originalText)).length) {
-          return { failure: { code: 'QUOTE_CHANGED', message: 'The spoken text length changed. Request a new quote.' } };
+        if (order.quote_id && typeof parsed.voice === 'string') {
+          console.info('OpenTV in-batch speech estimate', { jobId: order.job_id,
+            plannedCharacters: Array.from(String(originalText)).length, actualCharacters: Array.from(String(params.text)).length });
         }
         parsed.parameters = params;
         bodyMutated = true;
@@ -592,7 +597,9 @@ async function buildRuntimeMediaBody(
         },
       };
     }
-    if (input.expectedAssetId && resolved.assetId !== input.expectedAssetId) {
+    if ((input.expectedAssetId && resolved.assetId !== input.expectedAssetId) ||
+        (order.quote_id && step.parents.includes(input.sourceNodeId) &&
+          !produced.has(JSON.stringify([input.sourceNodeId, resolved.assetId])))) {
       return {
         failure: {
           code: 'UPSTREAM_ASSET_CHANGED',
@@ -677,10 +684,6 @@ async function buildRuntimeMediaBody(
     return { body: bodyMutated ? JSON.stringify(parsed) : step.body };
   }
 
-  const uploadedImageIds: string[] = [];
-  const uploadedVideoImages: Array<{ asset_id: string; role: CloudVideoImageRole; key: string }> = [];
-  const uploadedVideos: Array<{ asset_id: string; role: string }> = [];
-
   // Respect dynamic catalog image edit limits before uploading unnecessary assets.
   const effectivePending = retainedReferences(step, pendingAssets);
 
@@ -703,6 +706,20 @@ async function buildRuntimeMediaBody(
     if (digestFailure) return { failure: digestFailure };
     verifiedAssets.push({ ref, assetData });
   }
+
+  return { upload: () => uploadReferences(api, order, step, parsed, bodyMutated, verifiedAssets) };
+}
+
+async function uploadReferences(
+  api: Amr, order: Order, step: Step, parsed: Record<string, unknown>, bodyMutated: boolean,
+  verifiedAssets: Array<{
+    ref: { role: CloudVideoImageRole | 'video_ref'; assetId: string; slot: string };
+    assetData: { bytes: Uint8Array; contentType: string };
+  }>,
+) {
+  const uploadedImageIds: string[] = [];
+  const uploadedVideoImages: Array<{ asset_id: string; role: CloudVideoImageRole; key: string }> = [];
+  const uploadedVideos: Array<{ asset_id: string; role: string }> = [];
 
   for (const { ref, assetData } of verifiedAssets) {
     const amrAssetId = await api.uploadMedia(
@@ -742,7 +759,7 @@ async function buildRuntimeMediaBody(
       bodyMutated = true;
     }
   }
-  return { body: bodyMutated ? JSON.stringify(parsed) : step.body };
+  return bodyMutated ? JSON.stringify(parsed) : step.body;
 }
 
 async function requeueTransientOrder(
@@ -1294,9 +1311,27 @@ async function send(
   quoteCapabilities?: Step['quoteCapabilities'],
 ): Promise<number | SubmitOutcome | undefined> {
   await saveReceiptRef(services, order, order.idempotency_key, body);
+  const submit = () => api.submit(order, order.idempotency_key, body, modality);
+  let pending: Promise<Response> | undefined;
+  if (services && order.quote_id) {
+    // Start the request under the cancellation lock, then release it before waiting on the network.
+    const status = await transaction(db, async client => {
+      const gate = await client.query('SELECT status FROM tv_jobs WHERE workspace_id=$1 AND job_id=$2 FOR UPDATE',
+        [order.workspaceId, order.job_id]);
+      if (gate.rows[0]?.status === 'submitting') {
+        pending = submit();
+        void pending.catch(() => {}); // The request may reject before COMMIT completes.
+      }
+      return gate.rows[0]?.status;
+    });
+    if (!pending) {
+      if (status === 'cancelling') await finish(db, order, 'cancelled', null, services, { modality });
+      return;
+    }
+  }
   let response: Response;
   try {
-    response = await api.submit(order, order.idempotency_key, body, modality);
+    response = await (pending ?? submit());
   } catch (error) {
     await recordUncertainOutcome(db, order, services, modality, requestFailure(error), 'submit');
     if (!services) throw error;
@@ -1628,13 +1663,18 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
     });
     return;
   }
+  const produced = new Set<string>();
   if (step.parents.length > 0) {
-    const parents = await db.query(`SELECT 1 FROM tv_jobs WHERE workspace_id=$1 AND run_id=$2
+    const parents = await db.query(`SELECT node_id, array_agg(job_id) FILTER (WHERE status='succeeded') AS outputs
+      FROM tv_jobs WHERE workspace_id=$1 AND run_id=$2
       AND node_id=ANY($3) GROUP BY node_id
       HAVING bool_or(status='succeeded')
         AND NOT bool_or(status IN ('queued','submitting','running','cancelling'))`,
       [ws, order.run_id, step.parents]);
     if (parents.rowCount !== step.parents.length) return;
+    for (const parent of parents.rows) {
+      for (const job of parent.outputs ?? []) produced.add(JSON.stringify([parent.node_id, job]));
+    }
   }
 
   // Reserve a workspace concurrency slot BEFORE calling AMR identity/upload/submit (OPEND-8353).
@@ -1668,6 +1708,14 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
         ? 'Session expired or revoked before job dispatch.'
         : 'Workspace membership revoked or read-only.',
     });
+    return;
+  }
+
+  const prepared = await buildRuntimeMediaBody(db, api, services, order, step, produced).catch(() => ({
+    failure: { code: 'UPSTREAM_MEDIA_UPLOAD_FAILED', message: 'Could not read reference media before submission.' },
+  }));
+  if ('failure' in prepared) {
+    await finish(db, order, 'failed', null, services, { modality: step.modality }, prepared.failure);
     return;
   }
 
@@ -1712,12 +1760,7 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
 
   let outgoingBody = step.body;
   try {
-    const resolved = await buildRuntimeMediaBody(db, api, services, order, step);
-    if ('failure' in resolved) {
-      await finish(db, order, 'failed', null, services, { modality: step.modality }, resolved.failure);
-      return;
-    }
-    outgoingBody = resolved.body;
+    outgoingBody = 'upload' in prepared ? await prepared.upload() : prepared.body;
   } catch (err) {
     if (
       err instanceof TransientAmrError

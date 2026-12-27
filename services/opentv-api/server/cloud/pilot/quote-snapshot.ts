@@ -45,6 +45,7 @@ export interface ConfirmedNodeSnapshot {
   batchCount: number;
   estimateBody: Record<string, unknown> | null;
   planDigest?: string;
+  estimated?: boolean;
   stepBodySha256: string;
   effectiveSpec: ConfirmedEffectiveSpec;
   references: ConfirmedReferenceBinding[];
@@ -392,6 +393,7 @@ export function buildConfirmedQuoteSnapshot(input: {
       batchCount: step.batchCount ?? spec?.batchCount ?? 1,
       estimateBody: spec ? spec.amrBody : null,
       planDigest: spec?.planDigest,
+      ...(spec?.estimated && { estimated: true }),
       stepBodySha256: digest(step.body),
       effectiveSpec,
       references: resolveStepReferences(input.graph, step, input.assetDigests),
