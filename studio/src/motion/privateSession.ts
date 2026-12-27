@@ -171,7 +171,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     }
     // A new owner mismatch shares the covered retry schedule instead of sending
     // callers into an immediate abort / reload loop during an identity outage.
-    const conflict = retryRead && view.owner !== undefined && label !== view.owner
+    const conflict = retryRead && (view.owner !== undefined || scope) && label !== view.owner
       && probeId === probeGeneration && order > confirmed && !view.masked && !controller;
     if (conflict) verifyPrivateSession(false, true);
     // A sibling can refresh the shared cache while identity verification is in flight.
@@ -184,7 +184,11 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
       } else await pending;
     }
     if (conflict && revision !== view.revision) throw cancelled();
-    if (view.owner === undefined) publish({ ...view, owner: label });
+    if (view.owner === undefined) {
+      // A guest with a shared scope can bind only through the matching path above.
+      if (initialGuest && (notice !== accountNotice || scope)) throw cancelled();
+      publish({ ...view, owner: label });
+    }
     // A response may cross the current verification, never an entire A → B → A cycle.
     if (label === view.owner && view.revision <= revision + 1) return response;
     if (revision !== view.revision) throw cancelled();

@@ -41,7 +41,7 @@ const account = (id: string) => Response.json({
   authenticated: true, user: { id }, activeWorkspace: { id: 'workspace' },
 }, { headers: { 'X-Studio-Owner': id } });
 const finish = vi.fn();
-let privateResponse: Response | undefined;
+let privateResponse: Response | Promise<Response> | undefined;
 let nextSummary: () => Promise<Response>;
 let current: string | null;
 let focusResponse: Promise<Response> | undefined;
@@ -466,6 +466,24 @@ it.each(['document', 'probe'])('keeps a guest visible when the new list beats th
   expect(getHostedAccountState()).not.toBe('signed-in');
   remoteScope('third:workspace', false);
   expect(readPrivateView().masked).toBe(true);
+});
+
+it('ignores a late first list across account notices without covering the new guest list', async () => {
+  focusResponse = Promise.resolve(new Response(null, { status: 503 }));
+  await act(async () => { remoteScope('first:workspace', false); });
+  const delayed = Promise.withResolvers<Response>();
+  privateResponse = delayed.promise;
+  const old = studioApiFetch(apiUrl('projects'));
+  focusResponse = Promise.resolve(new Response(null, { status: 503 }));
+  await act(async () => { remoteScope('second:workspace', false); });
+  delayed.resolve(labeled('first', 'workspace'));
+  await expect(old).rejects.toMatchObject({ name: 'AbortError' });
+  expect(readPrivateView().owner).toBeUndefined();
+  expect(readPrivateView().masked).toBe(false);
+
+  privateResponse = labeled('second', 'workspace');
+  await expect(studioApiFetch(apiUrl('projects'))).resolves.toBe(privateResponse);
+  expect(readPrivateView()).toMatchObject({ masked: false, owner: privateResponse.headers.get('X-Studio-Owner') });
 });
 
 it('does not trust a matching user marker over a different response owner', async () => {
