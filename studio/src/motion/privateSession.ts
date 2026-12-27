@@ -1,4 +1,5 @@
 import { apiUrl } from '../../../shared/api-paths';
+import { externalMediaTools } from '../../../shared/external-media-mcp';
 import { readPublicBase } from '../../../shared/public-base';
 import type { CloudSummaryApiResponse } from './cloudAccountTypes';
 
@@ -60,8 +61,8 @@ function canReadWhileCovered(method: string, path: string, body: RequestInit['bo
   if (method !== 'POST' || path !== apiUrl('phase1/call') || typeof body !== 'string') return false;
   try {
     const call = JSON.parse(body);
-    return call?.name === 'openmotion_assets_use' && ['list', 'get', 'jobs'].includes(call.arguments?.action);
-  } catch { return false; }
+    return call?.name === externalMediaTools[1].name && ['list', 'get', 'jobs'].includes(call.arguments?.action);
+  } catch { throw cancelled(); }
 }
 
 /** Keep public-base routing underneath this guard so internal Studio URLs work unchanged. */
