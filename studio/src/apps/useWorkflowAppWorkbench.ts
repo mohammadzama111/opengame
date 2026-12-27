@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { assetVersion } from '../../../shared/asset-library';
-import { retryDramaSplits } from '../../../shared/drama-ad-video';
 import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import {
   BUILTIN_WORKFLOW_APPS,
-  failedClipKeys,
   isWorkflowAppRunTerminal,
   type WorkflowAppBootstrapInfo,
   type WorkflowAppDefinition,
@@ -45,6 +43,7 @@ import {
   type DramaAdStageTab,
 } from './dramaAdHelpers';
 import { useDramaAdModels } from './useDramaAdModels';
+import { useDramaClipRecovery } from './useDramaClipRecovery';
 import {
   approveWorkflowAppRunsBatch,
   cancelWorkflowAppRun,
@@ -55,10 +54,7 @@ import {
   isWorkflowAppAuthError,
   listWorkflowAppRuns,
   listWorkflowApps,
-  recoverWorkflowAppClips,
   rerollWorkflowAppCast,
-  rerollWorkflowAppShot,
-  retryWorkflowAppStitch,
   stageDramaProductPhoto,
   submitWorkflowAppBatch,
 } from './workflowAppsClient';
@@ -84,8 +80,6 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   const { showToast } = toast;
   const notify = useCallback((message: string) => showToast(message, 'info'), [showToast]);
   const [submitting, setSubmitting] = useState(false);
-  const [recoveringClips, setRecoveringClips] = useState(false);
-  const [retryingClips, setRetryingClips] = useState(false);
 
   const [draftInputs, setDrafts] = useState<DraftScriptItem[]>([
     { id: 'initial', title: '', script: '', selected: true },
@@ -633,78 +627,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     }
   };
 
-  const handleRerollShot = async (run: WorkflowAppRunRecord, shotIndex: number, retryAllFailed = false) => {
-    if (models.selectedVideoModel && models.catalogProviders.length > 0 && !isModelRunnableOnProvider(models.selectedVideoModel, models.catalogProviders)) {
-      models.openLockedModelGate(models.selectedVideoModel, 'video');
-      return;
-    }
-    if (retryingClips || recoveringClips) return;
-    setRetryingClips(true);
-    const nextVideoModel = models.selectedVideoModel?.modelId;
-    const retrySplits = retryAllFailed ? retryDramaSplits(run, models.selectedVideoModel) : undefined;
-    const modelChanged = Boolean(nextVideoModel && nextVideoModel !== run.input.videoModel);
-    try {
-      const updated = await rerollWorkflowAppShot(activeSlug, run.runId, shotIndex, {
-        videoModel: nextVideoModel,
-        retryAllFailed,
-        retrySplits,
-        ...(retryAllFailed && (run.status === 'running' || retrySplits) ? { expectedFailedClips: failedClipKeys(run) } : {}),
-      });
-      applyRunChanges([updated]);
-      if (retryAllFailed && !run.state.shots?.some(s => s.status === 'failed') && models.selectedVideoModel) {
-        notify(t('Continue with {model} ({count})', {
-          model: models.selectedVideoModel.label,
-          count: run.state.shots?.filter(s => s.status === 'pending' && !s.mediaJobId).length ?? 0,
-        }));
-      } else if (retryAllFailed) {
-        notify(
-          modelChanged && models.selectedVideoModel
-            ? t('Retrying all failed clips with {model}...', { model: models.selectedVideoModel.label })
-            : t('Retrying all failed clips...'),
-        );
-      } else if (modelChanged && models.selectedVideoModel) {
-        notify(
-          t('Rerolling clip {idx} with {model} (other clips preserved; auto re-stitch on completion).', {
-            idx: String(shotIndex).padStart(2, '0'),
-            model: models.selectedVideoModel.label,
-          }),
-        );
-      } else {
-        notify(
-          t('Rerolling clip {idx} only (other clips preserved; auto re-stitch on completion).', {
-            idx: String(shotIndex).padStart(2, '0'),
-          }),
-        );
-      }
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
-    } finally {
-      setRetryingClips(false);
-    }
-  };
-
-  const handleRecoverClips = async (run: WorkflowAppRunRecord) => {
-    if (retryingClips || recoveringClips) return;
-    setRecoveringClips(true);
-    try {
-      const updated = await recoverWorkflowAppClips(activeSlug, run.runId);
-      applyRunChanges([updated]);
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
-    } finally {
-      setRecoveringClips(false);
-    }
-  };
-
-  const handleRetryStitch = async (run: WorkflowAppRunRecord) => {
-    try {
-      const updated = await retryWorkflowAppStitch(activeSlug, run.runId);
-      applyRunChanges([updated]);
-      notify(t('Retrying FFmpeg stitch (free; all clips preserved)...'));
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
-    }
-  };
+  const clipRecovery = useDramaClipRecovery({ activeSlug, models, applyRunChanges, showToast, notify });
 
   const handleCloneVariants = async () => {
     if (!selectedRun) return;
@@ -831,11 +754,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     handleConfirmRun,
     handleBatchApprove,
     handleRerollCast,
-    handleRerollShot,
-    recoveringClips,
-    retryingClips,
-    handleRecoverClips,
-    handleRetryStitch,
+    ...clipRecovery,
     handleCloneVariants,
     handleCancelRun,
     handleCopyShareLink,

@@ -1,7 +1,8 @@
+import { speechUnits } from '../../shared/drama-ad-speech.ts';
 import { templateTimeline } from '../../shared/drama-ad-template.ts';
-import { supportsDramaReference } from '../../shared/drama-ad-video.ts';
-export { snapVideoDurationToModel } from '../../shared/drama-ad-video.ts';
-import { splitDramaDialogue, estimateDramaSpeechSeconds, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaTimelineMode } from '../../shared/drama-ad-timeline.ts';
+import { supportsDramaReference } from '../../shared/drama-ad-video-options.ts';
+export { snapVideoDurationToModel } from '../../shared/drama-ad-video-options.ts';
+import { splitDramaDialogue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaTimelineMode } from '../../shared/drama-ad-timeline.ts';
 import { readFileSync } from 'node:fs';
 import {
   extractDramaScriptSpeakers,
@@ -12,6 +13,12 @@ import {
 import type { Model } from '../../shared/gateway.ts';
 import { generationOptions, usesInputImageRatio } from '../../shared/generation-options.ts';
 import { MAX_GENERATION_PROMPT_LENGTH } from '../../shared/asset-limits.ts';
+
+/** Use the same price, punctuation and turn costs for Pilot-authored freeform beats. */
+export function estimateDramaSpeechSeconds(lines: readonly string[]): number {
+  return lines.reduce((sum, text, i) => sum + (i ? 0.1 : 0) +
+    speechUnits(i, '', text, true).reduce((total, unit) => total + unit.adSeconds, 0), 0);
+}
 
 export type DramaScriptLanguage = 'zh' | 'en' | 'other';
 

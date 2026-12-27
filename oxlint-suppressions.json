@@ -4322,11 +4322,8 @@
     }
   },
   "src/entrypoints/api.ts": {
-    "no-unused-vars": {
-      "count": 2
-    },
     "od/no-api-path-literal": {
-      "count": 8
+      "count": 7
     },
     "od/no-process-env": {
       "count": 3
@@ -4335,7 +4332,7 @@
       "count": 4
     },
     "od/no-product-token": {
-      "count": 26
+      "count": 25
     },
     "od/no-raw-fetch": {
       "count": 1

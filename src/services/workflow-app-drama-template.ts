@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { commerceSchedule, isTemplateExample } from '../../shared/drama-ad-template.ts';
-import { estimateDramaSpeechSeconds, isDramaVoiceOnly } from '../../shared/drama-ad-timeline.ts';
+import { isDramaVoiceOnly } from '../../shared/drama-ad-timeline.ts';
 import type { WorkflowAppDramaPlan } from '../../shared/workflow-apps.ts';
-import { dialogueFromBeatLines, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
+import { dialogueFromBeatLines, estimateDramaSpeechSeconds, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
 import { buildSrtFromBeats, type WorkflowAppLlmPlanInput } from './workflow-app-runner-helpers.ts';
 
 const director = fileURLToPath(new URL('./commerce-dialogue/bridge.py', import.meta.url));

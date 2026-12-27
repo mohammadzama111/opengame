@@ -9,7 +9,6 @@ import { pipeline } from 'node:stream/promises';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { MAX_MEDIA_BYTES, ProviderError, mediaType } from '../../gateway/network.ts';
 import { DEFAULT_GALLERY_THUMBNAIL_SPEC, type AssetReference } from '../../shared/asset-library.ts';
-import type { Model } from '../../shared/gateway.ts';
 import { normalizeClientApp, normalizeStudio, normalizeWorkType, normalizeWorkspaceType, sanitizeV2EntityId, sanitizeV2UpstreamErrorCode } from '../../tracking/v2/contract.ts';
 import type { V2FailureCategory, V2GenerationFailureCode, V2GenerationFailureStage, V2Modality } from '../../tracking/v2/enums.ts';
 import type { CloudTrackingHandle } from '../cloud-tracking.ts';
@@ -17,7 +16,9 @@ import { defaultVisibilityForWorkspace } from '../auth/resource-visibility.ts';
 import {
   GatewayError,
   hasSpendableWalletBalance,
-  type GatewayBillingSummary,
+  type GatewayTaskOutput,
+  type GatewayTaskPollResult,
+  type GatewayUploadedInput,
 } from '../services/model-gateway.ts';
 import {
   clearMediaBalanceCircuit,
@@ -64,6 +65,7 @@ import {
   type ParsedGenerationInput,
 } from './media-claim-lifecycle.ts';
 import { classifyMediaGenerationFailure } from './media-generate-failure.ts';
+import type { GatewayCallContext, PlatformModelGateway } from './media-worker-gateway.ts';
 import {
   defaultGenerateThumbnailBuffer,
   normalizeSdrPngFileIfApplicable,
@@ -114,76 +116,8 @@ export {
   type MediaDownloadSemaphore,
   type MediaQueueCoordinationStore,
 } from './media-queue-coordination.ts';
-export interface GatewayCallContext {
-  readonly workspaceId: string;
-  readonly externalWorkspaceId?: string;
-  readonly externalUserId?: string;
-  readonly appUserId?: string;
-  readonly amrWorkspaceMemberId?: string;
-  readonly amrWorkspaceRole?: 'owner' | 'admin' | 'member';
-  readonly amrWorkspaceLifecycleState?: string;
-  readonly signal: AbortSignal;
-  readonly idempotencyKey?: string;
-}
-export interface GatewayUploadedInput {
-  readonly remoteAssetId: string;
-  readonly role?: 'first_frame' | 'last_frame' | 'reference';
-}
-export interface GatewaySubmitInput {
-  readonly requireSignupGrant?: boolean;
-  readonly preserveVideoParameters?: true;
-  readonly jobId: string;
-  readonly modality: AssetModality;
-  readonly mode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
-  readonly modelId: string;
-  readonly prompt: string;
-  readonly parameters: Record<string, unknown>;
-  readonly inputs: readonly GatewayUploadedInput[];
-}
-export interface GatewayTaskOutput {
-  readonly remoteAssetId?: string;
-  readonly downloadUrl?: string;
-  readonly contentPath?: string;
-  readonly inlineBytes?: Buffer;
-  readonly mimeType?: string;
-  readonly sizeBytes?: number;
-}
-export interface GatewayTaskPollResult {
-  readonly remoteTaskId: string;
-  readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-  readonly awaitingConfirmation?: boolean;
-  readonly outputs?: readonly GatewayTaskOutput[];
-  readonly metadata?: Record<string, unknown>;
-  readonly error?: {
-    readonly code: string;
-    readonly message: string;
-    readonly retryable?: boolean;
-    readonly outcomeUnknown?: boolean;
-    readonly upstreamCode?: string;
-    readonly retryAfterMs?: number;
-  };
-}
-export interface PlatformModelGateway {
-  readonly providerId: 'opendesign';
-  listMediaModels(ctx: GatewayCallContext): Promise<Model[]>;
-  getBillingSummary?(
-    ctx: GatewayCallContext,
-    options?: { refresh?: boolean },
-  ): Promise<GatewayBillingSummary>;
-  uploadReference(
-    ctx: GatewayCallContext,
-    input: { bytes: Buffer; mimeType: string; idempotencyKey: string },
-  ): Promise<{ remoteAssetId: string }>;
-  submitTask(ctx: GatewayCallContext, input: GatewaySubmitInput): Promise<{ remoteTaskId: string }>;
-  pollTask(
-    ctx: GatewayCallContext,
-    input: { modality: AssetModality; remoteTaskId: string },
-  ): Promise<GatewayTaskPollResult>;
-  downloadOutput(
-    ctx: GatewayCallContext,
-    output: GatewayTaskOutput,
-  ): Promise<ReadableStream<Uint8Array>>;
-}
+export type { GatewayCallContext, GatewaySubmitInput, PlatformModelGateway } from './media-worker-gateway.ts';
+export type { GatewayTaskOutput, GatewayTaskPollResult, GatewayUploadedInput } from '../services/model-gateway.ts';
 export interface MediaGenerateDeps {
   readonly db: Database;
   readonly storage: StoragePort;

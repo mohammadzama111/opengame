@@ -1,6 +1,6 @@
 # Commerce dialogue in Studio
 
-The reference is the approved OpenTV-script-to-ad-multirole.zip. Its director.py has SHA-256 `82b2e310feca51b1af8f1e64c7a299e597d28d7e106c720aa9e55dc17a139ba5`. Keep the Skill, cast.txt and finish.py byte-identical to the approved package.
+The reference is the approved OpenTV-script-to-ad-multirole.zip. Its director.py has SHA-256 `82b2e310feca51b1af8f1e64c7a299e597d28d7e106c720aa9e55dc17a139ba5`. Keep cast.txt and finish.py byte-identical to the approved package. Studio adapts the director Skill to check the storyboard before output and separate shared continuity from the visible state of each scene.
 
 ## Production path
 

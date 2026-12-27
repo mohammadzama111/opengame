@@ -138,20 +138,21 @@ export interface DramaAdCostEstimate {
   readonly totalUsd: number;
 }
 
-export function estimateDramaAdCost(input: {
-  readonly modelPresetId?: string;
-  readonly mode: WorkflowAppRunMode;
-  readonly count: number;
-}): DramaAdCostEstimate {
-  const preset = findDramaAdModelPreset(input.modelPresetId);
-  const count = Math.max(0, Math.min(MAX_BATCH_ITEMS, Math.floor(input.count)));
-  const stageNowUsd =
-    input.mode === 'confirm_turnaround'
-      ? Number((count * preset.castUsd).toFixed(2))
-      : Number((count * (preset.castUsd + preset.videoUsd)).toFixed(2));
-  const remainingAfterApprovalUsd =
-    input.mode === 'confirm_turnaround' ? Number((count * preset.videoUsd).toFixed(2)) : 0;
-  const totalUsd = Number((count * (preset.castUsd + preset.videoUsd)).toFixed(2));
+export function estimateDramaAdCost(input:
+  | { readonly mode: WorkflowAppRunMode; readonly modelPresetId?: string; readonly count: number }
+  | { readonly mode: WorkflowAppRunMode; readonly preset: DramaAdModelPreset; readonly shotCounts: readonly number[] },
+): DramaAdCostEstimate {
+  const preset = 'preset' in input ? input.preset : findDramaAdModelPreset(input.modelPresetId);
+  const count = 'shotCounts' in input ? input.shotCounts.length : Math.max(0, Math.min(MAX_BATCH_ITEMS, Math.floor(input.count)));
+  // Only scripts without a local plan use the per-ad video estimate.
+  const video = 'shotCounts' in input
+    ? input.shotCounts.reduce((sum, shots) => sum + estimateDramaVideoUsd(preset, shots), 0)
+    : count * preset.videoUsd;
+  const cast = count * preset.castUsd;
+  const totalUsd = Number((cast + video).toFixed(2));
+  const review = input.mode === 'confirm_turnaround';
+  const stageNowUsd = review ? Number(cast.toFixed(2)) : totalUsd;
+  const remainingAfterApprovalUsd = review ? Number(video.toFixed(2)) : 0;
   return {
     modelPresetId: preset.id,
     count,

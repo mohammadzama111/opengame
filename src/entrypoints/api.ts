@@ -7,10 +7,11 @@ import {
   resumeWorkspaceMediaJob,
   retrySaveWorkspaceMediaJob,
 } from './media-job-lifecycle.ts';
+import { mediaGenerationIdentity, splitCloudModelIdentity } from './media-job-request.ts';
 import { resolveGenerationModeAndModel, serializeJob, serializeListedJob } from './media-job-response.ts';
 import { sanitizeTelemetryIdentifier } from '../services/media-job-telemetry.ts';
 import { createPageRollout } from './legacy-page-rollout.ts';
-import { appendVary, buildCompressedStaticResponse, encodeHtmlResponsePayload } from './static-compression.ts';
+import { buildCompressedStaticResponse, encodeHtmlResponsePayload } from './static-compression.ts';
 import { cloudDesignStudioEnabled, externalOpenDesignConfigured, externalOpenTvConfigured, isolatedPreviewOrigin, normalizeHostForOrigin, resolveApiCorsAllowedOrigins, resolveIncomingRequestHost } from './api-origins.ts';
 import { runCloudScenario, registerScenarioBundleRoutes } from './cloud-scenarios.ts';
 import { createCloudLibraryBridge, createDelegatedScenarioStores, type CloudLibraryBridge } from '../services/cloud-scenario-bridge.ts';
@@ -62,8 +63,6 @@ import {
   forwardCloudBridgeExportFinished,
   forwardCloudBridgeGenerationFinished,
 } from '../services/cloud-bridge-tracking-hooks.ts';
-import { validHostContext } from '../../tracking/host.ts';
-import type { MediaGenerationEntrySurface } from '../../tracking/tool-fields.ts';
 import {
   CatalogFilmstripAutoBakeDispatcher,
   InMemoryCatalogFilmstripBakeState,
@@ -255,7 +254,7 @@ import {
   type LocalAgentUtmOptions,
 } from '../../tracking/v2/contract.ts';
 import { createPilotTurnTokenIssuer, type PilotTurnTokenIssuer } from '../auth/pilot-turn-grants.ts';
-import { respondCompletedCutoverStatus } from '../infra/cutover.ts';
+import { buildCompletedCutoverStatus, respondCompletedCutoverStatus } from '../infra/cutover.ts';
 import { CUTOVER_GENERATION_HEADER } from '../../shared/cutover-status.ts';
 import {
   PREVIEW_TOKEN_QUERY_PARAM,
@@ -681,6 +680,7 @@ export async function resolveCloudTrackingActorForOwner(
   authStore: Pick<AuthStore, 'findMembership'>,
   owner: CloudDataOwner,
 ): Promise<CloudTrackingBridgeActor | null> {
+  // fail-open: Tracking may omit attribution if membership cannot be verified.
   const membership = await authStore.findMembership(owner.workspaceId, owner.userId).catch(() => null);
   if (!membership) return null;
   return {
@@ -741,6 +741,7 @@ export function amrPilotPatSession(
           ? { ...resolved, workspace: membership.workspace.externalWorkspaceId }
           : resolved;
         if (authCache.set) {
+          // fail-open: An unsuccessful cache fill does not invalidate the freshly resolved identity.
           await authCache.set(cacheKey, JSON.stringify(aligned), DEFAULT_PAT_AMR_PILOT_TTL_SEC).catch(() => {});
         }
         return aligned;
@@ -1150,21 +1151,6 @@ async function readGsapFile(runtimeRoot: string, fileName = 'gsap.min.js'): Prom
 // Media Generation Job Port (PG `jobs` + BullMQ `media-generate` + Cancel Bus)
 // ---------------------------------------------------------------------------
 
-function splitCloudModelIdentity(rawModel: string): { modelProvider: string; modelId: string } {
-  const trimmed = rawModel.trim();
-  const colonIndex = trimmed.indexOf(':');
-  if (colonIndex > 0 && colonIndex < trimmed.length - 1) {
-    return {
-      modelProvider: trimmed.slice(0, colonIndex).trim().toLowerCase(),
-      modelId: trimmed.slice(colonIndex + 1).trim(),
-    };
-  }
-  return {
-    modelProvider: 'opendesign',
-    modelId: trimmed,
-  };
-}
-
 function createCloudMediaJobsPort(deps: {
   consoleUrl: string;
   db: Database;
@@ -1236,14 +1222,14 @@ function createCloudMediaJobsPort(deps: {
       email: auth.email ?? null,
     }) === true;
     if (circuitOpen && prior?.idempotencyKey !== requestId) {
-      // Non-charging admission probe while circuit is open: if spendable wallet balance recovered,
-      // atomically claim `cleared` before lifting the circuit (external MCP only; never auto-resubmit).
       const probe = deps.gateway.getBillingSummary
+        // fail-open: Treat an unavailable balance as unverified and keep the circuit open.
         ? await deps.gateway.getBillingSummary(gatewayCallContextFromAuth(auth), { refresh: true }).catch(() => null)
         : null;
       const probeAtMs = Date.now();
       if (hasSpendableWalletBalance(probe)) {
         if (isExternalMcp && auth.externalWorkspaceId && deps.mcpRecovery) {
+          // fail-open: A failed recovery notification cannot undo the confirmed positive balance.
           await deps.mcpRecovery.reportCleared(auth.externalWorkspaceId, probeAtMs, { detachDelivery: true }).catch(() => {});
         }
         await clearMediaBalanceCircuit(auth.workspaceId, { redis: deps.balanceCircuitRedis });
@@ -1251,6 +1237,7 @@ function createCloudMediaJobsPort(deps: {
         // Free-plan / signup-grant users must follow the entitlement/signup-grant path below, never wallet 402.
       } else {
         if (isExternalMcp && auth.externalWorkspaceId && deps.mcpRecovery && isWalletBalanceDepleted(probe)) {
+          // fail-open: The client must still receive the original balance refusal when reporting fails.
           await deps.mcpRecovery.reportBlocked(auth.externalWorkspaceId, probeAtMs, { detachDelivery: true }).catch(() => {});
         }
         throwBalanceLow(context?.entrySurface ?? (auth.entry === 'mcp' ? 'mcp_assets_use' : 'studio'));
@@ -1372,22 +1359,10 @@ function createCloudMediaJobsPort(deps: {
     if (grantOnly && (modality !== 'image' || rawRefs.length > 0 || editTarget || (Array.isArray(parameters.images) && parameters.images.length))) {
       throw new CloudError('INVALID_ARGUMENT', 'Signup credit requires text-to-image generation.', { status: 400, applied: false });
     }
-    const preserveVideoParameters = modality === 'video' && context?.preserveVideoParameters === true;
-    const requestHash = createHash('sha256')
-      .update(
-        JSON.stringify({
-          ...(grantOnly ? { requireSignupGrant: true } : {}),
-          ...(preserveVideoParameters ? { preserveVideoParameters: true } : {}),
-          modality,
-          mode: requestedMode,
-          modelId,
-          prompt,
-          parameters,
-          projectId: trackingWorkId ?? projectId,
-          resolvedRefs,
-        }),
-      )
-      .digest('hex');
+    const { requestHash, videoPolicy } = mediaGenerationIdentity({
+      modality, mode: requestedMode, modelId, prompt, parameters,
+      projectId: trackingWorkId ?? projectId, resolvedRefs,
+    }, grantOnly, context);
 
     const existing = prior ?? await findExisting();
     if (existing) {
@@ -1486,23 +1461,23 @@ function createCloudMediaJobsPort(deps: {
         }
       }
     }
-    // External MCP non-charging balance admission: fail fast with a clickable top-up URL when wallet
-    // balance is exhausted (excluding signup-grant or free-plan entitlement restrictions), or emit
-    // a single-winner `cleared` event when spendable wallet balance has recovered.
     if (isExternalMcp && !grantOnly) {
       const billing = preflightBilling
         ?? (deps.gateway.getBillingSummary
+          // fail-open: AMR enforces the final billing decision if this early probe is unavailable.
           ? await deps.gateway.getBillingSummary(gatewayCallContextFromAuth(auth), { refresh: true }).catch(() => undefined)
           : undefined);
       const probeAtMs = Date.now();
       if (hasSpendableWalletBalance(billing)) {
         if (auth.externalWorkspaceId && deps.mcpRecovery) {
+          // fail-open: An optional notification cannot block a funded request.
           await deps.mcpRecovery.reportClearedIfBlocked(auth.externalWorkspaceId, probeAtMs, { detachDelivery: true }).catch(() => {});
         }
         await clearMediaBalanceCircuit(auth.workspaceId, { redis: deps.balanceCircuitRedis });
       } else if (isWalletBalanceDepleted(billing)) {
         await tripMediaBalanceCircuit(auth.workspaceId, { redis: deps.balanceCircuitRedis });
         if (auth.externalWorkspaceId && deps.mcpRecovery) {
+          // fail-open: The client must still receive the original balance refusal when reporting fails.
           await deps.mcpRecovery.reportBlocked(auth.externalWorkspaceId, probeAtMs, { detachDelivery: true }).catch(() => {});
         }
         throwBalanceLow(context?.entrySurface ?? 'mcp_assets_use');
@@ -1552,7 +1527,7 @@ function createCloudMediaJobsPort(deps: {
       : Promise.resolve();
     const inputPayload: Record<string, unknown> = {
       ...(grantOnly ? { requireSignupGrant: true } : {}),
-      ...(preserveVideoParameters ? { preserveVideoParameters: true } : {}),
+      ...videoPolicy,
       modality,
       mode,
       modelId,
@@ -1655,7 +1630,7 @@ function createCloudMediaJobsPort(deps: {
           },
         );
       } catch {
-        // Best-effort tracking must never block the 429 response.
+        // fail-open: A tracking failure must not mask the queue limit response.
       }
       throw new CloudError(
         'RATE_LIMITED',
@@ -4450,9 +4425,10 @@ export function createApiApp(deps: CreateApiAppDeps): {
     });
   });
 
+  const cloudGeneration = buildCompletedCutoverStatus(config.APP_PUBLIC_ORIGIN).generation;
   app.get('/api/version', (c) => {
     c.header('Cache-Control', 'no-store');
-    c.header(CUTOVER_GENERATION_HEADER, 'opengame-cloud');
+    c.header(CUTOVER_GENERATION_HEADER, cloudGeneration);
     return c.json(
       {
         ok: true,
@@ -4466,18 +4442,18 @@ export function createApiApp(deps: CreateApiAppDeps): {
   });
 
   app.get(healthPaths.live, (c) => {
-    c.header(CUTOVER_GENERATION_HEADER, 'opengame-cloud');
+    c.header(CUTOVER_GENERATION_HEADER, cloudGeneration);
     return c.json({ ok: true, status: 'live', service: 'api', version: VERSION, ts: Date.now() }, 200);
   });
 
   app.get(healthPaths.ready, async (c) => {
-    c.header(CUTOVER_GENERATION_HEADER, 'opengame-cloud');
+    c.header(CUTOVER_GENERATION_HEADER, cloudGeneration);
     const report = await checkReadiness();
     return c.json(report, report.ok ? 200 : 503);
   });
 
   app.get('/api/health', async (c) => {
-    c.header(CUTOVER_GENERATION_HEADER, 'opengame-cloud');
+    c.header(CUTOVER_GENERATION_HEADER, cloudGeneration);
     const report = await checkReadiness();
     return c.json(
       {
@@ -4507,10 +4483,10 @@ export function createApiApp(deps: CreateApiAppDeps): {
   // -------------------------------------------------------------------------
 
   app.use('*', async (c, next) => {
-    c.header(CUTOVER_GENERATION_HEADER, 'opengame-cloud');
+    c.header(CUTOVER_GENERATION_HEADER, cloudGeneration);
     await next();
     try {
-      c.res.headers.set(CUTOVER_GENERATION_HEADER, 'opengame-cloud');
+      c.res.headers.set(CUTOVER_GENERATION_HEADER, cloudGeneration);
     } catch {
       // Ignore immutable upstream responses.
     }
@@ -5431,8 +5407,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
   app.use('/motion-api/models/*', async (c, next) => {
     const isPublicCatalogRead =
       c.req.method === 'GET' &&
-      (c.req.path === '/motion-api/models/catalog' ||
-        c.req.path === '/motion-api/models/status');
+      (c.req.path === `${modelPaths.root}/catalog` ||
+        c.req.path === `${modelPaths.root}/status`);
     if (isPublicCatalogRead && config.AUTH_MODE === 'oidc') {
       const hasAuthHeader = c.req.header('authorization') !== undefined;
       const hasSessionCookie = Boolean(readBrowserSessionToken(parseCookies(c.req.header('cookie'))));

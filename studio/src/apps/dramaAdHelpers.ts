@@ -8,7 +8,7 @@ import {
 } from '../../../shared/gateway';
 import {
   DRAMA_AD_MODEL_PRESETS,
-  estimateDramaVideoUsd,
+  estimateDramaAdCost,
   findDramaAdModelPreset,
   type DramaAdModelPreset,
   type WorkflowAppRunInput,
@@ -136,7 +136,7 @@ export function dramaJobError(error: string | null | undefined, t: Translate): s
   return details ? prefix + details : error;
 }
 
-export function totalSeconds(clips: readonly TimedClip[]): number {
+function totalSeconds(clips: readonly TimedClip[]): number {
   return Number(clips.reduce((sum, clip) => sum + clip.durationSec, 0).toFixed(2));
 }
 
@@ -192,16 +192,7 @@ export function estimateDraftBatch(
   shotCounts: readonly number[],
   mode: WorkflowAppRunMode,
 ) {
-  // A free-form script has no local plan. Only that script uses the per-ad estimate.
-  const video = shotCounts.reduce((sum, count) => sum + estimateDramaVideoUsd(preset, count), 0);
-  const cast = shotCounts.length * preset.castUsd;
-  const review = mode === 'confirm_turnaround';
-  return {
-    stageNowUsd: review ? cast : cast + video,
-    remainingAfterApprovalUsd: review ? video : 0,
-    totalUsd: cast + video,
-    unitShotUsd: preset.shotUsd,
-  };
+  return estimateDramaAdCost({ preset, shotCounts, mode });
 }
 
 export function clampPercent(value: number | undefined): number | null {

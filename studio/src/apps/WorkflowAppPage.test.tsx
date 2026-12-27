@@ -201,6 +201,18 @@ async function renderWorkbench(
   return { requests, server };
 }
 
+function chargeDialog() {
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  expect(dialog?.textContent).toContain('Billed again');
+  return dialog!;
+}
+
+async function confirmCharge(price: string) {
+  const dialog = chargeDialog();
+  expect(dialog.textContent).toContain(price);
+  await act(async () => button('Reroll', dialog).click());
+}
+
 describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
   it('starts with one blank script and keeps the queue and review closed until requested', async () => {
     const { requests } = await renderWorkbench();
@@ -897,6 +909,62 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     };
   }
 
+  it('lets the user cancel a cast reroll without submitting a paid request', async () => {
+    const run = makeSampleRun();
+    const { requests } = await renderWorkbench([run], url => flashCatalog(url, true));
+    await act(async () => button('24h Queue').click());
+    await act(async () => button(run.title, queue()!).click());
+    await act(async () => button('Reroll', stage()!).click());
+    expect(chargeDialog().textContent).toContain('Est. $0.04');
+    await act(async () => button('Cancel', chargeDialog()).click());
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
+  it('quotes a new turnaround plus only the auto clips that will be submitted, using the saved model', async () => {
+    const base = interruptedVideo('pending');
+    const pending = { ...base.state.shots![1], durationSec: 5 };
+    const run: WorkflowAppRunRecord = {
+      ...base, currentStep: 'turnaround',
+      state: {
+        ...base.state,
+        turnaround: { ...base.state.turnaround!, status: 'failed' },
+        shots: [
+          base.state.shots![0], pending, { ...pending, index: 3, stage: 'recovery_only' },
+          { ...pending, index: 4, mediaJobId: 'submitted' },
+        ],
+      },
+    };
+    const { requests } = await renderWorkbench([run], videoCatalog);
+    await act(async () => button('24h Queue').click());
+    await act(async () => button(run.title, queue()!).click());
+    await act(async () => button('Turnaround', stage()!).click());
+    await act(async () => button('Reroll', stage()!).click());
+    expect(chargeDialog().textContent).toContain('Continue with Magi 2 (1)');
+    expect(chargeDialog().textContent).toContain('Est. $0.15');
+    await act(async () => button('Cancel', chargeDialog()).click());
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
+  it('confirms the individual clip and price and posts only once after cancellation and reopening', async () => {
+    const run = interruptedVideo('failed');
+    const path = `${dramaRunsPath}/${run.runId}/shots/2/reroll`;
+    const { requests } = await renderWorkbench([run], url =>
+      url === path ? Response.json({ run: { ...run, status: 'queued' } }) : videoCatalog(url));
+    await act(async () => button('24h Queue').click());
+    await act(async () => button(run.title, queue()!).click());
+    await act(async () => button('Shots', stage()!).click());
+    const retry = button('Retry · Billed again', stage()!);
+    await act(async () => retry.click());
+    expect(chargeDialog().textContent).toContain('Check clips 02 · Seedance 2.6 × 1');
+    await act(async () => button('Cancel', chargeDialog()).click());
+    await act(async () => retry.click());
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    await confirmCharge('Est. $0.07');
+    const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(posts.map(([url]) => url)).toEqual([path]);
+    expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ videoModel: 'doubao-seedance-2-6-261215' });
+  });
+
   it('resumes only the unsubmitted clips after switching model on an interrupted automatic run', async () => {
     const run = interruptedVideo('pending');
     const path = `${dramaRunsPath}/${run.runId}/shots/2/reroll`;
@@ -913,6 +981,8 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     const resume = button('Continue with Seedance 2.6 (1)', stage()!);
     expect(resume.textContent).toContain('Est. $0.07');
     await act(async () => resume.click());
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    await confirmCharge('Est. $0.07');
     const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST');
     expect(posts.map(([url]) => url)).toEqual([path]);
     expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ retryAllFailed: true, videoModel: 'doubao-seedance-2-6-261215' });
@@ -978,6 +1048,9 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     const retry = button('Split and retry with Magi 2 (8 clips)', stage()!);
     expect(retry.disabled).toBe(false);
     await act(async () => retry.click());
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    expect(chargeDialog().textContent).toContain('Check clips 02, 03, 04, 05 · Magi 2 × 8');
+    await confirmCharge('Est. $0.88');
     const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST');
     expect(posts.map(([url]) => url)).toEqual([path]);
     expect(JSON.parse(String(posts[0][1]?.body))).toEqual({
@@ -1115,6 +1188,7 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
       expect(retry.disabled || recover.disabled).toBe(false);
       expect(stage()?.textContent).toContain('80%');
       await act(async () => (paid ? retry : recover).click());
+      if (paid) await confirmCharge('Est. $0.07');
       const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST');
       expect(posts.map(([url]) => url)).toEqual([path]);
       if (paid) {
