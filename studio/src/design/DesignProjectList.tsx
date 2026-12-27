@@ -218,7 +218,10 @@ const DesignProjectGrid = memo(function DesignProjectGrid({
 
 export function DesignProjectList(props: Parameters<typeof ProjectList>[0]) {
   const { revision, guest, owner } = useSyncExternalStore(subscribePrivateView, readPrivateView);
-  return guest ? null : <ProjectList key={`${revision}:${owner ?? ''}`} {...props} />;
+  // The list response itself can establish the first owner. Keep its original mount.
+  const [firstOwner, setFirstOwner] = useState(owner);
+  if (firstOwner == null && owner != null) setFirstOwner(owner);
+  return guest ? null : <ProjectList key={owner === firstOwner ? revision : `${revision}:${owner}`} {...props} />;
 }
 
 function ProjectList({
