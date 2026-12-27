@@ -113,7 +113,7 @@ function discardHomeBrief(storage: Storage) {
     const action = (JSON.parse(raw) as { action?: string } | null)?.action;
     if (action !== 'create_brief' && action !== 'create_game') return;
   } catch {
-    // An unreadable draft cannot be restored. Remove it with the rest of the session.
+    console.warn('[auth] Removing an unreadable Home brief.');
   }
   removeStoredValue(storage, CARRY_PENDING_DRAFT_KEY);
 }

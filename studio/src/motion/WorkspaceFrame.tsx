@@ -527,8 +527,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       autoResume: !draftOnly,
     });
     if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-      // Save Home text now so a refresh behind the dialog keeps it. It never resumes by itself.
-      // Opening clicks stay in this dialog.
+      // Save Home text now to survive a refresh. It never resumes by itself. Opening clicks stay in this dialog.
       const manual = hostedPopupApi && (intent.action === 'open_editor' || intent.action === 'use_template');
       const offerOpening = async () => {
         if (!matchesAuthReturnPath(returnTo)) return;

@@ -640,6 +640,7 @@ it.each(['cancelled', 'expired', 'logged out', 'unknown return'])(
 );
 
 const editorText = () => container!.querySelector('.om-sa-composer-editor')?.textContent ?? '';
+const leavePage = () => { document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true })); };
 const reload = () => {
   act(() => { root!.unmount(); });
   root = createRoot(container!);
@@ -673,7 +674,7 @@ it('keeps the prompt when a guest refreshes repeatedly behind the sign-in dialog
     expect(first.onSend).not.toHaveBeenCalled();
     expect(requests).toHaveLength(1);
 
-    window.dispatchEvent(new Event('pagehide'));
+    leavePage();
     reload();
     const second = render();
     await flush();
@@ -687,7 +688,7 @@ it('keeps the prompt when a guest refreshes repeatedly behind the sign-in dialog
 it('restores but never sends when sign-in finishes while the page reloads', async () => {
   render('Review me after signing in');
   await flush();
-  window.dispatchEvent(new Event('pagehide'));
+  leavePage();
   reload();
   cloudState.guest = false;
   const { onSend } = render(undefined, undefined, cloudSend);
@@ -700,7 +701,7 @@ it('restores but never sends when sign-in finishes while the page reloads', asyn
 it('drops a refresh draft after an account sign-out', async () => {
   render('Text from the previous visitor');
   await flush();
-  window.dispatchEvent(new Event('pagehide'));
+  leavePage();
   expect(readStorage('session', DRAFT_KEY)).not.toBeNull();
   reload();
   writeStorage('local', 'om:studio-logout-revision', 'signed-out');
@@ -714,7 +715,7 @@ it('does not back up text still on screen after an account signs out', async () 
   render('Typed while signed in');
   await flush();
   writeStorage('local', 'om:studio-logout-revision', 'signed-out-in-place');
-  window.dispatchEvent(new Event('pagehide'));
+  leavePage();
   expect(readStorage('session', DRAFT_KEY)).toBeNull();
 });
 
@@ -723,6 +724,6 @@ it('does not replace a sign-in draft when the page unloads', async () => {
   await flush();
   const pending = JSON.stringify({ text: 'Sent with sign-in', sendTicket: 'ticket', revision: null, returnTo: '/' });
   writeStorage('session', DRAFT_KEY, pending);
-  window.dispatchEvent(new Event('pagehide'));
+  leavePage();
   expect(readStorage('session', DRAFT_KEY)).toBe(pending);
 });
