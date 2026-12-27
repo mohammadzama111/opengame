@@ -217,8 +217,8 @@ const DesignProjectGrid = memo(function DesignProjectGrid({
 });
 
 export function DesignProjectList(props: Parameters<typeof ProjectList>[0]) {
-  const { revision, guest } = useSyncExternalStore(subscribePrivateView, readPrivateView);
-  return guest ? null : <ProjectList key={revision} {...props} />;
+  const { revision, guest, owner } = useSyncExternalStore(subscribePrivateView, readPrivateView);
+  return guest ? null : <ProjectList key={`${revision}:${owner ?? ''}`} {...props} />;
 }
 
 function ProjectList({

@@ -58,8 +58,9 @@ async function update(summary: unknown) {
   await act(async () => dispatchPrivateAccountChanged(false));
 }
 
-async function mountPanels({ ready = Promise.resolve(), local, fail = false }: {
+async function mountPanels({ ready = Promise.resolve(), local, initial = first, fail = false }: {
   ready?: Promise<void>; local?: { name?: string; email?: string }; fail?: boolean;
+  initial?: { authenticated: boolean; user: { id?: string; email?: string } };
 } = {}) {
   setCachedCloudDisklessMode(!local);
   const summary = { id: 'client', label: 'Client', scope: 'write', prefix: 'test' };
@@ -85,7 +86,7 @@ async function mountPanels({ ready = Promise.resolve(), local, fail = false }: {
   vi.stubGlobal('fetch', fetcher);
   root = createRoot(document.body.appendChild(document.createElement('div')));
   await act(async () => root.render(<Panels />));
-  await update(local ? { state: 'signed-in', user: local } : first);
+  await update(local ? { state: 'signed-in', user: local } : initial);
   hooks.request.mockImplementationOnce(async () => {
     await ready;
     if (fail) throw new Error('Unavailable');
@@ -243,4 +244,12 @@ it('accepts additional local profile details', async () => {
   await mountPanels({ local: {} });
   await update({ state: 'signed-in', user: { email: 'profile@example.test' } });
   expectPanels(true);
+});
+
+it.each([true, false])('retires one-time credentials across disjoint identifiers (ID first: %s)', async idFirst => {
+  const email = { email: 'profile@example.test' };
+  await mountPanels({ initial: idFirst ? first : { authenticated: true, user: email } });
+  expectPanels(true);
+  await update(idFirst ? { authenticated: true, user: email } : second);
+  expectPanels(false);
 });

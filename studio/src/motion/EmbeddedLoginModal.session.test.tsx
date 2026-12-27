@@ -71,7 +71,7 @@ beforeEach(() => {
   nextSummary = async () => account(current!);
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const path = new URL(String(input), location.href).pathname;
-    if (privateResponse && (path.endsWith('/write') || path.endsWith('/projects'))) return privateResponse;
+    if (privateResponse && (path.endsWith('/write') || path.endsWith('/projects') || path.endsWith('/phase1/call'))) return privateResponse;
     if (path === '/auth/session') await session;
     if (recheck && (path === '/auth/me' || path.endsWith('/account/summary'))) await recheck;
     if (path === '/auth/me' && focusResponse) return focusResponse;
@@ -498,4 +498,30 @@ it('does not trust a matching user marker over a different response owner', asyn
   focusResponse = Promise.resolve(account('second'));
   await act(async () => { focusTab('online'); });
   await list;
+});
+
+it('discards the previous workspace list after a matching new workspace response during an outage', async () => {
+  current = 'first';
+  await studioApiFetch(apiUrl('account/summary'));
+  const delayed = Promise.withResolvers<Response>();
+  privateResponse = delayed.promise;
+  const old = studioApiFetch(apiUrl('phase1/call'), { method: 'POST' });
+  focusResponse = Promise.resolve(new Response(null, { status: 503 }));
+  await act(async () => { remoteScope('first:next', false); });
+  privateResponse = labeled('first', 'next');
+  await expect(studioApiFetch(apiUrl('projects'))).resolves.toBe(privateResponse);
+  delayed.resolve(account('first'));
+  await expect(old).rejects.toMatchObject({ name: 'AbortError' });
+  expect(readPrivateView()).toMatchObject({ masked: false, revision: 0 });
+
+  const headers = privateResponse.headers;
+  focusResponse = Promise.resolve(Response.json({
+    authenticated: true, user: { id: 'first' }, activeWorkspace: { id: 'next' },
+  }, { headers }));
+  await act(async () => { focusTab('online'); });
+  function Workspace() {
+    return useAccountSummary({ enabled: false }).account?.activeWorkspace?.id;
+  }
+  await act(async () => root.render(<Workspace />));
+  expect(host.textContent).toBe('next');
 });

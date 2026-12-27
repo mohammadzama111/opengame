@@ -1,5 +1,6 @@
 import { Button } from 'open-design-ui/button';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { getPrivateStorageEpoch, subscribePrivateStorageInvalidation } from './swrCache';
 import {
   MCP_STATUS_API,
   MCP_TOKENS_API,
@@ -27,12 +28,16 @@ export function AgentMcpTokensCard({
   const [created, setCreated, isCurrent] = useOneTimeCredential<CreatedMcpToken>();
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
+  const epoch = useSyncExternalStore(subscribePrivateStorageInvalidation, getPrivateStorageEpoch);
   const loadStatus = useCallback(async () => {
+    if (epoch !== getPrivateStorageEpoch()) return;
     try {
       const response = await fetch(MCP_STATUS_API);
+      if (epoch !== getPrivateStorageEpoch()) return;
       if (response.status === 403) setManagementRestricted(true);
       if (!response.ok) return;
       const data = (await response.json()) as Partial<McpHttpStatus>;
+      if (epoch !== getPrivateStorageEpoch()) return;
       if (data && typeof data.publicEndpoint === 'string' && Array.isArray(data.tokens)) {
         setStatus(data as McpHttpStatus);
         setManagementRestricted(false);
@@ -40,9 +45,11 @@ export function AgentMcpTokensCard({
     } catch {
       // Optional status card stays quiet when offline or unmocked.
     }
-  }, []);
+  }, [epoch]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setStatus(null);
+    setManagementRestricted(false);
     void loadStatus();
   }, [loadStatus]);
 

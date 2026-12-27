@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { apiUrl } from '../../../shared/api-paths';
 import { resetPublicBaseCache } from '../../../shared/public-base';
+import { isDesktopApp } from '../utils/platformHost';
 import { safeLocalStorage } from '../utils/safeStorage';
 import { studioApiFetch } from '../utils/studioApiFetch';
 import { PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
@@ -327,4 +328,43 @@ it('includes the time spent on an unanswered probe in the five-second retry inte
   await vi.advanceTimersByTimeAsync(1);
   expect(network).toHaveBeenCalledTimes(5);
   expect(readPrivateView()).toMatchObject({ owner: 'two', masked: false });
+});
+
+it('checks owners and blocks covered writes on a direct cloud host', async () => {
+  dispose();
+  document.head.innerHTML = '<meta name="openmotion-runtime" content="cloud-diskless">';
+  resetPublicBaseCache();
+  dispose = installPrivateSession(verified);
+  const check = Promise.withResolvers<Response>();
+  const late = Promise.withResolvers<Response>();
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(late.promise).mockReturnValueOnce(check.promise);
+  await studioApiFetch(summary);
+  expect(readPrivateView().owner).toBe('one');
+  const old = studioApiFetch(projects, { method: 'POST' });
+  verifyPrivateSession(true);
+  await expect(studioApiFetch(projects, { method: 'POST' })).rejects.toMatchObject({ name: 'AbortError' });
+  expect(network).toHaveBeenCalledTimes(3);
+  check.resolve(me('two'));
+  late.resolve(response('one'));
+  await expect(old).rejects.toMatchObject({ name: 'AbortError' });
+  expect(readPrivateView()).toMatchObject({ owner: 'two', masked: false });
+});
+
+it.each(['local', 'desktop'])('leaves unlabelled %s requests and focus handling unchanged', async runtime => {
+  dispose();
+  document.head.innerHTML = '';
+  if (runtime === 'desktop') vi.stubGlobal('__OPENMOTION_DESKTOP__', { getChromeState: vi.fn() });
+  expect(isDesktopApp()).toBe(runtime === 'desktop');
+  resetPublicBaseCache();
+  dispose = installPrivateSession(verified);
+  expect(window.fetch).toBe(network);
+  const data = response();
+  network.mockResolvedValue(data);
+  window.dispatchEvent(new Event('focus'));
+  verifyPrivateSession(true);
+  await expect(studioApiFetch(summary)).resolves.toBe(data);
+  await expect(studioApiFetch(projects, { method: 'POST' })).resolves.toBe(data);
+  expect(network).toHaveBeenCalledTimes(2);
+  expect(verified).not.toHaveBeenCalled();
+  expect(readPrivateView().masked).toBe(false);
 });

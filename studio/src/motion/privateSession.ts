@@ -74,7 +74,7 @@ function canReadWhileCovered(method: string, path: string, body: RequestInit['bo
 /** Keep public-base routing underneath this guard so internal Studio URLs work unchanged. */
 export function installPrivateSession(onIdentity: (account: Identity | null, changed: boolean) => number | void) {
   const base = readPublicBase();
-  if (!base) return () => {};
+  if (!base && !document.head.querySelector('meta[name="openmotion-runtime"][content="cloud-diskless"]')) return () => {};
   const original = window.fetch;
   const initialGuest = isKnownCloudGuest();
   let userId: string | undefined;
@@ -144,7 +144,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
 
   const guarded = async (input: RequestInfo | URL, init?: RequestInit, retryRead = true): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
-    const path = url.pathname.startsWith(base.apiPrefix + '/') ? url.pathname.slice(base.apiPrefix.length) : url.pathname;
+    const path = base && url.pathname.startsWith(base.apiPrefix + '/') ? url.pathname.slice(base.apiPrefix.length) : url.pathname;
     if (url.origin !== location.origin || !/^\/(?:motion-api|cloud-api|api)\//.test(path)) return original.call(window, input, init);
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
     if (view.masked && !canReadWhileCovered(method, path, init?.body)) throw cancelled();
@@ -166,7 +166,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     const scope = label !== view.owner && compatibleScope();
     if (scope && label === await ownerLabel(scope.user, scope.workspace)
       && !view.masked && notice === accountNotice && revision === view.revision && order > confirmed) {
-      if (view.owner == null) publish({ ...view, owner: label, guest: false });
+      publish({ ...view, owner: label, guest: false });
       return response;
     }
     // A new owner mismatch shares the covered retry schedule instead of sending

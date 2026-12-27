@@ -11,7 +11,8 @@ export function confirmCredentialAccount(account: CloudAccountSummary) {
     const email = account.user?.email?.trim().toLowerCase() || undefined;
     // An empty profile still confirms sign-in. Without IDs or emails, two accounts
     // cannot be distinguished reliably. A display name is not an identifier.
-    const changed = owner && (id && owner.id ? id !== owner.id : email && owner.email && email !== owner.email);
+    const changed = owner && (owner.id || owner.email) && (id || email)
+      && (id && owner.id ? id !== owner.id : email !== owner.email);
     if (!changed) {
       owner = { id: id ?? owner?.id, email: email ?? owner?.email };
       return;

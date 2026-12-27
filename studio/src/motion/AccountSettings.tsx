@@ -555,6 +555,7 @@ export function acceptVerifiedSession(account: Identity | null, changed: boolean
   }
   const workspaceId = account.activeWorkspaceId ?? account.activeWorkspace?.id;
   const guestLogin = getHostedAccountState() === 'signed-out' && !getPrivateSwrIdentity();
+  changed ||= Boolean(hostedAccountSummary?.activeWorkspace?.id && hostedAccountSummary.activeWorkspace.id !== workspaceId);
   setPrivateSwrIdentity({ userId: account.user?.id, workspaceId });
   if (!changed && hostedAccountSummary?.state === 'signed-in') return hostedAccountChange;
   const value = normalizeAccountSummary({ ...account, activeWorkspace: account.activeWorkspace ?? account.workspaces?.find(w => w.id === workspaceId) });

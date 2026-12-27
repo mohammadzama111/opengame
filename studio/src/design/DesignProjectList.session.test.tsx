@@ -67,3 +67,36 @@ it.each([
     dispose();
   }
 });
+
+it('reloads projects when a verified workspace changes without leaving the account', async () => {
+  document.head.innerHTML = '<meta name="od-public-base" content="/studio" data-origin="' + location.origin +
+    '" data-api="/studio/site-api" data-assets="/studio/assets" data-auth="/studio/auth-api">';
+  resetPublicBaseCache();
+  let workspace = 'one';
+  vi.stubGlobal('fetch', async () => Response.json({
+    authenticated: true, user: { id: 'first' }, activeWorkspaceId: workspace,
+  }, { headers: { 'X-Studio-Owner': workspace } }));
+  const verified = vi.fn();
+  const dispose = installPrivateSession(verified);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const list = vi.spyOn(designClient, 'listProjects').mockResolvedValue({ projects: [] });
+  vi.spyOn(designClient, 'detectEditors').mockResolvedValue({ editors: [] });
+  try {
+    verifyPrivateSession();
+    await vi.waitFor(() => expect(verified).toHaveBeenCalledOnce());
+    await act(async () => root.render(<DesignProjectList onOpen={vi.fn()} />));
+    expect(list).toHaveBeenCalledOnce();
+    workspace = 'two';
+    await act(async () => {
+      verifyPrivateSession();
+      await vi.waitFor(() => expect(readPrivateView().owner).toBe('two'));
+    });
+    expect(readPrivateView().revision).toBe(0);
+    expect(list).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    dispose();
+  }
+});
