@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { extractJsonObjectFromText } from '../../packages/workflow-apps-contracts/src/index.ts';
 import type {
   WorkflowAppDramaAdConfig,
   WorkflowAppDramaPlan,
@@ -89,41 +90,7 @@ export function selectPilotTextModel(
   return valid.find((m) => m.default === true) ?? valid[0];
 }
 
-/**
- * Extracts a top-level JSON object from plain JSON, fenced ```json blocks, or text with leading/trailing prose.
- */
-export function extractJsonObjectFromText(rawText: string): Record<string, unknown> | null {
-  const trimmed = rawText.trim();
-  if (!trimmed) return null;
-
-  const tryParse = (candidate: string): Record<string, unknown> | null => {
-    try {
-      const parsed = JSON.parse(candidate) as unknown;
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : null;
-    } catch {
-      // fail-open: candidate slice is not valid JSON; try fenced or brace-delimited fallback.
-      return null;
-    }
-  };
-
-  const direct = tryParse(trimmed);
-  if (direct) return direct;
-
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  if (fenced?.[1]) {
-    const fromFence = tryParse(fenced[1].trim());
-    if (fromFence) return fromFence;
-  }
-
-  const firstBrace = trimmed.indexOf('{');
-  const lastBrace = trimmed.lastIndexOf('}');
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    return tryParse(trimmed.slice(firstBrace, lastBrace + 1));
-  }
-  return null;
-}
+export { extractJsonObjectFromText };
 
 function cleanString(value: unknown, maxLen: number): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLen) : '';

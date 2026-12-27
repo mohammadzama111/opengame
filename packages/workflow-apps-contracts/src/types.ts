@@ -1,0 +1,674 @@
+/**
+ * Shared contract for OpenDesign Workflow Apps (`/apps/:slug`).
+ *
+ * Pure TypeScript definitions and constants shared across:
+ * - `services/workflow-apps-api` (independent cloud API + worker)
+ * - `packages/workflow-apps-web` (independent self-hosted SPA)
+ * - `studio/` (thin iframe host shell + legacy fallback during cutover)
+ */
+
+export const WORKFLOW_APPS_API_PREFIX = '/api/workflow-apps';
+export const WORKFLOW_APPS_UI_PREFIX = '/workflow-apps-ui';
+
+export function workflowAppsStandaloneApiPath(suffix = ''): string {
+  if (!suffix) return WORKFLOW_APPS_API_PREFIX;
+  return `${WORKFLOW_APPS_API_PREFIX}${suffix.startsWith('/') ? suffix : `/${suffix}`}`;
+}
+
+export function workflowAppsUiPath(slug?: string | null, query?: Record<string, string | undefined>): string {
+  const cleanSlug = typeof slug === 'string' && /^[\w-]+$/.test(slug.trim()) ? slug.trim() : 'drama-ad';
+  const base = `${WORKFLOW_APPS_UI_PREFIX}/${encodeURIComponent(cleanSlug)}`;
+  if (!query) return base;
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (typeof value === 'string' && value.length > 0) {
+      params.set(key, value);
+    }
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+const MAX_BATCH_ITEMS = 60;
+
+export const WORKFLOW_APP_UI_MODES = ['drama_ad_workbench', 'schema_form', 'design_share'] as const;
+export type WorkflowAppUiMode = (typeof WORKFLOW_APP_UI_MODES)[number];
+
+export const WORKFLOW_APP_ORCHESTRATOR_KINDS = ['drama_ad', 'atomic_chain'] as const;
+export type WorkflowAppOrchestratorKind = (typeof WORKFLOW_APP_ORCHESTRATOR_KINDS)[number];
+
+export const WORKFLOW_APP_VISIBILITIES = ['unlisted_link', 'public', 'workspace'] as const;
+export type WorkflowAppVisibility = (typeof WORKFLOW_APP_VISIBILITIES)[number];
+
+export const WORKFLOW_APP_RUN_MODES = ['auto', 'confirm_turnaround'] as const;
+export type WorkflowAppRunMode = (typeof WORKFLOW_APP_RUN_MODES)[number];
+
+export const WORKFLOW_APP_QUEUE_SCOPES = ['team', 'mine'] as const;
+export type WorkflowAppQueueScope = (typeof WORKFLOW_APP_QUEUE_SCOPES)[number];
+
+export const WORKFLOW_APP_RUN_STATUSES = [
+  'queued',
+  'running',
+  'awaiting_confirmation',
+  'succeeded',
+  'failed',
+  'cancelled',
+] as const;
+export type WorkflowAppRunStatus = (typeof WORKFLOW_APP_RUN_STATUSES)[number];
+
+export const WORKFLOW_APP_STEP_STATUSES = [
+  'pending',
+  'running',
+  'awaiting_confirmation',
+  'succeeded',
+  'failed',
+  'skipped',
+] as const;
+export type WorkflowAppStepStatus = (typeof WORKFLOW_APP_STEP_STATUSES)[number];
+
+export interface DramaAdModelPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly modelId: string;
+  readonly fallbackModelIds?: readonly string[];
+  readonly resolution: string;
+  readonly discountBadge: string;
+  readonly useCase: string;
+  readonly castUsd: number;
+  readonly videoUsd: number;
+  readonly shotUsd: number;
+}
+
+export const DRAMA_AD_MODEL_PRESETS: readonly DramaAdModelPreset[] = [
+  {
+    id: 'seedance26',
+    label: 'Seedance 2.6 · 720P',
+    modelId: 'doubao-seedance-2-6-261215',
+    fallbackModelIds: ['doubao-seedance-2-5-260628', 'doubao-seedance-2-5-flash-261115'],
+    resolution: '720P',
+    discountBadge: '45% off · Best value',
+    useCase: 'High-volume feed ad scaling',
+    castUsd: 0.04,
+    videoUsd: 0.38,
+    shotUsd: 0.07,
+  },
+  {
+    id: 'magi2',
+    label: 'Magi 2 · 1080P Flagship',
+    modelId: 'magi-2',
+    fallbackModelIds: ['doubao-seedance-2-5-260628'],
+    resolution: '1080P',
+    discountBadge: 'Direct flagship',
+    useCase: 'Expressive acting & food macro',
+    castUsd: 0.04,
+    videoUsd: 0.64,
+    shotUsd: 0.11,
+  },
+  {
+    id: 'seedance25_flash',
+    label: 'Seedance 2.5 Flash · Fast Draft',
+    modelId: 'doubao-seedance-2-5-flash-261115',
+    fallbackModelIds: ['doubao-seedance-2-5-260628'],
+    resolution: '720P',
+    discountBadge: 'Fastest draft',
+    useCase: 'Low-cost script testing',
+    castUsd: 0.04,
+    videoUsd: 0.26,
+    shotUsd: 0.05,
+  },
+];
+
+export function findDramaAdModelPreset(id?: string): DramaAdModelPreset {
+  if (id === 'seedance25') return DRAMA_AD_MODEL_PRESETS[0];
+  if (id === 'minimax_h3') return DRAMA_AD_MODEL_PRESETS[2];
+  return DRAMA_AD_MODEL_PRESETS.find((item) => item.id === id) ?? DRAMA_AD_MODEL_PRESETS[0];
+}
+
+export interface DramaAdCostEstimate {
+  readonly modelPresetId: string;
+  readonly count: number;
+  readonly mode: WorkflowAppRunMode;
+  readonly unitCastUsd: number;
+  readonly unitVideoUsd: number;
+  readonly unitShotUsd: number;
+  readonly stageNowUsd: number;
+  readonly remainingAfterApprovalUsd: number;
+  readonly totalUsd: number;
+}
+
+export function estimateDramaAdCost(input: {
+  readonly modelPresetId?: string;
+  readonly mode: WorkflowAppRunMode;
+  readonly count: number;
+}): DramaAdCostEstimate {
+  const preset = findDramaAdModelPreset(input.modelPresetId);
+  const count = Math.max(0, Math.min(MAX_BATCH_ITEMS, Math.floor(input.count)));
+  const stageNowUsd =
+    input.mode === 'confirm_turnaround'
+      ? Number((count * preset.castUsd).toFixed(2))
+      : Number((count * (preset.castUsd + preset.videoUsd)).toFixed(2));
+  const remainingAfterApprovalUsd =
+    input.mode === 'confirm_turnaround' ? Number((count * preset.videoUsd).toFixed(2)) : 0;
+  const totalUsd = Number((count * (preset.castUsd + preset.videoUsd)).toFixed(2));
+  return {
+    modelPresetId: preset.id,
+    count,
+    mode: input.mode,
+    unitCastUsd: preset.castUsd,
+    unitVideoUsd: preset.videoUsd,
+    unitShotUsd: preset.shotUsd,
+    stageNowUsd,
+    remainingAfterApprovalUsd,
+    totalUsd,
+  };
+}
+
+export interface WorkflowAppFieldOption {
+  readonly label: string;
+  readonly value: string;
+}
+
+export interface WorkflowAppField {
+  readonly key: string;
+  readonly label: string;
+  readonly type: 'text' | 'textarea' | 'select';
+  readonly required?: boolean;
+  readonly placeholder?: string;
+  readonly defaultValue?: string;
+  readonly options?: readonly WorkflowAppFieldOption[];
+}
+
+export interface WorkflowAppAtomicStepSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: 'llm' | 'image' | 'video' | 'stitch';
+  readonly model?: string;
+  readonly promptTemplate: string;
+  readonly aspectRatio?: string;
+  readonly durationSec?: number;
+  readonly checkpoint?: boolean;
+  readonly usePreviousAssetRef?: boolean;
+}
+
+export interface WorkflowAppDramaAdConfig {
+  readonly llmModel: string;
+  readonly imageModel: string;
+  readonly videoModel: string;
+  readonly shotCount: number;
+  readonly shotDurationSec: number;
+  readonly aspectRatio: string;
+  readonly systemPrompt: string;
+  readonly turnaroundPromptPrefix: string;
+  readonly shotPromptPrefix: string;
+}
+
+export interface WorkflowAppConfig {
+  readonly fields?: readonly WorkflowAppField[];
+  readonly steps?: readonly WorkflowAppAtomicStepSpec[];
+  readonly dramaAd?: WorkflowAppDramaAdConfig;
+  readonly sampleInput?: {
+    readonly title: string;
+    readonly script?: string;
+    readonly adaptationNote?: string;
+    readonly values?: Record<string, string>;
+  };
+}
+
+export interface WorkflowAppDefinition {
+  readonly slug: string;
+  readonly name: string;
+  readonly headline: string;
+  readonly subtitle: string;
+  readonly category: string;
+  readonly uiMode: WorkflowAppUiMode;
+  readonly orchestratorKind: WorkflowAppOrchestratorKind;
+  readonly designShareSlug: string | null;
+  readonly visibility: WorkflowAppVisibility;
+  readonly published: boolean;
+  readonly builtIn: boolean;
+  readonly workspaceId: string | null;
+  readonly createdByUserId: string | null;
+  readonly config: WorkflowAppConfig;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface WorkflowAppPlanCharacter {
+  readonly name: string;
+  readonly appearance: string;
+  readonly wardrobe: string;
+}
+
+export interface WorkflowAppPlanLine {
+  readonly speaker: string;
+  readonly text: string;
+  readonly startSec: number;
+}
+
+export interface WorkflowAppPlanBeat {
+  readonly index: number;
+  readonly durationSec: number;
+  readonly camera: string;
+  readonly action: string;
+  readonly dialogue: string;
+  readonly lines?: readonly WorkflowAppPlanLine[];
+  readonly visualPrompt: string;
+}
+
+export interface WorkflowAppDramaPlan {
+  readonly title: string;
+  readonly visualStyle: string;
+  readonly continuityNote?: string;
+  readonly productProp?: string;
+  readonly turnaroundPrompt?: string;
+  readonly modelUsed?: string;
+  readonly lockedKeywords?: readonly string[];
+  readonly characters: readonly WorkflowAppPlanCharacter[];
+  readonly beats: readonly WorkflowAppPlanBeat[];
+  readonly srt: string;
+}
+
+export interface WorkflowAppRunStepRecord {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: 'llm' | 'image' | 'video' | 'stitch' | 'checkpoint';
+  readonly status: WorkflowAppStepStatus;
+  readonly startedAt?: string;
+  readonly finishedAt?: string;
+  readonly mediaJobIds?: readonly string[];
+  readonly summary?: string;
+  readonly error?: string;
+}
+
+export interface WorkflowAppTurnaroundVersion {
+  readonly version: number;
+  readonly prompt: string;
+  readonly note?: string;
+  readonly mediaJobId?: string;
+  readonly assetId?: string;
+  readonly versionId?: string;
+  readonly url?: string;
+  readonly createdAt: string;
+}
+
+export interface WorkflowAppTurnaroundState {
+  readonly version: number;
+  readonly prompt: string;
+  readonly mediaJobId?: string;
+  readonly assetId?: string;
+  readonly versionId?: string;
+  readonly url?: string;
+  readonly status: WorkflowAppStepStatus;
+  readonly progress?: number;
+  readonly stage?: string;
+  readonly confirmedAt?: string;
+  readonly feedback?: string;
+  readonly error?: string;
+  readonly versions?: readonly WorkflowAppTurnaroundVersion[];
+}
+
+export interface WorkflowAppShotVersion {
+  readonly version: number;
+  readonly mediaJobId?: string;
+  readonly assetId?: string;
+  readonly versionId?: string;
+  readonly url?: string;
+  readonly createdAt: string;
+}
+
+export interface WorkflowAppShotState {
+  readonly index: number;
+  readonly slot: string;
+  readonly label: string;
+  readonly version: number;
+  readonly durationSec: number;
+  readonly camera?: string;
+  readonly dialogue: string;
+  readonly lines?: readonly WorkflowAppPlanLine[];
+  readonly visualPrompt: string;
+  readonly mediaJobId?: string;
+  readonly assetId?: string;
+  readonly versionId?: string;
+  readonly url?: string;
+  readonly status: WorkflowAppStepStatus;
+  readonly progress?: number;
+  readonly stage?: string;
+  readonly error?: string;
+  readonly versions?: readonly WorkflowAppShotVersion[];
+}
+
+export interface WorkflowAppArtifactRecord {
+  readonly slot: string;
+  readonly label: string;
+  readonly kind: 'video' | 'image' | 'subtitle' | 'json';
+  readonly mimeType: string;
+  readonly assetId?: string;
+  readonly versionId?: string;
+  readonly storageKey?: string;
+  readonly url?: string;
+  readonly bytes?: number;
+  readonly summary?: string;
+}
+
+export interface WorkflowAppAtomicTrace {
+  readonly id: string;
+  readonly stepId: string;
+  readonly operation: 'atomic_llm' | 'atomic_image' | 'atomic_video' | 'atomic_stitch';
+  readonly model: string;
+  readonly requestId: string;
+  readonly status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+  readonly startedAt: string;
+  readonly finishedAt?: string;
+  readonly mediaJobId?: string;
+  readonly detail?: string;
+}
+
+export interface WorkflowAppRunInput {
+  readonly title: string;
+  readonly script?: string;
+  readonly adaptationNote?: string;
+  readonly modelPresetId?: string;
+  readonly imageModel?: string;
+  readonly videoModel?: string;
+  readonly clonedFromRunId?: string;
+  readonly variantLabel?: string;
+  readonly values?: Record<string, string>;
+}
+
+export interface WorkflowAppRunState {
+  readonly steps: readonly WorkflowAppRunStepRecord[];
+  readonly plan?: WorkflowAppDramaPlan;
+  readonly turnaround?: WorkflowAppTurnaroundState;
+  readonly shots?: readonly WorkflowAppShotState[];
+  readonly outputs: Readonly<Record<string, WorkflowAppArtifactRecord>>;
+  readonly traces: readonly WorkflowAppAtomicTrace[];
+  readonly spentUsd?: number;
+}
+
+export interface WorkflowAppRunRecord {
+  readonly runId: string;
+  readonly batchId: string;
+  readonly appSlug: string;
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly title: string;
+  readonly mode: WorkflowAppRunMode;
+  readonly status: WorkflowAppRunStatus;
+  readonly currentStep: string;
+  readonly input: WorkflowAppRunInput;
+  readonly state: WorkflowAppRunState;
+  readonly errorMessage: string | null;
+  readonly creditsCharged: number;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface WorkflowAppModelOption {
+  readonly id: string;
+  readonly modelId: string;
+  readonly label: string;
+  readonly modality: 'image' | 'video';
+  readonly description?: string;
+  readonly maxInputImages?: number;
+  readonly supportsAudioToggle?: boolean;
+  readonly supportedDurations?: readonly number[];
+  readonly supportedRatios?: readonly string[];
+  readonly defaultDurationSec?: number;
+}
+
+export interface WorkflowAppBootstrapInfo {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly role: string;
+  readonly concurrencyLimit: number;
+  readonly activeRuns: number;
+  readonly todayCompleted: number;
+  readonly modelPresets: readonly DramaAdModelPreset[];
+}
+
+export interface CreateWorkflowAppInput {
+  readonly slug?: string;
+  readonly name: string;
+  readonly headline?: string;
+  readonly subtitle?: string;
+  readonly category?: string;
+  readonly uiMode?: WorkflowAppUiMode;
+  readonly orchestratorKind?: WorkflowAppOrchestratorKind;
+  readonly designShareSlug?: string | null;
+  readonly visibility?: WorkflowAppVisibility;
+  readonly config?: WorkflowAppConfig;
+}
+
+export interface CreateWorkflowAppBatchInput {
+  readonly mode?: WorkflowAppRunMode;
+  readonly modelPresetId?: string;
+  readonly imageModel?: string;
+  readonly videoModel?: string;
+  readonly adaptationNote?: string;
+  readonly items: readonly WorkflowAppRunInput[];
+}
+
+export interface CloneVariantsInput {
+  readonly count: number;
+  readonly scenes: readonly string[];
+  readonly personas: readonly string[];
+  readonly mode?: WorkflowAppRunMode;
+}
+
+const DEFAULT_DRAMA_AD_SAMPLE_SCRIPT = `Girl: Hey, what are you doing? I just bought those!
+
+Alien: Upgrading your Earth rations. Crispy Yam Chips, 4 bags for $9.90.
+
+Girl: Since when does an alien know about yam chips?
+
+Alien: I researched them. Every human makes the exact same face on the first bite.
+
+Girl: (crunches a chip, eyes lighting up) Wait... non-fried and this crispy?! I cannot stop!
+
+Alien: Dopamine spike detected at 300 percent. I am taking one bag as an interstellar sample.
+
+Girl: Hey! That was my last bag!
+
+Narrator: Baked crispy yam chips, light crunch in every bite, 4 bags for $9.90 today.`;
+
+export const DEFAULT_DRAMA_AD_CONFIG: WorkflowAppDramaAdConfig = {
+  llmModel: 'gemini-3.8-flash',
+  imageModel: 'seedream-5.0-flash',
+  videoModel: 'doubao-seedance-2-6-261215',
+  shotCount: 6,
+  shotDurationSec: 5,
+  aspectRatio: '9:16',
+  systemPrompt:
+    'You are an expert short-drama storyboard director. Faithfully read the user script in any genre or language (fairy tale, folklore, historical costume, anime, comedy, sci-fi, modern drama, app promo, or product ad). Return ONLY valid JSON with zero alteration to original dialogue lines, brand names, or price terms. Extract EVERY real character actually present in the story (short names only in the script language—never treat prose speaker clauses like "Grandmother said to Big Bad Wolf" as character names) with accurate species, age, appearance, and period/genre wardrobe. Never invent unrelated modern knitwear or cosmetic/product packaging when not mentioned in the script; if the script promotes an app or software, depict natural smartphone/screen usage instead of physical jars/boxes. Write a clean English turnaroundPrompt for a 3:2 multi-character reference sheet with STRICTLY no speech bubbles, no text labels, and no watermarks, plus 6 coherent 9:16 vertical shots whose visualPrompt matches the characters, setting, and genre of the script.',
+  turnaroundPromptPrefix:
+    '3:2 character turnaround reference sheet on clean neutral backdrop, consistent character design, facial identity, and wardrobe across views, ultra detailed, strictly no text, no labels, no speech bubbles, no watermarks',
+  shotPromptPrefix:
+    '9:16 vertical short-drama film shot, cinematic lighting matching story genre, expressive acting and natural motion, consistent character designs from reference sheet, strictly no watermarks, no speech bubbles, no on-screen gibberish text',
+};
+
+const BUILTIN_TIMESTAMP = '2026-01-01T00:00:00.000Z';
+
+export const BUILTIN_WORKFLOW_APPS: readonly WorkflowAppDefinition[] = [
+  {
+    slug: 'drama-ad',
+    name: 'Feed Drama Ad Workbench',
+    headline: 'Feed Drama Ad Batch Workbench',
+    subtitle:
+      'Batch-drop dialogue scripts, approve 3:2 character turnarounds once, and export clean cuts + raw clips + SRT for editors. Runs 24h in cloud even after closing the page.',
+    category: 'Enterprise Drama Ads',
+    uiMode: 'drama_ad_workbench',
+    orchestratorKind: 'drama_ad',
+    designShareSlug: null,
+    visibility: 'public',
+    published: true,
+    builtIn: true,
+    workspaceId: null,
+    createdByUserId: null,
+    config: {
+      dramaAd: DEFAULT_DRAMA_AD_CONFIG,
+      sampleInput: {
+        title: 'Alien & Crispy Yam Chips',
+        script: DEFAULT_DRAMA_AD_SAMPLE_SCRIPT,
+        adaptationNote: '',
+      },
+    },
+    createdAt: BUILTIN_TIMESTAMP,
+    updatedAt: BUILTIN_TIMESTAMP,
+  },
+  {
+    slug: 'christmas-avatar',
+    name: 'Holiday Avatar Studio',
+    headline: 'Describe a subject to generate a festive portrait',
+    subtitle:
+      'Lightweight workflow app built on OpenDesign atomic image generation, billed to each visitor workspace.',
+    category: 'Social Visuals',
+    uiMode: 'schema_form',
+    orchestratorKind: 'atomic_chain',
+    designShareSlug: null,
+    visibility: 'public',
+    published: true,
+    builtIn: true,
+    workspaceId: null,
+    createdByUserId: null,
+    config: {
+      fields: [
+        {
+          key: 'subject',
+          label: 'Subject Description',
+          type: 'textarea',
+          required: true,
+          placeholder: 'Example: Smiling young woman wearing round glasses holding hot cocoa',
+          defaultValue: 'Smiling young woman wearing round glasses holding warm hot cocoa',
+        },
+        {
+          key: 'style',
+          label: 'Visual Style Preset',
+          type: 'select',
+          required: true,
+          defaultValue: 'Warm Winter Film Portrait',
+          options: [
+            { label: 'Warm Winter Film Portrait', value: 'Warm Winter Film Portrait' },
+            { label: '3D Collectible Figurine', value: '3D Collectible Figurine' },
+            { label: 'Editorial Watercolor', value: 'Editorial Watercolor' },
+          ],
+        },
+      ],
+      steps: [
+        {
+          id: 'avatar_image',
+          label: 'Generate Festive Avatar',
+          kind: 'image',
+          model: 'seedream-5.0-flash',
+          aspectRatio: '1:1',
+          promptTemplate:
+            'Festive holiday portrait avatar, {{subject}}, art style: {{style}}, soft warm bokeh fairy lights, snow sparkle, studio quality, centered composition',
+        },
+      ],
+      sampleInput: {
+        title: 'Warm Winter Film Avatar',
+        values: {
+          subject: 'Smiling young woman wearing round glasses holding warm hot cocoa',
+          style: 'Warm Winter Film Portrait',
+        },
+      },
+    },
+    createdAt: BUILTIN_TIMESTAMP,
+    updatedAt: BUILTIN_TIMESTAMP,
+  },
+  {
+    slug: 'ecom-product-kit',
+    name: 'E-Commerce Hero & Promo Clip',
+    headline: 'Generate a hero visual and 9:16 promo clip from product highlights',
+    subtitle:
+      'Chains atomic image generation into reference-guided video generation with server-side persistence.',
+    category: 'E-Commerce',
+    uiMode: 'schema_form',
+    orchestratorKind: 'atomic_chain',
+    designShareSlug: null,
+    visibility: 'public',
+    published: true,
+    builtIn: true,
+    workspaceId: null,
+    createdByUserId: null,
+    config: {
+      fields: [
+        {
+          key: 'productName',
+          label: 'Product Name',
+          type: 'text',
+          required: true,
+          placeholder: 'Example: Baked Crispy Yam Chips',
+          defaultValue: 'Baked Crispy Yam Chips',
+        },
+        {
+          key: 'sellingPoints',
+          label: 'Key Selling Points & Scene',
+          type: 'textarea',
+          required: true,
+          placeholder: 'Example: Non-fried light crunch, ideal desk and binge-watch snack',
+          defaultValue: 'Non-fried light crunch, ideal desk and movie-night snack',
+        },
+      ],
+      steps: [
+        {
+          id: 'hero_image',
+          label: 'Generate Hero Product Shot',
+          kind: 'image',
+          model: 'seedream-5.0-flash',
+          aspectRatio: '9:16',
+          promptTemplate:
+            'Commercial hero product photography of {{productName}}, highlighting {{sellingPoints}}, clean warm studio lighting, crisp textures, editorial ad composition, vertical 9:16',
+        },
+        {
+          id: 'promo_video',
+          label: 'Generate Promo Motion Clip',
+          kind: 'video',
+          model: 'doubao-seedance-2-6-261215',
+          aspectRatio: '9:16',
+          durationSec: 5,
+          usePreviousAssetRef: true,
+          promptTemplate:
+            'Slow cinematic push-in commercial product video for {{productName}}, emphasizing {{sellingPoints}}, appetizing specular highlights, smooth studio camera motion',
+        },
+      ],
+      sampleInput: {
+        title: 'Yam Chips Promo Kit',
+        values: {
+          productName: 'Baked Crispy Yam Chips',
+          sellingPoints: 'Non-fried light crunch, ideal desk and movie-night snack',
+        },
+      },
+    },
+    createdAt: BUILTIN_TIMESTAMP,
+    updatedAt: BUILTIN_TIMESTAMP,
+  },
+];
+
+export function isWorkflowAppRunTerminal(status: WorkflowAppRunStatus): boolean {
+  return status === 'succeeded' || status === 'failed' || status === 'cancelled';
+}
+
+const CJK_SPEAKER_SUFFIX_RE =
+  /(?:\u8bf4\u9053|\u8bf4\u5230|\u7b11\u7740\u8bf4|\u751f\u6c14\u5730\u8bf4|\u558a\u9053|\u95ee\u9053|\u56de\u7b54\u9053|\u56de\u7b54|\u8bf4|\u9053)$/;
+const CJK_ADDRESSED_RE = /^(.+?)(?:\u5bf9|\u5411|\u8ddf|\u548c)(.+)$/;
+const CJK_CONJUNCTION_SPLIT_RE = /[\u548c\u4e0e\u8ddf\u3001\uff0c,]+/;
+
+/**
+ * Extracts concise character names from a script dialogue prefix.
+ * Handles both standard labels and narrative Chinese speaker clauses.
+ */
+export function extractDramaScriptSpeakers(rawPrefix: string): string[] {
+  const cleaned = rawPrefix.trim().replace(CJK_SPEAKER_SUFFIX_RE, '').trim();
+  if (!cleaned) return [];
+  const addressed = CJK_ADDRESSED_RE.exec(cleaned);
+  if (addressed) {
+    const names = [
+      addressed[1].trim(),
+      ...addressed[2].split(CJK_CONJUNCTION_SPLIT_RE).map((s) => s.trim()),
+    ].filter((s) => s.length > 0 && s.length <= 12);
+    if (names.length > 0) return names;
+  }
+  return [cleaned.slice(0, 20)];
+}

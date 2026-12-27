@@ -194,6 +194,8 @@ const rawConfigSchema = z.object({
   // Contract 2 (TV): SuperAgent internal HTTP bridge to independent `services/opentv-api` (`/api/internal/opentv/*`).
   OPENTV_INTERNAL_BASE_URL: optionalUrl,
   OPENTV_SUPERAGENT_SERVICE_TOKEN: optionalNonEmptyString.pipe(z.string().min(16).optional()),
+  // Feature flag enabling the standalone `workflow-apps-api` iframe host shell on `/apps/:slug`.
+  WORKFLOW_APPS_STANDALONE_ENABLED: booleanEnv.default(false),
   // Pilot's confidential OAuth client: it refreshes each turn's OpenGame MCP tokens at `POST /oauth/token` (OPEND-6188).
   PILOT_OAUTH_CLIENT_ID: optionalNonEmptyString.pipe(z.string().max(128).optional()),
   PILOT_OAUTH_CLIENT_SECRET: optionalNonEmptyString.pipe(z.string().min(32).optional()),
