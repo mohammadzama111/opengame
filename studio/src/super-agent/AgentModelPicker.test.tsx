@@ -393,7 +393,7 @@ it.each([true, false])('opens pricing without a selected tier for mixed results 
     expect(url.searchParams.get('studio_id')).toBe('game');
     expect(url.pathname).toBe('/auth/upgrade-handoff');
     expect(url.searchParams.get('targetPath')).toBe('/pricing');
-    expect(url.searchParams.get('od_entry_source')).toContain('header_pricing');
+    expect(url.searchParams.get('od_entry_source')).toBe('model_picker_upgrade');
     expect(track).toHaveBeenCalledWith(expect.objectContaining({ hook_id: 'model_switcher_gate', element: 'upgrade' }), { studio: 'game' });
     expect(url.href).not.toMatch(/requiredPlan|recommendedPlan|required_plan|recommended_plan/);
     expect(getMonetizationGateSnapshot()).toBeNull();

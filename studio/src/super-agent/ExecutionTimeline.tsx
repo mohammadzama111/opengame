@@ -84,6 +84,7 @@ import {
   type TvStageQuoteCardData,
 } from './tvStageQuote';
 import { ChoiceCard, type SuperAgentChoiceCardDraft, type SuperAgentChoiceCardSubmit } from './ChoiceCard';
+import { TurnResendButton } from './TurnResendButton';
 import { canExpandQuickHeroTurn } from './marketingKitExpand';
 import { formatElapsedDuration, formatWorkingDuration, useLiveElapsedMs } from './timelineDuration';
 import type { SuperAgentTuningCard } from '../../../shared/game-tuning';
@@ -2471,10 +2472,7 @@ export function ExecutionTimeline({
   onSubmitChoiceCard,
   onChoiceCardDraftChange,
   agentRecovery,
-  onSignInAgent,
-  onSwitchAgent,
-  onRetryTurn,
-  renderTurnFooter,
+  onSignInAgent, onSwitchAgent, onRetryTurn, onResendTurn, renderTurnFooter,
 }: {
   chat: SuperAgentChat;
   busy: boolean;
@@ -2515,9 +2513,9 @@ export function ExecutionTimeline({
   onChoiceCardDraftChange?: (draft: SuperAgentChoiceCardDraft | null) => void;
   /** Recovery details for a turn that failed because the local Agent is not signed in (errorCode AUTH_ERROR). */
   agentRecovery?: SuperAgentAuthRecovery;
-  onSignInAgent?: () => void;
-  onSwitchAgent?: (engineId: string) => void;
+  onSignInAgent?: () => void; onSwitchAgent?: (engineId: string) => void;
   onRetryTurn?: () => void | boolean | Promise<unknown>;
+  onResendTurn?: (userMessage: SuperAgentMessage) => void | boolean | Promise<unknown>;
   renderTurnFooter?: (turnIndex: number, isLastTurn: boolean) => ReactNode;
 }) {
   const { t, locale } = useI18n();
@@ -3100,6 +3098,7 @@ export function ExecutionTimeline({
                                 {activeRating === 'negative' ? <RiThumbDownFill size={13} /> : <RiThumbDownLine size={13} />}
                               </Button>
                             </Tooltip>
+                            <TurnResendButton userMessage={turn.user} disabled={busy || sending || Boolean(continueDisabled)} onResendTurn={onResendTurn} />
                           </div>
                         </div>
 

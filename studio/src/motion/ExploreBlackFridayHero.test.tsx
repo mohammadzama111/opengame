@@ -719,3 +719,40 @@ it('restores focus to hero prompt when non-input floating dock controls own focu
     matchMediaSpy.mockRestore();
   }
 });
+
+it('renders the Skills shelf below Templates on Explore Home and emits 2.0 tracking on card, submit, and view-all clicks', async () => {
+  await renderExplore();
+  const headings = [...container.querySelectorAll('h2')].map(node => node.textContent?.trim());
+  const skillsHeading = [...container.querySelectorAll('h2')].find(node => node.textContent?.trim() === 'Skills');
+  expect(skillsHeading, `expected Skills heading in ${JSON.stringify(headings)}`).toBeTruthy();
+  const skillsSection = skillsHeading!.closest('section')!;
+  expect(skillsSection).toBeTruthy();
+
+  vi.mocked(trackV2ElementClicked).mockClear();
+  const firstCard = skillsSection.querySelector<HTMLButtonElement>('button[data-skill-id]');
+  expect(firstCard).toBeTruthy();
+  act(() => { firstCard!.click(); });
+  expect(trackV2ElementClicked).toHaveBeenCalledWith(
+    expect.objectContaining({ page: 'explore', area: 'explore_feed', element: 'open_detail', position: 1 }),
+    { studio: 'motion', workType: 'motion' },
+  );
+
+  const submitLink = skillsSection.querySelector<HTMLAnchorElement>('a[href*="CONTRIBUTING.md"]');
+  expect(submitLink).toBeTruthy();
+  submitLink!.addEventListener('click', event => event.preventDefault(), { once: true });
+  act(() => { submitLink!.click(); });
+  expect(trackV2ElementClicked).toHaveBeenCalledWith(
+    expect.objectContaining({ page: 'explore', area: 'explore_feed', element: 'open_external', option_value: 'submit_skill', nav_target: 'external' }),
+    { studio: 'motion', workType: 'motion' },
+  );
+
+  const viewAll = [...skillsSection.querySelectorAll<HTMLButtonElement>('button')]
+    .find(btn => btn.textContent?.includes('查看全部') || btn.textContent?.includes('View all'));
+  expect(viewAll).toBeTruthy();
+  act(() => { viewAll!.click(); });
+  expect(trackV2ElementClicked).toHaveBeenCalledWith(
+    expect.objectContaining({ page: 'explore', area: 'explore_feed', element: 'view_all', option_value: 'skills' }),
+    { studio: 'motion', workType: 'motion' },
+  );
+  expect(chrome.openSkills).toHaveBeenCalled();
+});
