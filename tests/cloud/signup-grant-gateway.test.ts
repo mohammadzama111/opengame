@@ -510,3 +510,25 @@ it('keeps ordinary live image access independent of the scoped grant and expires
   const inactive = buildGatewayStatus(models, {}, { ...billing, signupGrantUsage: { ...billing.signupGrantUsage, status: 'expired' } });
   assert.deepEqual(inactive.providers[0]!.entitledModelIds, [ordinary.id]);
 });
+
+it('never forwards an unpinned grant-only image job to the paid endpoint', async () => {
+  let posts = 0;
+  const gateway = new OpenDesignModelGateway({
+    apiUrl: 'https://amr.test', linkUrl: 'https://link.test', internalToken: 'fixture',
+    fetcher: async (_url, init) => {
+      if (init?.method === 'POST') posts++;
+      return Response.json({ task_id: 'task' });
+    },
+  });
+  const model = {
+    id: 'opendesign:gift', provider: 'opendesign', modelId: 'gift', label: 'Gift',
+    source: 'live', modality: 'image', mode: 'text-to-image', imageAccess: 'grant',
+  } as const;
+  const ctx = { workspaceId: 'workspace', appUserId: 'user' };
+  const job = { jobId: 'job', modality: model.modality, mode: model.mode, modelId: model.modelId, model, prompt: 'Flower', inputs: [], parameters: {} };
+  await assert.rejects(gateway.submitTask(ctx, job), /requires signup credit/);
+  assert.equal(posts, 0);
+  await gateway.submitTask(ctx, { ...job, requireSignupGrant: true });
+  await gateway.submitTask(ctx, { ...job, model: { ...model, imageAccess: 'catalog' } });
+  assert.equal(posts, 2);
+});

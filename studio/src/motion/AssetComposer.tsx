@@ -59,7 +59,7 @@ import { FieldTextarea } from '../components/ui/FormField';
 import { Select } from '../components/ui/Select';
 import { SelectArrow } from '../components/ui/SelectArrow';
 import { attachableReferenceLimit } from './creationModels';
-import { isOpenDesignProvider, isUnifiedCloudGateway, modelFamilyLabel, needsUnifiedCloudMediaUpgrade, openDesignImageModelTier, providerDisplayName } from './imageMenuModels';
+import { isOpenDesignProvider, isUnifiedCloudGateway, modelFamilyLabel, needsUnifiedCloudMediaUpgrade, openDesignImageModelTier, providerDisplayName, scopedImageAccess } from './imageMenuModels';
 import { hubIdForModelSpec, isModelHubId, matchesModelHubText, modelHubLatestModel } from './modelHubMeta';
 import { registeredProvider } from '../../../shared/provider-registry';
 import { ProviderSetupNotice } from './ProviderSetupNotice';
@@ -222,7 +222,8 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const giftDoesNotCoverLite = grantState === 'active' && nb3Provider?.signupGrantCoversLite === false;
   const refreshGift = grantState === 'none' || grantState === 'expired' || grantState === 'exhausted';
   const uncertainFunding = selected?.provider === 'opendesign' && selected.modality === 'image'
-    && (grantState === 'unknown' || account?.billingUnavailable || nb3Provider?.mediaEntitlement === 'unknown');
+    && (account?.billingUnavailable || nb3Provider?.mediaEntitlement === 'unknown'
+      || (grantState === 'unknown' && !(hasFreeWalletMediaAccess(nb3Provider) && scopedImageAccess(selected, gateway?.status.providers ?? []))));
   const nb3LiteCatalogUnavailable = nb3Blocked && grantState === 'unknown'
     && (modelId ?? preferred?.id) !== `opendesign:${NB3_FLAGSHIP_MODEL}`;
   const nb3GrantMessage = nb3Blocked && !nb3FlagshipLocked
@@ -601,7 +602,6 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     });
   };
   useEffect(() => {
-    // A different model or uncertain gift funding requires explicit confirmation.
     const missingModel = !hostedGuest && modelId && gateway && !gateway.models.some(model => model.id === modelId);
     if (autoSubmitDraftKey && active && (uncertainFunding || missingModel || (!hostedGuest && failed))) {
       clearGuestStudioAutoSubmit(autoSubmitDraftKey);

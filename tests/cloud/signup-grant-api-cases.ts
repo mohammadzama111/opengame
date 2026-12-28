@@ -253,7 +253,7 @@ function registerSignupGrantCases(createApiFixture: typeof createFixture, logger
       assert.equal(c.req.header('x-vela-product-app-user-id'), appUserId);
       return c.json({
         models: [{
-          model: defaultModel.modelId, kind: 'image',
+          model: defaultModel.modelId, kind: 'image', image_access: 'grant',
           capabilities: { quality: { values: ['low', 'high'], default: 'low' }, sizes: ['1024x1024'], edits: false, max_input_images: 0 },
         }],
       });
@@ -341,16 +341,21 @@ function registerSignupGrantCases(createApiFixture: typeof createFixture, logger
       db, storage, library, eventBus, gateway, logger: logger, workerId: 'signup-media-test',
       generateThumbnailBuffer: async () => null,
     };
-    async function generate(quality: string, requestId = `signup-image-${quality}`) {
+    async function generate(quality: string, requestId = `signup-image-${quality}`, pinned = true) {
       const response = await app.request(phaseOneCallPath, {
         method: 'POST',
         headers: { ...headers, Origin: config.APP_PUBLIC_ORIGIN, 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: externalMediaTools[1].name, channel: 'gui', arguments: { action: 'generate',
           modality: 'image', model: `opendesign:${defaultModel.modelId}`, prompt: 'Yellow flower',
-          requestId, requireSignupGrant: true, parameters: { size: '1024x1024', quality },
+          requestId, ...(pinned ? { requireSignupGrant: true } : {}), parameters: { size: '1024x1024', quality },
         } }),
       });
       const body = await response.json();
+      if (!pinned) {
+        assert.equal(response.status, 403, JSON.stringify(body));
+        assert.match(JSON.stringify(body), /signup_grant_restricted/);
+        return { state: 'restricted' };
+      }
       if (quality === 'high') {
         assert.equal(response.status, 403, JSON.stringify(body));
         assert.match(JSON.stringify(body), /quality: low .default: low/);
@@ -361,6 +366,9 @@ function registerSignupGrantCases(createApiFixture: typeof createFixture, logger
       return processMediaGenerateJob(worker, 'generate_media', { jobId: body.job.id, workspaceId });
     }
 
+    assert.equal((await generate('low', 'missing-grant-pin', false)).state, 'restricted');
+    assert.equal(pgClient.rows('jobs').length, 0);
+    assert.equal(submitted, 0);
     assert.equal((await generate('low')).state, 'completed');
     const updated = await app.request(accountPaths.refreshSummary, { headers });
     assert.equal(updated.status, 200);

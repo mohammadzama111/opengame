@@ -551,8 +551,14 @@ export function runMediaGenerationPreflight(input: {
         signupGrantModelIds,
       });
     }
+    const verifiedGrant = Boolean(requireSignupGrant && input.signup);
+    if (modelForValidation.modality === 'image' && modelForValidation.imageAccess === 'grant' && !verifiedGrant) {
+      throw new CloudError('FORBIDDEN', 'This model requires signup credit.', {
+        status: 403, applied: false, retryable: false, details: { legacyCode: SIGNUP_RESTRICTED },
+      });
+    }
     validateImageReferencesWithGuidance({
-      grant: Boolean(requireSignupGrant && input.signup),
+      grant: verifiedGrant,
       model: modelForValidation,
       refCount: resolvedRefs.length,
       catalogModels,

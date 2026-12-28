@@ -11,7 +11,8 @@ import { AssetComposer, type AssetDraft } from './AssetComposer';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { resetAccountSummaryCacheForTest } from './AccountSettings';
-import { clearGuestStudioAutoSubmit, clearPersistedStudioDraft, hasPendingGuestStudioAutoSubmit, readPersistedStudioDrafts } from './authRecoveryStore';
+import { buildOpenDesignPreviewModels } from '../../../shared/opendesign-preview-catalog';
+import { armGuestStudioAutoSubmit, clearGuestStudioAutoSubmit, clearPersistedStudioDraft, hasPendingGuestStudioAutoSubmit, readPersistedStudioDrafts } from './authRecoveryStore';
 import { subscribeEntitlementModal } from './entitlementModalBus';
 import { V2RouteContext } from '../router/V2RouteContext';
 import { buildBrowserTrackingRuntimeConfig } from '../../../shared/tracking-runtime-config';
@@ -3411,7 +3412,6 @@ it.each([
   ['not-covered', false, 'This signup gift does not cover Nano Banana 3 Lite.'],
 ] as const)('handles a scoped live NB3 Lite model for a Free hub draft with gift state %s', async (state, runnable, message) => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
   const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
   const lite: Model = { ...preview, source: 'live', supportsImageReference: true, maxInputImages: 5 };
   const provider: ProviderState = {
@@ -3447,7 +3447,6 @@ it.each([
 
 it('explains unavailable NB3 Lite without a gift warning or sync action when the authenticated catalog contains only a preview', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
   const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
   const provider: ProviderState = {
     ...unifiedCloudProvider, available: false, plan: 'free', mediaEntitlement: 'not-included',
@@ -3469,17 +3468,17 @@ it('explains unavailable NB3 Lite without a gift warning or sync action when the
   expect(generate).not.toHaveBeenCalled();
 });
 
-it.each(['active', 'unknown', 'billing-unavailable', 'billing-unavailable-pinned-flagship'] as const)('handles a restored NB3 hub auto-submit when the live gift is %s', async grantState => {
-  const { armGuestStudioAutoSubmit, clearGuestStudioAutoSubmit } = await import('./authRecoveryStore');
+it.each(['active', 'unknown', 'wallet', 'wallet-legacy', 'billing-unavailable', 'billing-unavailable-pinned-flagship'] as const)('handles a restored NB3 hub auto-submit when the live gift is %s', async grantState => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
   const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
-  const lite: Model = { ...preview, source: 'live' };
+  const lite: Model = { ...preview, source: 'live', ...(grantState === 'wallet' ? { imageAccess: 'catalog' as const } : {}) };
   const flagship: Model = { ...lite, id: 'opendesign:nano-banana-3', modelId: 'nano-banana-3', label: 'Nano Banana 3' };
   const billingUnavailable = grantState.startsWith('billing-unavailable');
   const pinnedFlagship = grantState === 'billing-unavailable-pinned-flagship';
+  const wallet = grantState.startsWith('wallet');
   const provider: ProviderState = {
     ...unifiedCloudProvider, plan: billingUnavailable ? undefined : 'free',
+    hasWalletBalance: wallet,
     mediaEntitlement: billingUnavailable ? 'unknown' : 'not-included',
     signupGrantState: grantState === 'active' ? 'active' : 'unknown',
     ...(grantState === 'active' ? { signupGrantExpiresAt: new Date(Date.now() + 3600_000).toISOString() } : {}),
@@ -3503,11 +3502,12 @@ it.each(['active', 'unknown', 'billing-unavailable', 'billing-unavailable-pinned
     await act(async () => renderCatalog([preview], []));
     expect(generate).not.toHaveBeenCalled();
     await act(async () => renderCatalog([flagship, lite], [provider]));
-    if (grantState !== 'active') {
+    if (grantState !== 'active' && !wallet) {
       expect(generate).not.toHaveBeenCalled();
       await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
     }
     expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'generate', model: pinnedFlagship ? flagship.id : lite.id, prompt: restoredDraft.prompt }));
+    if (wallet) expect(generate.mock.calls[0][0]).not.toHaveProperty('requireSignupGrant');
     if (!pinnedFlagship) {
       const parameters = generate.mock.calls[0][0].parameters;
       expect(JSON.stringify(parameters)).toContain('3:2');
@@ -3761,7 +3761,6 @@ it('persists and auto-submits a cloud library AI Create draft after direct sign-
 
 it('keeps NB3 hub model unpinned and single-image when a cloud guest signs in directly', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
   const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
   const draftKey = 'design/nb3-hub-guest';
   const prompt = 'Glass banana sculpture';

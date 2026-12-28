@@ -608,10 +608,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     }
   }
 
-  /**
-   * Submit a paid generation task with stable `Idempotency-Key`.
-   * NEVER wrapped in automatic retry to prevent silent double-billing.
-   */
+  // Use a stable idempotency key and never retry automatically to avoid double billing.
   async submitTask(
     ctx: GatewayCallContext,
     input: GatewaySubmitInput,
@@ -669,6 +666,9 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
         resolvedParameters: resolved,
       }));
     } else if (input.modality === 'image') {
+      if (modelForValidation.imageAccess === 'grant' && !input.requireSignupGrant) {
+        throw new GatewayError('invalid_request', 'This model requires signup credit.', { status: 403, retryable: false });
+      }
       const wireParams = this.buildImageWireParameters(resolved);
       const imageIds = input.inputs.map((entry) => entry.remoteAssetId);
       const isEdit =
