@@ -38,7 +38,7 @@ function luminance(rgb) {
   }, 0);
 }
 
-test('Embedded email sign-in and registration preserve the document and drafts; hosted provider fallback returns without sending', { timeout: 120_000 }, async () => {
+test('Embedded email sign-in and registration preserve the document and auto-send explicit Sign in to send drafts once', { timeout: 120_000 }, async () => {
   const html = await readFile(new URL('index.html', build), 'utf8');
   const scriptHashes = studioScriptHashes(fileURLToPath(new URL('../', import.meta.url)));
   const browser = await chromium.launch({ executablePath: process.env.HYPERFRAMES_BROWSER_PATH || (process.platform === 'darwin'
@@ -135,7 +135,7 @@ test('Embedded email sign-in and registration preserve the document and drafts; 
           if (pathname === '/auth/session') return json({ authenticated: signedIn });
           if (pathname.includes('/template-catalog')) return json({ items: [], total: 0, next: null, catalogVersion: 'fixture' });
           if (req.method === 'POST' && /\/(?:games|super-agent\/chats)(?:\/.*)?$/.test(pathname)) {
-            writes.push(pathname);
+            writes.push([req.headers['x-studio-draft-state'], req.headers['x-studio-draft-user-id'], req.headers['x-studio-draft-workspace-id']]);
             return json({ error: 'Unexpected generation request' }, 409);
           }
           if (pathname.endsWith('/games') || pathname.includes('/games/')) return json({ games: [], items: [], counts: {}, total: 0, nextOffset: null });
@@ -496,9 +496,14 @@ test('Embedded email sign-in and registration preserve the document and drafts; 
           }
         }
         await page.waitForFunction(expected => document.querySelector('.om-sa-composer-editor')?.textContent === expected, prompt);
+        const sendDeadline = Date.now() + 5_000;
+        while (writes.length === 0 && Date.now() < sendDeadline) {
+          await page.waitForTimeout(50);
+        }
         assert.equal(page.url(), origin + returnTo);
         assert.equal(context.pages().length, 1);
-        assert.equal(writes.length, 0);
+        assert.equal(writes.length, 1, `${method}: explicit Sign in to send auto-submits once after sign-in`);
+        assert.deepEqual(writes[0], ['owned', 'fixture-user', 'fixture-workspace']);
         assert.deepEqual(await page.evaluate(() => window.__cspViolations), [], 'main fixture document has no CSP violation');
       } finally {
         await context.close();
