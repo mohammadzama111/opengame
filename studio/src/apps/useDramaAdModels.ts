@@ -10,13 +10,22 @@ import {
 } from '../../../shared/workflow-apps';
 import type { SelectOption } from '../components/ui/Select';
 import { useI18n } from '../i18n/I18n';
+import { useAccountSummary, type CloudAccountSummary } from '../motion/AccountSettings';
+import { buildCloudSubscriptionUrl, getHostedSubscriptionAccount, type HostedSubscriptionAccount } from '../motion/accountOffer';
 import { newCampaignEntryId } from '../motion/campaignAttribution';
+import { markExternalCheckoutPending } from '../motion/entitlementModalBus';
 import { guestMediaCatalog } from '../motion/guestMediaCatalog';
 import {
   generationAccountPrompt,
   isUnifiedCloudGateway,
+  openDesignImageModelTier,
 } from '../motion/imageMenuModels';
-import { openBalanceGate } from '../motion/monetization/monetizationGateBus';
+import { reportEntitlementGateClick } from '../motion/pageTracking';
+import { getV2ActivePageContext, trackV2ElementClicked } from '../motion/trackingV2';
+import { openPlanGate, resolveWorkspaceBillingNotice } from '../motion/monetization/monetizationGateBus';
+import { openPlansDialogWith } from '../motion/upgradeRouting';
+import { getCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { openExternalUrl } from '../utils/platformHost';
 import { useVerifiedDramaCatalog } from './useVerifiedDramaCatalog';
 import {
   buildPricingComparisonRows,
@@ -36,6 +45,7 @@ export function useDramaAdModels(
   retryRatio?: DramaAspectRatio,
 ) {
   const { t } = useI18n();
+  const { account } = useAccountSummary({ eager: false });
   const [modelPresetId, setModelPresetId] = useState<string>(DRAMA_AD_MODEL_PRESETS[0].id);
   const [selectedImageModelId, setSelectedImageModelId] = useState<string | null>(null);
   const [selectedVideoModelId, setSelectedVideoModelId] = useState<string | null>(null);
@@ -123,17 +133,63 @@ export function useDramaAdModels(
   const alternativeVideoModels = useMemo(() => liveVideoModels.filter(model =>
     model.source !== 'builtin' && isModelRunnableOnProvider(model, catalogProviders)), [liveVideoModels, catalogProviders]);
 
-  const openLockedModelGate = useCallback((_lockedModel: Model, modality: 'image' | 'video') => {
-    openBalanceGate({
-      reason: 'plan_not_included',
-      requiredPlan: modality === 'video' ? 'plus' : undefined,
-      pageName: 'creative_studio',
+  const openLockedModelGate = useCallback((lockedModel: Model, modality: 'image' | 'video') => {
+    const entryId = newCampaignEntryId();
+    const recommendedPlan: 'plus' | 'pro' = openDesignImageModelTier(lockedModel) === 'pro' ? 'pro' : 'plus';
+    if (resolveWorkspaceBillingNotice(account as CloudAccountSummary | null).isTeamNonOwner) {
+      openPlanGate({
+        requiredPlan: recommendedPlan,
+        recommendedPlan,
+        pageName: 'creative_studio',
+        studioId: 'motion',
+        modality,
+        hookId: 'model_picker_upgrade',
+        entryId,
+      });
+      return;
+    }
+    const attribution = {
+      hookId: 'model_picker_upgrade' as const,
+      entryId,
       studioId: 'motion',
       modality,
-      entryId: newCampaignEntryId(),
-      hookId: 'model_picker_upgrade',
+      billing: 'plan' as const,
+      recommendedPlan,
+    };
+    const v2PageCtx = getV2ActivePageContext();
+    trackV2ElementClicked(
+      {
+        page: v2PageCtx?.page ?? 'studio',
+        ...(v2PageCtx?.scene && { scene: v2PageCtx.scene }),
+        area: 'entitlement_gate',
+        element: 'upgrade',
+        nav_target: 'pricing',
+        hook_id: 'model_switcher_gate',
+        entry_id: entryId,
+      },
+      { studio: 'motion' },
+    );
+    reportEntitlementGateClick('creative_studio', 'open_pricing', 'model_picker_upgrade', {
+      studio_id: 'motion',
+      modality,
+      entry_id: entryId,
     });
-  }, []);
+    if (getCachedCloudDisklessMode()) {
+      markExternalCheckoutPending('model_picker_upgrade', entryId, { studioId: 'motion', modality });
+    }
+    const cloudAccount = (account ?? getHostedSubscriptionAccount() ?? null) as HostedSubscriptionAccount | null;
+    const fallbackHref = buildCloudSubscriptionUrl(attribution, cloudAccount, {
+      requireAuth: true,
+      billing: 'plan',
+      recommendedPlan,
+      persistAuthContext: true,
+    });
+    void openPlansDialogWith(attribution)
+      .catch(() => openExternalUrl(fallbackHref))
+      .catch(() => {
+        // fail-open: external pricing navigation fallback is best-effort if popup/tab open fails
+      });
+  }, [account]);
 
   const pickerPresets = useMemo(() => {
     const presets = bootstrapPresets?.length ? bootstrapPresets : DRAMA_AD_MODEL_PRESETS;

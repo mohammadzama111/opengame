@@ -43,7 +43,7 @@ let snapshot: LoadedGateway;
 let current: ReturnType<typeof useDramaAdModels>;
 
 function Picker({ clips }: { clips: typeof shots }) {
-  const models = useDramaAdModels({ state: 'signed-in', consoleUrl: '' }, undefined, clips);
+  const models = useDramaAdModels(true, undefined, clips);
   useEffect(() => { current = models; }, [models]);
   return null;
 }
