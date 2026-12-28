@@ -267,6 +267,7 @@ export interface McpHttpTransportDeps {
   config: AppConfig;
   dispatcher: McpToolDispatcher;
   externalGameTool?: ExternalGameProjectTool;
+  localProjects?: ReturnType<typeof import('../services/local-agent-projects.ts').createLocalProjects>;
   sessionStore: McpSessionStore;
   eventBus?: McpEventBusPort;
   rateLimiter?: Pick<RateLimiter, 'consume'>;
@@ -470,6 +471,7 @@ export class McpStreamableHttpHandler {
     const server = createPerRequestMcpServer({
       hostedOpenGame,
       externalGameTool: this.deps.externalGameTool,
+      localProjects: this.deps.localProjects,
       auth,
       sessionState,
       dispatcher: this.deps.dispatcher,

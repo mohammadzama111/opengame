@@ -1901,6 +1901,20 @@ export function SuperAgentWorkspace({
     return createChat(init);
   }, [activeChat, createChat]);
 
+  const newProjectChat = async (engine?: import('../../../shared/local-agent-turn').LocalEngine) => {
+    const artifact = activeChat?.artifacts.find(a => a.id === activeChat.activeArtifactId && a.projectId);
+    const last = activeChat?.localTurn?.initialRevisions?.at(-1);
+    const projectId = artifact?.projectId ?? last?.projectId;
+    const kind = artifact?.kind ?? (last && last.studio + '-project');
+    const title = artifact?.title ?? last?.title ?? projectId;
+    try {
+      const project = projectId && title && (kind === 'motion-project' || kind === 'game-project' || kind === 'design-project')
+        ? { kind: kind as SuperAgentResourceAttachment['kind'], id: projectId, title } : undefined;
+      const next = await createChat({ initialArtifact: project ? { kind: kind as SuperAgentArtifact['kind'], projectId, title } : undefined });
+      localAgent.selectNew(next.id, engine);
+      setAttachments(project ? [project] : []);
+    } catch (error) { showToast(error instanceof Error ? error.message : t('Could not create conversation')); }
+  };
   const handleCreateConversation = () => {
     pendingMaterializedRef.current = null;
     pendingCreatedChatIdRef.current = null;
@@ -1994,6 +2008,8 @@ export function SuperAgentWorkspace({
 
   const handleChangeSelection = (next: AgentSelection) => {
     const cloudPick = (next.runtimeId ?? selection.runtimeId) === PILOT_RUNTIME_ID && next.model !== 'default';
+    if (activeChat?.localTurn) return;
+    localAgent.selectCloud();
     if (!cloudPick || !activeChat) {
       userPickedEngineRef.current = true;
       if (cloudPick && next.model !== lastCloudModel) {
@@ -2113,7 +2129,7 @@ export function SuperAgentWorkspace({
         ? crypto.randomUUID()
         : `sa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       const outgoingAttachments = meta?.overrideAttachments ?? attachmentsRef.current;
-      if (localAgent.running) return false;
+      if (localAgent.running || localAgent.blocked) return false;
       if (localAgent.selected) {
         if (activeChatRunning) return false;
         const target = await ensureChatCreated({ intent: modeChatIntent(meta?.mode), initialArtifact: meta?.initialArtifact });
@@ -2225,7 +2241,7 @@ export function SuperAgentWorkspace({
       return copy;
     });
     try {
-      if (localAgent.running) return await localAgent.control('stop');
+      if (localAgent.running) return await localAgent.stop();
       const result = await stopSuperAgentChat(targetId);
       applyChatSnapshot(result.conversation, false);
     } catch (error) {
@@ -2247,7 +2263,6 @@ export function SuperAgentWorkspace({
     if (!activeChat) return;
     beginSending();
     try {
-      if (localAgent.running) return await localAgent.control('approve', { approvalId, allow: accepted });
       const result = await approveSuperAgentAction(activeChat.id, approvalId, accepted, alwaysAllow);
       if (accepted && alwaysAllow) {
         setPermissionMode('auto');
@@ -4004,7 +4019,7 @@ export function SuperAgentWorkspace({
             catalogComposerRef={catalogComposerRef}
             active={active}
             chat={localAgent.chat}
-            localAgent={localAgent.picker}
+            localAgent={localAgent.picker && { ...localAgent.picker, newChat: newProjectChat }}
             externalPendingSubmission={externalPendingSubmission}
             routedChatId={chatId}
             composerScopeKey={composerScopeKey}

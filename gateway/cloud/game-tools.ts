@@ -71,6 +71,7 @@ export type CloudGameToolCall = {
 
 /** A game the Agent creates, or copies from one its conversation has mounted (OPEND-6489). */
 export type CloudGameCreateCall = {
+  mountCreatedProject?: ProjectMounter;
   action: 'create' | 'duplicate';
   /** The Agent's request ID: repeating the call returns the same game and mounts it again. */
   requestId: string;
@@ -103,6 +104,7 @@ export type CloudGameCreated = {
 
 /** A design project the Agent creates for its conversation (OPEND-6489). */
 export type CloudDesignCreateCall = {
+  mountCreatedProject?: ProjectMounter;
   /** The Agent's request ID: repeating the call returns the same project and mounts it again. */
   requestId: string;
   title?: string;
@@ -280,11 +282,11 @@ export function createCloudGameTools(options: CloudGameToolsOptions): CloudGameT
     owner: CloudDataOwner,
     claims: PilotTurnClaims,
     project: Omit<ChatProjectRecord, 'addedAt'>,
-    label: string,
+    label: string, mountCreatedProject = mountProject,
   ): Promise<{ path: string; writable: boolean }> {
     const record = await projects!.forOwner(owner).add(claims.chatId, project);
     try {
-      const mount = await mountProject(owner, claims, record);
+      const mount = await mountCreatedProject(owner, claims, record);
       return { path: mount.path, writable: mount.writable };
     } catch (error) {
       if (error instanceof PilotSessionError) {
@@ -513,13 +515,9 @@ export function createCloudGameTools(options: CloudGameToolsOptions): CloudGameT
       const { game } = created;
       const shelfProjectId = await games.getShelfBinding(game.id);
       if (!shelfProjectId) throw fail('The new game has no Shelf project yet; retry the call.', 503, 'game_not_on_shelf');
-      const mount = await addAndMount(owner, claims, { studio: 'game', projectId: game.id, shelfProjectId, access: 'rw' }, `Game ${game.id}`);
+      const mount = await addAndMount(owner, claims, { studio: 'game', projectId: game.id, shelfProjectId, access: 'rw' }, `Game ${game.id}`, call.mountCreatedProject);
       return {
-        studio: 'game',
-        projectId: game.id,
-        title: game.title,
-        status: game.status,
-        mount,
+        studio: 'game', projectId: game.id, title: game.title, status: game.status, mount,
         ...(alreadyExists
           ? {
               alreadyExists: true as const,
@@ -537,7 +535,7 @@ export function createCloudGameTools(options: CloudGameToolsOptions): CloudGameT
       const designs = designProjectsFor((await storeFor(owner)).directory);
       // Scoped to the conversation, and hashed to fit the design service's request ID length.
       const requestId = `og-agent:${createHash('sha256').update(`${claims.chatId}\n${call.requestId}`).digest('hex')}`;
-      const { requestId: _requestId, scenario, ...fields } = call;
+      const { requestId: _requestId, scenario, mountCreatedProject, ...fields } = call;
       const normalizedScenario = normalizeDesignScenario(scenario);
       const project = await designs.create({
         ...fields,
@@ -546,7 +544,7 @@ export function createCloudGameTools(options: CloudGameToolsOptions): CloudGameT
       });
       const shelfProjectId = await designs.shelfProject(project.id);
       if (!shelfProjectId) throw fail('The new design project has no Shelf project yet; retry the call.', 503, 'design_not_on_shelf');
-      const mount = await addAndMount(owner, claims, { studio: 'design', projectId: project.id, shelfProjectId, access: 'rw' }, `Design project ${project.id}`);
+      const mount = await addAndMount(owner, claims, { studio: 'design', projectId: project.id, shelfProjectId, access: 'rw' }, `Design project ${project.id}`, mountCreatedProject);
       return { studio: 'design', projectId: project.id, title: project.title, scenario: project.scenario, entry: project.entry, mount };
     },
 

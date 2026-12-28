@@ -4418,6 +4418,7 @@ export class SuperAgentConversations {
       }
 
       const current = await this.get(id);
+      if (current.localTurn) throw new CloudTurnError(409, 'LOCAL_AGENT_BOUND', 'Change this model on the original desktop.');
       if (pilotTurnResumable(current)) {
         if (runtime) {
           this.pilotResumeRetryAt.delete(id);
@@ -5953,6 +5954,7 @@ export class SuperAgentConversations {
       if (!acquiredHold) {
         if (!this.cluster) throw new Error(TURN_HELD_ELSEWHERE);
         const current = await this.get(id);
+        if (current.localTurn) throw new CloudTurnError(409, 'LOCAL_AGENT_BUSY', 'Running in the desktop app.');
         if (isReplay(current, input.requestId, requestHash)) return current;
         if (input.followUpBehavior === 'queue') {
           const queued = await this.enqueueMessage(id, input, runtime.pilotAccess);
@@ -6005,8 +6007,7 @@ export class SuperAgentConversations {
       releaseControl = await this.attachChatControl(id, holdToken);
       const chat = await this.readChat(id, true);
       if (isReplay(chat, input.requestId, requestHash)) return this.get(id);
-      // The previous client-owned turn cannot be resumed as a gateway turn.
-      if (chat.localTurn) delete chat.localTurn;
+      if (chat.localTurn) throw new CloudTurnError(409, 'LOCAL_AGENT_BOUND', 'This conversation runs on its original desktop. Start a new cloud conversation.');
       // Mirror same-replica steer: if the remote holder processed our stop and Pilot did not
       // confirm stopping within the confirm window, reject before appending the follow-up message.
       if (remoteStopAcked && deploymentMode() === 'cloud' && chat.remote?.activeInput) {
@@ -6566,6 +6567,7 @@ export class SuperAgentConversations {
     }
     try {
       const saved = await this.changeChat(id, chat => {
+        if (chat.localTurn) throw new CloudTurnError(409, 'LOCAL_AGENT_BUSY', 'Local conversations do not accept queued messages.');
         recordedQueued = false;
         this.queuedPilot.delete(nextQueuedId);
         if (chat.queuedMessages?.some(item => item.requestId === input.requestId)) return false;

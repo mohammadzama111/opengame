@@ -45,6 +45,7 @@ export interface McpSessionState {
 export interface CreatePerRequestMcpServerOptions {
   hostedOpenGame?: boolean;
   externalGameTool?: ExternalGameProjectTool;
+  localProjects?: ReturnType<typeof import('../services/local-agent-projects.ts').createLocalProjects>;
   auth: AuthContext;
   sessionState: McpSessionState | null;
   dispatcher: McpToolDispatcher;
@@ -161,16 +162,15 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
   // `opendesign_job_read`, `opendesign_job_write`), which are strictly excluded here to avoid `mcp__app__*` collisions.
   const pilotTurn = options.auth.authMethod === 'pilot_turn' ? options.auth.pilotTurn : undefined;
   const localTurn = pilotTurn?.turnId.startsWith(LOCAL_TURN_PREFIX);
-  const localTools = ['opendesign_catalog', 'opendesign_project_read', 'opendesign_project_write',
-    'opendesign_file_read', 'opendesign_file_write', 'opendesign_asset_read'];
+  const localClaims = localTurn ? { ...pilotTurn!, workspaceId: options.auth.workspaceId, userId: options.auth.userId } : undefined;
   const tools = localTurn
-    ? [...pilotTurnTools().filter(tool => localTools.includes(tool.name)), ...mediaToolDefinitions]
+    ? [...pilotTurnTools(), ...mediaToolDefinitions]
     : options.hostedOpenGame
     ? discoverExternalTools(options.auth)
     : pilotTurn ? pilotTurnTools(registry.tools) : registry.tools;
   const envLine = `Connected cloud server origin: ${options.publicOrigin.replace(/\/+$/, '')} (workspace: ${options.auth.workspaceId}, auth: ${options.auth.authMode}).`;
   const instructions = (localTurn
-    ? [envLine, 'Use Motion project and file tools for cloud edits. Media requests use the workspace credit balance.']
+    ? [envLine, 'Use cloud tools for all files and commands. Media requests use workspace credits.']
     : pilotTurn
     ? [
         envLine,
@@ -202,14 +202,15 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
 
   server.setRequestHandler('tools/list', async () => {
     return {
-      tools: tools.map((tool) => ({
+      tools: [...(localClaims && options.localProjects?.sandbox ? await options.localProjects.sandbox.list(localClaims) : []),
+        ...tools.map((tool) => ({
         name: tool.name,
         title: tool.title,
         description: tool.description,
         inputSchema: tool.inputSchema as { type: 'object'; [key: string]: unknown },
         annotations: tool.annotations,
         ...('_meta' in tool && tool._meta ? { _meta: tool._meta } : {}),
-      })),
+      }))],
     };
   });
 
@@ -239,8 +240,8 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
     }
     const gameTool = options.hostedOpenGame && externalGameTools.find(tool => tool.name === request.params.name);
     const localMedia = localTurn && mediaToolDefinitions.some(tool => tool.name === request.params.name);
-    if (localTurn && !localMedia && (!localTools.includes(request.params.name)
-      || (name !== 'opendesign_catalog' && name !== 'opendesign_asset_read' && args.studio !== 'motion'))) {
+    if (localClaims && !tools.some(t => t.name === request.params.name)
+      && !['read', 'write', 'edit', 'bash', 'prototype_verify', 'list_skills', 'read_skill'].includes(request.params.name)) {
       return formatErrorResult(new CloudError('NOT_FOUND', 'Tool unavailable in this local turn.', { applied: false }));
     }
     if (options.hostedOpenGame || localMedia) {
@@ -266,7 +267,7 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
         return formatErrorResult(new CloudError('NOT_FOUND', 'Unknown hosted OpenGame tool.', { applied: false }));
       }
     }
-    const result = await options.dispatcher.dispatch(
+    const dispatch = (args: Record<string, unknown>, revisions?: Record<string, string>) => options.dispatcher.dispatch(
       request.params.name,
       args,
       {
@@ -280,9 +281,27 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
         renderTemplateRecommendations: cachedShowTemplateRecommendations ?? undefined,
         onBindSelection: options.onBindSelection,
         ...(gameTool ? { externalGame: { definition: gameTool, call: options.externalGameTool } } : {}),
-        ...(options.shelfRevisions ? { shelfRevisions: options.shelfRevisions } : {}),
+        ...(localTurn ? { shelfRevisions: { byProject: revisions } }
+          : options.shelfRevisions ? { shelfRevisions: options.shelfRevisions } : {}),
       },
     );
+    if (localTurn) {
+      try {
+        if (!options.localProjects) throw new CloudError('SERVICE_UNAVAILABLE', 'Project service unavailable.');
+        const stable = mcpReq._meta?.['opendesign/callId'];
+        const result = await options.localProjects.call(options.auth, name, args, dispatch,
+          typeof stable === 'string' ? stable : String(mcpReq.id));
+        if (result.isError && result.structuredContent) {
+          result.content = [{ type: 'text', text: JSON.stringify(result.structuredContent) }];
+        }
+        return result;
+      } catch (error) {
+        const result = formatErrorResult(error);
+        result.content = [{ type: 'text', text: JSON.stringify(result.structuredContent) }];
+        return result;
+      }
+    }
+    const result = await dispatch(args);
     const approval = publishApprovalMcpResult(result.structuredContent, (mcpReq.envelope as Record<string, unknown> | undefined)?.[CLIENT_CAPABILITIES_META_KEY]);
     if (approval?.resultType === 'input_required') {
       const { message, url } = approval.inputRequests.publish_approval.params;

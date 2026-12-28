@@ -419,6 +419,8 @@ type CloudGameCreateCall = Parameters<PilotGamesPort['createGame']>[1];
 type CloudDesignCreateCall = Parameters<NonNullable<PilotGamesPort['createDesign']>>[1];
 import { createArchivesRouter, emitMotionArchiveExportFinished } from '../routes/archives.ts';
 import { mountLocalAgentTurns } from '../routes/local-agent-turns.ts';
+import { createLocalPilot } from '../services/local-agent-pilot.ts';
+import { localAgentUsage } from '../services/local-agent-usage.ts';
 import { cloudTurnAuth, createLocalAgentTurns } from '../services/local-agent-turns.ts';
 import { mountCloudBridgeRoutes } from '../routes/cloud-bridge.ts';
 import { createAssetRoutes } from '../routes/assets.ts';
@@ -874,6 +876,7 @@ export interface CreateApiAppDeps {
   readonly rateLimiter?: RateLimiter;
   readonly authStore?: AuthStore;
   readonly starsCache?: StarsCache;
+  readonly localAgentRedis?: Pick<Redis, 'eval'>;
   readonly chatTickets?: Pick<Redis, 'set' | 'getdel'>;
   readonly gameReplayStore?: Redis;
   readonly authCache?: AuthKeyValueCache;
@@ -3445,24 +3448,9 @@ export function createApiApp(deps: CreateApiAppDeps): {
   const mcpDispatcher = new McpToolDispatcher(
     config,
     { ...createMcpDomainPorts({
-      db, storage, queues,
-      config,
-      runtimeRoot,
-      authStore,
-      workspace,
-      files,
-      history,
-      catalog,
-      assets,
-      exports: exportsService,
-      workRounds,
-      assetNames,
-      archives,
-      importAssets,
-      gateway,
-      cloudTracking,
-      workUsableMilestones,
-      scenarioStores,
+      db, storage, queues, config, runtimeRoot, authStore, workspace, files, history, catalog, assets,
+      exports: exportsService, workRounds, assetNames, archives, importAssets, gateway, cloudTracking,
+      workUsableMilestones, scenarioStores,
       designProjectsFor: designStudioEnabled
         ? async (owner) => (await loadCloudBridge(config, authStore, authCache, db)).designProjectsFor?.(owner) ?? null
         : undefined,
@@ -3484,12 +3472,12 @@ export function createApiApp(deps: CreateApiAppDeps): {
               claims: PilotTurnClaims,
               call: CloudGameCreateCall,
               trackingActor?: CloudTrackingBridgeActor,
-            ) => (await loadCloudBridge(config, authStore)).createGame(claims, call, trackingActor),
+            ) => (await loadCloudBridge(config, authStore)).createGame(claims, localTurns?.projects.withMount(claims, call) ?? call, trackingActor),
             createDesign: async (
               claims: PilotTurnClaims,
               call: CloudDesignCreateCall,
               trackingActor?: CloudTrackingBridgeActor,
-            ) => (await loadCloudBridge(config, authStore)).createDesign(claims, call, trackingActor),
+            ) => (await loadCloudBridge(config, authStore)).createDesign(claims, localTurns?.projects.withMount(claims, call) ?? call, trackingActor),
             listGames: async (claims: PilotTurnClaims, listOptions?: { limit?: number; cursor?: string }) =>
               (await loadCloudBridge(config, authStore)).listGames(claims, listOptions),
             getGameVersions: async (
@@ -3606,7 +3594,10 @@ export function createApiApp(deps: CreateApiAppDeps): {
   bindCloudBridgeMediaObserver({ enabled: config.MODEL_GATEWAY_MODE === 'opendesign' && config.AUTH_MODE === 'oidc', authStore, amrIdentity, gateway });
 
   const localTurns = config.APP_LOCAL_AGENT_ENABLED && config.APP_DEPLOYMENT_MODE === 'cloud' && isCloudBridgeEnabled(config)
-    ? createLocalAgentTurns(db, authStore, config) : undefined;
+    ? createLocalAgentTurns(db, authStore, config, {
+        shelf: shelfForGames, games: gameSearchProjects, workspace, design: designStudioEnabled,
+        load: () => loadCloudBridge(config, authStore, authCache, db),
+      }, createLocalPilot(db, config, authStore, authCache, amrIdentity), localAgentUsage(deps.localAgentRedis, config)) : undefined;
   const authDeps: AuthMiddlewareDeps = {
     config,
     store: authStore,
@@ -4260,7 +4251,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
       config,
       auth: authDeps,
       dispatcher: mcpDispatcher,
-      externalGameTool,
+      externalGameTool, localProjects: localTurns?.projects,
       sessionStore: mcpSessionStore,
       eventBus,
       rateLimiter: deps.rateLimiter,
@@ -5308,6 +5299,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
     if (!hasScope(auth, requiredScope)) {
       return c.json({ code: 'INSUFFICIENT_SCOPE', error: `Missing required scope: ${requiredScope}` }, 403);
     }
+    const deleting = c.req.method === 'DELETE' && /^\/(?:cloud-api|motion-api)\/super-agent\/chats\/([a-zA-Z0-9_-]+)$/.exec(c.req.path);
+    if (localTurns && deleting) await localTurns.cancelOwned(auth, deleting[1]);
     return toCloudBridge(c);
   };
   const writeBridgeArtifact = async (c: Context<AuthEnv>) => {
@@ -5874,7 +5867,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
       ].join('');
       // Features this server turns on beyond the compiled cloud defaults (shared/cloud-features.ts).
       const cloudFeaturesMeta = cloudBridgeEnabled
-        ? `<meta name="cloud-features" content="${designStudioEnabled ? 'gameStudio,designStudio' : 'gameStudio'}${localTurns ? ',localAgentV1' : ''}">` : '';
+        ? `<meta name="cloud-features" content="${designStudioEnabled ? 'gameStudio,designStudio' : 'gameStudio'}${localTurns?.features() ?? ''}">` : '';
       const previewOriginMeta = previewHostIsolationEnabled && previewOriginUrl
         ? `<meta name="openmotion-preview-origin" content="${previewOriginUrl.origin}">` : '';
       // Expose the browser request's auth hint (`guest` when OIDC has no session cookie or
@@ -6109,7 +6102,7 @@ export async function startApiServer(options: StartApiServerOptions = {}): Promi
     startWorkflowAppRunner: true,
     gameReplayStore,
     starsCache: redisStarsCache(redisCache, operation => logger.warn('GitHub stars cache unavailable', { operation })),
-    chatTickets: redisCmd,
+    chatTickets: redisCmd, localAgentRedis: redisCmd,
     storage,
     queues,
     eventBus,

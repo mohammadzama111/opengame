@@ -1,7 +1,7 @@
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { ProjectAccess, StudioId } from '../../shared/agent-projects.ts';
 import type { ChatProjectOwner, ChatProjectRecord, ChatProjectStore, ChatProjectStores } from '../contracts/agent-chat-projects.ts';
-import type { Database } from '../db/client.ts';
+import type { DbExecutor } from '../db/client.ts';
 import { asInsert, asUpdate } from '../db/helpers.ts';
 import { agentChatProjects } from '../db/schema/agent-conversations.ts';
 
@@ -18,7 +18,7 @@ function toRecord(row: Row): ChatProjectRecord {
 }
 
 /** Keeps every person's conversation projects in `agent_chat_projects` (OPEND-6489), shared by every API replica. */
-export function createPgChatProjectStores(db: Database): ChatProjectStores {
+export function createPgChatProjectStores(db: DbExecutor): ChatProjectStores {
   return {
     forOwner(owner: ChatProjectOwner): ChatProjectStore {
       const ofChat = (chatId: string) => and(

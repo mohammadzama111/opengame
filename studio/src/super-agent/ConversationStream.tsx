@@ -1,3 +1,5 @@
+import { LocalSessionNotice } from './AgentRuntimeChoices';
+import { localEngineName } from '../../../shared/local-agent-turn';
 import { SuspenseMountSignal } from './SuspenseMountSignal';
 import { SessionActions } from '../contexts/SessionActions';
 import { buildResendTurnOptions, resolveFallbackCloudModel, type TurnRecoveryMode } from './pilotFallbackModel';
@@ -1332,10 +1334,9 @@ export function ConversationStream({
     selectedStarterId, hasRunner: Boolean(onRunInstantStarter), exampleDraft: exampleDraftRef.current, text, studio: starterStudio, locale, t,
   });
   const signInToSend = !sessionRetry && cloudGuest && !editingQueuedId && !instantStarterMatch;
-  const canSubmit = !localRunning && !sessionRetry && hasDraft && !signInToSend && !waitingForBriefRuntime && !sending && !effectivePendingSubmission && !uploading && !stopping && !scaffoldingGame && !hasPendingApproval && !loading && (Boolean(editingQueuedId) || Boolean(instantStarterMatch) || isInstantPreviewMode || localAgent?.selected || runnableEngines.length > 0);
+  const canSubmit = !localRunning && !localAgent?.blocked && !sessionRetry && hasDraft && !signInToSend && !waitingForBriefRuntime && !sending && !effectivePendingSubmission && !uploading && !stopping && !scaffoldingGame && !hasPendingApproval && !loading && (Boolean(editingQueuedId) || Boolean(instantStarterMatch) || isInstantPreviewMode || Boolean(localAgent?.selected) || runnableEngines.length > 0);
   const [startingSignIn, setStartingSignIn] = useState(false);
-  const cloudGuestRef = useRef(cloudGuest);
-  cloudGuestRef.current = cloudGuest;
+  const cloudGuestRef = useRef(cloudGuest); cloudGuestRef.current = cloudGuest;
   const guestSignInIntentRef = useRef<string | null>(null);
   const guestDraftIdentity = JSON.stringify([effectiveScopeKey, text, activeMode?.id, modeOptions.gameTemplate?.id, starterTemplate?.id, cloneUrl]);
   const guestDraftIdentityRef = useRef(guestDraftIdentity);
@@ -3089,14 +3090,10 @@ export function ConversationStream({
       open={modelMenuOpen}
       onOpenChange={setModelMenuOpen}
       disabled={sending || modelSwitching || localRunning || (activeRuntime?.id !== PILOT_RUNTIME_ID && busy)}
-      localAgent={localAgent}
-      selection={selection}
+      localAgent={localAgent} selection={selection}
       compact={compactAgentPicker}
-      activeAgent={activeAgent}
-      activeRuntime={activeRuntime}
-      runtimes={runtimes}
-      runtimeOnline={runtimeOnline}
-      runtimesLoading={runtimesLoading}
+      activeAgent={activeAgent} activeRuntime={activeRuntime}
+      runtimes={runtimes} runtimeOnline={runtimeOnline} runtimesLoading={runtimesLoading}
       onRefreshRuntimes={onRefreshRuntimes}
       engineChoices={engineChoices}
       noRunnableAgent={!cloud && agentsLoaded && runnableEngines.length === 0}
@@ -3491,7 +3488,7 @@ export function ConversationStream({
               sending={sending || scaffoldingGame || Boolean(effectivePendingSubmission)}
               hideApprovals
               continueDisabled={sending || modelSwitching || scaffoldingGame || busy || hasPendingApproval || runnableEngines.length === 0}
-              engineLabel={agentLabelFor(displayChat.engine, displayChat.model)}
+              engineLabel={displayChat.localTurn ? localEngineName[displayChat.localTurn.engine] : agentLabelFor(displayChat.engine, displayChat.model)}
               activeViewerArtifactId={activeViewerArtifactId}
               onOpenArtifactId={onOpenArtifactId}
               onOpenChangedFile={onOpenChangedFile}
@@ -3805,6 +3802,7 @@ export function ConversationStream({
           )}
           {(motionIntegratedComposer && modeOptions.motionEngine === 'video-model') && modeTopBar}
           {designHeaderBar}
+          {localAgent?.bound && localAgent.showNotice && <LocalSessionNotice choice={localAgent} />}
           {hasPendingApproval && (
             <div className="om-sa-composer-approval-notice" role="status" aria-live="polite">
               <span className="om-sa-composer-approval-icon" aria-hidden="true">
@@ -4144,6 +4142,8 @@ export function ConversationStream({
                 ref={composerRef}
                 ariaLabel={t('Message Super Agent')}
                 placeholder={(() => {
+                  if (localRunning) return t('Running in the desktop app');
+                  if (localAgent?.blocked) return t('Local Agent unavailable');
                   if (hasPendingApproval) return t('Confirm or decline the pending action above to continue…');
                   if (editingQueuedId) return t('Edit queued message…');
                   if (starterTemplate) return t('Describe what to change…');
@@ -4187,7 +4187,7 @@ export function ConversationStream({
                     if (isHomeComposer) clearExampleContext();
                   },
                 } : undefined}
-                disabled={loading || hasPendingApproval}
+                disabled={loading || hasPendingApproval || localRunning || localAgent?.blocked}
                 mentionMenuOpen={mentionMenuOpen}
                 onMenuKey={handleMenuKey}
                 onFocus={(isHomeComposer || showMotionMedia || showDesignLandingTabs || showGameLandingTabs) ? () => { if (isHomeComposer) setHomeComposerFocused(true); if (showMotionMedia || showDesignLandingTabs || showGameLandingTabs) setMotionSweepDismissed(true); } : undefined}
@@ -4395,14 +4395,14 @@ export function ConversationStream({
                 </div>
               </Popover>}
 
-              {busy ? (
+              {localRunning && (!localAgent || localAgent.readOnly) ? null : busy ? (
                 <IconButton
                   variant="plain"
                   className="om-sa-send-btn"
                   data-stop
                   aria-label={t('Stop')}
                   aria-busy={stopping || undefined}
-                  disabled={sending || stopping || (localRunning && (!localAgent || localAgent.readOnly))}
+                  disabled={sending || stopping}
                   onClick={onStop}
                   icon={<RemixIcon name="checkbox-blank-fill" size={14} />}
                 />

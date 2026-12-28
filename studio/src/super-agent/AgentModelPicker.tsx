@@ -1,4 +1,5 @@
-import { AgentRuntimeChoices } from './AgentRuntimeChoices';
+import { localEngineName } from '../../../shared/local-agent-turn';
+import { AgentRuntimeChoices, LocalModelPicker } from './AgentRuntimeChoices';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
@@ -225,7 +226,7 @@ export function AgentModelPicker({
   };
   const cloudHasResolvedModel = Boolean(selectedModelMeta || (selection.model && selection.model !== 'default'));
   const activeProviderRef = { id: activeAgent?.icon ?? (cloud ? 'cloud' : selection.engine), custom: false };
-  const triggerPrimaryLabel = localAgent?.selected ? `${t('Local Agent')} · Codex` : selectedModelMeta?.label
+  const triggerPrimaryLabel = localAgent?.selected ? `${t('Local Agent')} · ${localEngineName[localAgent.selected]}` : selectedModelMeta?.label
     ?? (selection.model !== 'default'
       ? selection.model
       : cloud
@@ -285,7 +286,6 @@ export function AgentModelPicker({
         )
       : 'default';
 
-    localAgent?.select(false);
     onChangeSelection({
       ...currentRuntimePatch,
       engine: choice.id,
@@ -309,7 +309,6 @@ export function AgentModelPicker({
   }, [engineChoices]);
 
   const selectThinkingLevel = (engine: SuperAgentEngine, modelId: string, level: string) => {
-    localAgent?.select(false);
     onChangeSelection({
       ...currentRuntimePatch,
       engine,
@@ -385,7 +384,7 @@ export function AgentModelPicker({
 
   const hasThinkingColumn = Boolean(thinkingTarget);
   const compactTrigger = compact && !noRunnableAgent;
-  const ready = localAgent?.selected || (runtimeOnline && currentEngineChoice?.ready);
+  const ready = Boolean(localAgent?.selected) || (runtimeOnline && currentEngineChoice?.ready);
   const triggerTitle = modelLocked ? t('Start a new conversation to use another model')
     : cloud ? triggerPrimaryLabel : noRunnableAgent ? t('Connect Agent') : [
     engineLabel,
@@ -394,7 +393,11 @@ export function AgentModelPicker({
     compactTrigger && activeRuntime && activeRuntime.kind !== 'local-direct' && t(activeRuntime.name),
   ].filter(Boolean).join(' · ');
 
-  return (
+  if (localAgent?.bound) return <>
+    <span className="om-sa-active-mode-pill">{localEngineName[localAgent.bound.engine]}</span>
+    {localAgent.selected && <LocalModelPicker choice={localAgent} disabled={disabled} />}
+  </>;
+  return (<>
     <Popover
       open={open}
       onOpenChange={onOpenChange}
@@ -950,5 +953,6 @@ export function AgentModelPicker({
         </div>}
       </div>
     </Popover>
-  );
+    {localAgent?.selected && <LocalModelPicker choice={localAgent} disabled={disabled} />}
+  </>);
 }
