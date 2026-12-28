@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getPrivateSwrIdentity } from '../motion/swrCache';
 import { accountMismatch, holdRejectedDraft, workspaceHandoffTarget } from './rejectedChatDraft';
+import { resourceAttachmentKey } from '../../../shared/resourceAttachmentKey';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
 import { PILOT_RUNTIME_ID } from '../../../shared/agent-runtimes';
 import type {
@@ -57,6 +58,14 @@ export type SuperAgentDraftSeed = {
   designModule?: SuperAgentDesignModuleId;
   motionOptions?: SuperAgentHandoffPayload['motionOptions'];
 };
+
+export function mergeHandoffAttachments(payload: SuperAgentHandoffPayload, attachments: SuperAgentResourceAttachment[]) {
+  const next = payload.newChat === false ? [...attachments] : [];
+  for (const item of payload.attachments ?? []) {
+    if (!next.some(existing => resourceAttachmentKey(existing) === resourceAttachmentKey(item))) next.push(item);
+  }
+  return next.slice(0, 30);
+}
 
 export function buildHandoffDraftSeed(
   id: number,
@@ -178,10 +187,8 @@ export function useAutoSendQueue(composerRoute: number, returnRoute: string) {
   useEffect(() => {
     if (!next || !initial || !submission) return;
     void initial.then(owner => {
-      const payload = { ...next.payload, submission: { ...submission, binding: { owner }, initial: undefined } };
-      setPendingAutoSends(current => owner
-        ? current.map(entry => entry === next ? { ...entry, payload } : entry)
-        : current.filter(entry => entry !== next));
+      const payload = { ...next.payload, submission: { ...submission, binding: { owner }, initial: undefined, unconfirmed: !owner } };
+      setPendingAutoSends(current => current.map(entry => entry === next ? { ...entry, payload } : entry));
     });
   }, [next, initial, submission]);
   return { pendingAutoSends: owned, pendingAutoSend: initial ? undefined : next, setPendingAutoSends, holdHandoff };
@@ -196,7 +203,7 @@ export function useExternalPendingSubmission(params: {
   pendingExternalHandoff: PendingSuperAgentHandoffEntry | null;
 }): SuperAgentPendingSubmission | null {
   const { active, cloudGuest, chatId, composerScopeKey, pendingAutoSends, pendingExternalHandoff } = params;
-  const hasIdentity = Boolean(getPrivateSwrIdentity());
+  const identity = getPrivateSwrIdentity();
   return useMemo(() => {
     if (!active || cloudGuest) return null;
 
@@ -207,7 +214,8 @@ export function useExternalPendingSubmission(params: {
         && (!chatId || entry.payload.newChat === false),
     );
     // A new page identity cannot see the click until its independent read agrees.
-    if (hasIdentity && (queued ?? pendingExternalHandoff)?.payload.submission?.initial) return null;
+    const entry = queued ?? pendingExternalHandoff;
+    if (entry?.payload.submission?.initial && entry.initialIdentity !== identity) return null;
     if (queued) {
       return handoffToPendingSubmission({
         id: queued.submissionId,
@@ -225,7 +233,7 @@ export function useExternalPendingSubmission(params: {
     }
 
     return null;
-  }, [active, cloudGuest, hasIdentity, chatId, composerScopeKey, pendingAutoSends, pendingExternalHandoff]);
+  }, [active, cloudGuest, identity, chatId, composerScopeKey, pendingAutoSends, pendingExternalHandoff]);
 }
 
 export function buildOptimisticDisplayChat(params: {

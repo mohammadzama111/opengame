@@ -1,3 +1,4 @@
+import { expiredHandoff, type ComposerDraft } from './composerDraft';
 import { useGuestChatOwner } from './useGuestChatOwner';
 import type { ChatSend, ChatQueueEdit } from './chatSend';
 import { draftRoute, restoreRejectedChatDraft } from './rejectedChatDraft';
@@ -143,7 +144,6 @@ import {
 import {
   findSuperAgentMode,
   ModeResourceShowcase,
-  type MotionGallerySelection,
   type PickPromptMeta,
   type SuperAgentCreationModeId,
 } from './ModeResourceShowcase';
@@ -189,19 +189,6 @@ const COMPOSER_MODES = (['research', 'visualization', 'coding', 'motion', 'audio
   .filter(mode => mode !== null);
 
 export type DraftStudio = 'create' | 'game' | 'motion' | 'design';
-
-type ComposerDraft = ComposerSnapshot & {
-  submission?: ChatSubmission;
-  attachments: SuperAgentResourceAttachment[];
-  hiddenInstructions?: string;
-  contextTags?: SuperAgentContextTag[];
-  modeId: SuperAgentCreationModeId | null;
-  modeOptions: ModeComposerOptions;
-  appliedMoneyDefaultPortrait: boolean;
-  editedKeys: string[];
-  starter: string | MotionGallerySelection | null;
-  example: ComposerExample | null;
-};
 
 export type AgentSelection = {
   runtimeId?: string;
@@ -778,6 +765,7 @@ export function ConversationStream({
   useEffect(() => {
     if (!draftSeed || appliedDraftSeedRef.current === draftSeed.id) return;
     appliedDraftSeedRef.current = draftSeed.id;
+    if (expiredHandoff(draftSeed.submission)) return;
     if (draftSeed.restoreOnly && (composerRef.current?.getSnapshot().text || attachmentsRef.current.length)) return;
     applySeed(draftSeed);
   }, [draftSeed, applySeed]);
@@ -1146,12 +1134,15 @@ export function ConversationStream({
   useLayoutEffect(() => {
     const previous = previousDraft.current;
     previousDraft.current = { draftStudio, draftOwner, effectiveScopeKey, attachments };
-    if (previous.effectiveScopeKey === effectiveScopeKey) return;
+    const expired = expiredHandoff(draftSubmission.current);
+    if (previous.effectiveScopeKey === effectiveScopeKey && !expired) return;
     const drafts = studioDrafts.current;
     const starter = pendingStarter.current;
     pendingStarter.current = null;
     if (previous.draftOwner !== draftOwner) {
       drafts.clear();
+    } else if (expired) {
+      if (previous.draftStudio) drafts.delete(previous.draftStudio);
     } else if (previous.draftStudio === draftStudio) {
       return;
     } else if (previous.draftStudio) {
@@ -1163,7 +1154,8 @@ export function ConversationStream({
         firstSend: firstSendRef.current,
       });
     }
-    const saved = draftStudio ? drafts.get(draftStudio) : undefined;
+    const parked = draftStudio ? drafts.get(draftStudio) : undefined;
+    const saved = expiredHandoff(parked?.submission) ? undefined : parked;
     if (draftStudio) drafts.delete(draftStudio);
     pendingGameBrief.current = null;
     pendingDraftRequestIdRef.current = null;

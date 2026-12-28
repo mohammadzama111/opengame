@@ -65,6 +65,7 @@ import {
 import {
   buildAutoSendTurnPayload,
   buildHandoffDraftSeed,
+  mergeHandoffAttachments,
   recoverRejectedHandoff,
   useAutoSendQueue,
   useExternalPendingSubmission,
@@ -1800,15 +1801,7 @@ export function SuperAgentWorkspace({
       }
       return;
     }
-    const mergedAttachments = (() => {
-      const next: SuperAgentResourceAttachment[] = payload.newChat === false ? [...attachments] : [];
-      for (const att of payload.attachments ?? []) {
-        if (!next.some(existing => resourceKey(existing) === resourceKey(att))) {
-          next.push(att);
-        }
-      }
-      return next.slice(0, 30);
-    })();
+    const mergedAttachments = mergeHandoffAttachments(payload, attachments);
 
     if (payload.agentSelection) {
       userPickedEngineRef.current = true;
@@ -3596,6 +3589,13 @@ export function SuperAgentWorkspace({
     if (!active || !pendingAutoSend || sending || !ownsHandoff(pendingAutoSend)) return;
     const { payload } = pendingAutoSend;
     const existingChatId = payload.existingChatId;
+    if (payload.submission?.unconfirmed) {
+      setPendingAutoSends(current => current.filter(entry => entry !== pendingAutoSend));
+      if (existingChatId || pendingAutoSend.scopeKey !== composerRoute) return;
+      setDraftSeed({ ...buildHandoffDraftSeed(++handoffSeqRef.current, payload), attachments: payload.attachments });
+      showToast(t('Could not update account'), 'error');
+      return;
+    }
     const publishArtifactId = payload.attachments?.some(item => item.kind === 'game-project' && item.publishTarget && item.id === payload.initialArtifact?.projectId)
       ? payload.initialArtifact?.id : undefined;
     const needsCloudRuntime = !existingChatId && getCachedCloudDisklessMode() && !runtimesDir && !runtimesError;
