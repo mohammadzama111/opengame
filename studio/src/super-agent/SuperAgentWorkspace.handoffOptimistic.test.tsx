@@ -4,10 +4,11 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { SuperAgentChat } from '../../../shared/super-agent';
 import { I18nProvider } from '../i18n/I18n';
-import { consumeSuperAgentHandoff, queueSuperAgentHandoff } from '../motion/superAgentHandoff';
+import { consumeSuperAgentHandoff, homeBriefHandoff, queueSuperAgentHandoff } from '../motion/superAgentHandoff';
 import { readWorkspacePage, shouldDeferSuperAgentHandoffAnnounce } from '../motion/workspacePageRouting';
 import { resetAgentRuntimesCacheForTest } from '../motion/useAgentRuntimes';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
+import { resetAccountSummaryCacheForTest, useAccountSummary } from '../motion/AccountSettings';
 import { bindChatAccount } from '../motion/chatOwner';
 import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
 import { safeLocalStorage } from '../utils/safeStorage';
@@ -618,3 +619,178 @@ for (const autoSend of [true, false]) {
     expect(harness.container.querySelector('.om-sa-composer-editor')?.textContent).toBe(restore ? prompt : '');
   });
 }
+
+async function startHostedHandoff() {
+  await loadExecutionTimelineComponent();
+  const harness = createHarness({ delayRuntimes: true, delayCreate: true });
+  const meta = document.createElement('meta');
+  meta.name = 'openmotion-auth';
+  meta.content = 'session';
+  document.head.append(meta);
+  resetAccountSummaryCacheForTest();
+  setPrivateSwrIdentity(null);
+  const account = createRoot(document.createElement('div'));
+  const summaries: Deferred<Response>[] = [];
+  const posts: Headers[] = [];
+  const fallback = fetch;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes('/account/summary')) {
+      const read = deferred<Response>();
+      summaries.push(read);
+      return read.promise;
+    }
+    if (String(input).endsWith('/chats') && init?.method === 'POST') posts.push(new Headers(init.headers));
+    return fallback(input, init);
+  });
+  let refresh!: ReturnType<typeof useAccountSummary>['refresh'];
+  function Account() {
+    refresh = useAccountSummary().refresh;
+    return null;
+  }
+  const storageArea = safeLocalStorage()!;
+  onTestFinished(() => {
+    act(() => account.unmount());
+    meta.remove();
+    resetAccountSummaryCacheForTest();
+    setPrivateSwrIdentity(null);
+    storageArea.removeItem('om:account-change');
+  });
+  await act(async () => account.render(<Account />));
+  const prompt = 'Original private brief';
+  const title = 'Private campaign title';
+  const file = 'private-source.png';
+  queueSuperAgentHandoff({
+    ...homeBriefHandoff(prompt, 'home-request'), title, hiddenInstructions: 'Original instructions',
+    attachments: [{ id: 'source', kind: 'asset', title: file, modality: 'image', versionId: 'v1' }],
+  });
+  await harness.render();
+  expect(summaries).toHaveLength(1);
+  expect(harness.container.textContent).toContain(prompt);
+  const editor = () => harness.container.querySelector('.om-sa-composer-editor')?.textContent;
+  return {
+    ...harness, posts, prompt, file, editor,
+    privateContentHidden() {
+      for (const value of [prompt, title, file]) expect.soft(harness.container.textContent).not.toContain(value);
+      expect.soft(editor()).toBe('');
+    },
+    send: () => act(async () => harness.container.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.click()),
+    ready: () => act(async () => harness.runtimesGate!.resolve()),
+    refresh: () => act(async () => { void refresh(); }),
+    switchTab: (scope: string) => act(async () => {
+      storageArea.setItem(PRIVATE_SCOPE_STORAGE_KEY, scope);
+      storageArea.setItem('om:account-change', JSON.stringify({ revision: crypto.randomUUID(), signedOut: false }));
+      for (const key of [PRIVATE_SCOPE_STORAGE_KEY, 'om:account-change']) {
+        simulateBrowserEvent(window, new StorageEvent('storage', { key, storageArea }));
+      }
+    }),
+    failClickRead: () => act(async () => summaries[0]!.resolve(new Response(null, { status: 503 }))),
+    publish: (index: number, user?: string, workspace = 'shared') => act(async () => {
+      summaries[index]!.resolve(Response.json(user
+        ? { authenticated: true, user: { id: user }, activeWorkspace: { id: workspace } }
+        : { authenticated: false }));
+    }),
+  };
+}
+
+it.each(['guest', 'guest while sending', 'account refresh', 'other tab', 'other tab while sending', 'unchanged'])(
+  'checks the hosted Home owner before dispatch during cold start (%s)', async scenario => {
+    const h = await startHostedHandoff();
+    const sending = scenario.endsWith('while sending');
+    if (sending) await h.ready();
+    const guest = scenario.startsWith('guest');
+    if (scenario !== 'unchanged') {
+      if (scenario.startsWith('other tab')) await h.switchTab('second:shared');
+      else await h.refresh();
+      await h.publish(1, guest ? undefined : 'second');
+      h.privateContentHidden();
+    }
+    await h.publish(0, 'first');
+    if (!sending) await h.ready();
+    if (scenario === 'unchanged') {
+      expect(h.posts).toHaveLength(1);
+      expect(h.posts[0].get('x-studio-draft-user-id')).toBe('first');
+      expect(h.posts[0].get('x-studio-draft-workspace-id')).toBe('shared');
+      await act(async () => h.createDeferred!.resolve(Response.json({
+        conversation: h.createdChat(h.createBodies[0] as Record<string, unknown>), turnStarted: true,
+      })));
+      expect(h.onChatIdChange).toHaveBeenCalledOnce();
+      expect(h.posts).toHaveLength(1);
+      return;
+    }
+    await act(async () => h.createDeferred!.resolve(new Response(null, { status: 503 })));
+    h.privateContentHidden();
+    if (guest) {
+      await h.refresh();
+      await h.publish(2, 'second');
+    }
+    h.privateContentHidden();
+    await h.send();
+    expect(h.posts).toHaveLength(0);
+  },
+);
+
+it('never borrows a new account when the hosted Home click read fails', async () => {
+  const h = await startHostedHandoff();
+  await h.ready();
+  await h.switchTab('second:shared');
+  await h.publish(1, 'second');
+  await h.failClickRead();
+  h.privateContentHidden();
+  expect(h.posts).toHaveLength(0);
+});
+
+it('keeps a late hosted Home failure out of the signed-out editor and the next account', async () => {
+  const h = await startHostedHandoff();
+  await h.refresh();
+  await h.publish(0, 'first');
+  await h.ready();
+  expect(h.posts).toHaveLength(1);
+  expect(h.posts[0].get('x-studio-draft-user-id')).toBe('first');
+  await h.publish(1);
+  await act(async () => h.createDeferred!.resolve(new Response(null, { status: 503 })));
+  h.privateContentHidden();
+  await h.refresh();
+  await h.publish(2, 'second');
+  h.privateContentHidden();
+  await h.send();
+  expect(h.posts).toHaveLength(1);
+});
+
+it.each(['summary first', 'conflict first', 'before storage', 'different user'])(
+  'recovers a hosted Home workspace conflict only after page verification (%s)', async order => {
+    const h = await startHostedHandoff();
+    await h.publish(0, 'first');
+    await h.ready();
+    expect(h.posts).toHaveLength(1);
+    if (order !== 'before storage') {
+      await h.switchTab('first:other');
+      h.privateContentHidden();
+    }
+    if (order === 'summary first') await h.publish(1, 'first', 'other');
+    await act(async () => h.createDeferred!.resolve(Response.json({
+      code: 'DRAFT_WORKSPACE_MISMATCH', current: { user: 'first', workspace: 'other' },
+    }, { status: 409 })));
+    expect.soft(document.body.textContent).toContain('Your workspace changed. Nothing was sent.');
+    if (order === 'before storage') await h.switchTab('first:other');
+    if (order !== 'summary first') {
+      h.privateContentHidden();
+      await h.publish(1, order === 'different user' ? 'second' : 'first', 'other');
+    }
+    expect(h.posts).toHaveLength(1);
+    if (order === 'different user') {
+      h.privateContentHidden();
+      await h.send();
+      expect(h.posts).toHaveLength(1);
+      return;
+    }
+    expect(h.editor()).toBe(h.prompt);
+    expect(h.container.textContent).toContain(h.file);
+    await h.send();
+    expect(h.posts).toHaveLength(2);
+    expect(h.posts[1].get('x-studio-draft-user-id')).toBe('first');
+    expect(h.posts[1].get('x-studio-draft-workspace-id')).toBe('other');
+    expect(h.createBodies[1]).toMatchObject({ turn: {
+      text: h.prompt, hiddenInstructions: 'Original instructions', attachments: [{ id: 'source' }],
+    } });
+  },
+);

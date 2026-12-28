@@ -1,5 +1,6 @@
-import { getPrivateAccountLeaveEpoch, getPrivateSwrIdentity } from './swrCache';
-import { captureChatSubmission } from './chatOwner';
+import { hasDocumentCloudAuthMeta, isKnownCloudGuest } from '../utils/cloudRuntime';
+import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch } from './swrCache';
+import { captureChatSubmission, captureHandoffSubmission } from './chatOwner';
 import { useSyncExternalStore } from 'react';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
 import { warmModule } from '../utils/chunkLoadRecovery';
@@ -24,20 +25,34 @@ function notifySnapshotListeners(): void {
 }
 
 function createHandoffEntry(payload: SuperAgentHandoffPayload): PendingSuperAgentHandoffEntry {
-  return {
-    id: `handoff-${++handoffEntrySeq}`,
-    queuedAt: Date.now(),
-    ownerEpoch: getPrivateAccountLeaveEpoch(),
-    payload: payload.autoSend && !payload.submission ? { ...payload, submission: captureChatSubmission() } : payload,
-  };
+  const ownerEpoch = getPrivateAccountLeaveEpoch();
+  if (payload.autoSend || payload.submission) {
+    // Home captures at the click. Other hosted entry points can first capture at enqueue.
+    const submission = payload.submission ?? (hasDocumentCloudAuthMeta() ? captureHandoffSubmission() : undefined);
+    if (submission) {
+      // Do not let a newer page summary fill the click's unresolved binding.
+      payload = {
+        ...payload,
+        submission: {
+          ...submission,
+          binding: submission.initial ? {} : submission.binding,
+          canDispatch: draft => ownsSubmission(ownerEpoch, draft) && isCurrentPrivateStorageEpoch(getPrivateStorageEpoch()),
+        },
+      };
+    } else payload = { ...payload, submission: captureChatSubmission() };
+  }
+  return { id: `handoff-${++handoffEntrySeq}`, queuedAt: Date.now(), ownerEpoch, payload };
 }
 
 // A refresh may replace the binding for the same owner. Leaving and returning cancels auto-send.
 export function ownsHandoff({ ownerEpoch, payload }: Pick<PendingSuperAgentHandoffEntry, 'ownerEpoch' | 'payload'>) {
-  const { submission } = payload;
-  if (!submission) return true;
-  if (ownerEpoch !== getPrivateAccountLeaveEpoch()) return false;
-  // Compare with the workspace on screen. A cold click can precede the first account publication.
+  return !payload.submission || ownsSubmission(ownerEpoch, payload.submission);
+}
+
+function ownsSubmission(ownerEpoch: number, submission: NonNullable<SuperAgentHandoffPayload['submission']>) {
+  const page = captureChatSubmission(true);
+  if (ownerEpoch !== getPrivateAccountLeaveEpoch() || isKnownCloudGuest() || submission.session !== page?.session) return false;
+  // A binding alone may be from an earlier action. The page publishes its scope through SWR.
   const owner = submission.binding.owner;
   const identity = getPrivateSwrIdentity();
   return !owner || !identity || identity === `${owner.user}:${owner.workspace ?? ''}`;
@@ -62,7 +77,7 @@ export function preloadSuperAgentHandoffTargets(): void {
 }
 
 export function homeBriefHandoff(prompt: string, requestId: string): SuperAgentHandoffPayload {
-  return { prompt, newChat: true, autoSend: true, requestId };
+  return { prompt, newChat: true, autoSend: true, requestId, submission: captureHandoffSubmission() };
 }
 
 export function gameBriefHandoff(prompt: string, requestId: string): SuperAgentHandoffPayload {

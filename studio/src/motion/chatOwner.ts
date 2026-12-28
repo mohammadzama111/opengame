@@ -1,13 +1,16 @@
 import { captureChatSubmission as capture, owners } from './chatOwnerBinding';
+import { getPrivateSwrIdentity } from './swrCache';
 import type { ChatOwner } from '../../../shared/chat-submission';
 import type { CloudAccountSummary } from './cloudAccountTypes';
 
-async function resolveOwner(observed: () => ChatOwner | undefined) {
+async function resolveOwner(observed?: () => ChatOwner | undefined) {
   const { readHostedAccountSummary } = await import('./AccountSettings');
   let account: CloudAccountSummary;
   try {
     account = await readHostedAccountSummary(false, true);
   } catch {
+    // Auto-send cannot borrow a page identity published after the click.
+    if (!observed) return;
     // A retry can refresh the account cache, but cannot prove who clicked before the failure.
     const original = observed();
     await readHostedAccountSummary(false, true).catch(() => {
@@ -23,9 +26,9 @@ async function resolveOwner(observed: () => ChatOwner | undefined) {
 const accountBoundListeners = new Set<() => void>();
 
 export function onceChatAccountBound(listener: () => void) {
-  // Inspect the current binding without starting an account read. A mounted
-  // composer already tried to restore if the account was available.
-  if (!owners.capture(true).binding.owner) accountBoundListeners.add(listener);
+  // A storage event can publish a new scope before the page has verified it.
+  const owner = owners.capture(true).binding.owner;
+  if (!owner || getPrivateSwrIdentity() !== `${owner.user}:${owner.workspace ?? ''}`) accountBoundListeners.add(listener);
   return () => { accountBoundListeners.delete(listener); };
 }
 
@@ -43,4 +46,8 @@ export function bindChatAccount(account: CloudAccountSummary | null) {
 
 export function captureChatSubmission(observeOnly = false) {
   return capture(observeOnly, resolveOwner);
+}
+
+export function captureHandoffSubmission() {
+  return capture(false, () => resolveOwner());
 }

@@ -3,7 +3,7 @@ import type { ChatSubmission } from '../../../shared/chat-submission';
 import { captureChatSubmission } from '../motion/chatOwner';
 import { AcceptedChatOutsideScope } from '../utils/chatResponseScope';
 import { chatConflict } from '../utils/chatConflict';
-import { accountMismatch, canRestoreWorkspaceHandoff, draftRoute, holdRejectedDraft } from './rejectedChatDraft';
+import { accountMismatch, draftRoute, holdRejectedDraft } from './rejectedChatDraft';
 import { artifactKindFromContentType } from './artifactContentType';
 import { SessionActionsInViewer } from '../contexts/SessionActions';
 import { SectionErrorBoundary } from '../components/SectionErrorBoundary';
@@ -65,8 +65,9 @@ import {
 import {
   buildAutoSendTurnPayload,
   buildHandoffDraftSeed,
-  resolveExternalPendingSubmission,
+  recoverRejectedHandoff,
   useAutoSendQueue,
+  useExternalPendingSubmission,
   type SuperAgentDraftSeed,
 } from './optimisticHandoff';
 import { readSuperAgentPromptLink, withoutSuperAgentPromptLink } from './superAgentPromptLink';
@@ -813,8 +814,7 @@ export function SuperAgentWorkspace({
     if (composerScopeRef.current.route !== route || !showConflict(error, draft.submission, draft.text)) return;
     setDraftSeed({ ...draft, id: ++handoffSeqRef.current, restoreOnly: true });
   }, [returnRoute, showConflict]);
-  const { pendingAutoSends, setPendingAutoSends, holdHandoff } = useAutoSendQueue(composerRoute, returnRoute);
-  const pendingAutoSend = pendingAutoSends.find(entry => !entry.inFlight);
+  const { pendingAutoSend, pendingAutoSends, setPendingAutoSends, holdHandoff } = useAutoSendQueue(composerRoute, returnRoute);
   const pendingExternalHandoff = usePendingSuperAgentHandoff();
   const dispatchedHandoffIdsRef = useRef<Set<number>>(new Set());
 
@@ -957,10 +957,9 @@ export function SuperAgentWorkspace({
   const presentedChat = useMemo(() => effectiveActiveChat && chatArtifacts.artifacts !== effectiveActiveChat.artifacts
     ? { ...effectiveActiveChat, artifacts: chatArtifacts.artifacts }
     : effectiveActiveChat, [effectiveActiveChat, chatArtifacts]);
-  const externalPendingSubmission = useMemo(
-    () => resolveExternalPendingSubmission({ active, cloudGuest, chatId, composerScopeKey: composerRoute, pendingAutoSends, pendingExternalHandoff }),
-    [active, cloudGuest, chatId, composerRoute, pendingAutoSends, pendingExternalHandoff],
-  );
+  const externalPendingSubmission = useExternalPendingSubmission({
+    active, cloudGuest, chatId, composerScopeKey: composerRoute, pendingAutoSends, pendingExternalHandoff,
+  });
   // A publish run started from a standalone preview hands off to a new conversation created with the game in it. Once
   // that conversation really holds the game (not merely shows it as a preview), keep the run there so later Agent
   // handoffs reuse it instead of creating another conversation.
@@ -3689,11 +3688,11 @@ export function SuperAgentWorkspace({
         }
       } catch (error) {
         if (error instanceof AcceptedChatOutsideScope) return;
-        if (canRestoreWorkspaceHandoff(returnRoute, error, payload.submission, pendingAutoSend.ownerEpoch)) {
-          return restoreRejectedDraft(composerRoute, error, { ...buildHandoffDraftSeed(0, payload), attachments: handoffAttachments });
-        }
-        if (accountMismatch(error) || !ownsHandoff(pendingAutoSend)) {
-          holdHandoff(payload);
+        const recovery = recoverRejectedHandoff(returnRoute, pendingAutoSend, error);
+        if (recovery) {
+          if (recovery !== 'held' && composerScopeRef.current.route === composerRoute) {
+            return restoreRejectedDraft(composerRoute, error, recovery);
+          }
           showConflict(error, payload.submission);
           return;
         }
@@ -3717,7 +3716,7 @@ export function SuperAgentWorkspace({
     active, chatId, cloud, cloudGuest, loadFailed, pendingAutoSend, sending, agentsLoaded, agentDir, agents,
     runtimesDir, runtimesError, agentStatus.ready, activeChat, conversations, launchHostAgent,
     availableRuntimes, selection.runtimeId, selection.engine, selection.model, selection.reasoning,
-    turnModel, effectivePermissionMode, applyChatSnapshot, createChat, onChatIdChange, composerRoute, returnRoute, restoreRejectedDraft, holdHandoff, setPendingAutoSends, showConflict, showToast, t,
+    turnModel, effectivePermissionMode, applyChatSnapshot, createChat, onChatIdChange, composerRoute, returnRoute, restoreRejectedDraft, setPendingAutoSends, showConflict, showToast, t,
   ]);
 
   const [feedbackOpen, setFeedbackOpen] = useState(false);

@@ -7,6 +7,8 @@ export type ChatSubmission = {
   binding: Binding;
   initial?: Promise<ChatOwner | undefined>;
   unconfirmed?: boolean;
+  /** Recheck the live page after asynchronous binding, immediately before a handoff write. */
+  canDispatch?: (submission: ChatSubmission) => boolean;
   /** Shared only within this mount and signed-in lifetime. A logout retires all pending drafts. */
   session?: { revision: number };
   ownerMismatch?: { revision?: number };

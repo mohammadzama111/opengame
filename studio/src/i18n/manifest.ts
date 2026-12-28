@@ -121,6 +121,7 @@ export const I18N_EXTENSION_SOURCES: readonly I18nExtensionSource[] = [
 // A conflict can appear before either Studio or standalone Game loads the Agent dictionary.
 export const CHAT_CONFLICT_KEYS = [
   'Your workspace changed. Refresh the page and send again.',
+  'Your workspace changed. Nothing was sent. Check your workspace before sending again.',
   'Account changed. Nothing was sent. Switch back to the original account to retry.',
 ] as const;
 

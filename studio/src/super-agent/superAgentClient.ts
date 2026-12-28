@@ -203,6 +203,7 @@ async function saRequest<T>(path: string, method = 'GET', body?: unknown, signal
   const owner = synchronizeCacheOwner();
   const scope = submission && owner !== 'local' ? captureChatResponseScope(submission) : undefined;
   const headers = submission ? await chatHeaders(submission) : {};
+  if (submission?.canDispatch && !submission.canDispatch(submission)) throw new DOMException('The active workspace changed.', 'AbortError');
   const response = await gameFetch(`${SUPER_AGENT_API}${path}`, {
     method,
     ...(signal ? { signal } : {}),

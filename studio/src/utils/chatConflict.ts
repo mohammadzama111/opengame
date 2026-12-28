@@ -54,7 +54,7 @@ export function chatConflict(error: unknown, t: Translate, submission?: ChatSubm
         // fail-open: The live composer still owns the text when storage is disabled.
       }
     }
-    return t('Your workspace changed. Refresh the page and send again.');
+    return t('Your workspace changed. Nothing was sent. Check your workspace before sending again.');
   }
   if (conflict.code !== 'DRAFT_OWNER_MISMATCH') return;
   if (submission) submission.ownerMismatch = { revision: submission.session?.revision };

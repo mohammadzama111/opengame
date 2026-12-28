@@ -2,7 +2,7 @@ import { currentReturnToPath } from '../motion/authRecoveryStore';
 import { captureChatSubmission } from '../motion/chatOwner';
 import type { CloudSummaryApiResponse } from '../motion/cloudAccountTypes';
 import { gatewayRequest } from '../motion/gatewayClient';
-import { getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch, stayedWithSameUserSince } from '../motion/swrCache';
+import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch } from '../motion/swrCache';
 import type { ChatOwner, ChatSubmission } from '../../../shared/chat-submission';
 import type { SuperAgentPromptSegment, SuperAgentQueuedMessage } from '../../../shared/super-agent';
 import type { SuperAgentDraftSeed } from './optimisticHandoff';
@@ -46,19 +46,25 @@ export function accountMismatch(error: unknown) {
   return conflict?.status === 409 && conflict.code === 'DRAFT_OWNER_MISMATCH';
 }
 
-export function canRestoreWorkspaceHandoff(route: string, error: unknown, submission: ChatSubmission | undefined, ownerEpoch: number) {
+// Only the original user can carry a conflict across one workspace change.
+// A second departure also covers switching accounts and then returning.
+export function workspaceHandoffTarget(error: unknown, submission: ChatSubmission | undefined, ownerEpoch: number) {
   const conflict = error as { status?: number; code?: string; current?: ChatOwner };
-  if (conflict?.status !== 409 || conflict.code !== 'DRAFT_WORKSPACE_MISMATCH' || !stayedWithSameUserSince(ownerEpoch)) return false;
-  const user = submission?.binding.owner?.user;
-  const current = currentDraftScope(route);
-  return Boolean(user && user === conflict.current?.user && user === current?.submission.binding.owner?.user
-    && current.session === submission.session);
+  const target = conflict?.current;
+  if (conflict?.status !== 409 || conflict.code !== 'DRAFT_WORKSPACE_MISMATCH'
+    || !target?.workspace || !target.user || target.user !== submission?.binding.owner?.user
+    || getPrivateAccountLeaveEpoch() > ownerEpoch + 1) return;
+  const current = captureChatSubmission(true);
+  if (current?.session !== submission.session || current?.binding.owner?.user !== target.user) return;
+  return target;
 }
 
-export function holdRejectedDraft(route: string, draft: Draft) {
-  const owner = draft.submission?.binding.owner;
+export function holdRejectedDraft(route: string, draft: Draft, target?: ChatOwner) {
+  const owner = target ?? draft.submission?.binding.owner;
   const session = draft.submission?.session;
   if (!owner?.user || !session) return;
+  const current = currentDraftScope(route);
+  if (target && current?.session === session && current.id === key(target, route)) return current.submission;
   const drafts = held.get(session) ?? new Map<string, Held>();
   const id = key(owner, route);
   drafts.delete(id);
@@ -69,8 +75,7 @@ export function holdRejectedDraft(route: string, draft: Draft) {
 
   // The owner may already have returned before the 409 arrived. Verify this draft
   // with a new read, without publishing a binding or reusing a pre-rejection summary.
-  const current = currentDraftScope(route);
-  if (!owner.workspace || current?.session !== session || current.id !== id) return;
+  if (target || !owner.workspace || current?.session !== session || current.id !== id) return;
   void gatewayRequest<CloudSummaryApiResponse>('account/summary').then(account => {
     if (account?.authenticated !== true || account.user?.id !== owner.user || account.activeWorkspace?.id !== owner.workspace
       || !isCurrentPrivateStorageEpoch(current.epoch) || captureChatSubmission(true)?.session !== session || drafts.get(id) !== saved) return;
