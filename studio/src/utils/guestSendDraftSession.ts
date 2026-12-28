@@ -24,11 +24,12 @@ export function guestLogoutRevision() {
 }
 
 // Call immediately before redirecting. The cancellation callback only removes this exact backup.
-export function saveGuestSendDraft<T extends { text: string }>(draft: T) {
+export function saveGuestSendDraft<T extends { text: string }>(draft: T, options?: { onlyIfEmpty: boolean }) {
   const serialized = JSON.stringify({
     ...draft, savedAt: Date.now(), returnTo: currentReturnToPath(), logoutRevision: guestLogoutRevision(),
   });
   try {
+    if (options?.onlyIfEmpty && readStorage('session', GUEST_SEND_DRAFT_KEY) !== null) return;
     writeStorage('session', GUEST_SEND_DRAFT_KEY, serialized);
   } catch {
     // fail-open: a blocked store must not prevent sign-in.

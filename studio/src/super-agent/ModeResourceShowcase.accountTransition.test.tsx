@@ -8,7 +8,9 @@ import { designRoutes } from '../../../shared/design-project';
 import { SUPER_AGENT_API } from '../../../shared/super-agent-shell';
 import type { SuperAgentResourceCatalog } from '../../../shared/super-agent';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
-import { subscribeEntitlementModal } from '../motion/entitlementModalBus';
+import { startSignupGrantLogin } from '../motion/accountLogin';
+import { claimGuestSendDraft } from '../utils/guestSendDraftSession';
+import { openEntitlementModal, subscribeEntitlementModal } from '../motion/entitlementModalBus';
 import { SuperAgentWorkspace } from './SuperAgentWorkspace';
 import { I18nProvider } from '../i18n/I18n';
 import { clearSuperAgentCache } from './superAgentClient';
@@ -345,12 +347,11 @@ it('recovers and displays templates when cold-start account summary hydrates cac
   expect(container.textContent).toContain(DESIGN_TEMPLATE_TITLE);
 });
 
-it.each([
-  { prefix: '', text: 'Keep my logo.', interrupted: true },
-  { prefix: '/studio', text: 'Keep my logo.', interrupted: true },
-  { prefix: '', text: 'Keep my logo.' },
-  { prefix: '/studio', text: 'Keep my logo.' },
-])('restores the template and draft "$text" through hosted sign-in on $prefix/design (interrupted: $interrupted)', async ({ prefix, text, interrupted }) => {
+it.each(['', '/studio'].flatMap(prefix =>
+  (['send', 'interrupted', 'sidebar', 'popup', 'redirect'] as const).map(flow => ({ prefix, flow })),
+))('preserves the guest template and text through $flow sign-in on $prefix/design', async ({ prefix, flow }) => {
+  const text = 'Keep my logo.';
+  const interrupted = flow === 'interrupted';
   setCloudFeatureOverridesForTest({ designStudio: true });
   setCloudAuthHint('guest');
   const originalUrl = location.href;
@@ -371,7 +372,9 @@ it.each([
     description: '', entry: 'index.html', previewUrl: 'about:blank',
   }));
   let userId = '';
-  globalThis.fetch = vi.fn(async input => {
+  const submissions: string[] = [];
+  globalThis.fetch = vi.fn(async (input, init) => {
+    if (init?.method === 'POST' && /\/super-agent\/chats/.test(String(input))) submissions.push(String(input));
     const url = new URL(String(input), location.origin);
     resourceRequests.push(url.pathname);
     if (url.pathname.endsWith('/account/summary')) return Response.json({
@@ -417,14 +420,36 @@ it.each([
     expect(chip()).toBe('Soft');
     const before = text;
     expect(editor().textContent).toBe(before);
-    await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.click());
-    modal.mock.calls[0][0].onBeforeAuthRedirect();
-    expect(JSON.parse(readStorage('session', 'om:sa-guest-send-draft')!)).toMatchObject({ text: before, returnTo: '/design' });
-    await act(async () => root.render(null));
-    if (interrupted) history.replaceState(null, '', prefix + '/motion');
-    setCloudAuthHint('authenticated');
-    userId = 'first';
-    setPrivateSwrIdentity({ userId, workspaceId: 'workspace' });
+    if (flow === 'send' || interrupted) {
+      await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.click());
+      modal.mock.calls[0][0].onBeforeAuthRedirect();
+    } else if (flow === 'sidebar') {
+      const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+      await act(async () => { await startSignupGrantLogin('explore_grant_float_card', 'explore'); });
+      expect(assign).toHaveBeenCalledOnce();
+      const target = new URL(String(assign.mock.calls[0][0]), location.origin);
+      expect(target.pathname).toBe(prefix ? '/studio/_api/game/auth/login' : '/auth/login');
+      expect(target.searchParams.get('returnTo')).toBe('/design');
+    } else if (flow === 'popup') {
+      openEntitlementModal({ mode: 'guest', hookId: 'header_signin', returnTo: '/design' });
+      expect(modal).toHaveBeenCalledOnce();
+      expect(readStorage('session', 'om:sa-guest-send-draft')).toBeNull();
+    }
+    if (flow !== 'popup') {
+      window.dispatchEvent(new Event('pagehide'));
+      expect(JSON.parse(readStorage('session', 'om:sa-guest-send-draft')!)).toMatchObject({
+        text: before, returnTo: '/design', modeId: 'design',
+        attachments: [expect.objectContaining({ kind: 'design-template', id: 'soft' })],
+      });
+      await act(async () => root.render(null));
+      if (interrupted) history.replaceState(null, '', prefix + '/motion');
+      claimGuestSendDraft();
+    }
+    await act(async () => {
+      setCloudAuthHint('authenticated');
+      userId = 'first';
+      setPrivateSwrIdentity({ userId, workspaceId: 'workspace' });
+    });
     if (interrupted) {
       await render('motion');
       expect.soft(readStorage('session', 'om:sa-guest-send-draft')).toBeNull();
@@ -449,6 +474,28 @@ it.each([
     expect(resourceRequests).toContain(api + SUPER_AGENT_API + '/resources');
     expect(chip()).toBe('Soft');
     expect(editor().textContent).toBe(before);
+    expect(submissions).toEqual([]);
+    if (flow === 'sidebar' || flow === 'popup') {
+      await act(async () => {
+        userId = '';
+        dispatchCloudSignOutAccountChanged();
+        setPrivateSwrIdentity(null);
+      });
+      await flush();
+      expect(editor().textContent).toBe('');
+      expect(chip()).toBeUndefined();
+      window.dispatchEvent(new Event('pagehide'));
+      expect(readStorage('session', 'om:sa-guest-send-draft')).toBeNull();
+      await act(async () => {
+        userId = 'second';
+        setCloudAuthHint('authenticated');
+        setPrivateSwrIdentity({ userId, workspaceId: 'workspace' });
+      });
+      await render();
+      expect(editor().textContent).toBe('');
+      expect(chip()).toBeUndefined();
+      expect(submissions).toEqual([]);
+    }
   } finally {
     unsubscribe();
     restore();

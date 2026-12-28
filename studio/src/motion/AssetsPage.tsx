@@ -30,8 +30,8 @@ import { peekCachedGateway } from './gatewayCache';
 import { assertRetryEpoch, buildRetryAssetRequest } from './videoSubmissionDefaults';
 import { AssetComposer, type AssetDraft } from './AssetComposer';
 import { AssetGenerationCard } from './AssetCreationVisuals';
+import { GenerationWaitUpsellBar } from './monetization/GenerationWaitUpsellBar';
 import { AssetGenerationPlaceholder } from './AssetGenerationPlaceholder';
-import { ConcurrencyQueueUpgradeBar } from './monetization/ConcurrencyQueueUpgradeBar';
 import { MediaGenerationHistory } from './MediaGenerationHistory';
 import { assetRequest, uploadLibraryAsset } from './assetClient';
 import { captureVideoLastFrame } from './videoLastFrame';
@@ -1164,21 +1164,8 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   }, [selected, versionId, jobs, taskIds.direct, sessionJobIds]);
   const detailActivity = detailActivityJob ? (
     <div className="om-asset-current-job">
-      <ConcurrencyQueueUpgradeBar
-        jobs={jobs}
-        pageName={studio ? 'creative_studio' : 'assets'}
-        studioId={studio?.destination.studio.id}
-      />
-      <AssetGenerationCard
-        job={detailActivityJob}
-        pageName={studio ? 'creative_studio' : 'assets'}
-        studioId={studio?.destination.studio.id ?? 'assets'}
-        onCancel={cancelJob}
-        onView={viewJob}
-        onRetrySave={retrySave}
-        onResume={resumeJob}
-        onRetryJob={retryFailedJob}
-      />
+      <AssetGenerationCard job={detailActivityJob} pageName={studio ? 'creative_studio' : 'assets'} studioId={studio?.destination.studio.id ?? 'assets'} onCancel={cancelJob} onView={viewJob} onRetrySave={retrySave} onResume={resumeJob} onRetryJob={retryFailedJob} />
+      <GenerationWaitUpsellBar jobs={jobs} job={detailActivityJob} pageName={studio ? 'creative_studio' : 'assets'} studioId={studio?.destination.studio.id ?? 'assets'} />
     </div>
   ) : undefined;
   return <div ref={pageRef} className="om-assets-page" data-odui-surface="assets" data-community={communityView || undefined} data-scene={studio?.destination.scene.id} data-scene-layout={layout} data-image-dock={inImageDock && creating ? 'true' : undefined} data-dock-collapsed={canCollapseDock && dockCollapsed ? 'true' : undefined}
@@ -1313,7 +1300,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
           onDismissJob={dismissJob}
           onDownload={() => { tracking.reportAssetsClick('assets_library', 'download_asset', { modality: studio.destination.scene.modality }); toast.showToast(t('Download started'), 'info'); }}
         />
-      ) : !studio && gameStudioEnabled && gamesView ? <section aria-label={t('Games')}>{libraryToolbar}<div className="om-asset-results"><GameAssetsGrid data={myGames} query={browser.query} /></div></section> : <>{showGalleryPlaceholders && <ConcurrencyQueueUpgradeBar jobs={placeholderJobs} pageName={studio ? 'creative_studio' : 'assets'} studioId={studio?.destination.studio.id} />}<AssetBrowserContent browser={browser} hoverPreview={active} leadingTiles={leadingPlaceholderTiles} emptyContent={studioEmpty} toolbar={studio ? (blankCanvas ? <></> : undefined) : <>{libraryToolbar}{gameStudioEnabled && kind === 'all' && !browser.query && browser.source === 'all' && <GameAssetsRow data={myGames} onViewAll={() => setGamesView(true)} />}</>} onOpen={asset => { tracking.reportAssetsClick('assets_library', 'open_asset', { modality: asset.modality }); open(asset); }} onOpenGame={studio ? undefined : game => openGameStudio(game.id)} onCreate={studio ? undefined : modality => { tracking.reportAssetsClick('assets_library', 'create_asset', { modality }); startDraft({ modality, prompt: '', references: [] }); }} /></>}
+      ) : !studio && gameStudioEnabled && gamesView ? <section aria-label={t('Games')}>{libraryToolbar}<div className="om-asset-results"><GameAssetsGrid data={myGames} query={browser.query} /></div></section> : <><AssetBrowserContent browser={browser} hoverPreview={active} leadingTiles={leadingPlaceholderTiles} emptyContent={studioEmpty} toolbar={studio ? (blankCanvas ? <></> : undefined) : <>{libraryToolbar}{gameStudioEnabled && kind === 'all' && !browser.query && browser.source === 'all' && <GameAssetsRow data={myGames} onViewAll={() => setGamesView(true)} />}</>} onOpen={asset => { tracking.reportAssetsClick('assets_library', 'open_asset', { modality: asset.modality }); open(asset); }} onOpenGame={studio ? undefined : game => openGameStudio(game.id)} onCreate={studio ? undefined : modality => { tracking.reportAssetsClick('assets_library', 'create_asset', { modality }); startDraft({ modality, prompt: '', references: [] }); }} /></>}
       </>;
       })()}
     </main>
