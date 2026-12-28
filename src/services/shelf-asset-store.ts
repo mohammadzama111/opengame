@@ -20,7 +20,8 @@ import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import type { ShelfClient } from '../../gateway/cloud/shelf/client.ts';
 import { loadShelfSdk, readRecordedShelfFile } from '../../gateway/cloud/shelf/client.ts';
-import { CloudError, isCloudError } from '../contracts/errors.ts';
+import { isShelfFileBytesLimit, SHELF_MAX_FILE_BYTES } from '../../shared/asset-limits.ts';
+import { CloudError } from '../contracts/errors.ts';
 import type { StoragePort } from '../contracts/storage.ts';
 import { applyWorkspaceBlobRefDeltas } from '../db/cas.ts';
 import type { Database } from '../db/client.ts';
@@ -38,8 +39,7 @@ import {
 /** Shelf reads are made in pieces of this size, so a large video never sits whole in memory. */
 export const LIBRARY_READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
-/** Shelf hard per-file blob cap (`DefaultMaxFileBytes` / `SHELF_QUOTAS.maxFileBytes`: 100 MiB). */
-export const SHELF_MAX_FILE_BYTES = 100 * 1024 * 1024;
+export { isShelfFileBytesLimit, SHELF_MAX_FILE_BYTES };
 
 /** Where a version's file is in Shelf. `size` is the recorded byte length. */
 export type LibraryFileLocation = { projectId: string; path: string; revision: string; etag?: string; size: number };
@@ -167,16 +167,6 @@ export function libraryStorageLimit(cause?: unknown, quotaReason?: string): Clou
     details: { reason: 'shelf_limit', ...(quotaReason ? { quotaReason } : {}) },
     cause,
   });
-}
-
-/** True when Shelf rejected a single file because it exceeded Shelf's per-file blob size limit (`file_bytes`). */
-export function isShelfFileBytesLimit(error: unknown): boolean {
-  return (
-    isCloudError(error)
-    && error.code === 'LIBRARY_STORAGE_LIMIT'
-    && error.status === 413
-    && error.details?.quotaReason === 'file_bytes'
-  );
 }
 
 /**

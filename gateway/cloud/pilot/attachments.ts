@@ -27,7 +27,7 @@ import { findScenario, type ScenarioDefinition } from '../../../shared/scenarios
 import type { SuperAgentContextTag, SuperAgentResourceAttachment } from '../../../shared/super-agent.ts';
 import { isWorkflowChannelPack, type WorkflowChannelPack } from '../../../shared/workflow-channel.ts';
 import { SANDBOX_WORKSPACE_ROOT } from '../../../shared/agent-projects.ts';
-import { isShelfFileBytesLimit } from '../../../src/services/shelf-asset-store.ts';
+import { isShelfFileBytesLimit } from '../../../shared/asset-limits.ts';
 import { gameAttachmentPath, type GameAttachmentCopy } from '../shelf/attachments.ts';
 import { CloudTurnError } from './models.ts';
 import {
