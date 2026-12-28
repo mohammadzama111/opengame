@@ -1,8 +1,17 @@
-import { LEGACY_API_PREFIX } from '../../shared/api-paths.ts';
 import { assetMediaUrl } from '../../shared/asset-library.ts';
 import type { ChannelSessionRecord, ChannelSimulateResult } from '../../shared/channels.ts';
 import { DEFAULT_PERSONAL_AGENT_NAME } from '../../shared/personal-agent.ts';
+import {
+  absoluteUrl,
+  canonicalizeLibraryAssetUrl,
+  collapseSupersededMotionExports,
+  disambiguateRepeatedLinkLabels,
+  isImageFileArtifact,
+  isInternalWorkspaceFileContentUrl,
+} from './artifact-helpers.ts';
 import type { SafeDownloadOptions } from './attachment-downloader.ts';
+
+export { absoluteUrl, collapseSupersededMotionExports };
 import {
   buildOpenDesignCtaLinks,
   buildOpenDesignMinimalPortals,
@@ -128,21 +137,6 @@ export function sanitizeSessionContextMeta(meta?: Record<string, unknown>): Reco
   return Object.keys(clean).length > 0 ? clean : null;
 }
 
-export function absoluteUrl(raw: string | undefined, publicOrigin: string, previewOrigin?: string): string | undefined {
-  if (!raw) return undefined;
-  if (/^https?:\/\//i.test(raw)) return raw;
-  if (/^[/\\]{2}/.test(raw)) return undefined;
-  const base = raw.startsWith('/design-preview/') || raw.startsWith('/share/')
-    ? (previewOrigin || publicOrigin)
-    : publicOrigin;
-  try {
-    return new URL(raw, base).toString();
-  } catch {
-    // fail-open: invalid relative URL degrades to undefined
-    return undefined;
-  }
-}
-
 export function resolveProjectTargetFromArtifacts(
   artifacts: readonly ChannelArtifactSummary[],
   requestedKind?: ChannelDeployTargetKind,
@@ -188,66 +182,6 @@ export function buildHiddenInstructions(channel: DecryptedChannel): string {
   ].join(' ');
 }
 
-const INTERNAL_WORKSPACE_FILE_CONTENT_RE = /\/(?:motion-api|cloud-api|api)\/super-agent\/file-content(?:[?#]|$)/i;
-const CLOUD_ASSETS_FILE_PATH_RE = /^\/cloud-api\/assets\/([a-zA-Z0-9_-]+)\/versions\/([a-zA-Z0-9_-]+)\/(?:file|media)$/i;
-const IMAGE_EXTENSION_RE = /\.(?:png|jpe?g|webp|gif|bmp|tiff?|heic)(?:[?#]|$)/i;
-
-function isInternalWorkspaceFileContentUrl(url: string | undefined): boolean {
-  return Boolean(url && INTERNAL_WORKSPACE_FILE_CONTENT_RE.test(url));
-}
-
-function canonicalizeLibraryAssetUrl(rawUrl: string | undefined, publicOrigin: string): string | undefined {
-  if (!rawUrl) return undefined;
-  let expectedOrigin: string | null = null;
-  try {
-    expectedOrigin = new URL(publicOrigin).origin;
-  } catch {
-    expectedOrigin = null;
-  }
-  const isRelative = /^\/(?![/\\])/.test(rawUrl);
-  const baseOrigin = expectedOrigin ?? 'http://localhost';
-  try {
-    const parsed = new URL(rawUrl, baseOrigin);
-    if (isRelative) {
-      if (parsed.origin !== baseOrigin) return rawUrl;
-    } else if (!expectedOrigin || parsed.origin !== expectedOrigin) {
-      return rawUrl;
-    }
-    const match = CLOUD_ASSETS_FILE_PATH_RE.exec(parsed.pathname);
-    if (!match) return rawUrl;
-    const nextPath = `${LEGACY_API_PREFIX}/assets/${match[1]}/versions/${match[2]}/file`;
-    return isRelative
-      ? `${nextPath}${parsed.search}${parsed.hash}`
-      : `${parsed.origin}${nextPath}${parsed.search}${parsed.hash}`;
-  } catch {
-    // fail-open: preserve unparseable URL candidates for downstream validation
-    return rawUrl;
-  }
-}
-
-function isImageFileArtifact(artifact: ChannelArtifactSummary): boolean {
-  if (/^image\/(?!svg\+xml)/i.test(artifact.mimeType ?? '')) return true;
-  for (const candidate of [artifact.filePath, artifact.downloadUrl, artifact.previewUrl, artifact.url]) {
-    if (candidate && IMAGE_EXTENSION_RE.test(candidate)) return true;
-  }
-  return false;
-}
-
-function disambiguateRepeatedLinkLabels(links: readonly OutboundLinkItem[]): OutboundLinkItem[] {
-  const totals = new Map<string, number>();
-  for (const link of links) {
-    totals.set(link.label, (totals.get(link.label) ?? 0) + 1);
-  }
-  const seen = new Map<string, number>();
-  return links.map((link) => {
-    const total = totals.get(link.label) ?? 0;
-    if (total <= 1) return link;
-    const next = (seen.get(link.label) ?? 0) + 1;
-    seen.set(link.label, next);
-    return { ...link, label: `${link.label} ${next}` };
-  });
-}
-
 export function formatArtifactsLinks(
   result: ChannelSuperAgentTurnResult,
   publicOrigin: string,
@@ -255,6 +189,7 @@ export function formatArtifactsLinks(
   isZh = false,
 ): OutboundLinkItem[] {
   const copy = channelMessages(isZh);
+  const effectiveArtifacts = collapseSupersededMotionExports(result.artifacts);
   const links: OutboundLinkItem[] = [];
   const seen = new Set<string>();
   const add = (label: string, url: string | undefined) => {
@@ -263,7 +198,7 @@ export function formatArtifactsLinks(
     links.push({ label: humanizeChannelLinkLabel(label, url, isZh), url });
   };
 
-  for (const art of result.artifacts) {
+  for (const art of effectiveArtifacts) {
     if (art.kind === 'game-project' && art.projectId) {
       add(
         art.title ? `Play ${art.title}` : CHANNEL_STATIC_COPY.fallbackGameStudioLabel,
@@ -316,8 +251,8 @@ export function formatArtifactsLinks(
     url: `${publicOrigin.replace(/\/+$/, '')}/agent/${encodeURIComponent(result.chatId)}`,
   });
   return buildOpenDesignCtaLinks(publicOrigin, isZh, numberedLinks, {
-    includeCloud: result.artifacts.length === 0,
-    maxButtons: result.artifacts.length === 0 ? 3 : 4,
+    includeCloud: effectiveArtifacts.length === 0,
+    maxButtons: effectiveArtifacts.length === 0 ? 3 : 4,
   });
 }
 
@@ -330,7 +265,7 @@ export async function resolveMediaForReply(
   if (!deps.runner.readArtifactBytes || !chatId) return [];
   const media: OutboundMediaItem[] = [];
   const seen = new Set<string>();
-  const deduped = artifacts.filter((a) => {
+  const deduped = collapseSupersededMotionExports(artifacts).filter((a) => {
     const key = a.assetId && a.versionId ? `${a.assetId}:${a.versionId}` : a.id;
     if (!key || seen.has(key)) return false;
     seen.add(key);
@@ -489,14 +424,30 @@ export async function formatDirectTurnResult(
     };
   }
 
-  const links = formatArtifactsLinks(result, publicOrigin, previewOrigin, isZh);
-  const media = dryRun ? [] : await resolveMediaForReply(deps, owner, result.chatId, result.artifacts);
+  if (result.state === 'running') {
+    return {
+      chatId: event.chatId,
+      threadId: event.threadId,
+      replyToMessageId: event.messageId,
+      title: copy.turnRunningTitle,
+      statusLabel: copy.statusWorking,
+      cardTone: 'working',
+      text: copy.turnRunningText,
+      footer: copy.turnRunningFooter,
+      links: [{ label: copy.linkViewTask, url: taskLinkUrl }],
+      contextMeta: baseMeta,
+    };
+  }
+
+  const effectiveArtifacts = collapseSupersededMotionExports(result.artifacts);
+  const links = formatArtifactsLinks({ ...result, artifacts: effectiveArtifacts }, publicOrigin, previewOrigin, isZh);
+  const media = dryRun ? [] : await resolveMediaForReply(deps, owner, result.chatId, effectiveArtifacts);
   const text = result.assistantText.trim() || copy.turnDoneDefaultText;
-  const hasArtifacts = result.artifacts.length > 0;
-  const hasDeployableProject = result.artifacts.some(
+  const hasArtifacts = effectiveArtifacts.length > 0;
+  const hasDeployableProject = effectiveArtifacts.some(
     (a) => (a.kind === 'game-project' || a.kind === 'design-project' || a.kind === 'motion-project') && Boolean(a.projectId),
   );
-  const countTemplate = result.artifacts.length === 1 ? copy.outputsReadyOne : copy.outputsReadyMany;
+  const countTemplate = effectiveArtifacts.length === 1 ? copy.outputsReadyOne : copy.outputsReadyMany;
   return {
     chatId: event.chatId,
     threadId: event.threadId,
@@ -505,7 +456,7 @@ export async function formatDirectTurnResult(
     statusLabel: hasArtifacts ? copy.statusReady : copy.statusOpenSource,
     cardTone: hasArtifacts ? 'done' : 'info',
     subtitle: hasArtifacts
-      ? formatChannelTemplate(countTemplate, { count: result.artifacts.length })
+      ? formatChannelTemplate(countTemplate, { count: effectiveArtifacts.length })
       : `${OPENDESIGN_BRAND.slogan} · ${copy.brandTagline}`,
     ...(hasDeployableProject ? { footer: copy.deployHintFooter } : {}),
     text,
@@ -560,11 +511,25 @@ export async function buildPersonalAgentOutboundMessage(params: {
     : paRes.text;
   const isZh = isChinesePrompt(event.text) || isChinesePrompt(resolvedText);
   const copy = channelMessages(isZh);
-  const taskContext = paRes.workerResult?.state === 'waiting' || paRes.workerResult?.state === 'failed';
-  const mergedArtifacts: ChannelArtifactSummary[] = [
-    ...(paRes.workerResult?.artifacts ?? []),
-    ...(paRes.artifacts ?? []),
-  ];
+  const isWorkerRunning = paRes.workerResult?.state === 'running';
+  const taskContext = paRes.workerResult?.state === 'waiting' || paRes.workerResult?.state === 'failed' || isWorkerRunning;
+  const rawMergedArtifacts: ChannelArtifactSummary[] = isWorkerRunning
+    ? []
+    : [
+        ...(paRes.workerResult?.artifacts ?? []),
+        ...(paRes.artifacts ?? []),
+      ];
+  const mergedArtifacts = collapseSupersededMotionExports(rawMergedArtifacts);
+  const keptArtifactSet = new Set(mergedArtifacts);
+  const supersededExportUrls = new Set<string>();
+  for (const art of rawMergedArtifacts) {
+    if (keptArtifactSet.has(art)) continue;
+    for (const candidate of [art.downloadUrl, art.previewUrl, art.url]) {
+      const normalized = canonicalizeLibraryAssetUrl(candidate, publicOrigin);
+      const abs = absoluteUrl(normalized, publicOrigin, previewOrigin);
+      if (abs) supersededExportUrls.add(abs);
+    }
+  }
   const artifactKindByUrl = new Map<string, string>();
   for (const art of mergedArtifacts) {
     for (const candidate of [art.downloadUrl, art.previewUrl, art.url]) {
@@ -583,29 +548,37 @@ export async function buildPersonalAgentOutboundMessage(params: {
   }
   const seenBaseUrls = new Set<string>();
   const rawBaseLinks: OutboundLinkItem[] = [];
-  for (const l of paRes.links) {
-    const normalizedLink = canonicalizeLibraryAssetUrl(l.url, publicOrigin) ?? l.url;
-    const url = absoluteUrl(normalizedLink, publicOrigin, previewOrigin) ?? normalizedLink;
-    if (!/^https?:\/\//i.test(url) || isInternalWorkspaceFileContentUrl(url) || seenBaseUrls.has(url)) continue;
-    seenBaseUrls.add(url);
-    const artKind = artifactKindByUrl.get(url);
-    const modalityLabel = artKind === 'asset-image'
-      ? 'Download Image'
-      : artKind === 'asset-video' || artKind === 'motion-export'
-        ? 'Download Video'
-        : artKind === 'asset-audio'
-          ? 'Download Audio'
-          : l.label;
-    rawBaseLinks.push({
-      label: humanizeChannelLinkLabel(modalityLabel, url, isZh, { taskContext }),
-      url,
-    });
-    if (rawBaseLinks.length >= 4) break;
+  const targetChatId = paRes.workerResult?.chatId ?? paRes.activeWorkerChatId ?? '';
+  if (isWorkerRunning) {
+    if (targetChatId && originBase) {
+      const taskUrl = `${originBase}/agent/${encodeURIComponent(targetChatId)}`;
+      rawBaseLinks.push({ label: copy.linkViewTask, url: taskUrl });
+    }
+  } else {
+    for (const l of paRes.links) {
+      const normalizedLink = canonicalizeLibraryAssetUrl(l.url, publicOrigin) ?? l.url;
+      const url = absoluteUrl(normalizedLink, publicOrigin, previewOrigin) ?? normalizedLink;
+      if (!/^https?:\/\//i.test(url) || isInternalWorkspaceFileContentUrl(url) || supersededExportUrls.has(url) || seenBaseUrls.has(url)) continue;
+      seenBaseUrls.add(url);
+      const artKind = artifactKindByUrl.get(url);
+      const modalityLabel = artKind === 'asset-image'
+        ? 'Download Image'
+        : artKind === 'asset-video' || artKind === 'motion-export'
+          ? 'Download Video'
+          : artKind === 'asset-audio'
+            ? 'Download Audio'
+            : l.label;
+      rawBaseLinks.push({
+        label: humanizeChannelLinkLabel(modalityLabel, url, isZh, { taskContext }),
+        url,
+      });
+      if (rawBaseLinks.length >= 4) break;
+    }
   }
   const baseLinks = disambiguateRepeatedLinkLabels(rawBaseLinks);
   const actions = paRes.actions
     .filter((a): a is typeof a & { kind: 'approve' | 'reject' | 'deploy' } =>
-      a.kind === 'approve' || a.kind === 'reject' || a.kind === 'deploy')
+      a.kind === 'approve' || a.kind === 'reject' || (!isWorkerRunning && a.kind === 'deploy'))
     .map((a) => ({
       id: a.targetId || a.chatId,
       ...(a.chatId ? { sessionId: a.chatId } : {}),
@@ -613,7 +586,6 @@ export async function buildPersonalAgentOutboundMessage(params: {
       kind: a.kind,
     }))
     .slice(0, 3);
-  const targetChatId = paRes.workerResult?.chatId ?? paRes.activeWorkerChatId ?? '';
   const media = !dryRun && mergedArtifacts.length > 0 && targetChatId
     ? await resolveMediaForReply(deps, owner, targetChatId, mergedArtifacts)
     : [];
@@ -659,9 +631,11 @@ export async function buildPersonalAgentOutboundMessage(params: {
     ? copy.statusAttention
     : paRes.workerResult?.state === 'waiting'
       ? copy.statusConfirm
-      : mergedArtifacts.length > 0
-        ? copy.statusReady
-        : copy.statusOpenSource;
+      : isWorkerRunning
+        ? copy.statusWorking
+        : mergedArtifacts.length > 0
+          ? copy.statusReady
+          : copy.statusOpenSource;
   return {
     chatId: event.chatId,
     threadId: event.threadId,
@@ -670,7 +644,7 @@ export async function buildPersonalAgentOutboundMessage(params: {
     ...(subtitle ? { subtitle } : {}),
     ...(shouldBrandCard ? {
       cardTone: taskContext
-        ? (paRes.workerResult?.state === 'failed' ? 'error' : 'approval')
+        ? (paRes.workerResult?.state === 'failed' ? 'error' : isWorkerRunning ? 'working' : 'approval')
         : mergedArtifacts.length > 0
           ? 'done'
           : 'info',

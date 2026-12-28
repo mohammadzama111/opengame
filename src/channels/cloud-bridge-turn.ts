@@ -16,7 +16,7 @@ import type { CloudChannelBridgePort } from './cloud-adapters.ts';
 import { humanizeWorkerStep, isChinesePrompt } from './interaction.ts';
 import type { ChannelSuperAgentTurnResult, ChannelUploadedAttachment } from './types.ts';
 
-const CHANNEL_TURN_WAIT_TIMEOUT_MS = 15 * 60_000;
+const CHANNEL_TURN_WAIT_TIMEOUT_MS = 60 * 60_000;
 const CHANNEL_TURN_POLL_INTERVAL_MS = 600;
 
 export interface ChannelSuperAgentTurnInput {

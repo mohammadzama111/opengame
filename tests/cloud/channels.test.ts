@@ -14,6 +14,12 @@ import {
   runWithChannelInboundContext,
 } from '../../src/channels/cloud-turn-job-bridge.ts';
 import {
+  buildPersonalAgentOutboundMessage,
+  formatDirectTurnResult,
+} from '../../src/channels/router-helpers.ts';
+import { buildSessionLinks, mapArtifactsForMessage } from '../../src/personal-agent/meta-tools.ts';
+import { buildSettledWorkerPayload } from '../../src/personal-agent/runtime-reconcile.ts';
+import {
   decodeCallbackMediaPayload,
   encodeCallbackMediaPayload,
   MAX_TURN_JOB_MEDIA_BYTES,
@@ -1106,4 +1112,166 @@ test('turn-job bridge propagates progressMessageId and workingReactionHandle int
   assert.equal(inputB.inboundContext?.progressMessageId, undefined, 'Second parallel dispatch must not reuse progressMessageId');
   await port.completeJob!(jobA.id, { chatId: 'chat-a', state: 'idle', assistantText: 'done', artifacts: [], approvals: [] });
   assert.equal(await sharedCtx.isSubmittedJobStillRunning?.(), false, 'Durable status check must report false once job completes');
+});
+
+test('still-running turns never emit Ready/completed cards or intermediate media (OPEND-9728, OPEND-9730)', async () => {
+  let mediaReads = 0;
+  const routerDeps = {
+    store: { upsertSession: async () => ({}) as never } as never,
+    coordinator: createLocalChannelCoordinator(),
+    runner: {
+      runTurn: async () => { throw new Error('unused'); },
+      stopTurn: async () => {},
+      answerApproval: async () => { throw new Error('unused'); },
+      getChat: async () => null,
+      readArtifactBytes: async () => {
+        mediaReads += 1;
+        return { filename: 'odi_promo_18s.mp3', mimeType: 'audio/mpeg', bytes: Buffer.from('mp3') };
+      },
+    },
+    publicOrigin: 'https://odi.example.test',
+  };
+  const owner = { workspaceId: 'ws-1', ownerId: 'owner-1' };
+  const event = {
+    channelId: 'ch-1',
+    platform: 'feishu' as const,
+    eventId: 'ev-running-1',
+    chatId: 'oc_group_1',
+    threadKey: 'oc_group_1:omt_1',
+    threadId: 'omt_1',
+    messageId: 'om_user_1',
+    senderId: 'ou_1',
+    chatType: 'group' as const,
+    isMentioned: true,
+    text: '做一个一拳超人风格的宣传短视频',
+  };
+  const runningResult = {
+    chatId: 'chat-video-1',
+    state: 'running' as const,
+    assistantText: '渲染管线检验：canvas 逐帧渲染正常。现在开始正式制作。',
+    artifacts: [
+      { id: 'motion:p1', kind: 'motion-project', projectId: 'p1', title: 'ONE-PUNCH-TRIBUTE' },
+      { id: 'audio:a1', kind: 'asset-audio', assetId: 'a1', versionId: 'v1', title: 'odi_promo_18s.mp3' },
+    ],
+    approvals: [],
+  };
+
+  const directMsg = await formatDirectTurnResult(routerDeps, owner, event, runningResult, false);
+  assert.equal(directMsg.cardTone, 'working');
+  assert.equal(directMsg.statusLabel, '处理中');
+  assert.ok(!directMsg.title?.includes('作品已就绪'), `Must not claim ready: ${directMsg.title}`);
+  assert.ok(!directMsg.text.includes('现在开始正式制作'), 'Must not leak intermediate progress copy as final reply');
+  assert.equal(directMsg.media, undefined);
+  assert.equal(directMsg.actions, undefined);
+  assert.equal(mediaReads, 0, 'Must not download/send intermediate media while task is still running');
+  assert.ok(directMsg.links?.some((l) => l.url === 'https://odi.example.test/agent/chat-video-1'));
+
+  const settledPayload = buildSettledWorkerPayload('https://odi.example.test', 'One punch video', runningResult);
+  assert.equal(settledPayload.status, 'in_progress');
+  assert.equal(settledPayload.artifacts.length, 0);
+  assert.ok(!settledPayload.title.startsWith('Finished:'), `Unexpected title: ${settledPayload.title}`);
+
+  const paMsg = await buildPersonalAgentOutboundMessage({
+    deps: routerDeps,
+    owner,
+    channel: {
+      id: 'ch-1',
+      workspaceId: 'ws-1',
+      ownerId: 'owner-1',
+      platform: 'feishu',
+      name: 'Feishu',
+      enabled: true,
+      credentials: {},
+    } as unknown as DecryptedChannel,
+    event,
+    dryRun: false,
+    paRes: {
+      title: settledPayload.title,
+      text: settledPayload.summary,
+      links: [
+        { label: 'Download Audio', url: 'https://odi.example.test/exports/odi_promo_18s.mp3' },
+        ...settledPayload.links,
+      ],
+      artifacts: settledPayload.artifacts,
+      actions: settledPayload.actions,
+      activeWorkerChatId: 'chat-video-1',
+      workerResult: runningResult,
+    },
+  });
+  assert.equal(paMsg.cardTone, 'working');
+  assert.equal(paMsg.statusLabel, '处理中');
+  assert.equal(paMsg.media, undefined);
+  assert.ok(!paMsg.links?.some((l) => l.url.includes('odi_promo_18s')), 'Must not leak intermediate artifact links while running');
+  assert.ok(paMsg.links?.some((l) => l.url === 'https://odi.example.test/agent/chat-video-1'));
+  assert.equal(mediaReads, 0);
+});
+
+test('completed turns collapse superseded motion-export artifacts per project to the latest export (OPEND-9728)', async () => {
+  const readIds: string[] = [];
+  const routerDeps = {
+    store: { upsertSession: async () => ({}) as never } as never,
+    coordinator: createLocalChannelCoordinator(),
+    runner: {
+      runTurn: async () => { throw new Error('unused'); },
+      stopTurn: async () => {},
+      answerApproval: async () => { throw new Error('unused'); },
+      getChat: async () => null,
+      readArtifactBytes: async (_owner: unknown, _chatId: string, art: { id: string }) => {
+        readIds.push(art.id);
+        return { filename: `${art.id}.mp4`, mimeType: 'video/mp4', bytes: Buffer.from('mp4') };
+      },
+    },
+    publicOrigin: 'https://odi.example.test',
+  };
+  const artifacts = [
+    { id: 'motion:p1', kind: 'motion-project', projectId: 'p1', title: 'ONE-PUNCH-TRIBUTE' },
+    { id: 'export:smoke-test', kind: 'motion-export', projectId: 'p1', title: 'Test export', downloadUrl: 'https://odi.example.test/exports/smoke-test.mp4' },
+    { id: 'export:final-v2', kind: 'motion-export', projectId: 'p1', title: 'Final export', downloadUrl: 'https://odi.example.test/exports/final-v2.mp4' },
+    { id: 'export:other-project', kind: 'motion-export', projectId: 'p2', title: 'Other project', downloadUrl: 'https://odi.example.test/exports/other-project.mp4' },
+  ];
+
+  const msg = await formatDirectTurnResult(
+    routerDeps,
+    { workspaceId: 'ws-1', ownerId: 'owner-1' },
+    {
+      channelId: 'ch-1',
+      platform: 'feishu',
+      eventId: 'ev-done-1',
+      chatId: 'oc_group_1',
+      threadKey: 'oc_group_1:omt_1',
+      senderId: 'ou_1',
+      chatType: 'group',
+      isMentioned: true,
+      text: '做个视频',
+    },
+    {
+      chatId: 'chat-done-1',
+      state: 'idle',
+      assistantText: '视频制作完成！',
+      artifacts,
+      approvals: [],
+    },
+    false,
+  );
+
+  assert.equal(msg.cardTone, 'done');
+  assert.equal(msg.subtitle, '已完成 3 项作品');
+  assert.ok(!msg.links?.some((l) => l.url.includes('smoke-test')), 'Superseded smoke-test export must be excluded from links');
+  assert.ok(msg.links?.some((l) => l.url.includes('final-v2')), 'Latest export for project p1 must be present');
+  assert.ok(msg.links?.some((l) => l.url.includes('other-project')), 'Distinct project p2 export must be preserved');
+  assert.deepEqual(readIds, ['export:final-v2', 'export:other-project']);
+
+  const mapped = mapArtifactsForMessage([
+    ...artifacts.slice(0, 1),
+    { ...artifacts[1]!, assetId: 'asset-1', versionId: 'v1' },
+    { ...artifacts[2]!, assetId: 'asset-2', versionId: 'v2' },
+    artifacts[3]!,
+  ]);
+  const p1Exports = mapped.filter((a) => a.kind === 'motion-export' && a.projectId === 'p1');
+  assert.equal(p1Exports.length, 1);
+  assert.equal(p1Exports[0]!.id, 'export:final-v2');
+  assert.equal(p1Exports[0]!.downloadUrl, 'https://odi.example.test/exports/final-v2.mp4');
+  const sessionLinks = buildSessionLinks('chat-done-1', 'https://odi.example.test', artifacts);
+  assert.ok(!sessionLinks.some((l) => l.url.includes('smoke-test')), 'buildSessionLinks must drop superseded motion-export');
+  assert.ok(sessionLinks.some((l) => l.url.includes('final-v2')), 'buildSessionLinks must keep latest motion-export');
 });
