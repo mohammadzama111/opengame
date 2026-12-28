@@ -2,7 +2,10 @@
 // OPEND-6277: a cloud guest has no runnable Agent, so the send button signs them in instead of sitting
 // disabled with no explanation, and the prompt comes back after the sign-in page round trip.
 import { bindChatAccount } from '../motion/chatOwner';
-import { setPrivateSwrIdentity } from '../motion/swrCache';
+import { typeInComposer } from './motionComposer.test-utils';
+import { draftRoute, holdRejectedDraft, takeRejectedDraft } from './rejectedChatDraft';
+import type { ChatSend } from './chatSend';
+import { getPrivateAccountLeaveEpoch, setPrivateSwrIdentity } from '../motion/swrCache';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -71,16 +74,21 @@ const template = (id: string, title: string): GameCard => ({
 function render(
   promptText?: string,
   gameTemplate?: GameCard,
-  overrides?: { runtimes?: AgentRuntimeInfo[]; selection?: AgentSelection; key?: number; mode?: 'game' | 'image' | 'motion' | null },
+  overrides?: { scope?: number; runtimes?: AgentRuntimeInfo[]; selection?: AgentSelection; key?: number; mode?: 'game' | 'image' | 'motion' | null },
 ) {
   const id = seedId++;
-  const onSend = vi.fn(async () => true);
+  const onSend = vi.fn<ChatSend>(async () => true);
   const onError = vi.fn();
   act(() => {
     root!.render(
       <I18nProvider initialLocale="en">
         <ConversationStream
           key={overrides?.key ?? id}
+          {...(overrides?.scope === undefined ? {} : {
+            composerScopeKey: overrides.scope,
+            draftOwner: `cloud:${getPrivateAccountLeaveEpoch()}`,
+            draftStudio: 'game' as const,
+          })}
           active
           chat={null}
           requestedMode={overrides?.mode === undefined ? 'game' : overrides.mode}
@@ -668,7 +676,7 @@ it('opens media sign-in in place and immediately persists the template model so 
   }
 });
 
-it.each(['same', 'account', 'workspace', 'expired', 'failed', 'cancelled', 'late callback', 'redirect'])(
+it.each(['same', 'account', 'workspace', 'expired', 'failed', 'cancelled', 'late callback', 'redirect', 'return', 'manual', 'scope', 'replace', 'clear'])(
   'pins guest auto-send to the first confirmed login (%s)', async scenario => {
     const ready = {
       key: 91, runtimes: [cloudRuntime],
@@ -684,11 +692,13 @@ it.each(['same', 'account', 'workspace', 'expired', 'failed', 'cancelled', 'late
     setCachedCloudDisklessMode(true);
     try {
       publish(scenario === 'expired' ? 'original' : '');
-      render('Only this login', undefined, ready);
+      const scoped = (key = 91) => ({ key, scope: getPrivateAccountLeaveEpoch() });
+      const editor = () => container!.querySelector<HTMLElement>('.om-sa-composer-editor')!;
+      render('Only this login', undefined, { ...ready, ...scoped() });
       await flush();
       if (scenario === 'expired') {
         publish('');
-        render(undefined, undefined, ready);
+        render(undefined, undefined, { ...ready, ...scoped() });
       }
       if (scenario === 'failed') startAccountLogin.mockRejectedValueOnce(new Error('offline'));
       await act(async () => { sendButton()!.click(); });
@@ -698,29 +708,61 @@ it.each(['same', 'account', 'workspace', 'expired', 'failed', 'cancelled', 'late
       if (scenario === 'expired') expect(readStorage('session', DRAFT_KEY)).toBeNull();
       publish('first');
       if (scenario === 'redirect') {
-        render(undefined, undefined, { key: 92 });
+        render(undefined, undefined, scoped(92));
         await flush();
         publish('second');
-        const after = render(undefined, undefined, { ...ready, key: 92 });
+        const after = render(undefined, undefined, { ...ready, ...scoped(92) });
         await flush();
         expect(after.onSend).not.toHaveBeenCalled();
-        expect(after.onError).toHaveBeenCalled();
-        expect(container!.textContent).toContain('Only this login');
+        expect(editor().textContent).toBe('');
         return;
       }
       if (scenario === 'failed') {
-        const after = render(undefined, undefined, ready);
+        const after = render(undefined, undefined, { ...ready, ...scoped() });
         await flush();
         expect(after.onSend).not.toHaveBeenCalled();
         expect(container!.textContent).toContain('Only this login');
         return;
       }
       if (scenario === 'late callback') publish('second');
-      render(undefined, undefined, { key: 91 });
+      render(undefined, undefined, scoped());
       await act(async () => { await requests[0].onAuthSuccess?.(); });
-      if (scenario === 'account') publish('second');
+      if (['account', 'return', 'manual'].includes(scenario)) publish('second');
       if (scenario === 'workspace') publish('first', 'other');
-      const after = render(undefined, undefined, ready);
+      const scope = scoped();
+      if (scenario === 'scope') scope.scope++;
+      if (['return', 'manual', 'scope', 'replace', 'clear'].includes(scenario)) {
+        const replaced = scenario === 'replace';
+        render(replaced ? 'Replacement' : undefined, undefined, scope);
+        await flush();
+        if (scenario === 'clear') await typeInComposer(editor(), '', { clear: true });
+        if (!replaced) expect(editor().textContent).toBe('');
+        if (scenario === 'return') {
+          publish('first');
+          render(undefined, undefined, scoped());
+        }
+        const after = render(undefined, undefined, { ...ready, ...(scenario === 'return' ? scoped() : scope) });
+        if (!replaced) await typeInComposer(editor(), 'New private text');
+        await flush();
+        expect(after.onSend).not.toHaveBeenCalled();
+        if (scenario === 'manual') {
+          await act(async () => { sendButton()!.click(); });
+          expect(after.onSend).toHaveBeenCalledTimes(1);
+          const [text, meta] = after.onSend.mock.calls[0];
+          expect(text).toBe('New private text');
+          const route = draftRoute(null, 'game');
+          publish('first');
+          holdRejectedDraft(route, { text, submission: meta?.submission });
+          publish('first');
+          expect.soft(takeRejectedDraft(route)).toBeUndefined();
+          expect(meta?.submission?.binding.owner).toEqual({ user: 'second', workspace: 'shared' });
+          publish('second');
+          expect(takeRejectedDraft(route)?.text).toBe(text);
+          expect(takeRejectedDraft(route)).toBeUndefined();
+        }
+        return;
+      }
+      const after = render(undefined, undefined, { ...ready, ...scoped() });
       await act(async () => { await requests[0].onAuthSuccess?.(); });
       await flush();
       if (scenario === 'same') {
@@ -730,8 +772,8 @@ it.each(['same', 'account', 'workspace', 'expired', 'failed', 'cancelled', 'late
         }));
       } else {
         expect(after.onSend).not.toHaveBeenCalled();
-        expect(container!.textContent).toContain('Only this login');
-        if (scenario !== 'cancelled') expect(after.onError).toHaveBeenCalled();
+        if (scenario === 'cancelled') expect(editor().textContent).toContain('Only this login');
+        else expect(editor().textContent).toBe('');
       }
     } finally {
       unsubscribe();

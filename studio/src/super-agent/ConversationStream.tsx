@@ -1,7 +1,7 @@
 import { useGuestChatOwner } from './useGuestChatOwner';
 import type { ChatSend, ChatQueueEdit } from './chatSend';
 import { draftRoute, restoreRejectedChatDraft } from './rejectedChatDraft';
-import { manualSubmission, type ChatSubmission } from '../../../shared/chat-submission';
+import type { ChatSubmission } from '../../../shared/chat-submission';
 import { captureChatSubmission } from '../motion/chatOwner';
 import { SuspenseMountSignal } from './SuspenseMountSignal';
 import { SessionActions } from '../contexts/SessionActions';
@@ -1310,7 +1310,7 @@ export function ConversationStream({
   const cloudGuestRef = useRef(cloudGuest);
   cloudGuestRef.current = cloudGuest;
   const guestSignInIntentRef = useRef<string | null>(null);
-  const guestDraftIdentity = JSON.stringify([effectiveScopeKey, text, activeMode?.id, modeOptions.gameTemplate?.id, starterTemplate?.id, cloneUrl]);
+  const guestDraftIdentity = JSON.stringify([effectiveScopeKey, draftSeed?.id ?? appliedDraftSeedRef.current, text, activeMode?.id, modeOptions.gameTemplate?.id, starterTemplate?.id, cloneUrl, attachments.map(resourceKey)]);
   const guestDraftIdentityRef = useRef(guestDraftIdentity);
   guestDraftIdentityRef.current = guestDraftIdentity;
   const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
@@ -1319,14 +1319,14 @@ export function ConversationStream({
     motionGallery, modeId: activeMode?.id ?? null, modeOptions,
     appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current, cloneUrl, ...options,
   });
-  const guestOwner = useGuestChatOwner(effectiveScopeKey, hasDraft, cloudGuest, draftSubmission, workspace =>
+  const guestOwner = useGuestChatOwner(effectiveScopeKey, guestDraftIdentity, hasDraft, cloudGuest, draftSubmission.current, workspace =>
     (onNotify ?? onError)(workspace ? t('Your workspace changed. Refresh the page and send again.')
       : t('Account changed. Nothing was sent. Switch back to the original account to retry.')));
   const { armPendingAutoSend, clearPendingAutoSend, onGuestDraftRestored } = useGuestSendDraftLifecycle({
     active, cloudGuest, awaitingCloudIdentity, hasMessages: Boolean(chat?.messages.length),
     canSubmit, submittingRef, activeModeId: activeMode?.id, gameTemplateId: modeOptionsRef.current.gameTemplate?.id,
     routeCtx, getPageHideSnapshot: () => guestOwner.privateDraft ? { hasSavedDraft: false, serializedDraft: '' } : buildGuestDraftSnapshot({ autoSend: false }),
-    onAutoSubmit: () => { if (guestOwner.verify()) return handleSubmitRef.current(); },
+    onAutoSubmit: () => guestOwner.submit(owner => handleSubmit(undefined, true, owner)),
   });
   const pickerStudioId = resolvePickerStudioId(requestedMode, chat);
   const applyRestoredGuestDraft = (saved: GuestSendDraft) => {
@@ -1653,6 +1653,7 @@ export function ConversationStream({
     );
     if (chat?.messages.length || draftSeed || gameTemplateSeed || (saved.instantHandoffRestore !== true && (hasLiveDraft || (gameDraftReady && hasDraft)))) return;
     applyRestoredGuestDraft(saved);
+    guestOwner.pinRedirect();
     onGuestDraftRestored(saved);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- embedded sign-in changes guest state without remounting
   }, [active, cloudGuest, awaitingCloudIdentity, gameDraftReady, isInstantPreviewMode]);
@@ -2035,12 +2036,11 @@ export function ConversationStream({
     applyComposerDraft(snapshot);
   };
 
-  const handleSubmit = async (overrideBehavior?: SuperAgentFollowUpMode, automatic = false) => {
+  const handleSubmit = async (overrideBehavior?: SuperAgentFollowUpMode, automatic = false, guestSubmission?: ChatSubmission) => {
     if (!canSubmit || submittingRef.current) return;
     submittingRef.current = true;
     const scopeAtStart = effectiveScopeKeyRef.current;
-    const original = draftSubmission.current;
-    const submission = (automatic ? original : manualSubmission(original)) ?? captureChatSubmission();
+    const submission = (automatic ? guestSubmission ?? draftSubmission.current : undefined) ?? captureChatSubmission();
     const submittedDraftRequest = pendingDraftRequestIdRef.current;
     pendingDraftRequestIdRef.current = null;
     const submittedBrief = pendingGameBrief.current;
