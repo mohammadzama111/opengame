@@ -14,11 +14,13 @@
  */
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import type { ShelfClient } from '../../gateway/cloud/shelf/client.ts';
 import { loadShelfSdk, readRecordedShelfFile } from '../../gateway/cloud/shelf/client.ts';
+import { isShelfFileBytesLimit, SHELF_MAX_FILE_BYTES } from '../../shared/asset-limits.ts';
 import { CloudError } from '../contracts/errors.ts';
 import type { StoragePort } from '../contracts/storage.ts';
 import { applyWorkspaceBlobRefDeltas } from '../db/cas.ts';
@@ -36,6 +38,8 @@ import {
 
 /** Shelf reads are made in pieces of this size, so a large video never sits whole in memory. */
 export const LIBRARY_READ_CHUNK_BYTES = 8 * 1024 * 1024;
+
+export { isShelfFileBytesLimit, SHELF_MAX_FILE_BYTES };
 
 /** Where a version's file is in Shelf. `size` is the recorded byte length. */
 export type LibraryFileLocation = { projectId: string; path: string; revision: string; etag?: string; size: number };
@@ -165,6 +169,24 @@ export function libraryStorageLimit(cause?: unknown, quotaReason?: string): Clou
   });
 }
 
+/**
+ * Streams a local media file into the workspace S3 CAS store without buffering large videos in RAM when
+ * `putBlobIfAbsentStream` is available (fallback path for library assets exceeding Shelf's per-file cap).
+ */
+export async function uploadLocalFileToWorkspaceBlob(
+  storage: Pick<StoragePort, 'putBlobIfAbsent' | 'putBlobIfAbsentStream'>,
+  key: string,
+  filePath: string,
+  sizeBytes: number,
+  contentType: string,
+): Promise<void> {
+  if (storage.putBlobIfAbsentStream) {
+    await storage.putBlobIfAbsentStream(key, () => createReadStream(filePath), sizeBytes, contentType);
+    return;
+  }
+  await storage.putBlobIfAbsent(key, await readFile(filePath), contentType);
+}
+
 function libraryShelfFailure(error: unknown, isShelfError: (err: unknown) => boolean = defaultIsShelfError): Error {
   if (error instanceof CloudError) return error;
   const info = readShelfErrorInfo(error, isShelfError);
@@ -254,6 +276,9 @@ export async function moveVersionToShelf(
 ): Promise<VersionMoveResult> {
   const recorded = versionLocation(row);
   if (recorded) return { status: 'already', location: recorded };
+  if (row.sizeBytes !== undefined && row.sizeBytes !== null && Number(row.sizeBytes) > SHELF_MAX_FILE_BYTES) {
+    throw libraryStorageLimit(undefined, 'file_bytes');
+  }
   const body = await deps.storage.getObjectBuffer(workspaceBlobKey(row.workspaceId, row.sha256));
   if (createHash('sha256').update(body).digest('hex') !== row.sha256) {
     throw new CloudError('STORAGE_ERROR', 'The S3 blob of this asset version does not match its recorded SHA-256', {
