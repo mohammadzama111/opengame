@@ -1,4 +1,4 @@
-import { createChatOwners } from '../../../../../shared/chat-submission.ts';
+import { createChatOwners, type ChatSubmission } from '../../../../../shared/chat-submission.ts';
 import type { HostInvokeResult, SessionAccount, SignInRequest } from '@opendesignai/contracts';
 import type { AccountSummary } from '../../../../../shared/provider-directory.ts';
 import type { GameHost, Off } from '../types.ts';
@@ -41,6 +41,8 @@ export async function createGameAccount(host: AccountHost) {
   let account: SessionAccount = { state: 'unavailable' };
   let snapshot: AccountSummary = { state: 'unavailable', consoleUrl: basePath };
   const owners = createChatOwners();
+  // A click can precede enqueue by an upload or a route change. Never renew its lifetime on requeue.
+  const clicks = new WeakMap<ChatSubmission['binding'], AbortSignal>();
   let epoch = 0;
   let revision = 0;
   let workspaceVersion = 0;
@@ -220,7 +222,17 @@ export async function createGameAccount(host: AccountHost) {
   }
 
   return {
-    captureChatSubmission: owners.capture,
+    captureChatSubmission() {
+      const submission = owners.capture();
+      if (!clicks.has(submission.binding)) clicks.set(submission.binding, lifetime.signal);
+      return submission;
+    },
+    ownsChatSubmission(submission: ChatSubmission) {
+      const owner = submission.binding.owner;
+      return !signal.aborted && clicks.get(submission.binding) === lifetime.signal
+        && submission.session === owners.capture().session
+        && account.user?.id === owner?.user && account.workspace?.id === owner?.workspace;
+    },
     owner: () => ownerOf(account),
     diskless: () => true,
     subscribe: (listener: () => void) => subscribeTo(listeners, listener),
