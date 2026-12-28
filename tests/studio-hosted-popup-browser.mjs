@@ -28,9 +28,11 @@ const { outputFiles } = await build({
       import { createRoot } from 'react-dom/client';
       import { EntitlementPromoModal } from './studio/src/motion/EntitlementPromoModal';
       import { requestInteractionSignIn } from './studio/src/motion/game/gameAuthPrompt';
-      import { saveAuthPendingDraft } from './studio/src/motion/authRecoveryStore';
+      import { readStorage } from './studio/src/gameHostBoundary/storage';
+      import { SA_GUEST_SEND_DRAFT_KEY, saveAuthPendingDraft } from './studio/src/motion/authRecoveryStore';
       import { startAccountLogin } from './studio/src/motion/accountLogin';
-      import { subscribeEntitlementModal } from './studio/src/motion/entitlementModalBus';
+      import { clearMatchingGuestSendDraft, saveGuestSendDraft } from './studio/src/super-agent/useGuestSendDraft';
+      import { openEntitlementModal, subscribeEntitlementModal } from './studio/src/motion/entitlementModalBus';
       import { startOdSilentSignInIfEligible } from './studio/src/motion/odSilentSignIn';
       import { getHostedAccountState } from './studio/src/motion/AccountSettings';
       import { setCachedCloudDisklessMode } from './studio/src/utils/cloudRuntime';
@@ -38,14 +40,32 @@ const { outputFiles } = await build({
       const root = createRoot(document.querySelector('main'));
       const interaction = window.interaction;
       window.replays = [];
+      const send = document.querySelector('#send');
       subscribeEntitlementModal(request => root.render(<EntitlementPromoModal entryId="fixture" {...request} open
         onClose={() => { root.render(null); window.cancelled = true; }}
-        onBeforeAuthRedirect={() => sessionStorage.setItem('saved', 'once')}
-        pendingRedirectDraft={request.pendingRedirectDraft ?? { action: 'create_game', instruction: 'my draft' }}
+        onBeforeAuthRedirect={request.onBeforeAuthRedirect ?? (() => sessionStorage.setItem('saved', 'once'))}
+        pendingRedirectDraft={send ? undefined : request.pendingRedirectDraft ?? { action: 'create_game', instruction: 'my draft' }}
         onAuthSuccess={request.onAuthSuccess ?? (() => { window.replayed = true; })}
         onCompleted={() => { window.completed = getHostedAccountState(); root.render(null); }} />));
       window.auto = startOdSilentSignInIfEligible;
-      if (interaction) {
+      if (send) {
+        window.sent = [];
+        window.savedDraft = () => JSON.parse(readStorage('session', SA_GUEST_SEND_DRAFT_KEY));
+        send.onclick = () => {
+          const text = document.querySelector('textarea').value;
+          const snapshot = JSON.stringify({ text, autoSend: true, savedAt: Date.now(), idempotencyKey: 'fixture' });
+          const save = () => saveGuestSendDraft(true, snapshot);
+          save();
+          openEntitlementModal({
+            mode: 'guest', hookId: 'studio_generate', entryId: 'fixture',
+            attribution: { studioId: 'design', workType: 'design' }, onBeforeAuthRedirect: save,
+            onAuthSuccess: () => {
+              window.sent.push([text, getHostedAccountState()]);
+              clearMatchingGuestSendDraft(snapshot);
+            },
+          });
+        };
+      } else if (interaction) {
         if (interaction === 'favorite-draft') saveAuthPendingDraft({ action: 'create_game', instruction: 'existing text', autoResume: true });
         requestInteractionSignIn({
           gameId: 'sample', ...(interaction.startsWith('favorite') ? { action: 'game_favorite', favoriteValue: true }
@@ -71,6 +91,8 @@ const { outputFiles } = await build({
 const providerOrigins = { google: 'https://accounts.google.com', github: 'https://github.com', apple: 'https://appleid.apple.com' };
 async function run(browser, scenario) {
   const recovery = scenario.startsWith('github-unverified') ? githubEmailFixture(runtime, config, email) : null;
+  const sendDraft = scenario.startsWith('github-unverified-send');
+  const changeEmail = scenario === 'github-unverified-send-change-email';
   const flowId = 'fixture'.padEnd(43, 'x');
   let verified = false, registered = false;
   const mobile = scenario === 'mobile';
@@ -117,7 +139,7 @@ async function run(browser, scenario) {
       if (path === '/agent') return html(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="od-public-base" content="/studio" data-origin="${studio}" data-api="/studio" data-auth="/studio" data-assets="/studio">
         <meta name="auth-fixture" data-hosted-popup-issuer="${api}" ${scenario === 'off' ? '' : 'data-hosted-popup-origin="' + api + '"'}>
-        <textarea>my draft</textarea><main></main><script type="module" src="/app.js"></script>`);
+        <textarea>my draft</textarea>${sendDraft ? '<button id="send">Send</button>' : ''}<main></main><script type="module" src="/app.js"></script>`);
       if (path.endsWith('/tracking')) return route.fulfill({ json: {} });
       if (path === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: outputFiles[0].text });
       if (recovery && path.startsWith('/auth/')) {
@@ -226,6 +248,9 @@ async function run(browser, scenario) {
       }
       if (recovery && path.includes('/auth/email-flow/')) {
         const body = request.postDataJSON();
+        if (changeEmail && path.endsWith('/start') && body.email === 'first@example.test') {
+          return json({ kind: 'password' });
+        }
         if (path.endsWith('/start') && body.email === email) {
           if (scenario === 'github-unverified-after-error') return json({ code: 'EMAIL_DELIVERY_REJECTED' }, 400);
           return json({ kind: 'register', stage: 'verify', email, flowId });
@@ -254,6 +279,7 @@ async function run(browser, scenario) {
   try {
     if (scenario === 'slow') await page.clock.install();
     await page.goto(studio + '/studio/agent');
+    if (sendDraft) await page.getByRole('button', { name: 'Send' }).click();
     if (scenario !== 'off') {
       const button = page.locator('[data-auth-provider=' + provider + ']');
       await button.waitFor();
@@ -292,6 +318,17 @@ async function run(browser, scenario) {
         assert.equal((await context.cookies()).some(cookie => cookie.name === 'om_oidc_tx'), false);
         assert.deepEqual(errors, []);
         if (scenario === 'github-unverified-after-error') return;
+        if (sendDraft) {
+          assert.deepEqual(await page.evaluate(() => window.sent), []);
+          const draft = await page.evaluate(() => window.savedDraft());
+          assert.equal(draft.text, 'my draft');
+          assert.equal(draft.autoSend, true);
+        }
+        if (changeEmail) {
+          await address.fill('first@example.test');
+          await submit.click();
+          await page.getByRole('button', { name: 'Change', exact: true }).click();
+        }
         await address.fill(email);
         await submit.click();
         await page.locator('[autocomplete=one-time-code]').fill('527183');
@@ -304,6 +341,14 @@ async function run(browser, scenario) {
         assert.equal(await session(), true);
         assert.equal(page.url(), studio + '/studio/agent');
         assert.equal(await page.locator('dialog[open]').count(), 0);
+        if (sendDraft) {
+          assert.deepEqual(await page.evaluate(() => window.sent), changeEmail ? [] : [['my draft', 'signed-in']]);
+          const draft = await page.evaluate(() => window.savedDraft());
+          if (changeEmail) {
+            assert.equal(draft.text, 'my draft');
+            assert.equal(draft.autoSend, false);
+          } else assert.equal(draft, null);
+        }
       }
       if (decline) {
         const popup = await popupOpened;
@@ -408,7 +453,8 @@ for (const engine of [chromium, firefox, webkit]) {
   test(engine.name(), async t => {
     const browser = await engine.launch();
     try {
-      for (const scenario of ['github-unverified-after-error', 'github-unverified-email-code', 'challenge-offline', 'favorite', 'like', 'dislike', 'favorite-blocked', 'favorite-draft', 'summary-redirect',
+      for (const scenario of ['github-unverified-after-error', 'github-unverified-email-code',
+        'github-unverified-send', 'github-unverified-send-change-email', 'challenge-offline', 'favorite', 'like', 'dislike', 'favorite-blocked', 'favorite-draft', 'summary-redirect',
         'cancel', 'provider-failure', 'cancel-old', 'dnt', 'google', 'github', 'apple', 'mobile', 'blocked', 'closed', 'refocus', 'slow',
         'silent-miss', 'unavailable', 'mismatch', 'changed', 'wrong-origin', 'service-redirect', 'another-tab', 'off']) {
         await t.test(scenario, () => run(browser, scenario));
