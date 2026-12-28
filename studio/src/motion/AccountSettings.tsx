@@ -1,6 +1,7 @@
 import { hasOneTapGuestEvidence, pauseAutomaticOneTap, probeBrowserSession, publishOneTapAccount } from './oneTapAccountCheck';
-import { imageResolutionCapForPlan, type ResolutionTier } from '../../../shared/image-resolution-cap';
-import { normalizeAccountSummary } from './normalizeAccountSummary';
+import { type ResolutionTier } from '../../../shared/image-resolution-cap';
+export { parseResolutionScore, imageResolutionCap, exceedsResolutionCap } from '../../../shared/image-resolution-cap';
+import { normalizeAccountSummary, privateAccountIdentity } from './normalizeAccountSummary';
 import { takeBillingAccountRefresh } from './billingReturn';
 import { deferLogoutNavigation, motionLaneEnabled, redirectAfterLogout } from '../utils/motionLane';
 import type { CloudAccountSummary, CloudSummaryApiResponse, CloudWorkspaceSummary } from './cloudAccountTypes';
@@ -16,6 +17,7 @@ import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { finishLaneLogout, markOdSilentSignInResolved, pendingGameLogout, resetOdSilentSignInAfterSignIn, startOdSilentSignInIfEligible } from './odSilentSignIn';
 import { suppressOneTapAfterConfirmedLogout } from './googleOneTap';
 import { hadAuthenticatedSession, markAuthenticatedSession } from './authRecoveryStore';
+import { cancelHostedPopup, hostedPopupPending } from '../utils/hostedPopup';
 import { clearPrivateSwrCache, dispatchPrivateAccountChanged, getPrivateSwrIdentity, setPrivateSwrIdentity, subscribeRemoteAccountChange } from './swrCache';
 import { resetMotionTrackingIdentity } from './trackingIdentity';
 import type { V2Area, V2Page } from '../../../tracking/v2/enums.ts';
@@ -27,7 +29,7 @@ import { isDesktopApp } from '../utils/platformHost';
 export { buildLoginUrl } from './accountLogin';
 import { Avatar } from 'open-design-ui/avatar';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
+import { Input } from 'open-design-ui/input';
 import * as tracking from './pageTracking';
 import type { StudioDestination } from './creativeStudios';
 import { destinationTarget, reportCreativeClick } from './exploreTracking';
@@ -49,6 +51,7 @@ import { AccountOfferBadge } from './AccountOfferBadge';
 import { MultimodalUpgradeButton } from './MultimodalOfferCard';
 import { activeAccountOffer, buildCloudSubscriptionUrl, DEFAULT_CONSOLE_URL, MULTIMODAL_CAPABILITIES, setHostedSubscriptionAccount } from './accountOffer';
 import { ModelAvatar, SettingsError, SettingsLoading } from './settingsPrimitives';
+import { UserAvatar } from './UserAvatar';
 import offerStyles from './GenerationOffer.module.css';
 import { clearActiveTemplateAttribution, consumePendingAttribution, evaluateEntitlementRefresh, peekPendingAttribution, readAccountPlan, resolveSettingsAttribution, type EntryAttribution } from './entitlementAttribution';
 import { McpAccountRecoveryBanner } from './McpAccountRecoveryBanner';
@@ -93,40 +96,11 @@ export type { CloudAccountSummary, CloudWorkspaceSummary } from './cloudAccountT
 
 export type { ResolutionTier };
 
-const RESOLUTION_RANK: Record<ResolutionTier, number> = { '1K': 1, '2K': 2, '4K': 4 };
-
-export function parseResolutionScore(value: unknown): number | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim().toUpperCase();
-  const kMatch = /^(\d+(?:\.\d+)?)K$/.exec(trimmed);
-  if (kMatch) {
-    const score = Number.parseFloat(kMatch[1]!);
-    return Number.isFinite(score) && score > 0 ? score : undefined;
-  }
-  const dimMatch = /^(\d{3,5})\s*[X×]\s*(\d{3,5})$/.exec(trimmed);
-  if (dimMatch) {
-    const longest = Math.max(Number.parseInt(dimMatch[1]!, 10), Number.parseInt(dimMatch[2]!, 10));
-    if (Number.isFinite(longest) && longest > 0) return longest / 1024;
-  }
-  return undefined;
-}
-
 export function parseResolutionTier(value: unknown): ResolutionTier | undefined {
   if (typeof value !== 'string') return undefined;
   const upper = value.trim().toUpperCase();
   if (upper === '1K' || upper === '2K' || upper === '4K') return upper;
   return undefined;
-}
-
-export function imageResolutionCap(account: CloudAccountSummary | null | undefined, modelId?: string): ResolutionTier | undefined {
-  if (account?.state !== 'signed-in' || account.billingUnavailable) return undefined;
-  return imageResolutionCapForPlan(account.plan, modelId);
-}
-
-export function exceedsResolutionCap(selectedResolution: unknown, cap: ResolutionTier | undefined): boolean {
-  if (!cap) return false;
-  const score = parseResolutionScore(selectedResolution);
-  return Boolean(score !== undefined && score > RESOLUTION_RANK[cap]);
 }
 
 export function isInsufficientBalanceError(error: string | null | undefined): boolean {
@@ -621,10 +595,8 @@ export function syncHostedActiveWorkspace(activeWorkspace: CloudWorkspaceSummary
         }
       : {}),
   };
-  setPrivateSwrIdentity({
-    userId: updated.userId ?? updated.user?.email ?? 'signed-in',
-    workspaceId: activeWorkspace.id,
-  });
+  const identity = privateAccountIdentity(updated);
+  if (identity) setPrivateSwrIdentity(identity);
   publishHostedAccount(updated);
 }
 
@@ -636,6 +608,7 @@ function rereadHostedAccount(login = false): void {
   publishHostedAccount(null);
 }
 function checkMergedSession(state: MergedSessionState, source: MergedSessionSource) {
+  if (hostedPopupPending() && state !== 'signed_out' && getHostedAccountState() !== 'signed-in') return;
   const pending = pendingMergedSessionSignOut;
   if (state === 'signed_out' && pending?.source && pending.source !== source && !pending.consumed) {
     pending.consumed = true;
@@ -648,7 +621,7 @@ function checkMergedSession(state: MergedSessionState, source: MergedSessionSour
   dispatchPrivateAccountChanged(false, true);
 }
 subscribeMergedSessionChanges(checkMergedSession, {
-  isSignedOut: () => getHostedAccountState() === 'signed-out' && !hadAuthenticatedSession(),
+  isSignedOut: () => !hostedPopupPending() && getHostedAccountState() === 'signed-out' && !hadAuthenticatedSession(),
 });
 
 subscribeRemoteAccountChange(change => {
@@ -668,7 +641,10 @@ subscribeRemoteAccountChange(change => {
 });
 
 type SignoutOptions = { skipProviderRefresh?: boolean; account?: CloudAccountSummary | null };
-export const signOutHostedAccount = (options?: SignoutOptions) => shareHostedSignout(() => performHostedSignout(options));
+export function signOutHostedAccount(options?: SignoutOptions) {
+  cancelHostedPopup();
+  return shareHostedSignout(() => performHostedSignout(options));
+}
 async function performHostedSignout(options?: SignoutOptions): Promise<CloudAccountSummary> {
   const account = options?.account ?? hostedAccountSummary, merged = mergedSignoutEnabled();
   let change = hostedAccountChange;
@@ -694,17 +670,16 @@ async function performHostedSignout(options?: SignoutOptions): Promise<CloudAcco
 }
 
 /** Refresh account state after popup sign-in, preserving caches on transient failure. */
-export async function syncHostedAccountAfterSignIn(): Promise<CloudAccountSummary | null> {
+export async function syncHostedAccountAfterSignIn(accept?: (account: CloudAccountSummary) => boolean): Promise<CloudAccountSummary | null> {
   const change = advanceHostedAccount(true), pending = pendingGameLogout();
   invalidateCloudBillingSummary();
   const resumeOneTap = pauseAutomaticOneTap();
   publishOneTapAccount();
   try {
-    const raw = await gatewayRequest<CloudSummaryApiResponse>(
-      'account/summary?refresh=true', 'GET', undefined, { suppressAuthRecovery: true },
-    );
+    const raw = await gatewayRequest<CloudSummaryApiResponse>('account/summary?refresh=true', 'GET', undefined, { suppressAuthRecovery: true, ...(accept && { rejectRedirects: true }) });
     const value = normalizeAccountSummary(raw);
-    if (change !== hostedAccountChange || value.state !== 'signed-in') return null;
+    const identity = privateAccountIdentity(value);
+    if (change !== hostedAccountChange || value.state !== 'signed-in' || (accept && (!identity || !accept(value)))) return null;
     clearPrivateSwrCache();
     invalidateCloudAccountSummary();
     invalidateCloudBillingSummary();
@@ -712,10 +687,7 @@ export async function syncHostedAccountAfterSignIn(): Promise<CloudAccountSummar
     setCloudAuthHint('authenticated');
     setMotionSignedIn(true);
     markAuthenticatedSession(true);
-    setPrivateSwrIdentity({
-      userId: value.userId ?? value.user?.email ?? 'signed-in',
-      workspaceId: value.activeWorkspace?.id ?? 'default',
-    });
+    setPrivateSwrIdentity(identity);
     if (motionLaneEnabled()) resetOdSilentSignInAfterSignIn(pending, value.userId);
     publishHostedAccount(value);
     notifyProvidersChanged();
@@ -771,7 +743,7 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
       isBilling: cloud && (billing || (coalesce && Boolean(pendingCloudBillingSummary))),
     };
     const superseded = () => current !== request.current || (cloud && (
-      change !== hostedAccountChange
+      hostedPopupPending() || change !== hostedAccountChange
       || stamp.accountEpoch !== cloudAccountEpoch
       || (stamp.isBilling && stamp.billingEpoch !== cloudBillingEpoch)
     ));
@@ -811,9 +783,7 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
           invalidateCloudBillingSummary();
           if (hasDocumentCloudAuthMeta()) setCloudAuthHint('guest');
         }
-        identityChanged = setPrivateSwrIdentity(value.state === 'signed-in' ? {
-          userId: value.userId ?? value.user?.email ?? 'signed-in', workspaceId: value.activeWorkspace?.id ?? 'default',
-        } : null);
+        identityChanged = setPrivateSwrIdentity(privateAccountIdentity(value));
       }
       if (cloud) publishHostedAccount(value, result?.confirmedGuest);
       else setLocalAccount(value);
@@ -939,8 +909,8 @@ export function useAccountSignIn(area: GuideArea, showToast: ShowToast, provider
       || JSON.stringify(updated.signupGrantUsage) !== JSON.stringify(account?.signupGrantUsage)
       || JSON.stringify(updated.signupGrant) !== JSON.stringify(account?.signupGrant)));
     if (stateOrBillingChanged) notifyProvidersChanged();
-    // The header balance reads its own copy of the account; announce a new balance so it follows.
-    if (updated && updated.balance !== account?.balance) window.dispatchEvent(new Event('motion:account-changed'));
+    // A plan upgrade can change model access without changing the balance.
+    if (planChanged || (updated && updated.balance !== account?.balance)) window.dispatchEvent(new Event('motion:account-changed'));
     if (checkout) {
       tracking.reportEntitlementRefresh(
         inGenerator ? 'creative_studio' : 'settings',
@@ -1153,12 +1123,24 @@ export function AccountSettings({ subscription = false, openProviders, openFreeI
     )}
     {state.error ? <SettingsError retry={() => void state.refresh(true)} /> : !account ? <SettingsLoading /> : <>
       <div className="om-account-identity" data-clarity-mask="true">
-        <Avatar
-          size="xl"
-          variant="neutral"
-          className={showGuestAvatar ? 'om-avatar om-account-guest-avatar' : 'om-avatar'}
-          icon={<RiUser3Line size={showGuestAvatar ? 26 : 36} />}
-        />
+        {signedIn ? (
+          <UserAvatar
+            size={56}
+            tone="self"
+            seed={name || email || account.userId}
+            label={name || email}
+            src={account.user?.avatarUrl ?? null}
+            className="om-avatar"
+            aria-hidden="true"
+          />
+        ) : (
+          <Avatar
+            size="xl"
+            variant="neutral"
+            className={showGuestAvatar ? 'om-avatar om-account-guest-avatar' : 'om-avatar'}
+            icon={<RiUser3Line size={showGuestAvatar ? 26 : 36} />}
+          />
+        )}
         <h1 className="om-title">{subscription ? t('Subscription & usage') : named ? name : email || t('Your OpenDesign account')}</h1>
         <p className="om-muted">{(subscription || named) && email ? email : t('Your creative workspace, connected.')}</p>
       </div>
@@ -1175,7 +1157,7 @@ export function AccountSettings({ subscription = false, openProviders, openFreeI
           </Button>
         </SubscriptionGuide>} />}
       {subscription ? <>
-        <section className="om-settings-section"><div className="om-settings-row"><h2 className="om-subtitle">{t('Subscription & usage')}</h2>{signedIn && <Tooltip label={t('Refresh account')} wrap><IconButton size="xs" variant="ghost" className="motion-icon-button" aria-label={t('Refresh account')} disabled={refreshing} aria-busy={refreshing} onClick={() => void refreshUsage()} icon={(refreshing ? <RiLoader4Line size={17} className={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined} /> : <RiRefreshLine size={17} className={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />)} /></Tooltip>}</div>
+        <section className="om-settings-section"><div className="om-settings-row"><h2 className="om-subtitle">{t('Subscription & usage')}</h2>{signedIn && <Tooltip label={t('Refresh account')} wrap><Button size="xs" variant="ghost" className="motion-icon-button" aria-label={t('Refresh account')} disabled={refreshing} aria-busy={refreshing} onClick={() => void refreshUsage()} icon={(refreshing ? <RiLoader4Line size={17} className={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined} /> : <RiRefreshLine size={17} className={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />)} /></Tooltip>}</div>
           {billingRestricted && (
             <div className="om-card om-settings-row" role="status" data-testid="subscription-billing-permission-notice">
               <p className="om-muted" style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
@@ -1340,7 +1322,7 @@ function WorkspaceTokens({ showToast }: { showToast: ShowToast }) {
           <p className="om-muted">{t('Use a Bearer token to connect external MCP Agents or evaluation runners when OAuth 2.1 is unavailable.')}</p>
         </div>
         <Tooltip label={t('Refresh tokens')} wrap>
-          <IconButton size="xs"
+          <Button size="xs"
             variant="ghost"
             className="motion-icon-button"
             aria-label={t('Refresh tokens')}
@@ -1358,7 +1340,7 @@ function WorkspaceTokens({ showToast }: { showToast: ShowToast }) {
               <Button size="sm" variant="ghost" className="om-button h-auto" data-primary onClick={() => void copyCreatedToken()}>
                 <RiFileCopyLine size={15} />{t('Copy token')}
               </Button>
-              <IconButton size="xs"
+              <Button size="xs"
                 variant="ghost"
                 className="motion-icon-button"
                 aria-label={t('Dismiss')}
@@ -1376,16 +1358,14 @@ function WorkspaceTokens({ showToast }: { showToast: ShowToast }) {
         <div className="om-settings-row">
           <label className="om-label" style={{ flex: 1 }}>
             {t('Token name')}
-            <span className="om-field">
-              <input
-                type="text"
-                value={tokenName}
-                onChange={event => setTokenName(event.target.value)}
-                placeholder={t('e.g. Cursor laptop or CI runner')}
-                aria-label={t('Token name')}
-                maxLength={80}
-              />
-            </span>
+            <Input
+              type="text"
+              value={tokenName}
+              onChange={event => setTokenName(event.target.value)}
+              placeholder={t('e.g. Cursor laptop or CI runner')}
+              aria-label={t('Token name')}
+              maxLength={80}
+            />
           </label>
           <div className="om-label">
             {t('Expiration')}

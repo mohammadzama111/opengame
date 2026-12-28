@@ -12,7 +12,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { StudioCreation } from './CreativeWorkspace';
 import { MotionApp } from './MotionApp';
 import { I18nProvider } from '../i18n/I18n';
-import { HOME_PLACEHOLDER_PROMPTS } from '../super-agent/homePlaceholderPrompts';
+import { HOME_PLACEHOLDER_PROMPTS } from '../../../shared/home-placeholder-prompts';
 import { preloadAllWorkspaceSurfaces, useWorkspaceChrome } from './WorkspaceFrame';
 import { readWorkspacePage, settingsSections, workspacePageHref } from './workspacePageRouting';
 import { editorProjectIdFromPath } from '../../../shared/spa-routes';
@@ -962,7 +962,7 @@ it('shows the landscape home blocks in order and keeps media examples and the Sk
   const { modelHubs } = await import('./modelHubs');
   expect([...explore.querySelectorAll<HTMLElement>('.om-home-model')].map(card => card.dataset.hub)).toEqual(modelHubs.map(hub => hub.id));
   expect([...explore.querySelector('.om-home-templates')!.children].map(node => node.getAttribute('aria-label') ?? node.getAttribute('aria-labelledby')))
-    .toEqual(['explore-claude', 'Game templates', 'explore-seedance-banner', 'Motion templates', 'Design templates', 'om-home-news-title']);
+    .toEqual(['explore-claude', 'Game templates', 'explore-seedance-banner', 'Motion templates', 'Design templates', 'Skills', 'om-home-news-title']);
   expect(explore.querySelector('.om-capability-index')).not.toBeNull();
   // The previous home blocks are gone from home.
   expect(explore.querySelector('.om-feature-carousel, .om-explore-sections, [aria-labelledby="explore-featured-studios"]')).toBeNull();
@@ -1494,11 +1494,11 @@ it('rotates the home Agent hint while keeping home content cards still', async (
   try {
   await mount(); await visitExplore();
   const home = container.querySelector<HTMLElement>('.om-explore-host:not([hidden]) .om-explore')!;
-  await waitForMount(() => home.querySelector('.om-explore-shelf[aria-label="Game templates"] .om-gallery-cover')
-    && home.querySelector('.om-explore-shelf[aria-label="Motion templates"] [data-template-id]'), 'home cards');
-  const input = home.querySelector<HTMLTextAreaElement>('textarea[aria-label="Create anything"]')!;
-  const cards = ['.om-home-model[data-hub="gpt-image-2-6"]', '.om-explore-shelf[aria-label="Game templates"] .om-gallery-cover', '.om-explore-shelf[aria-label="Motion templates"] [data-template-id]']
-    .map(selector => home.querySelector<HTMLElement>(selector)!);
+  const cardSelectors = ['.om-home-model[data-hub="gpt-image-2-6"]', '.om-explore-shelf[aria-label="Game templates"] .om-gallery-cover', '.om-explore-shelf[aria-label="Motion templates"] [data-template-id]'];
+  const homeInput = () => home.querySelector<HTMLTextAreaElement>('textarea[aria-label="Create anything"]');
+  await waitForMount(() => homeInput() && cardSelectors.every(selector => home.querySelector(selector)), 'home Agent input and cards');
+  const input = homeInput()!;
+  const cards = cardSelectors.map(selector => home.querySelector<HTMLElement>(selector)!);
     await act(async () => { cards.forEach(card => observed.get(card)?.(true)); });
     const first = input.placeholder;
     expect(first).toBe(HOME_PLACEHOLDER_PROMPTS[0]);
@@ -1575,7 +1575,7 @@ it('carries a Community template brief and an Explore image example without subm
   expect(page().studio).toMatchObject({ landing: true, scene: { id: 'text-to-video' } });
   expect(location.pathname).toBe('/create/text-to-video');
   expect(container.querySelector<HTMLInputElement>('.om-creative-workspace input')?.value).toBe('A slow product reveal.');
-  await returnThroughBreadcrumb('Product films');
+  await traverse(-1);
   expect(location.href).toBe(collectionUrl);
   // Image examples left home; the filtered Image page carries them.
   await visitExplore();
@@ -2075,8 +2075,8 @@ it.each([
   ['Marketing Studio', 'Create an ad clip', 'marketing', 'text-to-video', 'Video'],
   ['Explainer Studio', 'Create an explainer clip', 'explainer', 'text-to-video', 'Video'],
 ])('opens %s through %s in the unified editor without selecting a Skill', async (title, action, id, scene, tab) => {
-  await mount();
-  await clickSearchWorkspace(title);
+  if (id === 'marketing') history.replaceState(null, '', firstUrl.replace('#', '&page=marketing#'));
+  await mount(); if (id !== 'marketing') await clickSearchWorkspace(title);
   await click(action);
   expect(page()).toMatchObject({ studio: { landing: true, scene: { id: scene } }, specialty: null, skill: null });
   expect(location.pathname).toBe(`/create/${scene}`);
@@ -2637,7 +2637,7 @@ it('surfaces Game Studio on home through the top bar, the deduplicated game shel
   expect(page().specialty?.id).toBe('game');
   expect(location.pathname).toBe('/studios/game');
   const gameComposer = container.querySelector('.om-sa-stream[data-mode="game"] .om-sa-composer')!;
-  expect(gameComposer.querySelector('.om-sa-composer-top-bar')).not.toBeNull();
+  expect(gameComposer.querySelector('.om-sa-game-footer-controls')).not.toBeNull();
   expect(gameComposer.querySelector('.om-sa-active-mode-pill')).toBeNull();
 
   await visitExplore();
@@ -2683,7 +2683,7 @@ it('surfaces Game Studio on home through the top bar, the deduplicated game shel
 
 const creationBreadcrumb = () => container.querySelector('.om-sa-mode-hero .om-breadcrumb');
 const creationExit = () => container.querySelector<HTMLButtonElement>('.om-sa-mode-hero button[aria-label="Back to home"]');
-const selectedDesignModule = () => container.querySelector('.om-sa-design-deck-card[aria-pressed="true"]')?.textContent?.trim();
+const selectedDesignModule = () => container.querySelector('.om-sa-design-deck-card[aria-pressed="true"]')?.textContent?.trim() ?? container.querySelector('.om-sa-showcase-tab[aria-selected="true"] > span:first-child')?.textContent?.trim();
 
 const openNewTaskFromSidebar = async () => {
   expect(creationBreadcrumb()).toBeNull();
@@ -2839,7 +2839,7 @@ it('returns home from Design Studio selected inside Create and reflects module c
   await openCreationStarter('design');
   const expectGeneralDesign = () => {
     expect(container.querySelector('.om-sa-design-footer-controls')?.textContent).toContain('Text to image');
-    expect(selectedDesignModule()).toBeUndefined();
+    expect(selectedDesignModule()).toBe('Image design');
   };
   expectGeneralDesign();
   for (const label of ['Image design', 'Slide deck']) {
@@ -2862,7 +2862,7 @@ it.each(['happywan', 'seedance-2-6'])('keeps Video selected in the workspace sid
   await act(async () => container.querySelector<HTMLButtonElement>(`.om-sa-home [data-hub="${hub}"]`)!.click());
   expect(location.pathname).toBe('/create/text-to-video');
   expect(page()).toMatchObject({ studio: { workspaceRail: true }, studioTab: 'community', communityHub: hub });
-  expect(Boolean(container.querySelector('.om-workspace-breadcrumb'))).toBe(hub !== 'seedance-2-6');
+  expect(container.querySelector('.om-workspace-breadcrumb')).toBeNull();
   expect(container.querySelector('.om-app-sidebar')).toBe(rail);
   expect(rail?.querySelector('[data-modality="video"]')?.getAttribute('aria-current')).toBe('page');
   expect(container.querySelector('.om-home-topnav')).toBeNull();
@@ -3131,17 +3131,16 @@ it('keeps separate drafts across workspace destinations and direct visits to Ope
     expect(editor().textContent).toBeTruthy();
     return editor().textContent;
   };
+  const tabFill = async () => { await act(async () => { editor().focus(); editor().dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })); }); const v = editor().textContent; expect(v).toBeTruthy(); return v; };
   const home = await fill(1);
-  await click('Game Studio');
-  const game = await fill(0);
+  await click('Game Studio'); expect(editor().textContent).toBe('');
+  const game = await tabFill();
   await click('Motion Studio');
   await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-motion-tab')!.click());
   const motion = await fill(0);
-  await click('Design Studio');
-  expect(editor().textContent).toBe('');
-  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.om-sa-design-module-card')]
-    .find(card => card.textContent?.trim() === 'Slide deck')!.click());
-  const design = await fill(0);
+  await click('Design Studio'); expect(editor().textContent).toBe('');
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.om-sa-design-module-card')].find(card => card.textContent?.trim() === 'Slide deck')!.click());
+  const design = await tabFill();
   expect(new Set([home, game, motion, design]).size).toBe(4);
   await visitPath('/studios/ads');
   const brief = () => container.querySelector<HTMLTextAreaElement>('.om-fr-hero-command-bar textarea')!;

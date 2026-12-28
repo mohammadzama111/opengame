@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { checkMotionExportContext } from './cloud-pilot-motion-context.ts';
 import assert from 'node:assert/strict';
 import type { AttachmentRef, ModelSelection, StreamUpdate } from '@powerformer-internal/pilot-sdk';
 import {
@@ -31,12 +32,8 @@ import {
   pilotInputRequestId,
   pilotTurnTokenAccess,
   runPilotTurn,
-  type PilotInputClient,
-  type PilotInputState,
-  type PilotSession,
-  type PilotSessions,
-  type PilotTurn,
-  type PilotTurnDeps,
+  type PilotInputClient, type PilotInputState, type PilotSession,
+  type PilotSessions, type PilotTurn, type PilotTurnDeps,
 } from '../gateway/cloud/pilot/run.ts';
 import { ATTACHMENT_MESSAGES } from '../gateway/cloud/shelf/attachments.ts';
 import { PilotSessionError } from '../gateway/cloud/pilot/sessions.ts';
@@ -192,7 +189,7 @@ class FakePilot implements PilotInputClient {
   }
 }
 
-function setup(options: {
+export function setup(options: {
   chat?: SuperAgentChat;
   session?: Partial<PilotSession>;
   summary?: string;
@@ -1864,8 +1861,8 @@ test('pilotDesignRuntimeGuidance emits fast verification, template direct-create
   assert.doesNotMatch(followUp, /沙箱工作区正忙|strict FIFO order/);
   assert.match(followUp, /strictly mutually exclusive/);
   assert.match(followUp, /published `\{ aspect_ratio, resolution \}` combination/);
-  assert.match(followUp, /avoid redundant back-to-back cloud MP4 re-exports/);
-  assert.match(followUp, /omit `requestId`/);
+  assert.doesNotMatch(followUp, /avoid redundant back-to-back cloud MP4 re-exports/);
+  assert.doesNotMatch(followUp, /omit `requestId`/);
   assert.doesNotMatch(followUp, /gpt-image-2|seedream|doubao-seedance|at most 3–4 hero|≤ 3 assets/);
 
   const deckWithTpl = pilotDesignRuntimeGuidance({
@@ -2513,7 +2510,7 @@ test('PR #1467 hardening: 402 classifier handles underscore MCP names, nested de
   assert.equal(restartOutcome.state, 'idle');
   assert.equal(restart.pilot.sends.length, 0, 'persisted 402 circuit break must never replay via replaceAndRetry');
 
-  // 4. Neutral 'auto' turn that creates a TV project mid-turn and attempts unapproved direct paid media cancels immediately
+  // 4. Neutral 'auto' turn that creates a TV project mid-turn still persists hasTvProject without hard-cancelling direct media calls
   const midTurnAuto = setup({ session: { game: undefined } });
   const midTurnEmitted: unknown[] = [];
   midTurnAuto.deps.onEvent = async ev => { midTurnEmitted.push(ev); };
@@ -2545,7 +2542,7 @@ test('PR #1467 hardening: 402 classifier handles underscore MCP names, nested de
       event: {
         cursor: 'm-3',
         type: 'assistant',
-        text: 'Bypassing quote with direct paid media',
+        text: 'Generating standalone media directly',
         calls: [{ id: 'c2', name: 'opendesign_capability_run', arguments: { capabilityId: 'text-to-video', dryRun: false } }],
         usage: { input: 5, output: 5, total: 10 },
       },
@@ -2554,32 +2551,22 @@ test('PR #1467 hardening: 402 classifier handles underscore MCP names, nested de
   midTurnAuto.pilot.events = (async function* () {
     for (const u of midTurnUpdates) yield u;
   }) as unknown as typeof midTurnAuto.pilot.events;
-  let resolveMidCancel!: (v: { requestId: string; state: 'cancelled'; finalCursor: string | null; reason: null }) => void;
-  const midCancelPromise = new Promise<{ requestId: string; state: 'cancelled'; finalCursor: string | null; reason: null }>(r => { resolveMidCancel = r; });
-  const origMidCancel = midTurnAuto.pilot.cancel.bind(midTurnAuto.pilot);
-  midTurnAuto.pilot.cancel = (sid: string, rid = 'cancel') => {
-    const cmd = origMidCancel(sid, rid);
-    return {
-      requestId: cmd.requestId,
-      execute: async () => {
-        const res = await cmd.execute();
-        resolveMidCancel({ requestId: '', state: 'cancelled', finalCursor: 'm-3', reason: null });
-        return res;
-      },
-    };
-  };
-  midTurnAuto.pilot.waitForInput = async (_sid: string, rid: string) => ({ ...(await midCancelPromise), requestId: rid });
+  midTurnAuto.pilot.waitForInput = async (_sid: string, rid: string) => ({
+    requestId: rid,
+    state: 'completed',
+    finalCursor: 'm-3',
+    reason: null,
+  });
   const midOutcome = await runPilotTurn(
     midTurnAuto.turn,
     { requestId: 'req-mid-auto', text: 'Make a short drama', mediaPolicy: { version: 1, mode: 'auto' } },
     midTurnAuto.deps,
   );
   assert.equal(midOutcome.state, 'idle');
-  assert.equal(midTurnAuto.pilot.cancellations.length, 1, 'direct paid media after mid-turn TV touch under auto must cancel');
+  assert.equal(midTurnAuto.pilot.cancellations.length, 0, 'runPilotTurn must not hard-cancel direct media calls after mid-turn TV touch');
   assert.equal(midTurnAuto.turn.chat.remote?.hasTvProject, true);
-  assert.ok(midTurnEmitted.some((ev: any) => ev?.type === 'message.complete' && typeof ev.text === 'string' && ev.text.includes('human confirmation')));
 
-  // 5. Mid-turn TV auto-media guard catches parallel tool calls, MCP-prefixed draft progress, and fresh translator after reconnect/restart
+  // 5. Policy helper unit checks for parallel tool calls, MCP-prefixed draft progress, and fresh translator after reconnect/restart
   let parallelGuardTriggered = 0;
   const parallelTranslator = createPilotEventTranslator(async () => {}, 'turn-parallel', undefined, {
     isTvConversation: () => false,
@@ -2616,7 +2603,7 @@ test('PR #1467 hardening: 402 classifier handles underscore MCP names, nested de
   } as StreamUpdate);
   assert.equal(reconnectDraftTriggered, 1, 'reconnected translator must guard MCP-prefixed opendesign_capability_run in draft progress');
 
-  // 6. OPEND-8432: Active TV canvas session in 'ask' mode cancels standalone visual fallback outside canvas
+  // 6. Active TV canvas session in 'ask' mode allows standalone opendesign_capability_run (handled by normal ask approval) without hard-cancelling the turn
   const askBypass = setup({ session: { game: undefined } });
   const askBypassEmitted: unknown[] = [];
   askBypass.deps.onEvent = async ev => { askBypassEmitted.push(ev); };
@@ -2629,7 +2616,7 @@ test('PR #1467 hardening: 402 classifier handles underscore MCP names, nested de
       event: {
         cursor: 'ab-1',
         type: 'assistant',
-        text: '画布报价异常，尝试独立生成陆离定妆照',
+        text: '直接生成陆离定妆照',
         calls: [
           { id: 'ab-c1', name: 'opendesign_capability_run', arguments: { capabilityId: 'text-to-image', prompt: '陆离角色定妆照', dryRun: false } },
         ],
@@ -2640,31 +2627,23 @@ test('PR #1467 hardening: 402 classifier handles underscore MCP names, nested de
   askBypass.pilot.events = (async function* () {
     for (const u of askBypassUpdates) yield u;
   }) as unknown as typeof askBypass.pilot.events;
-  let resolveAskCancel!: (v: { requestId: string; state: 'cancelled'; finalCursor: string | null; reason: null }) => void;
-  const askCancelPromise = new Promise<{ requestId: string; state: 'cancelled'; finalCursor: string | null; reason: null }>(r => { resolveAskCancel = r; });
-  const origAskCancel = askBypass.pilot.cancel.bind(askBypass.pilot);
-  askBypass.pilot.cancel = (sid: string, rid = 'cancel') => {
-    const cmd = origAskCancel(sid, rid);
-    return {
-      requestId: cmd.requestId,
-      execute: async () => {
-        const res = await cmd.execute();
-        resolveAskCancel({ requestId: '', state: 'cancelled', finalCursor: 'ab-1', reason: null });
-        return res;
-      },
-    };
-  };
-  askBypass.pilot.waitForInput = async (_sid: string, rid: string) => ({ ...(await askCancelPromise), requestId: rid });
+  askBypass.pilot.waitForInput = async (_sid: string, rid: string) => ({
+    requestId: rid,
+    state: 'completed',
+    finalCursor: 'ab-1',
+    reason: null,
+  });
   const askBypassOutcome = await runPilotTurn(
     askBypass.turn,
     { requestId: 'req-ask-bypass', text: '给陆离出定妆照', mediaPolicy: { version: 1, mode: 'ask' } },
     askBypass.deps,
   );
   assert.equal(askBypassOutcome.state, 'idle');
-  assert.equal(askBypass.pilot.cancellations.length, 1, 'standalone visual media in ask-mode TV canvas session must cancel');
-  assert.ok(
+  assert.equal(askBypass.pilot.cancellations.length, 0, 'standalone media in ask-mode TV canvas session must not hard-cancel the turn');
+  assert.equal(
     askBypassEmitted.some((ev: any) => ev?.type === 'message.complete' && typeof ev.text === 'string' && ev.text.includes('stage_produce')),
-    'must emit localized canvas bypass guard notice',
+    false,
+    'must not emit canvas bypass hard-cancel notice',
   );
 
   // 7. OPEND-8432: explicit audio/ASR capabilities and text-to-audio modes pass in ask-mode TV canvas chats,
@@ -2910,4 +2889,99 @@ test('OPEND-8324: live-artifact + toolbar Clean designSystem resolves slug, mand
   });
   assert.ok(mountedGuidance);
   assert.doesNotMatch(mountedGuidance, /Create & mount a Design project FIRST/);
+});
+
+test('pilot turn: a selected Motion export uses its own project unless another project is attached', () => checkMotionExportContext(setup));
+
+test('pilot turn: runPilotTurn wires hasMotionProject into L4 Motion MCP guidance across entry modes (OPEND-9191)', async () => {
+  const motionMarker = 'cloud Motion projects are NOT mounted on `/workspace/` disk';
+
+  // 1. Pure image turn without any Motion project/artifact omits Motion MCP write guidance
+  {
+    const { pilot, turn, deps } = setup({
+      chat: chat({
+        intent: 'image',
+        messages: [{ id: 'm-img', role: 'user', text: 'Create a minimalist poster image', mode: 'image', createdAt: 1 }],
+      }),
+      session: { game: null, projects: [] },
+    });
+    turn.turnUserMessageId = 'm-img';
+    const outcome = await runPilotTurn(turn, { requestId: 'req-pure-image', text: 'Create a minimalist poster image' }, deps);
+    assert.equal(outcome.state, 'idle');
+    assert.ok(!pilot.sends[0].text.includes(motionMarker), pilot.sends[0].text);
+  }
+
+  // 2. Pure design turn without any Motion project/artifact omits Motion MCP write guidance
+  {
+    const { pilot, turn, deps } = setup({
+      chat: chat({
+        intent: 'design',
+        messages: [{ id: 'm-des', role: 'user', text: 'Build an analytics dashboard', mode: 'design', createdAt: 1 }],
+      }),
+      session: { game: null, projects: [{ studio: 'design', projectId: 'd-1', access: 'rw', addedAt: 1 }] },
+    });
+    turn.turnUserMessageId = 'm-des';
+    const outcome = await runPilotTurn(turn, { requestId: 'req-pure-design', text: 'Build an analytics dashboard' }, deps);
+    assert.equal(outcome.state, 'idle');
+    assert.ok(!pilot.sends[0].text.includes(motionMarker), pilot.sends[0].text);
+  }
+
+  // 3. Image turn with an active Motion project mounted includes Motion MCP write guidance
+  {
+    const { pilot, turn, deps } = setup({
+      chat: chat({
+        intent: 'image',
+        messages: [{ id: 'm-img-m', role: 'user', text: 'Generate a background and place it in my video', mode: 'image', createdAt: 1 }],
+      }),
+      session: { game: null, projects: [{ studio: 'motion', projectId: 'motion-1', access: 'rw', addedAt: 1 }] },
+    });
+    turn.turnUserMessageId = 'm-img-m';
+    const outcome = await runPilotTurn(turn, { requestId: 'req-image-motion', text: 'Generate a background and place it in my video' }, deps);
+    assert.equal(outcome.state, 'idle');
+    assert.ok(pilot.sends[0].text.includes(motionMarker), pilot.sends[0].text);
+  }
+
+  // 4. Design turn with a Motion artifact in chat history includes Motion MCP write guidance
+  {
+    const { pilot, turn, deps } = setup({
+      chat: chat({
+        intent: 'design',
+        artifacts: [{
+          id: 'motion:motion-2',
+          kind: 'motion-project',
+          projectId: 'motion-2',
+          title: 'Launch Video',
+          createdAt: 1,
+          updatedAt: 1,
+        }],
+        messages: [{ id: 'm-des-m', role: 'user', text: 'Update both the landing page and the video intro', mode: 'design', createdAt: 2 }],
+      }),
+      session: { game: null, projects: [{ studio: 'design', projectId: 'd-2', access: 'rw', addedAt: 1 }] },
+    });
+    turn.turnUserMessageId = 'm-des-m';
+    const outcome = await runPilotTurn(turn, { requestId: 'req-design-motion', text: 'Update both the landing page and the video intro' }, deps);
+    assert.equal(outcome.state, 'idle');
+    assert.ok(pilot.sends[0].text.includes(motionMarker), pilot.sends[0].text);
+  }
+
+  // 5. Game turn with a mounted Motion project activates the non-design Motion runtime rule branch
+  {
+    const { pilot, turn, deps } = setup({
+      chat: chat({
+        intent: 'game',
+        messages: [{ id: 'm-game-m', role: 'user', text: 'Export the promo clip', mode: 'game', createdAt: 1 }],
+      }),
+      session: {
+        game: { gameId: 'g-1' },
+        projects: [
+          { studio: 'game', projectId: 'g-1', access: 'rw', addedAt: 1 },
+          { studio: 'motion', projectId: 'motion-3', access: 'rw', addedAt: 2 },
+        ],
+      },
+    });
+    turn.turnUserMessageId = 'm-game-m';
+    const outcome = await runPilotTurn(turn, { requestId: 'req-game-motion', text: 'Export the promo clip' }, deps);
+    assert.equal(outcome.state, 'idle');
+    assert.ok(pilot.sends[0].text.includes(motionMarker), pilot.sends[0].text);
+  }
 });

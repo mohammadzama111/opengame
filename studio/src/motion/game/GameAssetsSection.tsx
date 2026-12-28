@@ -20,13 +20,16 @@ import { useWorkspaceScopeVersion } from '../StudioProjectsSection';
 import { coverUrl, gameApi, genreCovers, genreLabels } from './gameCatalogRuntime';
 import { reportGameAssetClick } from './gameTracking';
 import {
+  buildProjectMenuCallbacks,
   ProjectCardMoreMenu,
   ProjectCoverVisibilityBadge,
   ProjectCreatorMeta,
+  ProjectListRowShell,
   type ProjectOwnerFallback,
 } from '../ProjectCardPrimitives';
 import {
   formatRelativeTime,
+  type AssetCardSize,
   type AssetLibraryViewMode,
   type AssetVisibilityFilter,
   type StudioProjectCardActions,
@@ -143,13 +146,20 @@ import { RiArrowRightSLine, RiCheckLine, RiErrorWarningLine, RiGamepadLine, RiGr
 
 const statusLabels: Record<GameCard['status'], string> = { draft: 'Waiting for your Agent', building: 'Agent is running', ready: 'Ready to publish', failed: 'Not finished', published: 'Published' };
 
+export function gameProjectUrl(id?: string): string {
+  const studio = findTechniqueStudio('game');
+  if (!studio) return location.href;
+  const target = new URL(workspacePageHref(location.href, { specialty: studio, skill: null, templates: false }), location.href);
+  target.searchParams.delete('game');
+  if (id) target.searchParams.set('game', id);
+  return target.href;
+}
+
 /** Game Studio opens the game's detail page from `/studios/game?game=<id>` (legacy `?page=game&game=<id>` redirects). */
 export function openGameStudio(id?: string) {
   const studio = findTechniqueStudio('game');
   if (!studio) return;
-  const target = new URL(workspacePageHref(location.href, { specialty: studio, skill: null, templates: false }), location.href);
-  target.searchParams.delete('game');
-  if (id) target.searchParams.set('game', id);
+  const target = new URL(gameProjectUrl(id), location.href);
   initializeWorkspaceHistory();
   const index = workspaceHistoryIndex();
   // Back returns to Assets, like other pages opened from a page.
@@ -196,20 +206,22 @@ function GameAssetTile({
   const timeLabel = formatRelativeTime(game.updatedAt || game.createdAt, t);
   const genreText = `${t(genreLabels[game.genre])}${game.multiplayer ? ` · ${t('Multiplayer')}` : ''}`;
   const canManage = !readOnly && (isTeamWorkspace ? game.isOwner !== false : true);
+  const selectable = !readOnly;
   const selecting = Boolean(selection?.active);
-  const canSelect = selecting && canManage;
+  const canSelect = selecting && selectable;
   const isSelected = canSelect && Boolean(selection?.isSelected(game.id));
+  const showHoverCheck = selectable && (selecting || Boolean(selection?.onQuickToggle));
   return <div
     className="om-asset-tile om-card"
     data-project-card=""
     data-selectable={selecting ? 'true' : undefined}
     data-selected={isSelected ? 'true' : undefined}
-    data-select-disabled={selecting && !canManage ? 'true' : undefined}
+    data-select-disabled={selecting && !selectable ? 'true' : undefined}
   >
     <Button
       variant="plain"
       className="om-nav-item om-asset-open"
-      disabled={selecting && !canManage}
+      disabled={selecting && !selectable}
       aria-label={t('Open {title} in Game Studio', { title })}
       aria-pressed={canSelect ? isSelected : undefined}
       onClick={() => {
@@ -226,11 +238,6 @@ function GameAssetTile({
         <span className="om-asset-game-status" data-tone={game.status}>{game.status === 'building' && <RiLoader4Line size={13} />}{t(statusLabels[game.status])}</span>
         <ProjectCoverVisibilityBadge visibility={game.visibility} isTeamWorkspace={isTeamWorkspace} />
       </span>
-      {canSelect && (
-        <span className="om-asset-select-check" data-checked={isSelected || undefined} aria-hidden="true">
-          {isSelected && <RiCheckLine size={13} />}
-        </span>
-      )}
       <span className="om-asset-tile-caption">
         <strong title={title}>{title}</strong>
         <ProjectCreatorMeta
@@ -246,6 +253,24 @@ function GameAssetTile({
         </span>
       </span>
     </Button>
+    {showHoverCheck && (
+      <Button
+        variant="plain"
+        type="button"
+        className="om-asset-hover-check"
+        data-checked={isSelected ? 'true' : undefined}
+        data-always-visible={selecting || isSelected ? 'true' : undefined}
+        aria-label={isSelected ? t('Deselect asset') : t('Select asset')}
+        aria-pressed={isSelected}
+        onClick={event => {
+          event.stopPropagation();
+          if (selecting) selection?.onToggle(game.id);
+          else selection?.onQuickToggle?.(game.id);
+        }}
+      >
+        {isSelected && <RiCheckLine size={13} />}
+      </Button>
+    )}
     {!selecting && (
       <ProjectCardMoreMenu
         visibility={game.visibility}
@@ -253,13 +278,7 @@ function GameAssetTile({
         canToggleVisibility={canManage}
         canRename={canManage}
         canDelete={canManage}
-        callbacks={actions ? {
-          busy: actions.busyId === game.id,
-          deleteKind: 'delete',
-          onToggleVisibility: actions.onToggleVisibility ? next => actions.onToggleVisibility!(game, next) : undefined,
-          onRename: actions.onRename ? () => actions.onRename!(game) : undefined,
-          onDelete: actions.onDelete ? () => actions.onDelete!(game) : undefined,
-        } : undefined}
+        callbacks={buildProjectMenuCallbacks(game, actions, 'delete')}
       />
     )}
   </div>;
@@ -270,20 +289,24 @@ export function GameAssetsGrid({
   data,
   query,
   visibilityFilter = 'all',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
   actions,
+  selection,
   sort = 'newest',
   viewMode = 'grid',
 }: {
   data: MyGames;
   query: string;
   visibilityFilter?: AssetVisibilityFilter;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
   actions?: StudioProjectCardActions<GameCard>;
+  selection?: StudioProjectSelection;
   sort?: string;
   viewMode?: AssetLibraryViewMode;
 }) {
@@ -322,60 +345,49 @@ export function GameAssetsGrid({
     <Button size="sm" variant="ghost" className="om-button h-auto" data-primary onClick={() => { reportGameAssetClick('open_game_studio'); openGameStudio(); }}><RiGamepadLine size={16} />{t('Go to Game Studio')}</Button></div>;
   if (!shown.length) return <div className="om-empty om-asset-empty"><RiSearchLine size={40} /><h2 className="om-subtitle">{t('No matching games')}</h2></div>;
   if (viewMode === 'list') {
+    const selecting = Boolean(selection?.active);
     return (
       <div className="om-asset-list" role="list" aria-label={t('Games')}>
         {shown.map(game => {
-          const gameTitle = title(game);
-          const timeLabel = formatRelativeTime(game.updatedAt || game.createdAt, t);
-          const isTeamItem = game.visibility === 'team';
           const canManage = !readOnly && (isTeamWorkspace ? game.isOwner !== false : true);
           return (
-            <div key={game.id} className="om-asset-list-row om-card" role="listitem">
-              <Button variant="plain" className="om-nav-item om-asset-list-open" onClick={() => { reportGameAssetClick('open_game', game); openGameStudio(game.id); }}>
-                <span className="om-asset-list-thumb om-media-surface">
-                  <RiGamepadLine size={18} />
-                </span>
-                <span className="om-asset-list-main">
-                  <strong title={gameTitle}>{gameTitle}</strong>
-                  <ProjectCreatorMeta
-                    ownerName={game.ownerName}
-                    ownerAvatarUrl={game.ownerAvatarUrl}
-                    isOwner={game.isOwner}
-                    currentUser={currentUser}
-                    fallbackLabel={t(genreLabels[game.genre])}
-                    timeLabel={timeLabel}
-                  />
-                </span>
-                {isTeamWorkspace && (
-                  <span className="om-asset-visibility-pill">
-                    {isTeamItem ? <RiGroupLine size={12} /> : <RiLockLine size={12} />}
-                    {isTeamItem ? t('Team') : t('Private')}
-                  </span>
-                )}
-                <span className="om-asset-type-pill">{`# ${t(genreLabels[game.genre])}`}</span>
-              </Button>
-              <ProjectCardMoreMenu
-                variant="list"
-                visibility={game.visibility}
-                isTeamWorkspace={isTeamWorkspace}
-                canToggleVisibility={canManage}
-                canRename={canManage}
-                canDelete={canManage}
-                callbacks={actions ? {
-                  busy: actions.busyId === game.id,
-                  deleteKind: 'delete',
-                  onToggleVisibility: actions.onToggleVisibility ? next => actions.onToggleVisibility!(game, next) : undefined,
-                  onRename: actions.onRename ? () => actions.onRename!(game) : undefined,
-                  onDelete: actions.onDelete ? () => actions.onDelete!(game) : undefined,
-                } : undefined}
-              />
-            </div>
+            <ProjectListRowShell
+              key={game.id}
+              title={title(game)}
+              thumb={<RiGamepadLine size={18} />}
+              ownerName={game.ownerName}
+              ownerAvatarUrl={game.ownerAvatarUrl}
+              isOwner={game.isOwner}
+              currentUser={currentUser}
+              fallbackLabel={t(genreLabels[game.genre])}
+              timeLabel={formatRelativeTime(game.updatedAt || game.createdAt, t)}
+              visibility={game.visibility}
+              isTeamWorkspace={isTeamWorkspace}
+              typePill={`# ${t(genreLabels[game.genre])}`}
+              selecting={selecting}
+              canManage={canManage}
+              canSelect={!readOnly}
+              isSelected={selecting && !readOnly && Boolean(selection?.isSelected(game.id))}
+              onToggle={() => selection?.onToggle(game.id)}
+              onOpen={() => { reportGameAssetClick('open_game', game); openGameStudio(game.id); }}
+              menu={
+                <ProjectCardMoreMenu
+                  variant="list"
+                  visibility={game.visibility}
+                  isTeamWorkspace={isTeamWorkspace}
+                  canToggleVisibility={canManage}
+                  canRename={canManage}
+                  canDelete={canManage}
+                  callbacks={buildProjectMenuCallbacks(game, actions, 'delete')}
+                />
+              }
+            />
           );
         })}
       </div>
     );
   }
-  return <div className="om-asset-grid">{shown.map(game => <GameAssetTile key={game.id} game={game} isTeamWorkspace={isTeamWorkspace} readOnly={readOnly} currentUser={currentUser} actions={actions} />)}</div>;
+  return <div className="om-asset-grid" data-card-size={cardSize}>{shown.map(game => <GameAssetTile key={game.id} game={game} isTeamWorkspace={isTeamWorkspace} readOnly={readOnly} currentUser={currentUser} actions={actions} selection={selection} />)}</div>;
 }
 
 export function estimateGameRowColumns(): number {
@@ -396,6 +408,8 @@ export function estimateGameRowColumns(): number {
 /** The All category: one row of the newest games above the library, hidden when there are none. */
 export function GameAssetsRow({
   data,
+  query = '',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
@@ -405,6 +419,8 @@ export function GameAssetsRow({
   onViewAll,
 }: {
   data: MyGames;
+  query?: string;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
@@ -414,13 +430,29 @@ export function GameAssetsRow({
   onViewAll: () => void;
 }) {
   const { t } = useI18n();
+  const title = useGameTitle();
   const row = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(estimateGameRowColumns);
   useEffect(() => {
     onColumnsChange?.(columns);
   }, [columns, onColumnsChange]);
-  const loadingSkeleton = data.games === null && !data.error && readCachedHasMyGames();
-  const count = data.games?.length ?? 0;
+  const loadingSkeleton = !query.trim() && data.games === null && !data.error && readCachedHasMyGames();
+  const matchedGames = useMemo(() => {
+    const base = data.games ?? [];
+    if (!query.trim()) return base;
+    return rankSearchResults(base, query, game => ({
+      id: game.id,
+      title: title(game),
+      subtitle: t(genreLabels[game.genre]),
+      description: game.description,
+      tags: [game.genre, ...(game.style ? [game.style] : []), ...(game.setting ? [game.setting] : [])],
+      aliases: [
+        game.title,
+        ...Object.values(game.i18n ?? {}).flatMap(loc => [loc?.title ?? '', loc?.description ?? '']),
+      ],
+    })).map(r => r.item);
+  }, [data.games, query, title, t]);
+  const count = matchedGames.length;
   const visible = loadingSkeleton || count > 0;
   useLayoutEffect(() => {
     const element = row.current;
@@ -462,6 +494,6 @@ export function GameAssetsRow({
   return <section className="om-asset-games" aria-label={t('Games')}>
     <header className="om-asset-games-heading"><h2 className="om-subtitle">{t('Games')}</h2>
       <Button variant="plain" className="om-nav-item" data-compact onClick={() => { reportGameAssetClick('view_all_games'); onViewAll(); }}>{t('View all')}<RiArrowRightSLine size={14} /></Button></header>
-    <div ref={row} className="om-asset-grid">{data.games!.slice(0, columns).map(game => <GameAssetTile key={game.id} game={game} isTeamWorkspace={isTeamWorkspace} readOnly={readOnly} currentUser={currentUser} actions={actions} selection={selection} />)}</div>
+    <div ref={row} className="om-asset-grid" data-card-size={cardSize}>{matchedGames.slice(0, columns).map(game => <GameAssetTile key={game.id} game={game} isTeamWorkspace={isTeamWorkspace} readOnly={readOnly} currentUser={currentUser} actions={actions} selection={selection} />)}</div>
   </section>;
 }

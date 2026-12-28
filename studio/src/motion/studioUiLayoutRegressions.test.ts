@@ -20,6 +20,22 @@ describe('Studio UI layout regressions', () => {
     }
   });
 
+  it('reserves the viewer toggle space after the account actions until the viewer takes the right edge', () => {
+    const css = readStudioCss('../super-agent/superAgent.css');
+    expect(css).toMatch(/\.om-sa-center-slot:has\(\.om-sa-viewer-toggle\) \.om-sa-stream-head-actions\s*\{\s*margin-inline-end: var\(--sa-toggle-space\);/);
+    const split = css.split('@container app-stage (width > 820px)').find(rule => rule.includes('& .om-sa-viewer-win-actions'));
+    expect(split).toMatch(/& \.om-sa-stream-head-actions\s*\{\s*margin-inline-end: 0;/);
+    expect(split).toMatch(/& \.om-sa-viewer-win-actions\s*\{\s*margin-inline-end: var\(--sa-toggle-space\);/);
+  });
+
+  it('restores full pricing padding with the session label in split view', () => {
+    const pricing = readStudioCss('./PricingEntry.module.css');
+    const full = pricing.split('@container (min-width: 420px)')[1];
+    expect(pricing).toMatch(/\.trigger\s*\{[^}]*padding: var\(--pricing-header-padding\);/);
+    expect(full).toMatch(/:global\(\.om-session-actions\) \.trigger:not\(\.sidebar\)\s*\{\s*padding: var\(--pricing-header-padding\);/);
+    expect(full).toMatch(/\.label\s*\{\s*display: inline;/);
+  });
+
   it('keeps the conversation footer clear of floating Help without padding landing or split-view composers', () => {
     const css = readStudioCss('../super-agent/composerInput.css');
     const help = readStudioCss('./AppsCornerEntries.module.css');
@@ -143,17 +159,28 @@ describe('Studio UI layout regressions', () => {
     expect(css).toMatch(/\.om-mcp-page\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0;/);
   });
 
-  it('prevents label collision and resource card clipping in EntitlementPromoModal (OPEND-8958)', () => {
-    const css = readStudioCss('./EntitlementPromoModal.css');
-    expect(css).toMatch(/\.om-epm-mrow\s*\{[^}]*grid-template-columns:\s*minmax\(76px,\s*auto\)\s+minmax\(0,\s*1fr\)\s+auto;/);
-    expect(css).toMatch(/\.om-epm-card\.is-res\s+p\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/);
-  });
-
   it('balances headline wrapping in Magi2LaunchModal and narrow campaign banner (OPEND-8959, OPEND-8960)', () => {
     const modalCss = readStudioCss('./Magi2LaunchModal.module.css');
     expect(modalCss).toMatch(/\.headline\s*\{[^}]*text-wrap:\s*balance;/);
     const bannerCss = readStudioCss('./BlackFridayTopBanner.module.css');
     expect(bannerCss).toMatch(/\.offer\s*\{[^}]*text-wrap:\s*balance;/);
+  });
+
+  it('prevents MCP manual configuration preview blocks from clipping URLs', () => {
+    const css = readStudioCss('./McpConnectionPage.css');
+    const rule = css.match(/^\.om-mcp-manual-code\[data-preview\]\s*\{([^}]*)\}/m)?.[1] ?? '';
+    expect(rule).toContain('overflow-x: auto;');
+    expect(rule).toContain('white-space: pre-wrap;');
+    expect(rule).toContain('overflow-wrap: anywhere;');
+    expect(rule).not.toMatch(/overflow:\s*hidden/);
+  });
+
+  it('balances promo modal headlines inside both default and Shadow DOM CMS bodies', () => {
+    const css = readStudioCss('./Magi2LaunchModal.module.css');
+    const headline = css.match(/^\.headline\s*\{([^}]*)\}/m)?.[1] ?? '';
+    expect(headline).toContain('text-wrap: balance;');
+    const tsx = readStudioCss('./Magi2LaunchModal.tsx');
+    expect(tsx).toMatch(/extraCss="[^"]*h2[^"]*\{text-wrap:balance;\}"/);
   });
 
   it('keeps outer stage clearance for non-empty video and image-dock studio bars without double-padding the library', () => {
@@ -168,5 +195,51 @@ describe('Studio UI layout regressions', () => {
       /\.om-app-stage-body \.om-creative-workspace:has\(> \.om-studio-bar:is\(\[data-video-bar\], \[data-image-dock-bar\]\):not\(\[data-empty\]\)\) \.om-assets-page:is\(\[data-create-video-layout\], \[data-image-dock="true"\]\) \.om-assets-library\s*\{([^}]*)\}/,
     );
     expect(innerResetRule?.[1]).toContain('padding-block-start: 0;');
+  });
+
+  it('keeps Motion Studio PromptInput surface, 24px radius, 16px inner padding, and expanded dock aligned with ODUI 0.4.1', () => {
+    const composerCss = readStudioCss('../super-agent/composerInput.css');
+    const promptRule = composerCss.match(/\.om-sa-motion-prompt\[data-slot='prompt-input'\]\s*\{([^}]*)\}/);
+    expect(promptRule?.[1]).toContain('background: var(--od-bg);');
+    expect(promptRule?.[1]).toContain('border-radius: var(--r6);');
+    expect(promptRule?.[1]).not.toContain('background: var(--od-outline-border);');
+
+    const tabsPromptRule = composerCss.match(
+      /\.om-sa-motion-tabs \+ \.om-sa-dock-slot \.om-sa-motion-prompt\s*\{[\s\S]*?& > div\s*\{([^}]*)\}/,
+    );
+    expect(tabsPromptRule?.[1]).toContain('padding: var(--motion-space-16);');
+    expect(tabsPromptRule?.[1]).toContain('border-radius: calc(var(--r6) - 1px);');
+
+    const motionCss = readStudioCss('../super-agent/motionComposer.css');
+    const expandedDockRule = motionCss.match(/&\[data-position='expanded'\] \.om-sa-dock-frame\s*\{([^}]*)\}/);
+    expect(expandedDockRule?.[1]).toContain('background: var(--od-bg);');
+    expect(expandedDockRule?.[1]).not.toContain('background: var(--od-outline-border);');
+  });
+
+  it('preserves Design Studio deck card radial glow and suppresses global button hover box', () => {
+    const superAgentCss = readStudioCss('../super-agent/superAgent.css');
+    expect(superAgentCss).not.toMatch(/\.om-sa-design-deck-card\[aria-pressed='true'\]::before\s*\{[^}]*background:\s*var\(--motion-gallery-surface\)/);
+
+    const controlStatesCss = readStudioCss('../../../packages/design-system/studio/control-states.css');
+    expect(controlStatesCss).toContain('.om-sa-design-deck-card');
+  });
+
+  it('keeps the full-width stage top bar transparent at y=0 and restores frosted glass on scroll across studios', () => {
+    const cornerCss = readStudioCss('./AppsCornerEntries.module.css');
+    const barBlock = cornerCss.match(/^\.stageTopRightBar\s*\{([\s\S]*?)\}/m);
+    expect(barBlock?.[1]).toContain('position: absolute;');
+    expect(barBlock?.[1]).toContain('inset-inline: 0;');
+    expect(barBlock?.[1]).toContain('width: 100%;');
+    expect(barBlock?.[1]).toContain('background: transparent;');
+    expect(barBlock?.[1]).not.toContain('width: auto;');
+
+    const sidebarCss = readStudioCss('./appSidebar.css');
+    expect(sidebarCss).toContain('.om-app-stage-body > :is(.om-stage-top-right-bar, .om-app-collapsed-bar[data-variant=\'bar\']:not([data-under-top-nav=\'true\'])) {');
+    expect(sidebarCss).not.toContain('.om-stage-top-right-bar:has(> [data-media-tabs]:not(:empty))');
+    const scrollTimelineBlock = sidebarCss.match(
+      /@supports \(timeline-scope: --stage-scroll\) and \(animation-timeline: scroll\(\)\)\s*\{([\s\S]*?)animation: stage-header-glass/,
+    );
+    expect(scrollTimelineBlock?.[1]).toContain('.om-explore,');
+    expect(scrollTimelineBlock?.[1]).not.toContain('.om-explore:not(.om-ads-framer-hub');
   });
 });

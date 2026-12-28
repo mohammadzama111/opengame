@@ -3,13 +3,11 @@ import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import { use, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { Dropdown, DropdownContent, DropdownItem, DropdownSeparator, DropdownTrigger } from 'open-design-ui/dropdown';
+import { Modal } from 'open-design-ui/modal';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiFolderFill from 'open-design-ui/icons/folder-fill';
-import RiCloseLine from 'open-design-ui/icons/close-line';
-import { Dialog } from '@base-ui/react/dialog';
 import { api } from '@/api/client';
 import { RecentProjectTrack } from '../home/RecentProjects';
 import { PortalContainer } from '../../productRoot';
@@ -29,6 +27,7 @@ import { getLocalizedInteractiveTemplates, localizeInteractiveTemplateMeta } fro
 import type { InteractiveStoryDocument, InteractiveStorySummary, InteractiveTemplateMeta } from '@shared/interactive-types';
 import { InteractiveShareModal } from './InteractiveShareModal';
 import { normalizeTrackingTemplateId } from '@shared/tracking-config';
+import { isCloudGuest, requestHostAuth } from '@/api/cloud';
 import { interactiveApi } from '@/api/interactive';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { LazyStyle } from '../common/LazyStyle';
@@ -61,6 +60,7 @@ export function ScriptImport({ zh, busy, onImport }: {
         onChange={event => update(event.target.value)}
         placeholder={hub.scriptExample} />
       {error && <span role="alert">{hub[error]}</span>}
+      <span className="otv-muted" data-testid="interactive-script-file-hint">{hub.scriptFileHint}</span>
       <div style={row}>
         <Button variant="secondary" icon={<RiUploadLine />} disabled={busy || reading} onClick={pick}>
           {hub.chooseFile}
@@ -178,6 +178,11 @@ export function InteractiveHubView() {
     storiesLoading,
   } = deriveInteractiveHubStoriesState(stories, loadError);
   useEffect(() => {
+    if (isCloudGuest()) {
+      setLoadError(false);
+      setStories([]);
+      return;
+    }
     let cancelled = false;
     setLoadError(false);
     interactiveApi.listAllStories().then(result => {
@@ -226,6 +231,10 @@ export function InteractiveHubView() {
     void navigate(`${buildWorkspacePath(owner, 'interactive', canvasId)}?${params}`);
   }
   async function run(operation: () => Promise<void>) {
+    if (isCloudGuest()) {
+      requestHostAuth('/interactive', 'template_use');
+      return;
+    }
     if (busy || readOnly) return;
     setBusy(true);
     try {
@@ -311,7 +320,7 @@ export function InteractiveHubView() {
       actions: (
         <div className="otv-film-menu">
           <Dropdown>
-            <DropdownTrigger render={<IconButton size="sm" variant="ghost" icon={<RiMoreLine />} disabled={busy}
+            <DropdownTrigger render={<Button size="sm" variant="ghost" icon={<RiMoreLine />} disabled={busy}
               aria-label={t.workspace.moreActions} title={t.workspace.moreActions} data-testid={`interactive-more-${item.id}`} />} />
             <DropdownContent container={portal} placement="bottom-end" positionerClassName="otv-od-positioner">
               <DropdownItem icon={<RiPlayFill />} data-testid={`interactive-play-${item.id}`}
@@ -401,49 +410,47 @@ export function InteractiveHubView() {
           refreshing={refreshingTemplates} onRefresh={refreshTemplates}
           onCreate={templateId => create({ mode: 'template', templateId })} />
       </div>
-      <Dialog.Root open={canvasOpen && !readOnly} onOpenChange={setCanvasOpen}>
-        <Dialog.Portal container={portal}>
-          <Dialog.Viewport className="otv-modal-backdrop">
-            <Dialog.Popup className="otv-modal otv-source-modal">
-              <div className="otv-modal-header">
-                <Dialog.Title className="otv-modal-title">{hub.importExisting}</Dialog.Title>
-                <Dialog.Close render={<IconButton variant="ghost" size="sm" aria-label={t.app.close} icon={<RiCloseLine size={16} />} />} />
-              </div>
-              <div className="otv-source-body">
-                <SelectDropdown
-                  testId="interactive-project"
-                  variant="outline"
-                  size="sm"
-                  ariaLabel={hub.selectProject}
-                  placeholder={hub.noProjects}
-                  disabled={busy || !projects.length}
-                  value={project?.id ?? ''}
-                  style={{ width: '100%' }}
-                  options={projects.map(item => ({ value: item.id, label: item.name }))}
-                  onValueChange={nextId => { setProjectId(nextId); setCanvasId(''); }}
-                />
-                <SelectDropdown
-                  testId="interactive-canvas"
-                  variant="outline"
-                  size="sm"
-                  ariaLabel={hub.projectCanvas}
-                  placeholder={remoteId && loaded?.id !== remoteId ? t.app.loading : hub.noCanvases}
-                  disabled={busy || !canvas}
-                  value={canvas?.id ?? ''}
-                  style={{ width: '100%' }}
-                  options={canvases.map(item => ({ value: item.id, label: item.name }))}
-                  onValueChange={setCanvasId}
-                />
-                <Button data-testid="interactive-import-canvas" disabled={!project || !canvas || busy} onClick={() => void run(async () => {
-                  trackUiClick('interactive', 'import_canvas', { work_id: project.id, trigger: 'hub' });
-                  const { story } = await interactiveApi.importFromCanvas(project.id, { canvasId: canvas.id });
-                  open(project.id, story.id, false, canvas.id);
-                })}>{hub.importCreate}</Button>
-              </div>
-            </Dialog.Popup>
-          </Dialog.Viewport>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <Modal
+        open={canvasOpen && !readOnly}
+        size="lg"
+        title={hub.importExisting}
+        labels={{ close: t.app.close }}
+        footer={null}
+        className="otv-source-modal"
+        onOpenChange={setCanvasOpen}
+      >
+        <div className="otv-source-body">
+          <SelectDropdown
+            testId="interactive-project"
+            variant="outline"
+            size="sm"
+            ariaLabel={hub.selectProject}
+            placeholder={hub.noProjects}
+            disabled={busy || !projects.length}
+            value={project?.id ?? ''}
+            style={{ width: '100%' }}
+            options={projects.map(item => ({ value: item.id, label: item.name }))}
+            onValueChange={nextId => { setProjectId(nextId); setCanvasId(''); }}
+          />
+          <SelectDropdown
+            testId="interactive-canvas"
+            variant="outline"
+            size="sm"
+            ariaLabel={hub.projectCanvas}
+            placeholder={remoteId && loaded?.id !== remoteId ? t.app.loading : hub.noCanvases}
+            disabled={busy || !canvas}
+            value={canvas?.id ?? ''}
+            style={{ width: '100%' }}
+            options={canvases.map(item => ({ value: item.id, label: item.name }))}
+            onValueChange={setCanvasId}
+          />
+          <Button data-testid="interactive-import-canvas" disabled={!project || !canvas || busy} onClick={() => void run(async () => {
+            trackUiClick('interactive', 'import_canvas', { work_id: project.id, trigger: 'hub' });
+            const { story } = await interactiveApi.importFromCanvas(project.id, { canvasId: canvas.id });
+            open(project.id, story.id, false, canvas.id);
+          })}>{hub.importCreate}</Button>
+        </div>
+      </Modal>
       {standalone && shareTarget && (
         <InteractiveShareModal
           projectId={shareTarget.projectId}

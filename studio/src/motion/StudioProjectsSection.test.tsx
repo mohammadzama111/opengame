@@ -13,12 +13,12 @@ import {
   useMyDesignProjects,
   useMyMotionProjects,
   useMyTvProjects,
-  useTrashedDesignProjects,
   type AssetVisibilityFilter,
   type MyDesignProjects,
   type MyMotionProjects,
   type MyTvProjects,
 } from './StudioProjectsSection';
+import { useTrashedDesignProjects } from './TrashedStudioProjectsSection';
 import { GameAssetsGrid, useMyGames, type MyGames } from './game/GameAssetsSection';
 import type { GameCard } from '../../../shared/game-contract';
 import { gameApi } from './game/gameCatalogRuntime';
@@ -80,6 +80,18 @@ describe('StudioProjectsSection visibility filtering & workspace-switch cache cl
     vi.unstubAllGlobals();
     vi.useRealTimers();
     setCachedCloudDisklessMode(null);
+  });
+
+  it('does not load TV projects in unconfigured cloud shells', async () => {
+    setCachedCloudDisklessMode(true);
+    const request = vi.fn();
+    vi.stubGlobal('fetch', request);
+    function Probe() {
+      useMyTvProjects(true, 'workspace');
+      return null;
+    }
+    await act(async () => root.render(<Probe />));
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('filters team-shared vs private Design projects accurately and shows Team badge in team workspaces', async () => {

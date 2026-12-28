@@ -761,28 +761,34 @@ export async function runWorkflow(
 export async function recoverVideoOrder(
   ctx: WorkflowActionContext,
   orderId: string,
+  fallbackCanvasId?: string,
 ): Promise<void> {
   const { store, applyRemoteCanvas, flushBeforeMutation } = ctx;
   const get = store.getState;
   const project = get().getActiveProject();
-  if (!project) return;
-  const order = project.videoOrders?.find(o => o.id === orderId)
-    ?? cloudVideoCheck(get().jobs.find(job => job.projectId === project.id && job.id === orderId));
-  if (!order || !await flushBeforeMutation(project.id, order.canvasId)) return;
+  const order = project?.videoOrders?.find(o => o.id === orderId || o.jobId === orderId);
+  const job = get().jobs.find(j => j.id === orderId && j.projectId === project?.id);
+  const canvasId = order?.canvasId ?? job?.canvasId ?? fallbackCanvasId ?? get().activeCanvasId ?? undefined;
+  if (!project || !canvasId || (!order && !job) || !await flushBeforeMutation(project.id, canvasId)) return;
   const copy = (await import('../i18n/video-orders')).videoOrders[get().locale];
   try {
-    const result = await api.recoverVideoOrder(project.id, orderId);
-    const notice = videoRecoveryNotice(getTranslations(get().locale).videoRecovery, result, order);
+    const result = await api.recoverVideoOrder(project.id, order?.id ?? orderId);
+    const original = cloudVideoCheck(job) ?? order;
+    const notice = original && !result.recovering && !result.settled
+      && videoRecoveryNotice(getTranslations(get().locale).videoRecovery, result, original);
     if (notice) {
       get().pushToast(notice, 'warning');
       return;
     }
     if (result.canvas) {
-      applyRemoteCanvas(project.id, order.canvasId, result.canvas);
+      applyRemoteCanvas(project.id, canvasId, result.canvas);
       void get().refreshProjectAssets(project.id);
     }
     if (result.status === 'pending') {
-      get().pushToast(copy.processing, 'info');
+      get().pushToast(result.waitTimedOut === 'needs_reconciliation' ? copy.reconciling : copy.processing, 'info');
+    } else if (result.status === 'running' || result.status === 'queued') {
+      get().pushToast(result.recovering || result.settled ? copy.recoveringTransfer : copy.processing, 'info');
+      void get().refreshProjectJobs(project.id);
     } else if (result.status === 'failed' || result.status === 'cancelled') {
       get().pushToast(copy.failed, 'warning');
     } else {

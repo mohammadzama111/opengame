@@ -1,7 +1,6 @@
 import { useStudioPortalContainer } from '../components/ui/PortalContainer';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import {
   useCallback,
   useEffect,
@@ -12,6 +11,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { assetMediaUrl } from '../../../shared/asset-library';
+import { apiPath, readPublicBase } from '../../../shared/public-base';
 import { gameResourceUrl } from '../gameHostBoundary/api';
 import type { SuperAgentArtifact } from '../../../shared/super-agent';
 import { useI18n } from '../i18n/I18n';
@@ -24,9 +24,22 @@ const LIGHTBOX_ZOOM_MIN = 0.25;
 const LIGHTBOX_ZOOM_MAX = 3;
 const LIGHTBOX_ZOOM_STEP = 0.25;
 
+const PRESERVED_SERVICE_API_RE = /^\/api\/(?:opentv|design)(?:\/|$)/i;
+
 export function normalizeMediaUrl(raw?: string | null): string | null {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
+  if (PRESERVED_SERVICE_API_RE.test(trimmed)) {
+    return gameResourceUrl(apiPath(trimmed)) || null;
+  }
+  const activeApiPrefix = readPublicBase()?.apiPrefix;
+  if (
+    activeApiPrefix
+    && trimmed.startsWith(activeApiPrefix)
+    && PRESERVED_SERVICE_API_RE.test(trimmed.slice(activeApiPrefix.length))
+  ) {
+    return gameResourceUrl(apiPath(trimmed)) || null;
+  }
   return gameResourceUrl(trimmed.replace(/^\/api\//, '/motion-api/')) || null;
 }
 
@@ -404,7 +417,7 @@ export function MediaPreviewLightbox({
             <div className="om-sa-lightbox-actions">
               {hasGalleryNav && (
                 <div className="om-sa-lightbox-control-group" role="group" aria-label={t('Preview')}>
-                  <IconButton size="xs"
+                  <Button size="xs"
                     variant="ghost"
                     className="om-sa-supporting-icon-btn"
                     aria-label={t('Previous preview')}
@@ -415,7 +428,7 @@ export function MediaPreviewLightbox({
                   <span className="om-sa-lightbox-counter" aria-live="polite">
                     {safeIndex + 1}/{items.length}
                   </span>
-                  <IconButton size="xs"
+                  <Button size="xs"
                     variant="ghost"
                     className="om-sa-supporting-icon-btn"
                     aria-label={t('Next preview')}
@@ -428,7 +441,7 @@ export function MediaPreviewLightbox({
 
               {isImage && !failed && (
                 <div className="om-sa-lightbox-control-group" role="group" aria-label={t('Zoom in')}>
-                  <IconButton size="xs"
+                  <Button size="xs"
                     variant="ghost"
                     className="om-sa-supporting-icon-btn"
                     aria-label={t('Zoom out')}
@@ -447,7 +460,7 @@ export function MediaPreviewLightbox({
                   >
                     {Math.round(zoom * 100)}%
                   </Button>
-                  <IconButton size="xs"
+                  <Button size="xs"
                     variant="ghost"
                     className="om-sa-supporting-icon-btn"
                     aria-label={t('Zoom in')}
@@ -500,7 +513,7 @@ export function MediaPreviewLightbox({
                 <span>{t('Open in Viewer')}</span>
               </Button>
 
-              <IconButton size="xs"
+              <Button size="xs"
                 variant="ghost"
                 className="om-sa-supporting-icon-btn"
                 aria-label={t('Close preview')}

@@ -157,6 +157,14 @@ test('OPEND-8424: POST /projects/:id/video-orders/:orderId/recover preserves wor
   assert.ok(executedSql.some(sql => sql.includes('SET inspect_at = now()')));
   assert.ok(!executedSql.some(sql => sql.includes('UPDATE tv_jobs') || sql.includes('SET task_id')));
 
+  currentOrder = { ...currentOrder, orderStatus: 'running', jobStatus: 'running', errorCode: 'SETTLED_MEDIA_PERSIST_FAILED' };
+  payload = { task_id: 'amr-task-77', status: 'succeeded', phase: 'completed' };
+  assert.deepEqual(await (await recover()).json(), {
+    status: 'running', recovering: true, settled: true, upstreamTaskId: 'amr-task-77',
+    upstreamStatus: 'succeeded', upstreamPhase: 'completed', safeToRetry: false, waitTimedOut: false,
+  });
+  assert.ok(!executedSql.some(sql => sql.includes('UPDATE tv_jobs') || sql.includes('SET task_id')));
+
   currentOrder = { ...currentOrder, orderStatus: 'failed', jobStatus: 'failed', errorCode: 'UPSTREAM_REQUEST_STATE_UNKNOWN' };
   executedSql.length = 0;
   for (const [status, phase] of [['running', 'needs_reconciliation'], ['succeeded', 'completed']]) {
@@ -183,7 +191,7 @@ test('OPEND-8424: POST /projects/:id/video-orders/:orderId/recover preserves wor
   });
   currentOrder.errorCode = 'UPSTREAM_TASK_FAILED';
   assert.equal((await (await recover()).json()).status, 'failed');
-  assert.deepEqual(inspected, Array(4).fill('amr-task-77'));
+  assert.deepEqual(inspected, Array(5).fill('amr-task-77'));
   assert.ok(!executedSql.some(sql => /UPDATE|INSERT|DELETE/.test(sql)));
   assert.equal(receiptCalled, 0);
 

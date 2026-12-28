@@ -7,8 +7,15 @@
   min-width: 0;
   height: 100%;
   min-height: 0;
+  box-sizing: border-box;
   overflow: hidden;
-  background: var(--bg-canvas);
+  background: color-mix(in srgb, var(--od-card, var(--od-panel)) 12%, var(--od-bg));
+}
+
+/* Reserve top clearance for the floating host controls (.om-stage-top-right-bar / .om-app-collapsed-bar)
+   strictly within Short Drama Studio without touching shared shell stylesheets. */
+.om-app-stage-body .om-tv-studio-host:not([hidden]) {
+  padding-block-start: var(--stage-inset, 0px);
 }
 
 .om-tv-studio-host[hidden] {
@@ -19,50 +26,8 @@
   display: block;
   width: 100%;
   height: 100%;
+  min-height: 0;
   flex: 1 1 auto;
   border: 0;
-  background: var(--bg-canvas);
-}
-
-.om-tv-studio-guest {
-  display: grid;
-  place-items: center;
-  flex: 1 1 auto;
-  width: 100%;
-  min-height: 0;
-  padding: var(--motion-space-32) var(--motion-space-24);
-  background: var(--bg-canvas);
-}
-
-.om-tv-studio-guest-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--motion-space-14);
-  width: min(100%, 440px);
-  padding: var(--motion-space-32) var(--motion-space-28);
-  border-radius: var(--motion-radius-xl);
-  border: 1px solid var(--motion-border-subtle);
-  background: var(--design-card);
-  text-align: center;
-}
-
-.om-tv-studio-guest-card h1 {
-  margin: 0;
-  font-size: var(--motion-text-title);
-}
-
-.om-tv-studio-guest-card p {
-  margin: 0;
-  line-height: 1.6;
-}
-
-.om-tv-studio-guest-icon {
-  display: grid;
-  place-items: center;
-  width: 52px;
-  height: 52px;
-  border-radius: var(--motion-radius-lg);
-  background: var(--motion-inset);
-  color: var(--motion-strong);
+  background: color-mix(in srgb, var(--od-card, var(--od-panel)) 12%, var(--od-bg));
 }

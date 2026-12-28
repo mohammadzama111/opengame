@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { SIGNUP_RESTRICTED, signupRestrictionMessage } from './signup-restriction.ts';
-import { GatewayError, MissingSignupOptionsError } from './model-gateway.ts';
+import { classifyGatewayError, GatewayError, MissingSignupOptionsError } from './model-gateway.ts';
+import { readInvalidAmrVideoParams } from './amr-video-adaptation.ts';
+import { readBodyRetryAfterMs } from './opendesign-media-observer.ts';
 
 export function parseErrorBody(rawText: string): Record<string, unknown> {
   try {
@@ -32,4 +34,35 @@ export function signupRestrictionError(status: number, body: Record<string, unkn
   const { field, allowed, defaultValue } = parsed.data;
   const message = signupRestrictionMessage({ [field]: { allowedValues: allowed, defaultValue } });
   return new GatewayError(SIGNUP_RESTRICTED, message, options);
+}
+
+export function readErrorDetails(body: Record<string, unknown>, headerRetryAfterMs?: number) {
+  const error = body.error && typeof body.error === 'object' && !Array.isArray(body.error)
+    ? body.error as Record<string, unknown>
+    : undefined;
+  const rawCode = [error?.code, error?.error_code, body.error_code, body.code, body.error].find(
+    (code): code is string => typeof code === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(code),
+  );
+  const invalidParams = readInvalidAmrVideoParams(body, error);
+  const status = error?.status ?? body.status;
+  const retryAfterMs = headerRetryAfterMs ?? readBodyRetryAfterMs(body, error);
+  return {
+    rawCode,
+    ...(invalidParams.length > 0 ? { invalidParams } : {}),
+    status: typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined,
+    retryable: typeof error?.retryable === 'boolean' ? error.retryable : undefined,
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+  };
+}
+
+export function httpGatewayError(status: number, body: Record<string, unknown> = {}, headerRetryAfterMs?: number): GatewayError {
+  const restriction = signupRestrictionError(status, body);
+  if (restriction) return restriction;
+  const details = readErrorDetails(body, headerRetryAfterMs);
+  const error = classifyGatewayError({
+    ...details,
+    status,
+    retryable: details.retryable ?? (status === 408 || status === 429 || status >= 500),
+  });
+  return new GatewayError(error.code, error.message, { ...error, status, ...(details.invalidParams ? { invalidParams: details.invalidParams } : {}) });
 }

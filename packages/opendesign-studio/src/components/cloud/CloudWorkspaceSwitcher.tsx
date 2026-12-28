@@ -1,14 +1,15 @@
 import { ChevronDown, Plus } from '../../shims/lucide-icons';
+import { Button } from 'open-design-ui/button';
 import {
-  Button, Dropdown, DropdownContent, DropdownItem, DropdownRadioGroup, DropdownRadioItem,
+  Dropdown, DropdownContent, DropdownItem, DropdownRadioGroup, DropdownRadioItem,
   DropdownSeparator, DropdownTrigger,
-} from 'open-design-ui';
+} from 'open-design-ui/dropdown';
 import styles from './CloudProjectsHome.module.css';
 import type { WorkspaceCollabContext, WorkspaceDirectoryItem } from '../../shims/contracts';
 import { useEffect, useRef, useState } from 'react';
 import { workspaceLabel } from './workspace-label';
 import { useI18n } from '../../i18n';
-import { teamConsoleUrl } from '../EntryNavRail';
+import { teamCreateConsoleUrl } from '../EntryNavRail';
 import { cloudDirectory, type useCloudWorkspaceSession } from './useCloudWorkspaceSession';
 
 export function CloudWorkspaceSwitcher({ context, select, disabled }: {
@@ -68,7 +69,7 @@ export function CloudWorkspaceSwitcher({ context, select, disabled }: {
         {base && /^https?:\/\//.test(base) && <>
           <DropdownSeparator />
           {items.length >= 50 ? <DropdownItem disabled>{t('workspaceSwitcher.limitReached')}</DropdownItem>
-            : <DropdownItem icon={<Plus />} render={<a href={teamConsoleUrl(base, 'create-team') ?? undefined} target="_blank" rel="noopener noreferrer" />}>
+            : <DropdownItem icon={<Plus />} render={<a href={teamCreateConsoleUrl(base) ?? undefined} target="_blank" rel="noopener noreferrer" />}>
               {t('workspaceSwitcher.createTeam')}
             </DropdownItem>}
         </>}

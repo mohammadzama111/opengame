@@ -45,11 +45,13 @@ import {
   computeTvQuoteFingerprint,
   createHttpPilotTvPort,
   dispatchPilotTvTool,
+  mapInternalTvError,
   parseQuoteNodeScopeIds,
   tvActorFromAuth,
   type PilotTvActor,
   type PilotTvPort,
 } from '../../src/mcp/pilot-tv-kernel.ts';
+import { classifyMcpToolError } from '../../src/mcp/tool-timeout.ts';
 import { PILOT_TURN_TOOL_NAMES, pilotTurnTools } from '../../src/mcp/pilot-turn-tools.ts';
 import { McpToolDispatcher } from '../../src/mcp/tool-dispatcher.ts';
 
@@ -2813,6 +2815,107 @@ describe('Cloud TV Kernel Bridge: Read Projections, Safety & Billing Redlines', 
     assert.equal(quoteResult.confirmationRequired, true);
   });
 
+  it('OPEND-9236: opendesign_verify(canvas_audit) fetches live model capabilities via PilotTvPort and enforces maxInputImages/durations over HTTP', async () => {
+    const auth = makePilotAuth();
+    const requestedUrls: string[] = [];
+    const graphWithCapViolations = {
+      aspectRatio: '9:16',
+      nodes: [
+        { id: 'c1', type: 'image', data: { role: 'character', aspectRatio: '9:16', prompt: 'Lead A', model: 'img-m' } },
+        { id: 'c2', type: 'image', data: { role: 'character', aspectRatio: '9:16', prompt: 'Lead B', model: 'img-m' } },
+        { id: 's1', type: 'image', data: { role: 'scene', aspectRatio: '9:16', prompt: 'Hall', model: 'img-m' } },
+        { id: 'v1', type: 'video', data: { mode: 'reference-to-video', aspectRatio: '9:16', durationSec: 12, generateAudio: true, prompt: 'Confrontation', model: 'vid-cap-2' } },
+      ],
+      edges: [
+        { id: 'e1', source: 'c1', target: 'v1', targetHandle: 'ref_image' },
+        { id: 'e2', source: 'c2', target: 'v1', targetHandle: 'ref_image' },
+        { id: 'e3', source: 's1', target: 'v1', targetHandle: 'ref_image' },
+      ],
+    };
+
+    const httpPort = createHttpPilotTvPort({
+      baseUrl: 'http://127.0.0.1:4999',
+      serviceToken: 'secret-cap-test',
+      fetchImpl: (async (url: string | URL | Request) => {
+        const strUrl = String(url);
+        requestedUrls.push(strUrl);
+        if (strUrl.includes('/models')) {
+          return new Response(
+            JSON.stringify({
+              models: [
+                {
+                  id: 'opendesign:vid-cap-2',
+                  modality: 'video',
+                  supportedModes: ['text-to-video', 'image-to-video', 'reference-to-video'],
+                  maxInputImages: 2,
+                  supportedDurations: [5, 10],
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            projectId: 'tv-cap-1',
+            canvasId: 'canvas-cap-1',
+            name: 'Cap Audit',
+            revision: '1',
+            aspectRatio: '9:16',
+            embedPath: '/opentv-app/project/tv-cap-1',
+            graph: graphWithCapViolations,
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    const { result } = await dispatchPilotTvTool(
+      'opendesign_verify',
+      { studio: 'tv', projectId: 'tv-cap-1', verifier: 'canvas_audit' },
+      auth,
+      httpPort,
+    );
+    const report = result as {
+      passed: boolean;
+      issues: Array<{ code: string; nodeId?: string; severity: string }>;
+    };
+    assert.ok(requestedUrls.some(u => /\/internal\/opentv\/models\?workspaceId=/.test(u)), 'canvas_audit must fetch live model capabilities');
+    assert.equal(report.passed, false);
+    assert.ok(report.issues.some(i => i.code === 'input_images_exceeded' && i.nodeId === 'v1'), JSON.stringify(report.issues));
+    assert.ok(report.issues.some(i => i.code === 'unsupported_shot_duration' && i.nodeId === 'v1'), JSON.stringify(report.issues));
+
+    // Fail-open: when /models is temporarily unavailable (503), canvas_audit still runs deterministic checks.
+    const degradedPort = createHttpPilotTvPort({
+      baseUrl: 'http://127.0.0.1:4999',
+      serviceToken: 'secret-cap-test',
+      fetchImpl: (async (url: string | URL | Request) => {
+        if (String(url).includes('/models')) {
+          return new Response(JSON.stringify({ error: 'CATALOG_UNAVAILABLE' }), { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({
+            projectId: 'tv-cap-1',
+            canvasId: 'canvas-cap-1',
+            name: 'Cap Audit',
+            revision: '1',
+            aspectRatio: '9:16',
+            embedPath: '/opentv-app/project/tv-cap-1',
+            graph: graphWithCapViolations,
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+    const degraded = await dispatchPilotTvTool(
+      'opendesign_verify',
+      { studio: 'tv', projectId: 'tv-cap-1', verifier: 'canvas_audit' },
+      auth,
+      degradedPort,
+    );
+    assert.equal((degraded.result as { verifier: string }).verifier, 'canvas_audit');
+  });
+
   it('presents interactive branching dramas via explicit storyId, auto-falls back on seed-only canvases, and guards invalid/missing storyIds', async () => {
     const seedOnlyGraph: TvCanvasGraphDocument = {
       aspectRatio: '9:16',
@@ -3159,5 +3262,74 @@ describe('Super Agent short-drama conversation', () => {
       await assert.rejects(dispatchPilotTvTool('opendesign_studio_action', args(params), actor, mock.port));
     }
     assert.equal(mock.calls.adaptDrama, 0);
+  });
+
+  it('SHD-1074: maps UNAVAILABLE_CLOUD_MODEL and entitlement/balance errors out of invalid_arguments and forwards x-od-app-user-id', async () => {
+    for (const status of [400, 403]) {
+      const err = mapInternalTvError(status, {
+        error: 'UNAVAILABLE_CLOUD_MODEL',
+        code: 'UNAVAILABLE_CLOUD_MODEL',
+        retryable: false,
+        unavailableModalities: ['image', 'video'],
+        message: 'UNAVAILABLE_CLOUD_MODEL: No cloud image/video models are currently available in this workspace.',
+      });
+      assert.equal(err.code, 'CLOUD_MODEL_UNAVAILABLE');
+      assert.equal(err.retryable, false);
+      assert.equal(err.details?.legacyCode, 'UNAVAILABLE_CLOUD_MODEL');
+      assert.deepEqual(err.details?.unavailableModalities, ['image', 'video']);
+      assert.deepEqual(classifyMcpToolError(err, 'product'), { code: 'forbidden', category: 'user' });
+    }
+
+    // Fixable HTTP 400 UNAVAILABLE_CLOUD_MODEL when workspace HAS available models stays INVALID_ARGUMENT (not retryable=false)
+    const fixableSlug = mapInternalTvError(400, {
+      error: 'UNAVAILABLE_CLOUD_MODEL',
+      code: 'UNAVAILABLE_CLOUD_MODEL',
+      invalidNodes: [{ nodeId: 'sfx-1', nodeType: 'audio', reason: 'capability_not_model' }],
+      availableModels: { image: ['nano-banana-3'], video: ['happywan'], audio: { tts: ['byteplus-tts-2'], music: [], sfx: [] } },
+      message: 'UNAVAILABLE_CLOUD_MODEL: Node "sfx-1" is not a valid cloud model ID.',
+    });
+    assert.equal(fixableSlug.code, 'INVALID_ARGUMENT');
+    assert.equal(fixableSlug.retryable, undefined);
+    assert.deepEqual(classifyMcpToolError(fixableSlug, 'product'), { code: 'invalid_arguments', category: 'product' });
+
+    // Rolling-deploy safe: legacy HTTP 400 UNAVAILABLE_CLOUD_MODEL with empty availableModels still maps to CLOUD_MODEL_UNAVAILABLE
+    const legacyEmpty = mapInternalTvError(400, {
+      error: 'UNAVAILABLE_CLOUD_MODEL',
+      code: 'UNAVAILABLE_CLOUD_MODEL',
+      invalidNodes: [{ nodeId: 'img-1', nodeType: 'image', reason: 'unavailable_model' }],
+      availableModels: { image: [], video: [], audio: { tts: [], music: [], sfx: [] } },
+      message: 'UNAVAILABLE_CLOUD_MODEL: No cloud image models are currently available in this workspace.',
+    });
+    assert.equal(legacyEmpty.code, 'CLOUD_MODEL_UNAVAILABLE');
+    assert.equal(legacyEmpty.retryable, false);
+    assert.deepEqual(classifyMcpToolError(legacyEmpty, 'product'), { code: 'forbidden', category: 'user' });
+
+    const balErr = mapInternalTvError(402, { error: 'INSUFFICIENT_BALANCE', message: 'Insufficient credits' });
+    assert.equal(balErr.code, 'INSUFFICIENT_BALANCE');
+    assert.equal(balErr.retryable, false);
+    assert.deepEqual(classifyMcpToolError(balErr, 'product'), { code: 'insufficient_balance', category: 'user' });
+
+    // Defensive fallback if an older caller wraps non-retryable UNAVAILABLE_CLOUD_MODEL under INVALID_ARGUMENT
+    const wrapped = new CloudError('INVALID_ARGUMENT', 'UNAVAILABLE_CLOUD_MODEL', {
+      status: 400,
+      retryable: false,
+      details: { legacyCode: 'UNAVAILABLE_CLOUD_MODEL', unavailableModalities: ['image'] },
+    });
+    assert.deepEqual(classifyMcpToolError(wrapped, 'product'), { code: 'forbidden', category: 'user' });
+
+    // tvActorFromAuth + createHttpPilotTvPort propagates x-od-app-user-id even without adapt_drama pilotIdentity
+    let capturedAppUserId: string | null = null;
+    const httpPort = createHttpPilotTvPort({
+      baseUrl: 'http://opentv.internal',
+      serviceToken: 'svc-tok',
+      fetchImpl: async (_url, init) => {
+        capturedAppUserId = new Headers(init?.headers).get('x-od-app-user-id');
+        return new Response(JSON.stringify({ models: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const actor = tvActorFromAuth(makePilotAuth({ appUserId: 'app-user-9269' }));
+    assert.equal(actor.appUserId, 'app-user-9269');
+    await httpPort.listModelCapabilities!(actor);
+    assert.equal(capturedAppUserId, 'app-user-9269');
   });
 });

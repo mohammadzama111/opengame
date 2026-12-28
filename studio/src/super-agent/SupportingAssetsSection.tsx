@@ -1,7 +1,6 @@
 import { useStudioPortalContainer } from '../components/ui/PortalContainer';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import {
   useCallback, useEffect, useLayoutEffect,
   useMemo,
@@ -19,7 +18,6 @@ import { VideoFrameThumbnail } from '../components/ui/VideoFrameThumbnail';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { ModelAssetPreview } from '../motion/ModelAssetPreview';
-import { ConcurrencyQueueUpgradeBar } from '../motion/monetization/ConcurrencyQueueUpgradeBar';
 import { useModelThumbnail } from '../motion/modelThumbnail';
 import { deterministicWaveform, resampleWaveform } from '../motion/soundPresets';
 import {
@@ -28,9 +26,11 @@ import {
   safeFilenameSlug,
   triggerFetchDownload,
 } from './ArtifactDeliverableCard';
+import { LiveMediaFailureGateButton } from './LiveMediaFailureGateButton';
 import { ParticleMatrixAudioCanvas, ParticleMatrixVisualCanvas } from './MediaLoadingParticles';
-import { formatAudioClock, useInlineAudioPlayer } from './MediaPreviewLightbox';
+import { formatAudioClock, normalizeMediaUrl, useInlineAudioPlayer } from './MediaPreviewLightbox';
 import {
+  formatLiveMediaElapsed,
   formatLiveMediaStageLabel,
   isRemoteReadyLiveJob,
   normalizeDisplayLiveVisualJobs,
@@ -97,14 +97,6 @@ export function formatSupportingAudioClock(seconds: number, subSecondMode = fals
     return `${Math.max(0, seconds).toFixed(1)}s`;
   }
   return formatAudioClock(seconds);
-}
-
-function formatLiveMediaElapsed(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  if (totalSec < 60) return `${totalSec}s`;
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return `${mins}m ${String(secs).padStart(2, '0')}s`;
 }
 
 function useLiveMediaElapsedMs(startedAt: number | undefined, active: boolean): number {
@@ -267,7 +259,7 @@ function HorizontalVisualRail({
       {railScrollState.canLeft && (
         <>
           <div className="om-sa-rail-fade om-sa-rail-fade--left" aria-hidden="true" />
-          <IconButton size="xs"
+          <Button size="xs"
             variant="ghost"
             className="om-sa-rail-nav om-sa-rail-nav--prev"
             aria-label={t('Scroll left')}
@@ -281,7 +273,7 @@ function HorizontalVisualRail({
       {railScrollState.canRight && (
         <>
           <div className="om-sa-rail-fade om-sa-rail-fade--right" aria-hidden="true" />
-          <IconButton size="xs"
+          <Button size="xs"
             variant="ghost"
             className="om-sa-rail-nav om-sa-rail-nav--next"
             aria-label={t('Scroll right')}
@@ -328,7 +320,9 @@ function VisualAssetCard({
   const is3d = artifact.kind === 'asset-3d';
   const isVideo = artifact.kind === 'asset-video';
   const isImage = artifact.kind === 'asset-image';
-  const mediaDownloadUrl = artifact.downloadUrl || (artifact.url ? appendDownloadParam(artifact.url) : undefined);
+  const resolvedUrl = normalizeMediaUrl(artifact.url) ?? undefined;
+  const rawMediaDownloadUrl = artifact.downloadUrl || (artifact.url ? appendDownloadParam(artifact.url) : undefined);
+  const mediaDownloadUrl = rawMediaDownloadUrl ? (normalizeMediaUrl(rawMediaDownloadUrl) ?? undefined) : undefined;
   const { downloadBusy, handleDownload } = useSupportingAssetDownload(
     artifact, mediaDownloadUrl, downloadExtFor(artifact.kind), onNotify,
   );
@@ -354,7 +348,7 @@ function VisualAssetCard({
   }, [is3d, nearViewport]);
 
   const { thumbnailUrl: modelThumbUrl, loading: modelThumbLoading } = useModelThumbnail(
-    is3d ? artifact.url : undefined,
+    is3d ? resolvedUrl : undefined,
     is3d && nearViewport,
   );
 
@@ -382,8 +376,8 @@ function VisualAssetCard({
   ].filter(Boolean).join(' · ');
 
   const rawPosterSrc = isImage
-    ? artifact.url
-    : (is3d && !modelThumbLoading && !modelThumbUrl ? artifact.previewUrl : undefined);
+    ? resolvedUrl
+    : (is3d && !modelThumbLoading && !modelThumbUrl ? (normalizeMediaUrl(artifact.previewUrl) ?? undefined) : undefined);
 
   const posterSrc = !thumbFailed ? rawPosterSrc : undefined;
 
@@ -512,10 +506,10 @@ function VisualAssetCard({
             </>
           ) : retryingLiveThumb ? (
             <Skeleton className="om-sa-visual-skeleton" />
-          ) : isVideo && artifact.url ? (
+          ) : isVideo && resolvedUrl ? (
             <>
               <div className="om-sa-visual-video-frame">
-                <VideoFrameThumbnail src={artifact.url} fallbackLabel={t('Video')} />
+                <VideoFrameThumbnail src={resolvedUrl} fallbackLabel={t('Video')} />
               </div>
               <span className="om-sa-visual-video-play" aria-hidden="true">
                 <RiPlayFill size={16} />
@@ -547,7 +541,7 @@ function VisualAssetCard({
       {(mediaDownloadUrl || (artifact.assetId && onOpenInAssets)) && (
         <div className="om-sa-visual-card-actions" role="group" aria-label={t('Artifact actions')}>
           {mediaDownloadUrl && (
-            <IconButton size="xs"
+            <Button size="xs"
               variant="ghost"
               className="om-sa-visual-action-btn"
               aria-label={t('Download')}
@@ -560,7 +554,7 @@ function VisualAssetCard({
             />
           )}
           {artifact.assetId && onOpenInAssets && (
-            <IconButton size="xs"
+            <Button size="xs"
               variant="ghost"
               className="om-sa-visual-action-btn"
               aria-label={t('Open in Assets')}
@@ -578,9 +572,11 @@ function VisualAssetCard({
 function LiveVisualJobCard({
   job,
   mediaHeight,
+  studioId,
 }: {
   job: SuperAgentLiveMediaJob;
   mediaHeight: number;
+  studioId?: string;
 }) {
   const { t } = useI18n();
   const isRemoteReady = isRemoteReadyLiveJob(job);
@@ -688,6 +684,7 @@ function LiveVisualJobCard({
 
       <div className="om-sa-visual-card-foot">
         <strong className="om-sa-visual-card-title">{job.title}</strong>
+        <LiveMediaFailureGateButton job={job} studioId={studioId} fallbackModality={visualModality === 'video' ? 'video' : 'image'} />
       </div>
     </div>
   );
@@ -713,7 +710,9 @@ function AudioAssetRow({
   const { t } = useI18n();
   const [downloadBusy, setDownloadBusy] = useState(false);
 
-  const mediaDownloadUrl = artifact.downloadUrl || (artifact.url ? appendDownloadParam(artifact.url) : undefined);
+  const resolvedUrl = normalizeMediaUrl(artifact.url) ?? undefined;
+  const rawMediaDownloadUrl = artifact.downloadUrl || (artifact.url ? appendDownloadParam(artifact.url) : undefined);
+  const mediaDownloadUrl = rawMediaDownloadUrl ? (normalizeMediaUrl(rawMediaDownloadUrl) ?? undefined) : undefined;
   const audioKind = resolveArtifactAudioKind(artifact);
   const kindKey = audioKindLabelKey(audioKind);
   const modelDetail = formatArtifactSubDetail((artifact.subtitle ?? '').trim(), t);
@@ -728,7 +727,7 @@ function AudioAssetRow({
 
   const audio = useInlineAudioPlayer({
     artifactId: artifact.id,
-    enabled: Boolean(artifact.url),
+    enabled: Boolean(resolvedUrl),
     initialDuration: artifact.durationSec,
     autoPlay,
     onFallbackOpen: () => onOpenArtifactId(artifact.id),
@@ -736,7 +735,7 @@ function AudioAssetRow({
 
   const handleSeek = (event: MouseEvent<HTMLButtonElement>) => {
     const el = audio.ref.current;
-    if (!el || !artifact.url) return;
+    if (!el || !resolvedUrl) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const frac = rect.width > 0 ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) : 0;
     const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : audio.duration;
@@ -783,10 +782,10 @@ function AudioAssetRow({
       data-audio-kind={audioKind}
       data-playing={audio.playing || undefined}
     >
-      {artifact.url && (
+      {resolvedUrl && (
         <audio
           ref={audio.ref}
-          src={artifact.url}
+          src={resolvedUrl}
           preload="metadata"
           {...audio.audioProps}
         />
@@ -847,7 +846,7 @@ function AudioAssetRow({
       {!hideActions && (mediaDownloadUrl || (artifact.assetId && onOpenInAssets)) && (
         <div className="om-sa-audio-actions" role="group" aria-label={t('Artifact actions')}>
           {mediaDownloadUrl && (
-            <IconButton size="xs"
+            <Button size="xs"
               variant="ghost"
               className="om-sa-audio-icon-btn"
               aria-label={t('Download')}
@@ -860,7 +859,7 @@ function AudioAssetRow({
             />
           )}
           {artifact.assetId && onOpenInAssets && (
-            <IconButton size="xs"
+            <Button size="xs"
               variant="ghost"
               className="om-sa-audio-icon-btn"
               aria-label={t('Open in Assets')}
@@ -875,7 +874,7 @@ function AudioAssetRow({
   );
 }
 
-function LiveAudioJobRow({ job }: { job: SuperAgentLiveMediaJob }) {
+function LiveAudioJobRow({ job, studioId }: { job: SuperAgentLiveMediaJob; studioId?: string }) {
   const { t } = useI18n();
   const isRemoteReady = isRemoteReadyLiveJob(job);
   const isActiveLoading = (job.state === 'queued' || job.state === 'running') && !isRemoteReady;
@@ -954,6 +953,8 @@ function LiveAudioJobRow({ job }: { job: SuperAgentLiveMediaJob }) {
         </span>
       ) : null}
 
+      <LiveMediaFailureGateButton job={job} studioId={studioId} fallbackModality="audio" />
+
       {hasRealProgress && (
         <span className="om-sa-live-media-progress om-sa-live-media-progress--thin" aria-hidden="true">
           <span
@@ -989,7 +990,9 @@ export function SupportingAssetLightbox({
 }: SupportingAssetLightboxProps) {
   const { t } = useI18n();
   const portalContainer = useStudioPortalContainer();
-  const mediaDownloadUrl = artifact?.downloadUrl || (artifact?.url ? appendDownloadParam(artifact.url) : undefined);
+  const resolvedUrl = normalizeMediaUrl(artifact?.url) ?? undefined;
+  const rawMediaDownloadUrl = artifact?.downloadUrl || (artifact?.url ? appendDownloadParam(artifact.url) : undefined);
+  const mediaDownloadUrl = rawMediaDownloadUrl ? (normalizeMediaUrl(rawMediaDownloadUrl) ?? undefined) : undefined;
   const { downloadBusy, handleDownload } = useSupportingAssetDownload(
     artifact, mediaDownloadUrl, artifact ? downloadExtFor(artifact.kind) : 'png', onNotify,
   );
@@ -1076,7 +1079,7 @@ export function SupportingAssetLightbox({
             <div className="om-sa-lightbox-actions">
               {hasNav && (
                 <div className="om-sa-lightbox-nav" role="group" aria-label={t('Preview')}>
-                  <IconButton size="xs"
+                  <Button size="xs"
                     variant="ghost"
                     className="om-sa-supporting-icon-btn"
                     aria-label={t('Previous')}
@@ -1087,7 +1090,7 @@ export function SupportingAssetLightbox({
                   <span className="om-sa-lightbox-counter">
                     {currentIdx + 1} / {siblings.length}
                   </span>
-                  <IconButton size="xs"
+                  <Button size="xs"
                     variant="ghost"
                     className="om-sa-supporting-icon-btn"
                     aria-label={t('Next')}
@@ -1135,7 +1138,7 @@ export function SupportingAssetLightbox({
                 <RiExternalLinkLine size={13} />
                 <span>{t('Open in Viewer')}</span>
               </Button>
-              <IconButton size="xs"
+              <Button size="xs"
                 variant="ghost"
                 className="om-sa-supporting-icon-btn"
                 aria-label={t('Close preview')}
@@ -1149,9 +1152,9 @@ export function SupportingAssetLightbox({
           <div
             className={`om-sa-lightbox-stage${artifact.kind === 'asset-3d' ? ' om-sa-lightbox-stage--3d' : artifact.kind === 'asset-audio' ? ' om-sa-lightbox-stage--audio' : ''}`}
           >
-            {artifact.kind === 'asset-3d' && artifact.url ? (
+            {artifact.kind === 'asset-3d' && resolvedUrl ? (
               <ModelAssetPreview
-                src={artifact.url}
+                src={resolvedUrl}
                 title={artifact.title}
                 animation={artifact.animation}
                 active
@@ -1169,11 +1172,11 @@ export function SupportingAssetLightbox({
                 onNotify={onNotify}
                 onOpenInAssets={onOpenInAssets}
               />
-            ) : artifact.kind === 'asset-video' && artifact.url ? (
+            ) : artifact.kind === 'asset-video' && resolvedUrl ? (
               <video
                 key={artifact.id}
                 className="om-sa-lightbox-video"
-                src={artifact.url}
+                src={resolvedUrl}
                 controls
                 autoPlay
                 playsInline
@@ -1182,7 +1185,7 @@ export function SupportingAssetLightbox({
               <img
                 key={artifact.id}
                 className={`om-sa-lightbox-img${artifact.transparent ? ' motion-color-checkerboard' : ''}`}
-                src={artifact.url}
+                src={resolvedUrl}
                 alt={artifact.title}
               />
             )}
@@ -1678,8 +1681,6 @@ export function LiveMediaShelf({
       role="region"
       aria-label={t('Live media generation')}
     >
-      <ConcurrencyQueueUpgradeBar jobs={jobs} pageName="creative_studio" studioId={studioId} />
-
       {showFilterBar && (
         <ModalityFilterBar activeFilter={activeFilter} tabs={filterTabs} onSelect={setActiveFilter} />
       )}
@@ -1709,7 +1710,7 @@ export function LiveMediaShelf({
                 );
               }
             }
-            return <LiveVisualJobCard key={job.id} job={job} mediaHeight={mediaHeight} />;
+            return <LiveVisualJobCard key={job.id} job={job} mediaHeight={mediaHeight} studioId={studioId} />;
           })}
         </HorizontalVisualRail>
       )}
@@ -1735,7 +1736,7 @@ export function LiveMediaShelf({
                   );
                 }
               }
-              return <LiveAudioJobRow key={job.id} job={job} />;
+              return <LiveAudioJobRow key={job.id} job={job} studioId={studioId} />;
             })}
           </div>
 

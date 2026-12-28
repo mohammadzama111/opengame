@@ -1,4 +1,4 @@
-import { cloudEnabled, cloudScope, isCloud, subscribeWorkspace } from '../api/cloud';
+import { cloudEnabled, cloudScope, isCloud, isCloudGuest, subscribeWorkspace } from '../api/cloud';
 import { createConfirmationRequest, type ConfirmationState } from './appConfirmation';
 import { BRAND } from '../../../../../packages/opentv-shared/brand.ts';
 import { safeAuthorizationUrl, type LoginError } from '../../../../../packages/opentv-shared/account-login.ts';
@@ -960,7 +960,7 @@ export interface AppState extends ConfirmationState {
   refreshProjectJobs: (projectId: string) => Promise<void>;
   runStaleNodes: () => Promise<void>;
   runFromNode: (nodeId: string) => Promise<void>;
-  recoverVideoOrder: (orderId: string) => Promise<void>;
+  recoverVideoOrder: (orderId: string, fallbackCanvasId?: string) => Promise<void>;
   cancelJob: (jobId: string) => Promise<void>;
   selectNodeTake: (nodeId: string, index: number) => Promise<void>;
   extractEntities: (opts: { text: string; nodeId?: string; createCharacterNodes?: boolean }) => Promise<StoryEntity[]>;
@@ -1914,6 +1914,23 @@ function createAppStore(
     if (bootstrapPromise) return waitForLocal ? localBootstrap : bootstrapPromise;
 
     const run = (async () => {
+      if (isCloudGuest()) {
+        set({
+          projects: [],
+          projectsLoaded: true,
+          accountStatus: {
+            mode: 'opendesign',
+            signedIn: false,
+            connectorInstalled: false,
+            checkedAt: new Date().toISOString(),
+          },
+          canLogin: false,
+          canLogout: false,
+        });
+        void api.listTemplates({ locale: get().locale }).then(templates => set({ templates })).catch(() => undefined);
+        set({ bootstrapped: true });
+        return;
+      }
       // Merge projects created while local reads and remote account checks are in flight.
       const projectsPromise = api
         .listProjects((message) => get().pushToast(message, 'error'))
@@ -2004,6 +2021,7 @@ function createAppStore(
         void get().refreshUserPresets();
         void api.listTemplates({ locale: get().locale }).then(templates => set({ templates }))
           .catch(async () => {
+            if (signal.aborted || !cloudScope()?.features) return;
             const { getTranslations } = await import('../i18n');
             if (!signal.aborted) get().pushToast(getTranslations(get().locale).cloud.failed, 'error');
           });
@@ -2125,9 +2143,17 @@ function createAppStore(
         // ignore
       }
     }
+    const prevLocale = get().locale;
     document.documentElement.lang = locale;
     set({ locale, languagePreference });
     syncTrackingLocale(locale);
+    if (isCloud() && locale !== prevLocale && get().templates.length > 0) {
+      void api.listTemplates({ locale }).then(templates => {
+        if (!signal.aborted && get().locale === locale) {
+          set({ templates });
+        }
+      }).catch(() => {});
+    }
   },
 
   setDefaultAspectRatio: (defaultAspectRatio) => set({ defaultAspectRatio }),
@@ -2172,6 +2198,10 @@ function createAppStore(
   },
 
   refreshProjects: async () => {
+    if (isCloudGuest()) {
+      set({ projects: [], projectsLoaded: true });
+      return;
+    }
     try {
       const projects = await api.listProjects((message) => get().pushToast(message, 'error'));
       set({ projects, projectsLoaded: true });
@@ -3707,9 +3737,9 @@ function createAppStore(
     }
   },
 
-  recoverVideoOrder: async (orderId) => {
+  recoverVideoOrder: async (orderId, fallbackCanvasId) => {
     const { recoverVideoOrder } = await import('./workflowActions');
-    return recoverVideoOrder(workflowContext, orderId);
+    return recoverVideoOrder(workflowContext, orderId, fallbackCanvasId);
   },
 
   cancelJob: async (jobId) => {
@@ -4095,6 +4125,10 @@ function createAppStore(
   },
 
   refreshAllAssets: async () => {
+    if (isCloudGuest()) {
+      set({ allAssets: [], allAssetsLoading: false, allAssetsLoaded: true });
+      return;
+    }
     const seq = ++allAssetsSeq;
     set({ allAssetsLoading: true });
     try {
@@ -4139,6 +4173,7 @@ function createAppStore(
   },
 
   refreshUserPresets: async () => {
+    if (isCloudGuest()) return;
     if (!isCloud()) {
       set({ userPresets: readStoredPresets(preferences) });
       return;
@@ -4250,6 +4285,7 @@ function createAppStore(
   },
 
   refreshModels: async (opts) => {
+    if (isCloudGuest()) return false;
     if (isCloud() && !host) {
       const normalizeCloudModel = (m: ModelDescriptor, providerId: string): ModelDescriptor => {
         const isSeedance25 = m.modality === 'video' && /seedance-2\.5/i.test(m.id);

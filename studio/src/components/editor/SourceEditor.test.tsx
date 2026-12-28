@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
+import { undo } from "@codemirror/commands";
 import { describe, expect, it, vi } from "vitest";
 import { SourceEditor } from "./SourceEditor";
 
@@ -43,4 +44,32 @@ describe("source editor acknowledgements during IME input", () => {
       }
     },
   );
+
+  it("reconfigures readOnly in place without remounting or losing selection and undo history", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const render = (readOnly: boolean) =>
+      root.render(<SourceEditor filePath="intro.html" content="hello" readOnly={readOnly} />);
+    try {
+      await act(async () => render(false));
+      const initialView = EditorView.findFromDOM(host.querySelector(".cm-editor")!)!;
+      initialView.dispatch({
+        changes: { from: initialView.state.doc.length, insert: " world" },
+        selection: { anchor: 6, head: 11 },
+      });
+      await act(async () => render(true));
+      expect(EditorView.findFromDOM(host.querySelector(".cm-editor")!)).toBe(initialView);
+      expect(initialView.state.readOnly).toBe(true);
+      await act(async () => render(false));
+      expect(EditorView.findFromDOM(host.querySelector(".cm-editor")!)).toBe(initialView);
+      expect(initialView.state.readOnly).toBe(false);
+      expect(initialView.state.selection.main).toMatchObject({ from: 6, to: 11 });
+      expect(undo(initialView)).toBe(true);
+      expect(initialView.state.doc.toString()).toBe("hello");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
 });

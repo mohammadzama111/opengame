@@ -1,3 +1,6 @@
+import { commerceSchedule } from '../../../shared/drama-ad-template';
+import { planDramaScript } from '../../../shared/drama-ad-timeline';
+import { incompatibleDramaClip, supportsDramaProductReference } from '../../../shared/drama-ad-video';
 import {
   isModelRunnableOnProvider,
   type Model,
@@ -5,16 +8,36 @@ import {
 } from '../../../shared/gateway';
 import {
   DRAMA_AD_MODEL_PRESETS,
+  estimateDramaAdCost,
+  findDramaAdModelPreset,
   type DramaAdModelPreset,
+  type WorkflowAppRunInput,
   type WorkflowAppRunRecord,
+  type WorkflowAppRunMode,
+  type WorkflowAppShotState,
 } from '../../../shared/workflow-apps';
+import { formatGenerationJobError } from '../motion/jobErrors';
 import type { Translate } from '../i18n/manifest';
+
+export type DraftProductPhoto =
+  | { readonly status: 'uploading'; readonly controller: AbortController }
+  | { readonly status: 'invalid' }
+  | { readonly status: 'failed'; readonly name?: string; readonly unconfirmed?: boolean }
+  | {
+      readonly status: 'ready';
+      readonly name: string;
+      readonly mimeType: string;
+      readonly sizeBytes: number;
+      readonly reference: NonNullable<WorkflowAppRunInput['productReference']>;
+    };
 
 export interface DraftScriptItem {
   readonly id: string;
   readonly title: string;
   readonly script: string;
   readonly selected: boolean;
+  readonly timingMode?: WorkflowAppRunInput['timingMode'];
+  readonly productPhoto?: DraftProductPhoto;
 }
 
 export type DramaAdQueueFilter = 'all' | 'review' | 'running' | 'done' | 'error';
@@ -76,20 +99,100 @@ export function fmtUsd(value: number): string {
   return `$${value.toFixed(2)}`;
 }
 
-export function estimateScriptMeta(script: string): { roles: string[]; turns: number; sec: number } {
-  const lines = script
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const roles = new Set<string>();
-  for (const line of lines) {
-    const match = /^([^:\uff1a]{1,20})[:\uff1a]/.exec(line);
-    if (match) roles.add(match[1].trim());
+type TimedClip = { readonly durationSec: number };
+
+export function dramaVideoWarning(model: Model | undefined, clips: readonly TimedClip[], t: Translate): string | undefined {
+  if (!model) return undefined;
+  const sec = incompatibleDramaClip(model, clips);
+  if (sec === undefined) return undefined;
+  return sec === 0
+    ? t('{model} cannot use a turnaround for portrait video. Choose a different video model.', { model: model.label })
+    : t('{model} cannot render {sec}s clips. Choose a different video model.', { model: model.label, sec });
+}
+
+export function productPhotoWarning(
+  selectedDrafts: readonly PlannedDraft[],
+  imageModel: Model | undefined,
+  videoModel: Model | undefined,
+  t: Translate,
+): string | undefined {
+  for (const { productPhoto, templateId } of selectedDrafts) {
+    if (!productPhoto) continue;
+    if (productPhoto.status === 'uploading') return t('Uploading reference...');
+    if (productPhoto.status !== 'ready') return t('Replace or remove the flagged product photo.');
+    if (!supportsDramaProductReference(imageModel, productPhoto)) return t('Choose a turnaround model that supports product photos.');
+    // Template videos consume the finished cast sheet, which already contains the product.
+    if (!templateId && !supportsDramaProductReference(videoModel, productPhoto)) {
+      return t('Choose a video model that accepts both the cast and product photos.');
+    }
   }
-  if (!lines.length) return { roles: [], turns: 0, sec: 0 };
-  const turns = lines.length;
-  const sec = Math.max(30, Math.min(60, Math.round(turns * 6.5)));
-  return { roles: [...roles].slice(0, 3), turns, sec };
+  return undefined;
+}
+
+export function dramaJobError(error: string | null | undefined, t: Translate): string | undefined {
+  if (!error) return undefined;
+  const prefix = error.match(/^Clip \d+:\s*/u)?.[0] ?? '';
+  const details = formatGenerationJobError(error.slice(prefix.length), t);
+  return details ? prefix + details : error;
+}
+
+function totalSeconds(clips: readonly TimedClip[]): number {
+  return Number(clips.reduce((sum, clip) => sum + clip.durationSec, 0).toFixed(2));
+}
+
+export function clipSummary(clips: readonly TimedClip[], t: Translate): string {
+  return clips.length ? t('Clips: {count} · {sec}s', { count: clips.length, sec: totalSeconds(clips) }) : '';
+}
+
+export function analyzeDraft(draft: DraftScriptItem, maxShots?: number, adaptationNote?: string) {
+  // Keep an explicit opt-out. Otherwise revalidate the script's timing after every edit.
+  const mode = draft.timingMode === 'smart' ? 'smart' : undefined;
+  const schedule = commerceSchedule(draft.script, maxShots, mode, adaptationNote);
+  const plan = schedule?.timeline ?? planDramaScript(draft.script, maxShots, mode);
+  const { timingMode, canUseOriginal } = plan;
+  const sections = new Map<number, number>();
+  for (const { sectionIndex, durationSec } of plan.shots) {
+    if (sectionIndex !== undefined) sections.set(sectionIndex, (sections.get(sectionIndex) ?? 0) + durationSec);
+  }
+  return { ...draft, templateId: schedule?.templateId, timingMode, canUseOriginal, plan, sec: totalSeconds(plan.shots), sections: [...sections.values()] };
+}
+
+export type PlannedDraft = ReturnType<typeof analyzeDraft>;
+
+/** The cast step is billable before any video. Without an exact video preset,
+ * use the workspace cast rate only if it is shared by every preset. */
+export function turnaroundUnitUsd(
+  preset: DramaAdModelPreset | undefined,
+  presets: readonly DramaAdModelPreset[] = DRAMA_AD_MODEL_PRESETS,
+): number | undefined {
+  const usd = preset?.castUsd ?? presets[0]?.castUsd;
+  if (!Number.isFinite(usd) || usd < 0) return undefined;
+  return preset || presets.every(row => row.castUsd === usd) ? usd : undefined;
+}
+
+export function runPricingPreset(
+  run: WorkflowAppRunRecord | null,
+  presets: readonly DramaAdModelPreset[] = DRAMA_AD_MODEL_PRESETS,
+): DramaAdModelPreset | undefined {
+  if (!run) return undefined;
+  const { videoModel, modelPresetId } = run.input;
+  // Never borrow a price from a routing fallback or from the current draft's model.
+  if (videoModel) {
+    const modelId = videoModel.replace(/^opendesign:/u, '');
+    return presets.find((preset) => preset.modelId === modelId);
+  }
+  const id = modelPresetId === 'seedance25' || modelPresetId === 'minimax_h3' || !modelPresetId
+    ? findDramaAdModelPreset(modelPresetId).id
+    : modelPresetId;
+  return presets.find((preset) => preset.id === id);
+}
+
+export function estimateDraftBatch(
+  preset: DramaAdModelPreset,
+  shotCounts: readonly number[],
+  mode: WorkflowAppRunMode,
+) {
+  return estimateDramaAdCost({ preset, shotCounts, mode });
 }
 
 export function clampPercent(value: number | undefined): number | null {
@@ -102,6 +205,7 @@ export function shotsAggregatePercent(shots: NonNullable<WorkflowAppRunRecord['s
   const total = shots.reduce((sum, shot) => {
     if (shot.status === 'succeeded') return sum + 100;
     if (shot.status === 'running') {
+      if (shot.stage === 'awaiting_confirmation') return sum;
       const p = clampPercent(shot.progress);
       return sum + (p !== null && p > 0 ? Math.min(99, p) : 10);
     }
@@ -134,6 +238,8 @@ export function mediaStageLabel(
   t: Translate,
 ): string {
   switch (stage) {
+    case 'awaiting_confirmation':
+      return t('Checking the original job without resubmitting');
     case 'queued':
     case 'queued_busy':
       return t('Queued in cloud...');
@@ -181,6 +287,24 @@ export function getRunStatusLabel(status: WorkflowAppRunRecord['status'], t: Tra
   }
 }
 
+export function isUnconfirmed(shot: WorkflowAppShotState) {
+  // Older runs only stored the gateway message. New runs carry a structured stage.
+  return shot.stage === 'request_state_unknown' ||
+    shot.error?.startsWith('OpenDesign could not confirm whether this request ran') === true;
+}
+
+export function dramaRunLabel(run: WorkflowAppRunRecord, t: Translate): string {
+  if (run.status === 'running' && run.currentStep === 'shots' &&
+      run.state.shots?.some(s => s.status === 'running' && s.stage === 'awaiting_confirmation')) {
+    return t('Awaiting confirmation');
+  }
+  if (run.status === 'failed' && run.currentStep === 'shots') {
+    const failed = run.state.shots?.filter(s => s.status === 'failed');
+    if (failed?.length && failed.every(isUnconfirmed)) return t('Awaiting confirmation');
+  }
+  return getRunStatusLabel(run.status, t);
+}
+
 export function getRunStepLabel(step: string, t: Translate): string {
   switch (step) {
     case 'queued':
@@ -207,6 +331,7 @@ export function pickPreferredCatalogModel(
   providers: readonly ProviderState[],
   preferredOrder: readonly string[],
   selectedId: string | null,
+  clips?: readonly TimedClip[],
 ): Model | undefined {
   if (models.length === 0) return undefined;
   if (selectedId) {
@@ -214,19 +339,14 @@ export function pickPreferredCatalogModel(
     if (exact) return exact;
   }
   const runnable = models.filter((m) => isModelRunnableOnProvider(m, providers));
-  const pool = runnable.length > 0 ? runnable : models;
+  const available = runnable.length > 0 ? runnable : models;
+  const compatible = clips && available.filter((m) => incompatibleDramaClip(m, clips) === undefined);
+  const pool = compatible?.length ? compatible : available;
   for (const modelId of preferredOrder) {
     const hit = pool.find((m) => m.modelId === modelId);
     if (hit) return hit;
   }
   return pool[0];
-}
-
-export function presetIdForVideoModel(modelId?: string): string {
-  if (!modelId) return DRAMA_AD_MODEL_PRESETS[0].id;
-  if (modelId === 'magi-2') return 'magi2';
-  if (modelId.includes('flash')) return 'seedance25_flash';
-  return 'seedance26';
 }
 
 export function buildPricingComparisonRows(
@@ -280,8 +400,9 @@ export function buildExportTreePreview(
   if (exportIncludes.includes('cast')) lines.push('  |-- cast.png      (3:2 character & product turnaround)');
   if (exportIncludes.includes('plan')) lines.push('  |-- plan.json     (Director storyboard & prompts)');
   if (exportIncludes.includes('raw_clips')) {
-    const n = selectedRun.state.shots?.length ?? 6;
-    lines.push(`  +-- raw_clips/    (01.mp4 .. ${String(n).padStart(2, '0')}.mp4)`);
+    const n = selectedRun.state.shots?.length;
+    const range = n && n > 1 ? `01.mp4 .. ${String(n).padStart(2, '0')}.mp4` : n === 1 ? '01.mp4' : '*.mp4';
+    lines.push(`  +-- raw_clips/    (${range})`);
   }
   return lines.join('\n');
 }

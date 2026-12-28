@@ -1,13 +1,12 @@
 import { apiPath } from '../../../shared/public-base';
 import { setObservabilityContext } from '@openmotion/observability/browser';
 import { syncMotionTrackingIdentity } from './trackingIdentity';
-import { setTrackingV2IdentityPending, trackV2ElementClicked } from './trackingV2';
+import { setTrackingV2IdentityPending, trackV2ElementClicked, trackV2ElementViewed } from './trackingV2';
 import { mapCreativePageToV2Page } from '../router/routeRegistry';
 import { useV2RouteContext } from '../router/V2RouteContext';
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import { usesHostedStudioAccount, useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { RemixIcon } from '../icons/RemixIcons';
 import { Menu, MenuItem, MenuSeparator, MenuSubmenu, MenuRadioGroup, MenuRadioItem } from '../components/ui/Menu';
 import { Tooltip } from '../components/ui/Tooltip';
@@ -32,6 +31,7 @@ import { isSigningOut, useSigningOut } from './hostedSignout';
 import { mergedSignoutEnabled } from './odSessionChannel';
 import { StartEntry } from './StartEntry';
 import { AccountAvatar, BalanceMenuItem, YearEndAccountMenuItem, planLabel, quotaShare } from './BalanceEntry';
+import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import balanceStyles from './BalanceEntry.module.css';
 import { useBlackFridayActive } from './campaignAttribution';
 import { useCheckoutReturnRefresh } from './entitlementAttribution';
@@ -134,7 +134,6 @@ export function readWorkspaceHandoffTarget(
 
 let activeWorkspaceHandoffKey: string | null = null;
 
-const avatarSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const themeLabels = { light: 'Light', dark: 'Dark', system: 'System' } as const;
 /** Plans with nothing above them: the account menu shows no upgrade for these. Legacy `go max` / `go_max` count as Max. */
 const TOP_PLANS = new Set(['max', 'ultra', 'team', 'enterprise']);
@@ -144,7 +143,7 @@ export function WorkspaceUtilityActions({ openSettings }: { openSettings: (secti
   const modelProvidersEnabled = useCloudFeatureEnabled('modelProviders');
   const item = (label: string, icon: string, action: () => void) => (
     <Tooltip label={t(label)} side="top">
-      <IconButton size="xs" variant="ghost" className="motion-icon-button" aria-label={t(label)} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')} onClick={action} icon={<RemixIcon name={icon} size={18} />} />
+      <Button size="xs" variant="ghost" className="motion-icon-button" aria-label={t(label)} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')} onClick={action} icon={<RemixIcon name={icon} size={18} />} />
     </Tooltip>
   );
   return <nav className="motion-sidebar-utilities" aria-label={t('Application navigation')}>
@@ -243,7 +242,8 @@ export function ApplicationAccountMenu({
     };
   }, [showAccountBilling, accountState, refresh]);
   const userName = account?.user?.name?.trim() || account?.user?.email?.trim() || t('Account');
-  const avatarInitial = avatarSegmenter.segment(userName)[Symbol.iterator]().next().value?.segment;
+  const avatarSeed = account?.user?.name?.trim() || account?.user?.email?.trim() || account?.userId || t('Account');
+  const avatarUrl = account?.user?.avatarUrl ?? null;
   const merged = mergedSignoutEnabled();
   const signingOut = useSigningOut();
   const toast = useToast();
@@ -381,19 +381,20 @@ export function ApplicationAccountMenu({
     await performWorkspaceSwitch(workspaceId, { expectedWorkspaceId: activeWorkspace?.id });
   };
   const openTeamConsole = (intent: 'members' | 'invite' | 'create') => {
+    const element =
+      intent === 'create'
+        ? 'create_workspace'
+        : intent === 'members'
+          ? 'manage_members'
+          : 'invite_teammates';
     trackV2ElementClicked({
       ...v2RouteFields,
       area: 'user_menu',
-      element: 'open_external',
+      element,
       nav_target: 'external',
-      option_value:
-        intent === 'create'
-          ? 'create_workspace'
-          : intent === 'members'
-            ? 'manage_members'
-            : 'invite_teammates',
+      option_value: element,
     });
-    const href = buildTeamConsoleUrl(account, intent);
+    const href = buildTeamConsoleUrl(account, intent, { source: 'user_menu' });
     if (href) {
       pendingReturnRefreshRef.current = true;
       window.open(href, '_blank', 'noopener,noreferrer');
@@ -401,12 +402,32 @@ export function ApplicationAccountMenu({
     }
     openSettings('account');
   };
+  const trackUserMenuCollabViewed = (isOpen: boolean) => {
+    if (!isOpen || !signedIn) return;
+    if (workspaces.length > 0) {
+      trackV2ElementViewed(
+        { ...v2RouteFields, area: 'user_menu', element: 'create_workspace' },
+        { viewKey: `user_menu:create_workspace:${v2RouteFields.page}` },
+      );
+    }
+    if (canInviteMembers) {
+      trackV2ElementViewed(
+        { ...v2RouteFields, area: 'user_menu', element: 'manage_members' },
+        { viewKey: `user_menu:manage_members:${v2RouteFields.page}` },
+      );
+      trackV2ElementViewed(
+        { ...v2RouteFields, area: 'user_menu', element: 'invite_teammates' },
+        { viewKey: `user_menu:invite_teammates:${v2RouteFields.page}` },
+      );
+    }
+  };
   const balance = signedIn && !account.billingUnavailable && account.balance != null ? account.balance : null;
   const quota = signedIn ? account.quota : undefined, share = quotaShare(quota);
   const planText = signedIn && account.plan && !account.billingUnavailable ? planLabel(account.plan, t) : null;
   const campaignActive = useBlackFridayActive();
   const billingAvailable = signedIn && !account.billingUnavailable;
-  const showYearEndMenuItem = campaignActive && billingAvailable && !isUltraPlanTier(account.plan);
+  const isTeamNonOwner = signedIn && resolveWorkspaceBillingNotice(account).isTeamNonOwner;
+  const showYearEndMenuItem = !isTeamNonOwner && campaignActive && billingAvailable && !isUltraPlanTier(account.plan);
   // Touchpoint 06 outcome: the menu row is gone by the time the visitor returns from checkout, so the chrome listens.
   // Cloud Web has no local account refresh: the hosted checkout return is followed through markExternalCheckoutPending.
   const markYearEndCheckoutReturn = useCheckoutReturnRefresh(trackingPage ?? 'explore', 'header_pricing',
@@ -414,7 +435,7 @@ export function ApplicationAccountMenu({
   // A known plan below the top tier gets a plain Upgrade row outside campaigns; during campaigns YearEndAccountMenuItem owns the offer.
   const normalizedPlanTier = planText !== null ? normalizePlanTier(account!.plan) : undefined;
   const normalizedPlanRaw = planText !== null ? account!.plan!.trim().toLowerCase().replace(/^go[ _]/, '') : '';
-  const canUpgrade = !showYearEndMenuItem && planText !== null && !TOP_PLANS.has(normalizedPlanRaw) && !(normalizedPlanTier && TOP_PLANS.has(normalizedPlanTier));
+  const canUpgrade = !isTeamNonOwner && !showYearEndMenuItem && planText !== null && !TOP_PLANS.has(normalizedPlanRaw) && !(normalizedPlanTier && TOP_PLANS.has(normalizedPlanTier));
 
   const routeCtx = useV2RouteContext({ page: mapCreativePageToV2Page(trackingPage) });
   const v2RouteFields = {
@@ -594,7 +615,7 @@ export function ApplicationAccountMenu({
   );
 
   const avatarGlyph = signedIn ? (
-    <AccountAvatar initial={avatarInitial} share={share} />
+    <AccountAvatar initial={userName} seed={avatarSeed} avatarUrl={avatarUrl} share={share} />
   ) : silentSignInPending ? (
     <span className="ui-skeleton om-avatar-skeleton" data-testid="od-silent-signin-avatar" />
   ) : (
@@ -619,7 +640,7 @@ export function ApplicationAccountMenu({
             aria-label={t('Account menu')}
             className="om-account-menu om-selection-panel om-menu-panel"
             trigger={
-              <IconButton size="xs"
+              <Button size="xs"
                 variant="ghost"
                 type="button"
                 className="om-app-sidebar-account-more"
@@ -672,6 +693,7 @@ export function ApplicationAccountMenu({
         modal={false}
         side="top"
         align="start"
+        onOpenChange={trackUserMenuCollabViewed}
         aria-label={t('Account menu')}
         className="om-account-menu om-selection-panel om-menu-panel"
         trigger={
@@ -707,7 +729,7 @@ export function ApplicationAccountMenu({
     : t('Account menu');
   return <>
     <StudioToastViewport {...toast} />
-    <Menu tooltip={headerTooltip} modal={false} side="bottom" align="end" aria-label={t('Account menu')} className="om-account-menu om-selection-panel om-menu-panel" trigger={<Button variant="plain" type="button" className="om-nav-item om-account-trigger" aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined} aria-label={t('Account menu')} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')}><span className="om-avatar" aria-hidden="true" data-round={signedIn || silentSignInPending || undefined}>{avatarGlyph}</span></Button>}>
+    <Menu tooltip={headerTooltip} modal={false} side="bottom" align="end" onOpenChange={trackUserMenuCollabViewed} aria-label={t('Account menu')} className="om-account-menu om-selection-panel om-menu-panel" trigger={<Button variant="plain" type="button" className="om-nav-item om-account-trigger" aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined} aria-label={t('Account menu')} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')}><span className="om-avatar" aria-hidden="true" data-round={signedIn || silentSignInPending || undefined}>{avatarGlyph}</span></Button>}>
       {menuBody}
     </Menu>
   </>;

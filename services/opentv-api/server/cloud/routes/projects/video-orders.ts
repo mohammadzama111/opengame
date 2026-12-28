@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import type { Pool } from 'pg';
-import { isInspectableVideoFailure } from '../../../../../../packages/opentv-shared/generation-outcome.ts';
+import { isInspectableVideoFailure, isSettledTransferPending } from '../../../../../../packages/opentv-shared/generation-outcome.ts';
 import type { Amr } from '../../auth/amr.ts';
 import type { CloudEnv } from '../../auth/session.ts';
 import { browserCanvas } from '../../failure-response.ts';
@@ -119,8 +119,11 @@ export async function recoverCloudVideoOrder(
   if (!upstreamStatus || (returnedId && returnedId !== taskId)) {
     return c.json({ error: 'Invalid upstream video task response' }, 502);
   }
+  const recovering = !failed && upstreamPhase !== 'needs_reconciliation'
+    && (isSettledTransferPending(row.errorCode, row.jobStatus) || upstreamStatus === 'succeeded');
   return c.json({
-    status: failed ? 'failed' : 'pending',
+    status: failed ? 'failed' : recovering ? 'running' : 'pending',
+    ...(recovering ? { recovering: true, settled: true } : {}),
     safeToRetry: false,
     ...(uncertain ? { errorCode: row.errorCode } : {}),
     upstreamTaskId: taskId,

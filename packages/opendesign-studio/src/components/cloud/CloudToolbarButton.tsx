@@ -1,5 +1,6 @@
 import { createContext, useContext, type ComponentType, type ComponentPropsWithoutRef, type ReactElement, type ReactNode } from 'react';
 import { Button, type ButtonProps } from 'open-design-ui/button';
+import { Input as OduiInput } from 'open-design-ui/input';
 import { Input } from '../../shims/components';
 
 export interface CloudToolbarMenuProps {
@@ -12,9 +13,22 @@ export interface CloudToolbarMenuProps {
 
 export interface CloudToolbarPopoverProps extends CloudToolbarMenuProps {
   open: boolean;
+  tooltip?: string;
 }
 
-type CloudFieldInputProps = ComponentPropsWithoutRef<'input'> & { appearance?: 'boxed' | 'embedded' };
+type CloudFieldInputProps = Omit<ComponentPropsWithoutRef<'input'>, 'size' | 'prefix' | 'children'> & {
+  appearance?: 'boxed' | 'embedded';
+};
+
+export interface CloudCodeEditorProps {
+  value: string;
+  filePath: string;
+  readOnly: boolean;
+  ariaLabel: string;
+  className?: string;
+  onChange: (value: string) => void;
+  onSave: () => void;
+}
 
 // The host owns floating layers, including their portal target and keyboard behavior.
 const ToolbarControls = createContext<{
@@ -47,6 +61,7 @@ const ToolbarControls = createContext<{
   Tooltip: ComponentType<{
     label: string;
     side: 'bottom' | 'left';
+    disabled?: boolean;
     wrap?: boolean;
     children: ReactElement<{ 'aria-describedby'?: string }>;
   }>;
@@ -68,6 +83,7 @@ const ToolbarControls = createContext<{
     'aria-label'?: string;
     'aria-current'?: boolean;
   }>;
+  CodeEditor?: ComponentType<CloudCodeEditorProps>;
 } | null>(null);
 export const CloudToolbarProvider = ToolbarControls.Provider;
 
@@ -75,10 +91,23 @@ export function useCloudToolbar() {
   return useContext(ToolbarControls);
 }
 
-export function CloudFieldInput({ appearance, ...props }: CloudFieldInputProps) {
+export function CloudFieldInput({ appearance, className, ...props }: CloudFieldInputProps) {
   const FieldInput = useCloudToolbar()?.FieldInput;
-  if (FieldInput) return <FieldInput appearance={appearance} {...props} />;
-  return appearance === 'embedded' ? <input {...props} /> : <Input {...props} />;
+  if (FieldInput) return <FieldInput appearance={appearance} className={className} {...props} />;
+  return appearance === 'embedded' ? (
+    <OduiInput
+      size="small"
+      className={
+        className
+          ? `h-auto border-0 bg-transparent shadow-none ring-0 focus-within:ring-0 ${className}`
+          : 'h-auto border-0 bg-transparent shadow-none ring-0 focus-within:ring-0'
+      }
+      inputClassName="px-0"
+      {...props}
+    />
+  ) : (
+    <Input className={className} {...props} />
+  );
 }
 
 type ToolbarButtonProps = Omit<ButtonProps, 'title' | 'aria-label'> & { label: string };

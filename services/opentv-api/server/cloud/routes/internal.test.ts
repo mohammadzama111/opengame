@@ -4080,3 +4080,184 @@ it('preserves both characters and reserves future explicit ids when a cast id re
   assert.deepEqual(normalizeNodeSettings({ characters: ['lead', 'Ben'] }, normalized).characterIds, ['lead', 'char-2']);
   assert.deepEqual(normalizeStorySettings({ cast }, { ...createBlankStory({ projectId: 'p' }), cast: normalized }, []).cast, normalized);
 });
+
+it('OPEND-9236: GET /models returns live model capability hints and fails open when no catalog loader is wired', async () => {
+  const token = 'svc-models-test';
+  const mockPool = { query: async () => ({ rows: [] }) } as unknown as Pool;
+  const appWithCatalog = internalSuperAgentRoutes(mockPool, token, {
+    listCloudModels: async () => [
+      {
+        id: 'gemini-3.8-flash',
+        name: 'Gemini',
+        displayName: 'Gemini',
+        providerId: 'opendesign-account',
+        providerKind: 'opendesign-account',
+        modality: 'text',
+        categories: ['LLM'],
+        description: '',
+        supportedModes: ['chat'],
+        source: 'live',
+      },
+      {
+        id: 'opendesign:seedance-2.0',
+        name: 'Seedance 2.0',
+        displayName: 'Seedance 2.0',
+        providerId: 'opendesign-account',
+        providerKind: 'opendesign-account',
+        modality: 'video',
+        categories: ['VIDEO'],
+        description: '',
+        supportedModes: ['text-to-video', 'image-to-video', 'first-last-frame', 'reference-to-video'],
+        capabilities: { maxInputImages: 9, durations: [5, 10] },
+        source: 'live',
+      },
+      {
+        id: 'opendesign:t2v-only',
+        name: 'T2V Only',
+        displayName: 'T2V Only',
+        providerId: 'opendesign-account',
+        providerKind: 'opendesign-account',
+        modality: 'video',
+        categories: ['VIDEO'],
+        description: '',
+        supportedModes: ['text-to-video'],
+        capabilities: { maxInputImages: 0 },
+        source: 'live',
+      },
+      {
+        id: 'opendesign:img-t2i-only',
+        name: 'Image T2I',
+        displayName: 'Image T2I',
+        providerId: 'opendesign-account',
+        providerKind: 'opendesign-account',
+        modality: 'image',
+        categories: ['IMAGE'],
+        description: '',
+        supportedModes: ['text-to-image'],
+        capabilities: { edits: false, maxInputImages: 0 },
+        source: 'live',
+      },
+    ],
+  });
+
+  const res = await appWithCatalog.request('/models?workspaceId=ws_test_1', {
+    headers: { [INTERNAL_SERVICE_TOKEN_HEADER]: token },
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json() as { models: Array<Record<string, unknown>> };
+  assert.equal(body.models.length, 3, 'text models must be excluded from media capability hints');
+  assert.deepEqual(body.models[0], {
+    id: 'opendesign:seedance-2.0',
+    modality: 'video',
+    supportedModes: ['text-to-video', 'image-to-video', 'first-last-frame', 'reference-to-video'],
+    maxInputImages: 9,
+    supportedDurations: [5, 10],
+    supportsFirstLastFrame: true,
+  });
+  assert.deepEqual(body.models[1], {
+    id: 'opendesign:t2v-only',
+    modality: 'video',
+    supportedModes: ['text-to-video'],
+    maxInputImages: 0,
+    supportsFirstLastFrame: false,
+  });
+  assert.deepEqual(body.models[2], {
+    id: 'opendesign:img-t2i-only',
+    modality: 'image',
+    supportedModes: ['text-to-image'],
+    maxInputImages: 0,
+    supportsImageReference: false,
+  });
+
+  const appNoCatalog = internalSuperAgentRoutes(mockPool, token);
+  const emptyRes = await appNoCatalog.request('/models?workspaceId=ws_test_1', {
+    headers: { [INTERNAL_SERVICE_TOKEN_HEADER]: token },
+  });
+  assert.equal(emptyRes.status, 200);
+  assert.deepEqual(await emptyRes.json(), { models: [] });
+});
+
+it('SHD-1074: returns non-retryable 403 UNAVAILABLE_CLOUD_MODEL on empty workspace catalog for canvas_author and quotes/preview instead of misleading INVALID_BATCH hints', async () => {
+  const token = 'test-internal-service-token-shd-1074';
+  const unpricedGraph = {
+    nodes: [
+      { id: 'img-1', type: 'image', data: { label: 'Shot 1', prompt: 'Dawn skyline' } },
+      { id: 'vid-1', type: 'video', data: { label: 'Motion 1', prompt: 'Slow pan' } },
+    ],
+    edges: [{ id: 'e1', source: 'img-1', target: 'vid-1' }],
+  };
+  const seenActors: Array<{ role: string; appUserId?: string }> = [];
+  const fakeQuery = async (sql: string) => {
+    if (sql.includes('SELECT p.owner_member_id, p.visibility FROM tv_projects')) {
+      return { rows: [{ owner_member_id: 'm-1', visibility: 'team' }], rowCount: 1 };
+    }
+    if (sql.includes('FROM tv_canvases')) {
+      return { rows: [{ canvas_id: 'c1', graph: unpricedGraph, graph_text: JSON.stringify(unpricedGraph), node_positions: {}, revision: '1' }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 0 };
+  };
+  const mockDb = {
+    query: fakeQuery,
+    async connect() { return { query: fakeQuery, release() {} }; },
+  } as unknown as Pool;
+  const textOnly = [{
+    id: 'gemini-3.8-flash', name: 'Gemini', displayName: 'Gemini',
+    providerId: 'opendesign-account' as const, providerKind: 'opendesign-account' as const,
+    modality: 'text' as const, categories: ['LLM'], description: '', supportedModes: ['chat'], source: 'live' as const,
+  }];
+  const app = internalSuperAgentRoutes(mockDb, token, {
+    listCloudModels: async (actor) => {
+      seenActors.push({ role: actor.role, appUserId: actor.appUserId });
+      return textOnly;
+    },
+  });
+  const headers = {
+    [INTERNAL_SERVICE_TOKEN_HEADER]: token,
+    'content-type': 'application/json',
+    'x-od-member-role': 'owner',
+    'x-od-app-user-id': 'app-user-1074',
+  };
+
+  // 1. Quote preview on unpriced nodes when workspace has no image/video models returns 403 UNAVAILABLE_CLOUD_MODEL (not INVALID_BATCH suggesting nano-banana-3/happywan)
+  const previewRes = await app.request('/projects/p1/quotes/preview', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'ws-1', memberId: 'm-1', projectId: 'p1', canvasId: 'c1', expectedRevision: '1', batchId: 'b-1' }),
+  });
+  assert.equal(previewRes.status, 403);
+  const previewBody = (await previewRes.json()) as { error?: string; retryable?: boolean; unavailableModalities?: string[]; message?: string };
+  assert.equal(previewBody.error, 'UNAVAILABLE_CLOUD_MODEL');
+  assert.equal(previewBody.retryable, false);
+  assert.deepEqual(previewBody.unavailableModalities, ['image', 'video']);
+  assert.doesNotMatch(previewBody.message ?? '', /nano-banana-3|happywan/);
+
+  // 2. canvas_author with model="nano-banana-3" against empty-media catalog returns 403 UNAVAILABLE_CLOUD_MODEL with retryable=false
+  const authorRes = await app.request('/projects/p1/canvas/author', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      requestId: 'req-1074', workspaceId: 'ws-1', memberId: 'm-1', projectId: 'p1', canvasId: 'c1', expectedRevision: '1',
+      graph: { nodes: [{ id: 'img-1', type: 'image', data: { label: 'Shot', prompt: 'Dawn', model: 'nano-banana-3' } }], edges: [] },
+    }),
+  });
+  assert.equal(authorRes.status, 403);
+  const authorBody = (await authorRes.json()) as { error?: string; retryable?: boolean; unavailableModalities?: string[] };
+  assert.equal(authorBody.error, 'UNAVAILABLE_CLOUD_MODEL');
+  assert.equal(authorBody.retryable, false);
+  assert.deepEqual(authorBody.unavailableModalities, ['image']);
+  assert.deepEqual(seenActors[0], { role: 'owner', appUserId: 'app-user-1074' });
+
+  // 3. Static bound media anchor without data.model stays 400 INVALID_BATCH even on empty-media catalog
+  unpricedGraph.nodes.push({
+    id: 'static-anchor',
+    type: 'image',
+    data: { label: 'Uploaded Ref', prompt: '', outputAssets: [{ id: 'asset-1', kind: 'image' }] } as unknown as { label: string; prompt: string },
+  });
+  const staticRes = await app.request('/projects/p1/quotes/preview', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'ws-1', memberId: 'm-1', projectId: 'p1', canvasId: 'c1', expectedRevision: '1', batchId: 'b-static', nodeId: 'static-anchor' }),
+  });
+  assert.equal(staticRes.status, 400);
+  assert.equal(((await staticRes.json()) as { error?: string }).error, 'INVALID_BATCH');
+});

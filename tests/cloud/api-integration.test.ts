@@ -2,7 +2,7 @@ import { projectSessionRequest, verifyProjectSessionSwitch } from './session-rec
 import { registerMediaQueue100ApiCases } from './media-queue-100-api-cases.ts';
 import { registerMergedPreviewOriginCases } from './merged-preview-origin-cases.ts';
 import { registerPrismReadinessCases } from './prism-readiness-api-cases.ts';
-import { connectMcp, registerSignupGrantCases } from './signup-grant-api-cases.ts';
+import { connectMcp, registerAccountApiCases } from './signup-grant-api-cases.ts';
 import { registerSeedance26VideoCases } from './seedance26-api-cases.ts';
 import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server';
 import { parseHTMLContent } from '@hyperframes/core/compiler/html-document';
@@ -742,7 +742,7 @@ it('returns an uncacheable 413 for oversized user feedback without an unhandled 
   assert.ok(!lines.some(line => JSON.parse(line).msg === 'Unhandled API error'));
 });
 
-registerSignupGrantCases(createApiFixture, SILENT_LOGGER, 'opengame');
+registerAccountApiCases(createApiFixture, SILENT_LOGGER, 'opengame');
 
 describe('Cloud read ownership', () => {
   it('isolates project reads across OpenGame workspaces', async (t) => {
@@ -3842,6 +3842,15 @@ describe('Cloud API Entrypoint — Static Assets, Read-Only GSAP & API 404 vs SP
       const withGamesHtml = await (await withGames.app.request('/editor/client-route')).text();
       assert.match(withGamesHtml, /<meta name="cloud-features" content="gameStudio">/);
       assert.match(withGamesHtml, /<meta name="openmotion-runtime" [^>]*data-game-shell="1">/);
+      const withTv = createApiFixture({ config: {
+        APP_DATA_DIR: '/tmp/workspace-data',
+        APP_GAME_SHELL_ENABLED: 'true',
+        OPENTV_INTERNAL_BASE_URL: 'https://tv.example.test',
+        OPENTV_SUPERAGENT_SERVICE_TOKEN: 'test-tv-service-token',
+      } });
+      const tvHtml = await (await withTv.app.request('/studios/tv')).text();
+      assert.match(tvHtml, /<meta name="cloud-features" content="gameStudio,opentvCloud">/);
+      assert.doesNotMatch(tvHtml, /test-tv-service-token|tv\.example\.test/);
       const spaEtag = spaRes.headers.get('etag') ?? '';
       assert.match(spaEtag, new RegExp(`^"sha256:${createHash('sha256').update(spaHtml).digest('hex')}:[A-Za-z0-9_-]{43}"$`));
       const spaNotModified = await app.request('/editor/client-route', {

@@ -1,7 +1,7 @@
-import { useExternalAgentSetupAvailable } from '../utils/cloudFeatures';
+import { useCloudFeatureEnabled, useExternalAgentSetupAvailable } from '../utils/cloudFeatures';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
+import { Input } from 'open-design-ui/input';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { type LibraryAsset } from '../../../shared/asset-library';
 import { buildSuperAgentHandoff } from '../../../shared/capability-hub';
@@ -26,6 +26,7 @@ import { WORKSPACE_LOCATION_CHANGED } from '../utils/workspaceHistory';
 import * as tracking from './pageTracking';
 import { creationKinds } from './AssetCreationVisuals';
 import { WorkspaceSearchPreview } from './WorkspaceSearchPreview';
+import { prepareStudioSearchCatalog } from './workspaceSearchCatalog';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
 import { assetRequest } from './assetClient';
 import { mediaLabels, modelDestination, sceneDestination, studioIconTone, supportsScene } from './creativeStudios';
@@ -750,16 +751,14 @@ export default function WorkspaceSearchResults({
     [coveredTemplates, t],
   );
 
-  const indexedStudios = useMemo(
-    () => creativeStudios.map(studio => ({
-      item: studio,
-      doc: prepareSearchDocument({
-        id: studio.id,
-        title: t(studio.title),
-        aliases: [studio.title, studio.id],
-      }),
-    })),
-    [t],
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
+  const openAdsEnabled = useCloudFeatureEnabled('openAds');
+  const studioSearch = useMemo(
+    () => prepareStudioSearchCatalog(t, {
+      openAdsEnabled,
+      studios: creativeStudios.filter(studio => opentvCloudEnabled || studio.id !== 'tv'),
+    }),
+    [openAdsEnabled, opentvCloudEnabled, t],
   );
 
   const indexedCommunities = useMemo(
@@ -928,8 +927,8 @@ export default function WorkspaceSearchResults({
     });
 
     const studioItems: SearchPaletteItem[] = (query
-      ? rankPreparedSearchResults(indexedStudios, query).map(({ item }) => item)
-      : creativeStudios
+      ? rankPreparedSearchResults(studioSearch.indexed, query).map(({ item }) => item)
+      : studioSearch.items
     ).map(studio => ({
       key: `studio:${studio.id}`,
       id: studio.id,
@@ -1109,9 +1108,9 @@ export default function WorkspaceSearchResults({
     indexedCommunities,
     indexedModels,
     indexedQuickActions,
+    studioSearch,
     indexedScenes,
     indexedSkills,
-    indexedStudios,
     indexedTemplates,
     indexedWorkflows,
     inline,
@@ -1532,7 +1531,7 @@ export default function WorkspaceSearchResults({
           >
             <div className="om-command-header" data-searching={isSearching || undefined}>
               {isSearching ? <RiLoader4Line className={isSearching ? 'om-command-search-icon om-command-spin' : 'om-command-search-icon'} size={18} /> : <RiSearchLine className={isSearching ? 'om-command-search-icon om-command-spin' : 'om-command-search-icon'} size={18} />}
-              <input
+              <Input
                 ref={inputRef}
                 autoFocus
                 type="search"
@@ -1562,11 +1561,12 @@ export default function WorkspaceSearchResults({
                 }}
                 placeholder={t('Search templates, Super Agent chats, actions, files…')}
                 aria-label={t('Search workspace')}
-                className="om-command-input"
+                className="h-auto min-w-0 flex-1 rounded-none border-0 bg-transparent shadow-none ring-0 focus-within:ring-0"
+                inputClassName="om-command-input px-0"
               />
               <div className="om-command-header-actions">
                 {input && (
-                  <IconButton
+                  <Button
                     type="button"
                     variant="ghost"
                     size="xs" className="size-ctl-sm"

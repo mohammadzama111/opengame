@@ -6,12 +6,16 @@ import { useDomEditContext } from '../contexts/DomEditContext';
 import { usePlayerStore } from '../player/store/playerStore';
 import { useDockLayoutStore } from '../components/dock/dockLayoutStore';
 import { Button } from 'open-design-ui/button';
-import { IconButton, Tooltip } from '../components/ui';
+import { Tooltip } from '../components/ui';
 import { Menu, MenuRadioGroup, MenuRadioItem } from '../components/ui/Menu';
 import { Skeleton } from '../components/ui/Skeleton';
 import { useI18n } from '../i18n/I18n';
 import { useAccountSummary } from './AccountSettings';
-import { openTeamInvitePage, shouldShowSoloTeamInvitePrompt } from './teamInvite';
+import {
+  openTeamInvitePage,
+  shouldShowSoloTeamInvitePrompt,
+  trackTeamInviteViewed,
+} from './teamInvite';
 import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { elementHandleMatchesProject, parseElementHandle, resolveElementHandle } from '../webmcp/handles';
 import { captureReviewAnchor, reviewTime } from './reviewCommentsClient';
@@ -252,11 +256,22 @@ function ProjectReviewComments() {
     return () => { cancelled = true; clearInterval(timer); };
   }, [locating, activeCompPath, previewIframeRef, buildDomSelectionFromTarget, applyDomSelection, showToast, t]);
 
+  const showEmptySoloInvite = Boolean(visible && showSoloInvite && review.data && !shown.length && !review.error);
+  useEffect(() => {
+    if (!showEmptySoloInvite) return;
+    trackTeamInviteViewed({
+      page: 'studio',
+      area: 'side_panel',
+      workId: projectId,
+      viewKey: `comments_empty_invite:${projectId}`,
+    });
+  }, [showEmptySoloInvite, projectId]);
+
   const composer = draft && composerOpen && <section role="dialog" aria-modal="false" aria-label={t('Write a comment')} data-studio-keyboard-owner className="motion-review-composer hf-floating-motion flex flex-col gap-2 p-3 text-step-12" onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape' && !review.busy) { event.preventDefault(); cancel(); } }}>
     <div className="flex items-center gap-2">
       {draft.annotated ? <RiEditLine size={14} /> : <RiChat1Line size={14} />}
       <span className="min-w-0 flex-1 truncate text-text-2" title={draft.anchor.element?.label}>{t(scopeLabels[draft.anchor.scope])}{draft.anchor.time !== undefined && ` · ${reviewTime(draft.anchor.time)}`}{draft.anchor.element && ` · ${draft.anchor.element.label}`}</span>
-      <Tooltip label={t('Cancel')}><IconButton size="xs" className="size-ctl-sm" disabled={review.busy} aria-label={t('Cancel')} icon={<RiCloseLine size={14} />} onClick={cancel} /></Tooltip>
+      <Tooltip label={t('Cancel')}><Button variant="ghost" size="xs" className="size-ctl-sm" disabled={review.busy} aria-label={t('Cancel')} icon={<RiCloseLine size={14} />} onClick={cancel} /></Tooltip>
     </div>
     {markup?.tool === 'text' && <ReviewAnnotationLabel draft={markup} />}
     <textarea ref={editor} rows={2} className="om-field w-full resize-none" aria-label={t('Comment')} placeholder={t('What should change here?')} value={text} maxLength={8000}
@@ -300,6 +315,7 @@ function ProjectReviewComments() {
                   page: 'studio',
                   area: 'side_panel',
                   optionValue: 'invite_teammates_comments',
+                  source: 'comments_empty',
                   workId: projectId,
                 });
               }}

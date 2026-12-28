@@ -21,15 +21,24 @@ export interface CloudVisualEditStrings {
   badLinkUrl: string;
   textColor: string;
   bgColor: string;
+  fontFamily: string;
+  defaultFont: string;
   fontSize: string;
   fontWeight: string;
   defaultWeight: string;
+  letterSpacing: string;
+  textStyle: string;
+  italic: string;
+  underline: string;
   textAlign: string;
   alignLeft: string;
   alignCenter: string;
   alignRight: string;
   lineHeight: string;
+  borderColor: string;
+  borderWidth: string;
   borderRadius: string;
+  dblClickHint: string;
   opacity: string;
   padding: string;
   margin: string;
@@ -68,15 +77,24 @@ const en: CloudVisualEditStrings = {
   badLinkUrl: 'Unsupported link URL scheme',
   textColor: 'Text color',
   bgColor: 'Background',
+  fontFamily: 'Font',
+  defaultFont: 'Default',
   fontSize: 'Font size',
   fontWeight: 'Weight',
   defaultWeight: 'Default',
+  letterSpacing: 'Letter spacing',
+  textStyle: 'Style',
+  italic: 'Italic',
+  underline: 'Underline',
   textAlign: 'Text align',
   alignLeft: 'Left',
   alignCenter: 'Center',
   alignRight: 'Right',
   lineHeight: 'Line height',
+  borderColor: 'Border',
+  borderWidth: 'Border width',
   borderRadius: 'Radius',
+  dblClickHint: 'Double-click canvas text to edit inline',
   opacity: 'Opacity',
   padding: 'Padding',
   margin: 'Margin',
@@ -115,15 +133,24 @@ const zhCN: CloudVisualEditStrings = {
   badLinkUrl: '不支持此链接',
   textColor: '文字颜色',
   bgColor: '背景颜色',
+  fontFamily: '字体',
+  defaultFont: '默认',
   fontSize: '字号',
   fontWeight: '字重',
   defaultWeight: '默认',
+  letterSpacing: '字距',
+  textStyle: '文字样式',
+  italic: '斜体',
+  underline: '下划线',
   textAlign: '对齐方式',
   alignLeft: '左对齐',
   alignCenter: '居中',
   alignRight: '右对齐',
   lineHeight: '行高',
+  borderColor: '边框颜色',
+  borderWidth: '边框宽度',
   borderRadius: '圆角',
+  dblClickHint: '双击画布可直接改字',
   opacity: '透明度',
   padding: '内边距',
   margin: '外边距',
@@ -162,15 +189,24 @@ const zhTW: CloudVisualEditStrings = {
   badLinkUrl: '不支援此連結',
   textColor: '文字顏色',
   bgColor: '背景顏色',
+  fontFamily: '字體',
+  defaultFont: '預設',
   fontSize: '字級',
   fontWeight: '字重',
   defaultWeight: '預設',
+  letterSpacing: '字距',
+  textStyle: '文字樣式',
+  italic: '斜體',
+  underline: '底線',
   textAlign: '對齊方式',
   alignLeft: '靠左對齊',
   alignCenter: '置中',
   alignRight: '靠右對齊',
   lineHeight: '行高',
+  borderColor: '邊框顏色',
+  borderWidth: '邊框寬度',
   borderRadius: '圓角',
+  dblClickHint: '雙擊畫布可直接改字',
   opacity: '不透明度',
   padding: '內距',
   margin: '外距',

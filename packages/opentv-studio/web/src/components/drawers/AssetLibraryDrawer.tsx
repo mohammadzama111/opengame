@@ -17,8 +17,8 @@ import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { ModelAssetIcon } from '@/components/common/ToolIcons';
 import { openMediaLightbox } from '@/utils/nodeVisuals';
 import { useI18n } from '@/store/useI18n';
-import { IconButton } from 'open-design-ui/icon-button';
 import { Button } from 'open-design-ui/button';
+import { Input } from 'open-design-ui/input';
 import { cn } from 'open-design-ui/cn';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import {
@@ -358,8 +358,11 @@ export const AssetLibraryDrawer: React.FC = () => {
       pushToast(isZh ? `已将「${asset.name}」添加到画布` : `Added "${asset.name}" to canvas`, 'success');
       return;
     }
-    const nodeType =
-      asset.kind === 'video' ? 'video' : asset.kind === 'audio' ? 'audio' : 'image';
+    if (asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio') {
+      pushToast(t.app.unsupportedCanvasAsset, 'warning');
+      return;
+    }
+    const nodeType = asset.kind;
     const inferredAr = inferAspectRatioFromDimensions(asset.width, asset.height);
     addNode(nodeType, {
       data: {
@@ -496,27 +499,25 @@ export const AssetLibraryDrawer: React.FC = () => {
         </Button>
       </div>
 
-      <div className="otv-search-wrap">
-        <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={
-            scope === 'workspace'
+      <Input
+        type="text"
+        prefix={<RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />}
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={
+          scope === 'workspace'
+            ? isZh
+              ? '搜索设计 / 游戏 / Motion 云端资产...'
+              : 'Search Design, Game & Motion assets...'
+            : cloudMode
               ? isZh
-                ? '搜索设计 / 游戏 / Motion 云端资产...'
-                : 'Search Design, Game & Motion assets...'
-              : cloudMode
-                ? isZh
-                  ? '搜索图片、视频或音频...'
-                  : 'Filter assets...'
-                : isZh
-                  ? '搜索本地图片、视频或音频...'
-                  : 'Filter local assets...'
-          }
-        />
-      </div>
+                ? '搜索图片、视频或音频...'
+                : 'Filter assets...'
+              : isZh
+                ? '搜索本地图片、视频或音频...'
+                : 'Filter local assets...'
+        }
+      />
 
       <div className="otv-chip-rail">
         {(
@@ -694,10 +695,10 @@ export const AssetLibraryDrawer: React.FC = () => {
                 <div
                   key={tileKey}
                   className="otv-asset-tile"
-                  draggable={!previewable}
-                  onDragStart={previewable ? undefined : startDrag}
-                  onDragEnd={previewable ? undefined : endDrag}
-                  title={previewable ? undefined : t.app.mediaPreview.insertHint}
+                  draggable={!previewable && asset.kind !== 'other'}
+                  onDragStart={previewable || asset.kind === 'other' ? undefined : startDrag}
+                  onDragEnd={previewable || asset.kind === 'other' ? undefined : endDrag}
+                  title={previewable ? undefined : asset.kind === 'other' ? t.app.unsupportedCanvasAsset : t.app.mediaPreview.insertHint}
                 >
                   {previewable && (
                     <Button
@@ -728,7 +729,7 @@ export const AssetLibraryDrawer: React.FC = () => {
                       asset.kind !== 'video' &&
                       asset.kind !== 'audio' &&
                       asset.kind !== 'script' &&
-                      asset.kind !== 'model3d' && <RiImageLine size={20} className="otv-subtle" aria-hidden="true" />}
+                      asset.kind !== 'model3d' && <RiFileTextLine size={20} className="otv-subtle" aria-hidden="true" />}
                     <span
                       className={cn('otv-badge otv-drawer-badge-abs', crossStudio && 'otv-asset-studio-badge')}
                       title={badgeText}
@@ -741,8 +742,10 @@ export const AssetLibraryDrawer: React.FC = () => {
                         <RiFileTextLine size={10} aria-hidden="true" />
                       ) : asset.kind === 'model3d' ? (
                         <ModelAssetIcon size={10} />
-                      ) : (
+                      ) : asset.kind === 'image' ? (
                         <RiImageLine size={10} aria-hidden="true" />
+                      ) : (
+                        <RiFileTextLine size={10} aria-hidden="true" />
                       )}
                       <span className="otv-asset-badge-label">{badgeText}</span>
                     </span>
@@ -751,7 +754,7 @@ export const AssetLibraryDrawer: React.FC = () => {
                     <span className="otv-asset-name" title={asset.name}>{asset.name}</span>
                     <div className="otv-asset-actions">
                       {canExportToWorkspace && (
-                        <IconButton
+                        <Button
                           type="button"
                           variant="ghost"
                           size="xs"
@@ -779,18 +782,20 @@ export const AssetLibraryDrawer: React.FC = () => {
                           }
                         />
                       )}
-                      <IconButton
+                      <Button
                         type="button"
                         variant="secondary"
                         size="xs"
                         className="otv-asset-add"
-                        disabled={!activeProjectId || isImporting}
+                        disabled={!activeProjectId || isImporting || asset.kind === 'other'}
                         title={
-                          crossStudio
-                            ? isZh
-                              ? '安全引用到当前 TV 画布'
-                              : 'Import safely to TV canvas'
-                            : t.app.mediaPreview.add
+                          asset.kind === 'other'
+                            ? t.app.unsupportedCanvasAsset
+                            : crossStudio
+                              ? isZh
+                                ? '安全引用到当前 TV 画布'
+                                : 'Import safely to TV canvas'
+                              : t.app.mediaPreview.add
                         }
                         aria-label={t.app.mediaPreview.add}
                         onClick={() => void spawnAssetNode(asset)}

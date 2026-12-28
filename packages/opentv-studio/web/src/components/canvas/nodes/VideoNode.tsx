@@ -20,6 +20,7 @@ import {
   findCurrentModelForNode,
   resolveNodeModeSwitchPatch,
 } from '@/components/canvas/nodeModeSelection';
+import { getJobCloudMeta, isSettledTransferPendingJob } from '@/api/cloudJobs';
 import { pendingOrderNotice, videoOrders } from '@/i18n/video-orders';
 import {
   detectAspectRatioMismatch,
@@ -138,10 +139,19 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     return jobId ? s.jobs.find(j => j.projectId === s.activeProjectId && j.canvasId === s.activeCanvasId
       && j.nodeId === id && j.id === jobId) : undefined;
   });
+  const activeNodeJob = useAppStore(s => s.jobs.find(j =>
+    j.projectId === s.activeProjectId
+    && j.canvasId === s.activeCanvasId
+    && j.nodeId === id
+    && !j.finishedAt
+    && j.status === 'running'));
+  const activeNodeJobMeta = activeNodeJob ? getJobCloudMeta(activeNodeJob) : undefined;
+  const settledTransferPending = isSettledTransferPendingJob(activeNodeJob);
   const localOrder = useAppStore(s => s.getActiveProject()?.videoOrders?.findLast(o =>
-    o.canvasId === s.activeCanvasId && o.nodeId === id && o.waitTimedOut &&
-    (o.status === 'pending' || o.status === 'succeeded')));
-  const order = cloudVideoCheck(failedJob) ?? localOrder;
+    o.canvasId === s.activeCanvasId && o.nodeId === id &&
+    (!settledTransferPending || (o.jobId ?? o.id) === activeNodeJob?.id) &&
+    (o.status === 'succeeded' || ((o.waitTimedOut || settledTransferPending) && o.status === 'pending'))));
+  const order = settledTransferPending ? localOrder : cloudVideoCheck(failedJob) ?? localOrder;
   // An unconfirmed order for other settings: nothing was submitted for the current ones.
   const switchedOrder = useAppStore(s => {
     const project = s.getActiveProject();
@@ -333,20 +343,28 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const activeVideoMode = nodeData.mode ? normalizeVideoMode(nodeData.mode) : '';
 
   const checkBelowPreview = order?.status === 'failed' && !videoUrl;
-  const orderNotice = order && (order.status === 'failed' || nodeData.status !== 'running') && (
-    <div role="status" className="nodrag" style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
-      <div>{order.status === 'failed' ? videoRecovery.check(order.taskId)
-        : order.status === 'pending' ? pendingOrderNotice(copy, order.waitTimedOut) : copy.ready}</div>
-      {order.status !== 'failed' && <div className="otv-muted">{order.taskId}</div>}
-      {order.supersededBy && <div className="otv-muted">{copy.superseded}</div>}
+  const taskId = order?.taskId || activeNodeJobMeta?.upstreamTaskId;
+  const orderNotice = (settledTransferPending || (order && (order.status === 'failed' || order.status === 'succeeded' || nodeData.status !== 'running'))) && (
+    <div role="status" className="nodrag" data-testid={settledTransferPending ? 'video-settled-transfer-recovery' : undefined}
+      style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
+      <div>{settledTransferPending ? copy.settledTransferNotice
+        : order?.status === 'failed' ? videoRecovery.check(order.taskId)
+        : order?.status === 'pending' ? pendingOrderNotice(copy, order.waitTimedOut) : copy.ready}</div>
+      {order?.status !== 'failed' && taskId && <div className="otv-muted">{taskId}</div>}
+      {order?.supersededBy && <div className="otv-muted">{copy.superseded}</div>}
       <Button type="button" size="sm" variant="secondary" disabled={checking}
         data-testid="check-video-task"
         onClick={async e => {
           e.stopPropagation();
+          const targetId = order?.id ?? activeNodeJob?.id;
+          if (!targetId) return;
           setChecking(true);
-          try { await recoverVideoOrder(order.id); } finally { setChecking(false); }
+          try {
+            if (order?.status === 'failed') await recoverVideoOrder(targetId);
+            else await recoverVideoOrder(targetId, activeCanvas?.id);
+          } finally { setChecking(false); }
         }}>
-        {order.status === 'failed' ? copy.checkOriginal : order.status === 'pending' ? copy.query : copy.recover}
+        {order?.status === 'failed' ? copy.checkOriginal : settledTransferPending || order?.status !== 'pending' ? copy.recover : copy.query}
       </Button>
     </div>
   );

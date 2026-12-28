@@ -7,6 +7,7 @@ import { useDialogBehavior } from '../components/ui/useDialogBehavior';
 import { useToast } from '../hooks/useToast';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { Button } from 'open-design-ui/button';
+import { Input } from 'open-design-ui/input';
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { isDesktopApp, openBillingAndRefreshOnFocus } from '../utils/platformHost';
 import { useCloudFeatureEnabled, useExternalAgentSetupAvailable } from '../utils/cloudFeatures';
@@ -467,7 +468,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   const grantState = account.error || account.account?.billingUnavailable || gateway?.signupGrantState === 'unknown'
     ? 'unknown' : signupGrantState(grant);
   const summaryText = nb3FreeView
-    ? t('Nano Banana 3 Lite generates 1K images. Upgrade for the flagship model and up to 8K resolution.')
+    ? t('Nano Banana 3 Lite generates 1K images. Upgrade for the flagship model and up to 4K resolution.')
     : t(hub.summary);
   const nb3GrantText = !nb3FreeView || (signedIn && account.account?.plan === 'go') || account.error ? undefined
     : account.account?.state === 'signed-out'
@@ -990,8 +991,8 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
     <div className="om-gallery-sticky-header"><header className="om-gallery-header">
       <div className="om-gallery-wordmark"><BackToExploreButton onClick={() => { track('hub_header', 'back_to_explore'); onExplore(); }} /><span className="om-gallery-page-label">{hub.latestModel}</span></div>
       <div className="om-control-row om-gallery-header-actions">
-        <label className="om-field om-search-field"><RiSearchLine size={16} className="motion-icon" /><input ref={search} type="search" maxLength={200} value={query} onChange={event => setQuery(event.target.value)} onFocus={() => track('hub_header', 'search_focus')}
-          placeholder={t('Search videos, creators, scenes…')} aria-label={t('Search videos')} /><kbd>{searchShortcut}</kbd></label>
+        <Input ref={search} size="default" type="search" className="om-search-field" prefix={<RiSearchLine size={16} className="motion-icon text-text-muted" />} suffix={<kbd>{searchShortcut}</kbd>} maxLength={200} value={query} onChange={event => setQuery(event.target.value)} onFocus={() => track('hub_header', 'search_focus')}
+          placeholder={t('Search videos, creators, scenes…')} aria-label={t('Search videos')} />
         <GitHubLink className="om-button" />
       </div>
     </header></div>
@@ -1017,7 +1018,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
               const entryId = newTrackingId();
               track('hub_hero', 'sign_in', { hookId: 'model_hub_signin', entryId });
               if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-                openEntitlementModal({ mode: 'guest', hookId: 'model_hub_signin', entryId });
+                openEntitlementModal({ mode: 'guest', hookId: 'model_hub_signin', entryId }, { signInClickReported: true });
                 return;
               }
               setPendingAttribution('sign_in', 'model_hub_signin', entryId);
