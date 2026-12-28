@@ -16,7 +16,7 @@ interface Options {
   workType?: string;
   onEmailExpired?: () => void;
   onExchanging?: () => void;
-  disconnect: (providerFailed: boolean) => void;
+  disconnect: (providerFailed: boolean | 'github_email_unverified') => void;
   beforeRedirect: () => void;
   complete: (result: { method: 'provider' } | { method: 'email'; ownerEpoch?: number }) => void;
   cancel: () => void;
@@ -141,7 +141,7 @@ export function beginStudioLogin(options: Options) {
     callback.searchParams.set('prompt', 'none');
     const ready = async () => owns() && await providerClient.ready(id) && owns();
     let disconnected = false;
-    const unlock = (providerFailed = false) => {
+    const unlock = (providerFailed: boolean | 'github_email_unverified' = false) => {
       if (!owns()) return;
       waitingForProvider = false;
       options.disconnect(providerFailed);
@@ -154,6 +154,7 @@ export function beginStudioLogin(options: Options) {
         onPopupDisconnected: () => { disconnected = true; unlock(); },
       });
       if (!owns()) return;
+      if (outcome.kind === 'github_email_unverified') return unlock(provider === 'github' ? outcome.kind : true);
       if (outcome.kind === 'provider-error') return unlock(true);
       if (outcome.kind === 'cancelled' || outcome.kind === 'closed' || (outcome.kind === 'timeout' && disconnected)) {
         unlock();

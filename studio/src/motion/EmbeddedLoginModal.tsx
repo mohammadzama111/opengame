@@ -99,7 +99,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
   const [configuration, updateConfiguration] = useState<Begin | null>(null);
   // A configuration request may complete after a failed page-cache restore.
   const setConfiguration = (next: Begin | null) => updateConfiguration(recordingBlocked.current ? null : next);
-  const [providerFailed, setProviderFailed] = useState(false);
+  const [providerFailed, setProviderFailed] = useState<boolean | 'github_email_unverified'>(false);
   const [failed, setFailed] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
   const [attemptVersion, setAttemptVersion] = useState(0);

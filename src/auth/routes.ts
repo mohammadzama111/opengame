@@ -19,7 +19,7 @@ import { createLogger } from '../infra/logger.ts';
 import { resolveTrustedClientIp, type WindowedRateLimiter } from '../infra/request-rate-limit.ts';
 import { recordPilotGrantToken } from '../observability/metrics.ts';
 import { isUuid } from '../../shared/project-validation.ts';
-import { sanitizeAuthPopupAttemptId } from '../../shared/auth-popup.ts';
+import { GITHUB_EMAIL_UNVERIFIED_MESSAGE, sanitizeAuthPopupAttemptId } from '../../shared/auth-popup.ts';
 import { applyOAuthConsentSecurityHeaders, applyOAuthRedirectSecurityHeaders, storeOAuthConsentToken, verifyAndConsumeOAuthConsentToken } from './oauth-consent-security.ts';
 import { amrPilotAuthFromConfig, type AmrPilotAuthClient } from './amr-pilot-auth.ts';
 import { createEmbeddedAuthRoutes, embeddedAuthConfigured, EMBEDDED_AUTH_COOKIE, revokeEmbeddedAttempt } from './embedded-auth.ts';
@@ -47,7 +47,9 @@ import {
   parseDesktopStartReturnTo,
 } from './desktop-handoff.ts';
 import { finishOidcProbe, OIDC_PROBE_COOKIE, OidcAttempt } from './oidc-diagnostics.ts';
-import { OIDC_RESTART_TTL_SEC, OIDC_TX_TTL_SEC, type VerifiedOidcTransaction } from './oidc.ts';
+import githubEmailTranslations from '../../shared/github-email-ui.json' with { type: 'json' };
+import { resolvePreloadLocale } from '../entrypoints/route-preloads.ts';
+import { GithubEmailUnverifiedError, OIDC_RESTART_TTL_SEC, OIDC_TX_TTL_SEC, type VerifiedOidcTransaction } from './oidc.ts';
 import { createAuthMiddleware, getAuthContext, type AuthEnv, type AuthMiddlewareDeps } from './middleware.ts';
 import {
   buildAuthorizationServerMetadata,
@@ -272,6 +274,7 @@ function renderUpgradeHandoffNoticeHtml(options: {
   title: string;
   heading: string;
   message: string;
+  messageLocale?: string;
   primaryHref: string;
   primaryLabel: string;
   secondaryHref?: string;
@@ -301,7 +304,7 @@ function renderUpgradeHandoffNoticeHtml(options: {
   <body>
     <main>
       <h1>${escapeHtmlText(options.heading)}</h1>
-      <p>${escapeHtmlText(options.message)}</p>
+      <p${options.messageLocale ? ` lang="${escapeHtmlText(options.messageLocale)}"` : ''}>${escapeHtmlText(options.message)}</p>
       <div class="actions">
         <a class="ui-button ui-button--primary" href="${escapeHtmlText(options.primaryHref)}">${escapeHtmlText(options.primaryLabel)}</a>
         ${secondaryAction}
@@ -349,6 +352,8 @@ function appendLoginEntry(params: URLSearchParams, hook?: string, entry?: string
 function renderSignInFailedHtml(options: {
   status: number;
   verified: VerifiedOidcTransaction | null;
+  githubEmailUnverified?: boolean;
+  acceptLanguage?: string;
   restartDestination?: string;
   trackingSuppressed: boolean;
 }): string {
@@ -365,10 +370,14 @@ function renderSignInFailedHtml(options: {
   } else {
     appendLoginEntry(params, options.verified.hookId ?? 'other_hook', options.verified.entryId);
   }
+  const locale = options.githubEmailUnverified && kind === 'rejected'
+    ? resolvePreloadLocale(options.acceptLanguage) ?? 'en' : undefined;
+  const translations: Record<string, Record<string, string>> = githubEmailTranslations;
   return renderUpgradeHandoffNoticeHtml({
     title: 'Sign in to OpenDesign',
     heading: 'Sign-in did not finish',
-    message: {
+    messageLocale: locale,
+    message: locale ? translations[locale]?.[GITHUB_EMAIL_UNVERIFIED_MESSAGE] ?? GITHUB_EMAIL_UNVERIFIED_MESSAGE : {
       retry: 'We could not complete sign-in right now. Please try again in a moment.',
       rejected: 'We could not sign you in. Sign in again, or use another account.',
       expired: 'This sign-in link has expired or was already used. Sign in again to continue.',
@@ -857,6 +866,8 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
         phase: 'start', via: switchAccount ? 'switch' : 'login', popupAttemptId,
       }), resolveSocialAccount ? {
         apiOrigin: new URL(deps.config.OPENDESIGN_API_URL).origin,
+        attemptId: popupAttemptId,
+        targetOrigin: requestAppOrigin(deps.config, c.req.raw),
         errorPath: publicPageFor(deps.config, c.req.raw)(`/auth/popup-error/${popupAttemptId}`),
       } : undefined);
     }
@@ -1098,6 +1109,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
         clearAttemptCookies(clearHeaders);
         return renderAuthPopupCallbackResponse({
           status: 'error',
+          signInHint: error instanceof GithubEmailUnverifiedError ? 'github_email_unverified' : undefined,
           switchScript: clearSwitch,
           attemptId: verifiedPopup.popupAttemptId,
           targetOrigin: canonicalAppOrigin,
@@ -1139,6 +1151,8 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
           status,
           renderSignInFailedHtml({
             status, verified: verifiedPopup,
+            githubEmailUnverified: error instanceof GithubEmailUnverifiedError,
+            acceptLanguage: c.req.header('accept-language'),
             restartDestination: code && !oauthError && attempt.reason === 'transaction_missing_or_expired'
               ? restartDestination : undefined,
             trackingSuppressed: c.req.header('dnt') === '1' || c.req.header('sec-gpc') === '1',
