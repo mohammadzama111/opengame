@@ -4,11 +4,9 @@ import type { GameCard } from '../../../shared/game-contract';
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { sanitizeV2EntityId, sanitizeV2Uuid } from '../../../tracking/v2/contract.ts';
 import type { V2Page, V2PageScene, V2Studio } from '../../../tracking/v2/enums.ts';
+import { canAccessGuestDraft, useGuestSendPermission } from '../gameHostBoundary/guestSend';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import { currentReturnToPath, matchesAuthReturnPath } from '../motion/authRecoveryStore';
-import { beginGuestAction, claimGuestAction, revokeGuestAction } from '../motion/guestAction';
-import { useGuestAction } from '../motion/useStudioDraftBoundary';
-import { studioSessionStorage } from '../motion/studioDraftSession';
 import { trackV2ElementViewed } from '../motion/trackingV2';
 import type { ModeComposerOptions } from './ModeComposerControls';
 import type { MotionGallerySelection, SuperAgentCreationModeId } from './ModeResourceShowcase';
@@ -84,7 +82,7 @@ export function buildGuestSendDraftSnapshot(input: GuestSendDraftBuildInput) {
 export function saveGuestSendDraft(hasSavedDraft: boolean, serializedDraft: string): void {
   if (!hasSavedDraft) return;
   try {
-    if (studioSessionStorage()) writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft);
+    if (canAccessGuestDraft()) writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft);
   } catch {
     // fail-open: storage unavailable; continue sign-in without keeping the draft.
   }
@@ -102,7 +100,7 @@ export function clearMatchingGuestSendDraft(serializedDraft: string): void {
 
 export function consumeGuestSendDraft(): GuestSendDraft | null {
   try {
-    if (!studioSessionStorage()) return null;
+    if (!canAccessGuestDraft()) return null;
     const raw = readStorage('session', GUEST_SEND_DRAFT_KEY);
     if (raw === null) return null;
     const saved = JSON.parse(raw) as GuestSendDraft | null;
@@ -152,7 +150,7 @@ export function useGuestSendDraftLifecycle(params: {
     getPageHideSnapshot,
     onAutoSubmit,
   } = params;
-  const approved = useGuestAction();
+  const permission = useGuestSendPermission();
   const [pending, setPending] = useState<string | null>(null);
   const expected = useRef<string | null>(null);
   const getPageHideSnapshotRef = useRef(getPageHideSnapshot);
@@ -161,14 +159,15 @@ export function useGuestSendDraftLifecycle(params: {
   onAutoSubmitRef.current = onAutoSubmit;
 
   const startAutoSend = (key: string) => {
+    if (!permission) return null;
     expected.current = identity;
     setPending(key);
-    return beginGuestAction(key, key);
+    return permission.begin(key, key);
   };
 
   const clearPendingAutoSend = (key = pending) => {
     if (!key) return;
-    revokeGuestAction(key);
+    permission?.revoke(key);
     setPending(current => current === key ? null : current);
   };
 
@@ -198,14 +197,14 @@ export function useGuestSendDraftLifecycle(params: {
     if (!pending) return;
     expected.current ??= identity;
     if (!active || hasMessages || expected.current !== identity) {
-      revokeGuestAction(pending);
+      permission?.revoke(pending);
       setPending(null);
       return;
     }
-    if (approved !== pending || cloudGuest || awaitingCloudIdentity || !canSubmit || submittingRef.current) return;
+    if (permission?.approved !== pending || cloudGuest || awaitingCloudIdentity || !canSubmit || submittingRef.current) return;
     const claimedKey = pending;
     setPending(null);
-    if (!claimGuestAction(claimedKey)) return;
+    if (!permission.claim(claimedKey)) return;
     if (!routeCtx.suppressed) {
       const autoWorkId = gameTemplateId ? sanitizeV2EntityId(gameTemplateId) : undefined;
       const autoEntryId = sanitizeV2Uuid(claimedKey);
@@ -221,7 +220,7 @@ export function useGuestSendDraftLifecycle(params: {
     }
     void onAutoSubmitRef.current();
   }, [
-    pending, approved,
+    pending, permission,
     active,
     cloudGuest,
     awaitingCloudIdentity,
@@ -239,7 +238,7 @@ export function useGuestSendDraftLifecycle(params: {
 
   function onGuestDraftRestored(saved: GuestSendDraft) {
     const autoSendId = resolveRestoredGuestAutoSendId(saved, cloudGuest);
-    if (autoSendId && approved === autoSendId) {
+    if (autoSendId && permission?.approved === autoSendId) {
       expected.current = null;
       setPending(autoSendId);
     }
