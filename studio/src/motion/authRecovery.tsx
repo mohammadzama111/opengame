@@ -32,6 +32,7 @@ export interface AuthRecoveryNoticeProps {
   readonly signedIn?: boolean;
   readonly opening?: { draft: AuthPendingDraft; epoch: number } | null;
   readonly onDismissOpening?: () => void;
+  readonly accountRetryVisible?: boolean;
   readonly onRetry?: () => void;
   readonly onResumePendingDraft?: (draft: AuthPendingDraft) => Promise<boolean> | boolean;
   readonly onLoginNavigate?: (url: string) => void;
@@ -51,6 +52,7 @@ export function AuthRecoveryNotice({
   signedIn = true,
   opening,
   onDismissOpening,
+  accountRetryVisible,
   onRetry,
   onResumePendingDraft,
   onLoginNavigate,
@@ -178,6 +180,11 @@ export function AuthRecoveryNotice({
     setPendingDraft(null);
   }, [opening, onDismissOpening]);
 
+  // The composer can retry the account read directly without restarting the workspace.
+  if (accountRetryVisible && recovery?.accountSummary && recovery.kind === 'auth_unavailable') {
+    setRecovery(null);
+    return null;
+  }
   if (recovery) {
     const isUnavailable = recovery.kind === 'auth_unavailable';
     const isSessionExpired =

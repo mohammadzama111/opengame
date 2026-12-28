@@ -56,6 +56,7 @@ export interface AuthPendingDraft {
 }
 
 export interface AuthRecoveryDetail {
+  readonly accountSummary?: boolean;
   readonly kind: AuthRecoveryKind;
   readonly status: number;
   readonly message: string;

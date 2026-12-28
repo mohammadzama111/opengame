@@ -1,6 +1,6 @@
 import type { SkillCategory } from './skillCategories';
 import type { TemplateCollection } from './workspacePageRouting';
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, type ReactNode } from 'react';
 import type { useWorkspace } from './useWorkspace';
 import type { GalleryTemplate } from '../../../shared/catalog';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
@@ -69,6 +69,7 @@ export type WorkspaceChrome = {
   projectNavigation?: ReactNode;
   settingsOpen?: boolean;
   setSidebarTriggerHost?: (element: HTMLSpanElement | null) => void;
+  setAccountRetryVisible?: (visible: boolean) => void;
   setSourceUpdateAnchor?: (element: HTMLElement | null) => void;
   registerEditor: (guard: EditorGuard | null) => void;
   beforeViewChange: () => Promise<void>;
@@ -80,4 +81,13 @@ export function useWorkspaceChrome() {
   const value = useContext(WorkspaceChromeContext);
   if (!value) throw new Error('Workspace controls require WorkspaceFrame');
   return value;
+}
+
+export function useAccountRetryVisible(visible: boolean) {
+  const setVisible = useOptionalWorkspaceChrome()?.setAccountRetryVisible;
+  useLayoutEffect(() => {
+    if (!visible || !setVisible) return;
+    setVisible(true);
+    return () => setVisible(false);
+  }, [visible, setVisible]);
 }

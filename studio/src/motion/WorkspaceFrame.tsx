@@ -1,6 +1,6 @@
 import { WorkspaceSidebar } from './WorkspaceSidebar';
 import { RouteLoadingFallback } from '../router/RouteViewportSettings';
-import { beginGuestAction, verifyGuestLoginReturn } from './guestAction';
+import { beginGuestAction } from './guestAction';
 import { useGuestLoginReturn, useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { preloadWorkspaceSurface } from './workspacePreload';
 import { motionLaneEnabled } from '../utils/motionLane';
@@ -11,7 +11,7 @@ import { AuthRecoveryNotice } from './authRecovery';
 import { hostedPopupApi } from '../utils/hostedPopup';
 import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch, subscribePrivateStorageInvalidation } from './swrCache';
 import { clearAuthPendingDraft, currentReturnToPath, hasPreservedUnsavedDraft, isHomeBriefDraftAction, matchesAuthReturnPath, readAuthPendingDraft, saveAuthPendingDraft, type AuthPendingDraft } from './authRecoveryStore';
-import { buildLoginUrl, useAccountSummary } from './AccountSettings';
+import { buildLoginUrl } from './AccountSettings';
 import { ArtifactViewActive } from './ArtifactViewState';
 import { isCloudFeatureEnabled, useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { useCloudDisklessMode } from '../utils/cloudRuntime';
@@ -484,11 +484,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     return () => window.removeEventListener(MAGI2_MODAL_OPEN_EVENT, update);
   }, []);
   const [sourceUpdateAnchor, setSourceUpdateAnchor] = useState<HTMLElement | null>(null);
-  const checkingLogin = useGuestLoginReturn();
-  const { account: hostedAccount, error: accountError, refresh: refreshHostedAccount } = useAccountSummary({ eager: checkingLogin });
-  useEffect(() => {
-    if (checkingLogin && (hostedAccount || accountError)) void verifyGuestLoginReturn(accountError ? null : hostedAccount);
-  }, [checkingLogin, hostedAccount, accountError]);
+  const [accountRetryVisible, setAccountRetryVisible] = useState(false);
+  const { checkingLogin, hostedAccount, refreshHostedAccount } = useGuestLoginReturn();
   useNb3GiftJobRefresh(cloudWeb && hostedAccount?.state === 'signed-in', refreshHostedAccount);
   const guestMode = cloudWeb && Boolean(workspace.authRequired);
   useEffect(() => {
@@ -826,6 +823,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     switchingDisabled,
     guestMode,
     startGuestSignIn,
+    setAccountRetryVisible,
     setSourceUpdateAnchor,
     setSidebarTriggerHost,
     saveState: effectiveSaveState,
@@ -1456,6 +1454,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
           <div className="om-app-stage">
             {cloudWeb && <AuthRecoveryNotice
               signedIn={!guestMode && Boolean(workspace.status)}
+              accountRetryVisible={accountRetryVisible}
               onRetry={workspace.retryConnection}
               opening={opening && (opening.draft.action !== 'open_editor' || workspace.catalogLoaded) ? opening : null}
               onDismissOpening={() => setOpening(null)}

@@ -34,6 +34,7 @@ import {
 } from './authRecoveryStore';
 import { trackStudioResume, useGuestStudioAutoSubmit, useGuestStudioSignIn, useStudioGeneration, type InterruptedBatch } from './useGuestStudioSignIn';
 import { startSignupGrantLogin } from './accountLogin';
+import { GenerationAccountRetry } from './GenerationAccountRetry';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { exceedsResolutionCap, imageResolutionCap } from './imageResolution';
 import { nanoBananaAvailabilityMessage } from './nanoBananaHubNotice';
@@ -1390,6 +1391,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     </section>}
   </>;
 
+  const accountRetry = active && !hostedGuest && generation.retryAccount && <GenerationAccountRetry refresh={generation.retryAccount} />;
   const submitErrorNotice = submitError && (
     <div className="om-composer-submit-error" role="alert">
       <div className="om-composer-submit-error-head">
@@ -1445,7 +1447,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       || (showInlineSubscriptionNotice && accountNotIncluded)
       || (gateway && modelId && !selected && !unconfiguredPreferred && !featureWithoutModels && !accountNotIncluded && !cloudModelsUnavailable),
     );
-    const hasDockNotices = !hostedGuest && Boolean(hasSetupContent || unknownReferences || cloudModelMissing || submitError);
+    const hasDockNotices = !hostedGuest && Boolean(hasSetupContent || unknownReferences || cloudModelMissing || submitError || accountRetry);
     const showCollapseHandle = Boolean(canCollapseDock && onDockCollapsedChange);
     return <aside className="om-asset-composer om-image-dock-composer" data-active={active} data-mode={mode} data-layout="dock"
       data-form-surface="subtle" aria-label={t('Create asset')}
@@ -1455,6 +1457,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
           {hasDockCapabilityControls && <div className="om-dock-capability-bar">{renderCapabilityControls()}</div>}
           {!hostedGuest && hasSetupContent && setup}
           {!hostedGuest && (unknownReferences || cloudModelMissing) && modelNotice}
+          {accountRetry}
           {!hostedGuest && submitErrorNotice}
         </div>
       )}
@@ -1568,6 +1571,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       ) : (
         <div ref={directScrollRef} className="om-asset-direct-scroll">
           {showCurrentJob && latest && <div className="om-asset-current-job"><AssetGenerationCard job={latest} pageName={trackingPage} studioId={effectiveStudioId} onCancel={onCancel} onView={onView} onRetrySave={onRetrySave} onResume={onResume} onRetryJob={onRetryJob} /><GenerationWaitUpsellBar jobs={jobs} job={latest} pageName={trackingPage} studioId={effectiveStudioId} /></div>}
+          {accountRetry}
           {submitErrorNotice}
           <div className="om-asset-direct">
             {draft.target && <div className="rounded-(--od-radius-lg) bg-(--od-inset) om-asset-edit-target"><span><RiHistoryLine size={16} />{draft.target.asset.name} · V{draft.target.asset.versions.findIndex(v => v.id === draft.target!.versionId) + 1}</span><Button variant="ghost" onClick={() => setDraft({ ...draft, target: undefined })}>{t('Create separately')}</Button></div>}

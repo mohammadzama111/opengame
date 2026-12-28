@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { AssetDraft } from './AssetComposer';
 import { getPrivateSwrIdentity } from './swrCache';
 import { clearGuestStudioAutoSubmit, retireUnclaimedStudioIntent } from './authRecoveryStore';
-import { guestActionStore, revokeGuestAction } from './guestAction';
+import { useAccountSummary } from './AccountSettings';
+import { guestActionStore, revokeGuestAction, verifyGuestLoginReturn } from './guestAction';
 import { subscribeStudioDraftReset } from './studioDraftSession';
 
 export function useGuestAction() {
@@ -16,7 +17,11 @@ export function useGuestLoginReturn() {
     const timeout = window.setTimeout(revokeGuestAction, 10_000);
     return () => window.clearTimeout(timeout);
   }, [waiting]);
-  return waiting;
+  const { account, error, refresh } = useAccountSummary({ eager: waiting });
+  useEffect(() => {
+    if (waiting && (account || error)) void verifyGuestLoginReturn(error ? null : account);
+  }, [waiting, account, error]);
+  return { checkingLogin: waiting, hostedAccount: account, refreshHostedAccount: refresh };
 }
 
 /** A guest navigation into login must keep the one-shot intent until the account is known. */

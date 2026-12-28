@@ -1,3 +1,4 @@
+import { GenerationAccountRetry } from './GenerationAccountRetry';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { CloudEmptyModelsNotice, isCloudEmptyCatalog, isUnifiedCloudGateway } from './ProviderSetupNotice';
 import { upgradePlan } from './AccountSettings';
@@ -169,14 +170,13 @@ export function SoundComposer({
   const cloudWeb = useCloudWebMode();
   const knownCloudGuest = useIsKnownCloudGuest();
   const generation = useStudioGeneration(cloudWeb, 'audio');
-  const { account } = generation;
-  const cloudGuestSubmit = cloudWeb && (knownCloudGuest || studio.guestPreview || account?.state === 'signed-out');
+  const cloudGuestSubmit = cloudWeb && (knownCloudGuest || studio.guestPreview || generation.account?.state === 'signed-out');
   const unifiedCloudOnly = isUnifiedCloudGateway(gateway?.status.providers);
   const cloudProvider = unifiedCloudOnly ? gateway?.status.providers[0] : undefined;
   const cloudMediaLocked = needsUnifiedCloudMediaUpgrade(gateway?.status.providers);
   const cloudUpgradeNeeded = cloudMediaLocked && !failed && !studio.guestPreview && !cloudGuestSubmit;
   const hostedPlanUpgrade = cloudWeb && cloudProvider && !selected && !cloudMediaLocked && cloudProvider.mediaEntitlement !== 'included'
-    ? upgradePlan(account)
+    ? upgradePlan(generation.account)
     : undefined;
   const cloudFreeUpgradeSubmit = Boolean(hostedPlanUpgrade && compatible.length > 0);
   const entitlementGate = hostedPlanUpgrade
@@ -653,7 +653,7 @@ export function SoundComposer({
                 models={compatible}
                 providers={gateway.status.providers}
                 selected={preferred}
-                account={account}
+                account={generation.account}
                 providerHeading={providerHeading}
                 modelHeading={<span className="om-eyebrow">{t('Model')}</span>}
                 suppressCampaign
@@ -895,6 +895,7 @@ export function SoundComposer({
       </div>
 
       <div className="om-creation-submit om-sound-submit">
+        {active && !cloudGuestSubmit && generation.retryAccount && <GenerationAccountRetry refresh={generation.retryAccount} />}
         {!accountNotIncluded && entitlementGate}
         <Button
           type="button"

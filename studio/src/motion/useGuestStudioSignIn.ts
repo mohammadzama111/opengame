@@ -247,6 +247,8 @@ export function useStudioGeneration(cloudWeb: boolean, modality: string) {
   const submission = hosted && account?.state === 'signed-in' ? confirmedSubmission() : undefined;
   return {
     account, refresh,
+    // Include billing so the header can reuse this read when the owner is confirmed.
+    retryAccount: hosted && error && !submission ? () => refresh(true, true) : undefined,
     blocked: Boolean(hosted && !submission),
     args: submission ? [submission] as const : [] as const,
     async batch<T>(ids: string[], create: (id: string) => Promise<{ job: T }>, resumed: boolean, snapshot: string) {
