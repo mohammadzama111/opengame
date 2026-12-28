@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import sharp from 'sharp';
+import { OPEN_DESIGN_MEDIA_PATH } from '../../gateway/opendesign.ts';
 import { OpenDesignModelGateway } from '../../src/services/opendesign-adapter.ts';
 import { preserveReferenceDimensions } from '../../src/services/vela-reference.ts';
 
@@ -85,3 +86,41 @@ test('private SDK fits transparent PNG before signing and keeps storage transfer
     assert.equal(call.headers.get('x-workspace-member-id'), 'member');
   }
 });
+
+for (const scenario of ['grant', 'grant rejected', 'paid'] as const) {
+  test(`private SDK validates reference edits and submits once to the correct funding route: ${scenario}`, {
+    skip: !hasSdk && 'private cloud SDK is optional in public source installs',
+  }, async () => {
+    const grant = scenario !== 'paid';
+    const calls: string[] = [];
+    const gateway = new OpenDesignModelGateway({
+      apiUrl: 'https://api.example.invalid', linkUrl: 'https://link.example.invalid',
+      internalToken: 'fixture-only',
+      fetcher: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        calls.push(path);
+        const headers = new Headers(init?.headers);
+        assert.equal(headers.get('x-vela-require-signup-grant'), grant ? 'true' : null);
+        const body = JSON.parse(String(init?.body));
+        if (path === OPEN_DESIGN_MEDIA_PATH + '/prepare') {
+          assert.equal(body.operation, 'images.edits');
+          return Response.json({ ...body, rule_version: 'v1' });
+        }
+        assert.equal(headers.get('idempotency-key'), 'ref-job');
+        assert.deepEqual(body.images, ['uploaded-ref']);
+        if (scenario === 'grant rejected') return Response.json({ error: 'invalid_request' }, { status: 400 });
+        return Response.json({ task_id: 'ref-task', status: 'queued' }, { status: 202 });
+      },
+    });
+    const submission = gateway.submitTask({ ...ctx, mediaSdkEnabled: true }, {
+      jobId: 'ref-job', modelId: 'image', modality: 'image', mode: 'text-to-image',
+      prompt: 'A flower', inputs: [{ remoteAssetId: 'uploaded-ref' }], parameters: {}, requireSignupGrant: grant,
+    });
+    if (scenario === 'grant rejected') await assert.rejects(submission, { code: 'invalid_request' });
+    else assert.equal((await submission).remoteTaskId, 'ref-task');
+    assert.deepEqual(calls, [
+      OPEN_DESIGN_MEDIA_PATH + '/prepare',
+      grant ? OPEN_DESIGN_MEDIA_PATH + '/images/signup-grant/generations' : OPEN_DESIGN_MEDIA_PATH + '/images/edits',
+    ]);
+  });
+}

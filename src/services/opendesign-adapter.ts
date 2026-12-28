@@ -1,4 +1,6 @@
 import { fitVelaReference, type ReferenceUpload } from './vela-reference.ts';
+import { normalizeCapabilities } from './opendesign-media-capabilities.ts';
+import { parseImageResolutionLimits } from '../../shared/image-resolution-cap.ts';
 import { normalizePlanTier } from './billing-plan.ts';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -11,7 +13,7 @@ import {
   streamMedia,
   type Fetcher,
 } from '../../gateway/network.ts';
-import { OPEN_DESIGN_MEDIA_MODELS_PATH } from '../../gateway/opendesign.ts';
+import { OPEN_DESIGN_MEDIA_MODELS_PATH, OPEN_DESIGN_MEDIA_PATH } from '../../gateway/opendesign.ts';
 import { httpGatewayError, isTimeoutErrorLike, parseErrorBody, readErrorDetails } from './amr-error.ts';
 import { signupRestrictionMessage } from './signup-restriction.ts';
 import { signupGrantImageModel, parseSignupGrant, parseSignupGrantOffer, parseSignupGrantUsage, type SignupGrantOffer } from '../../shared/signup-grant.ts';
@@ -21,7 +23,7 @@ import type { Modality, Model } from '../../shared/gateway.ts';
 import { classifyAudioKind } from '../../shared/audio-kind.ts';
 import { buildAmrVideoSubmitPayload } from './amr-video-adaptation.ts';
 import { generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../../shared/generation-options.ts';
-import { buildImageSubmitRequest, normalizeImageParameters } from './image-profile-compat.ts';
+import { buildImageSubmitRequest, imageSubmissionPath, normalizeImageParameters } from './image-profile-compat.ts';
 import { createVelaCloudClient, resolveVelaRollout } from './vela-cloud-client.ts';
 import {
   paidSubmissionError, prepareVelaRequest, recoverPreparedTask, submitPreparedTask, VALID_REMOTE_ID_REGEX,
@@ -112,39 +114,6 @@ export interface OpenDesignGatewayOptions {
   wrapFetcher?: (base: Fetcher, targets: readonly string[]) => Fetcher;
 }
 
-function normalizeCapabilities(row: Record<string, unknown>): Partial<Model> {
-  const rawCaps = row.capabilities;
-  const capabilities =
-    rawCaps && typeof rawCaps === 'object' && !Array.isArray(rawCaps)
-      ? (rawCaps as Record<string, unknown>)
-      : undefined;
-  if (!capabilities) return {};
-
-  const max =
-    typeof capabilities.max_input_images === 'number' &&
-    Number.isInteger(capabilities.max_input_images) &&
-    capabilities.max_input_images > 0
-      ? capabilities.max_input_images
-      : undefined;
-
-  if (row.kind === 'image' && capabilities.edits === true) {
-    return {
-      nativeOptions: capabilities,
-      supportsImageReference: true,
-      maxInputImages: max ?? 1,
-    };
-  }
-  if (row.kind === 'video' && max) {
-    return { nativeOptions: capabilities, maxInputImages: max };
-  }
-  return {
-    nativeOptions: capabilities,
-    ...(row.kind === 'image' && capabilities.edits === false
-      ? { supportsImageReference: false }
-      : {}),
-  };
-}
-
 function bufferToStream(buf: Buffer): ReadableStream<Uint8Array> {
   return Readable.toWeb(Readable.from([buf])) as ReadableStream<Uint8Array>;
 }
@@ -233,7 +202,14 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
       factory ??= createVelaCloudClient({
         consoleUrl: options.consoleUrl,
         apiUrl: this.apiUrl,
-        fetcher: this.fetcher,
+        fetcher: (url, init) => {
+          const base = this.apiUrl + OPEN_DESIGN_MEDIA_PATH;
+          if (init?.method === 'POST' && String(url) === base + '/images/edits') {
+            const grant = new Headers(init.headers).get('x-vela-require-signup-grant') === 'true';
+            return this.fetcher(base + imageSubmissionPath('/images/edits', grant), init);
+          }
+          return this.fetcher(url, init);
+        },
         timeoutMs: this.requestTimeoutMs,
         headers: ctx => this.buildHeaders(ctx),
       });
@@ -752,7 +728,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
         resolvedParameters: resolved,
       }));
     } else if (input.modality === 'image') {
-      ({ endpoint, payload } = buildImageSubmitRequest(input, resolved, useSdk));
+      ({ endpoint, payload } = buildImageSubmitRequest(input, resolved, useSdk, modelForValidation));
     } else {
       endpoint = '/videos/tasks';
       payload = buildAmrVideoSubmitPayload(input, resolved);
@@ -774,7 +750,8 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
         });
         return { remoteTaskId };
       }
-      submitted = await this.requestJson(`${mediaApi}${endpoint}`, {
+      const path = imageSubmissionPath(endpoint, input.requireSignupGrant === true);
+      submitted = await this.requestJson(`${mediaApi}${path}`, {
         method: 'POST',
         headers: this.buildHeaders(ctx, {
           'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey, ...headers,
@@ -1067,6 +1044,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
         const signupGrantUsage = ctx.appUserId && ctx.externalWorkspaceId ? parseSignupGrantUsage(body.signupGrantUsage) : undefined;
         const summary: GatewayBillingSummary = {
           plan: tier.plan,
+          imageResolutionLimits: parseImageResolutionLimits(body.imageResolutionLimits),
           mediaEntitlement: tier.mediaEntitlement,
           hasBalance: Number.isFinite(numericBalance) ? numericBalance > 0 : undefined,
           balanceUsd: balanceStr,

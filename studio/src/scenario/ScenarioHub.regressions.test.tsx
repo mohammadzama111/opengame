@@ -3,10 +3,11 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assetMediaUrl } from '../../../shared/asset-library';
+import type { SignupGrantUsage } from '../../../shared/signup-grant';
 import { I18nProvider } from '../i18n/I18n';
 import { WorkspaceChromeContext, type WorkspaceChrome } from '../motion/WorkspaceChromeContext';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
-import { clearAdsHeroGuestDraft, clearAdsStudioSeed } from './adsStudioSeed';
+import { clearAdsHeroGuestDraft, clearAdsStudioSeed, consumeAdsHeroGuestDraft } from './adsStudioSeed';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -19,6 +20,7 @@ const hubMockState = vi.hoisted(() => ({
     userId?: string;
     plan?: string;
     hasBalance?: boolean;
+    signupGrantUsage?: SignupGrantUsage;
   } | null,
 }));
 
@@ -42,6 +44,18 @@ vi.mock('../motion/AccountSettings', async importOriginal => {
     useAccountSummary: () => ({ account: hubMockState.account, refresh: vi.fn() }),
   };
 });
+
+vi.mock('../super-agent/StudioLauncherModelPicker', () => ({
+  StudioLauncherModelPicker: ({ onGuestPick }: { onGuestPick?: (entryId: string) => void }) => (
+    <button
+      type="button"
+      data-testid="mock-guest-model-picker"
+      onClick={() => onGuestPick?.('entry-guest-model-pick')}
+    >
+      Pick cloud model
+    </button>
+  ),
+}));
 
 import { ScenarioHub } from './ScenarioHub';
 
@@ -135,6 +149,93 @@ describe('ScenarioHub review regressions', () => {
       await Promise.resolve();
     });
   }
+
+  it.each([
+    { input: 'brief', offer: 'all' },
+    { input: 'photo', offer: 'all' },
+    { input: 'photo', offer: 'text-only' },
+    { input: 'url', offer: 'edit-only' },
+    { input: 'url', offer: 'text-only' },
+    { input: 'url', offer: 'all' },
+    { input: 'photo+url', offer: 'all' },
+  ])('matches Hero Visual starter models to $input with $offer', async ({ input, offer }) => {
+    const hasPhoto = input.includes('photo');
+    const hasUrl = input.includes('url');
+    const chrome = makeChrome();
+    hubMockState.account = {
+      state: 'signed-in', userId: 'starter', plan: 'free', hasBalance: false,
+      signupGrantUsage: {
+        enabled: true, status: 'active', balanceUsd: '1', expiresAt: null, defaultImageModelId: 'text-only',
+        models: [
+          { publicModelId: 'text-only', requestKind: 'image_generations' },
+          { publicModelId: 'edit-only', requestKind: 'image_generations', textToImage: false, imageToImage: true, maxInputImages: 1 },
+          { publicModelId: 'both-modes', requestKind: 'image_generations', imageToImage: true, maxInputImages: 1 },
+        ],
+      },
+    };
+    const grant = hubMockState.account.signupGrantUsage!;
+    if (offer !== 'all') {
+      grant.models = grant.models.filter(model => model.publicModelId === offer);
+      grant.defaultImageModelId = offer;
+    }
+    await renderHub(chrome);
+    if (hasPhoto) {
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:product');
+      hubMockState.uploadLibraryAsset.mockResolvedValue({ id: 'product', currentVersionId: 'v1', name: 'photo.png' });
+      const photoInput = host.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')!;
+      Object.defineProperty(photoInput, 'files', { value: [new File(['photo'], 'photo.png', { type: 'image/png' })] });
+      await act(async () => { photoInput.dispatchEvent(new Event('change', { bubbles: true })); });
+    }
+    if (!hasPhoto || hasUrl) {
+      const brief = host.querySelector<HTMLTextAreaElement>('textarea')!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(brief, hasUrl ? 'https://shop.example/product' : 'A product poster');
+      await act(async () => { brief.dispatchEvent(new Event('input', { bubbles: true })); });
+    }
+    await act(async () => { host.querySelector<HTMLButtonElement>('.om-sume-submit-btn')!.click(); });
+    expect(chrome.openInSuperAgent).toHaveBeenCalledOnce();
+    const instructions = vi.mocked(chrome.openInSuperAgent!).mock.calls[0]![0].hiddenInstructions;
+    if (offer === 'all') {
+      expect(instructions).toContain('Deliver the generated image directly as the only artwork');
+      expect(instructions).toContain('only published aspect ratio and resolution pairs');
+    }
+    if (input === 'photo+url') {
+      expect(instructions).toContain('Keep the uploaded photo as the sole reference');
+      expect(instructions).not.toContain('import useful product photos');
+    }
+    if (input === 'url') {
+      expect(instructions).toContain('Agent calls can consume credits');
+      expect(instructions).toContain('do not claim the balance is unchanged');
+      expect(instructions).toContain('If the product cannot be verified, stop');
+      if (offer !== 'text-only') {
+        expect(instructions).toContain('exactly one photo');
+        expect(instructions).toContain('do not suggest multiple uploads');
+      } else {
+        expect(instructions).not.toContain('ask the user to upload');
+      }
+      expect(instructions).toContain('Inspect https://shop.example/product');
+      expect(instructions).not.toContain('No starter credit image model supports this input');
+      if (offer === 'edit-only') {
+        expect(instructions).toContain('After importing one product photo, use it as the sole reference with: edit-only.');
+        expect(instructions).toContain('ask the user to upload a product photo');
+        expect(instructions).not.toContain('text-only');
+      } else if (offer === 'text-only') {
+        expect(instructions).toContain('Without a reference, use: text-only.');
+        expect(instructions).not.toContain('edit-only');
+      } else {
+        expect(instructions).toContain('sole reference with: edit-only, both-modes.');
+        expect(instructions).toContain('Without a reference, use: text-only, both-modes.');
+      }
+      return;
+    }
+    if (offer === 'text-only') {
+      expect(instructions).toContain('No starter credit image model supports this input');
+      expect(instructions).not.toContain('text-only');
+      return;
+    }
+    expect(instructions).toContain('both-modes');
+    expect(instructions).toContain(hasPhoto ? 'edit-only' : 'text-only');
+    expect(instructions).not.toContain(hasPhoto ? 'text-only' : 'edit-only');
+  });
 
   it('uses assetMediaUrl instead of modal blob URL in AdsHeroComposer chip after dialog closes', async () => {
     hubMockState.account = { state: 'signed-in', userId: 'user-paid-1', plan: 'pro', hasBalance: true };
@@ -308,5 +409,86 @@ describe('ScenarioHub review regressions', () => {
     hubMockState.account = { state: 'signed-in', userId: 'user-free-b', plan: 'free', hasBalance: true };
     await renderHub(chrome);
     expect(host.querySelector('[data-hero-channel-select]')?.textContent).toContain('Hero Visual');
+  });
+
+  it('persists guest Hero draft (including styleTemplateId) before sign-in from model picker and full-kit fallback, and restores it after sign-in', async () => {
+    const chrome = makeChrome();
+    hubMockState.cloudGuest = true;
+    hubMockState.account = null;
+    await renderHub(chrome);
+
+    // Apply a template style first (triggers guest full-kit fallback toast)
+    await openFirstTemplateAndClickFullKit();
+    const textarea = host.querySelector<HTMLTextAreaElement>('.om-sume-composer-input')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(textarea, 'Ceramic pour-over kettle brief');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // (1) Clicking full-kit fallback Sign in button persists brief + styleTemplateId before redirect
+    const guestToast = Array.from(document.querySelectorAll('.motion-feedback-layer [role="status"]')).at(-1)!;
+    await act(async () => {
+      guestToast.querySelector<HTMLButtonElement>('button')!.click();
+    });
+    expect(chrome.startGuestSignIn).toHaveBeenCalledTimes(1);
+    const savedFromFallback = consumeAdsHeroGuestDraft();
+    expect(savedFromFallback?.heroUrl).toBe('Ceramic pour-over kettle brief');
+    expect(savedFromFallback?.channelId).toBe('quick-hero');
+    expect(savedFromFallback?.styleTemplateId).toBeTruthy();
+
+    // (2) Clicking cloud model picker as guest also persists the full draft before redirect
+    const modelPickerBtn = host.querySelector<HTMLButtonElement>('[data-testid="mock-guest-model-picker"]')!;
+    expect(modelPickerBtn).toBeTruthy();
+    await act(async () => {
+      modelPickerBtn.click();
+    });
+    expect(chrome.startGuestSignIn).toHaveBeenCalledTimes(2);
+
+    // (3) Returning signed-in restores heroUrl, channelId, styleId, and the applied styleTemplate chip
+    hubMockState.cloudGuest = false;
+    hubMockState.accountEpoch = 1;
+    hubMockState.account = { state: 'signed-in', userId: 'user-restored', plan: 'free', hasBalance: true };
+    await renderHub(chrome);
+    expect(host.querySelector<HTMLTextAreaElement>('.om-sume-composer-input')?.value).toBe('Ceramic pour-over kettle brief');
+    expect(host.querySelector('.om-sume-style-chip')).toBeTruthy();
+  });
+
+  it('passes validated workflowChannel on workflow attachments for Hero Visual and All-channel launches', async () => {
+    const chrome = makeChrome();
+    hubMockState.cloudGuest = false;
+    hubMockState.account = { state: 'signed-in', userId: 'user-channel-check', plan: 'pro', hasBalance: true };
+    await renderHub(chrome);
+
+    const textarea = host.querySelector<HTMLTextAreaElement>('.om-sume-composer-input')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(textarea, 'Single hero poster launch');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('.om-sume-submit-btn')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const firstPayload = vi.mocked(chrome.openInSuperAgent!).mock.calls[0]?.[0];
+    const firstWorkflow = firstPayload?.attachments?.find(item => item.kind === 'workflow');
+    expect(firstWorkflow?.workflowChannel).toBe('quick-hero');
+
+    // Second launch for returning paid user defaults to All-channel kit
+    await act(async () => {
+      setValue.call(textarea, 'Full multi-channel campaign');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('.om-sume-submit-btn')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const secondPayload = vi.mocked(chrome.openInSuperAgent!).mock.calls[1]?.[0];
+    const secondWorkflow = secondPayload?.attachments?.find(item => item.kind === 'workflow');
+    expect(secondWorkflow?.workflowChannel).toBe('all-channel');
   });
 });

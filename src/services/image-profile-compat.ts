@@ -237,15 +237,28 @@ function buildImageWireParameters(parameters: Record<string, unknown>, allowPart
   return { ...rest, output: { ...(hasRatio && { aspect_ratio }), ...(hasResolution && { resolution }) } };
 }
 
+// Grant references use edit validation and recovery, but only the dedicated
+// generations route can safely submit them to older AMR replicas.
+export function imageSubmissionPath(endpoint: string, grant: boolean): string {
+  return grant && endpoint === '/images/edits' ? '/images/signup-grant/generations' : endpoint;
+}
+
 export function buildImageSubmitRequest(
   input: GatewaySubmitInput,
   resolved: Record<string, unknown>,
   allowPartial: boolean,
+  model: Model,
 ): { endpoint: '/images/edits' | '/images/generations'; payload: Record<string, unknown> } {
   const wireParams = buildImageWireParameters(resolved, allowPartial);
   const imageIds = input.inputs.map((entry) => entry.remoteAssetId);
   const isEdit =
     imageIds.length > 0 || (Array.isArray(resolved.images) && resolved.images.length > 0);
+  if (isEdit && !input.requireSignupGrant && (model.supportsSignupGrantReference || model.nativeOptions?.edits === false)) {
+    throw new GatewayError('invalid_request', 'This model does not support paid reference edits.', { status: 400 });
+  }
+  if (input.requireSignupGrant && (resolved.images !== undefined || imageIds.some(id => !id.trim()))) {
+    throw new GatewayError('invalid_request', 'Signup image references must use uploaded assets.', { status: 400 });
+  }
   const endpoint = isEdit ? '/images/edits' : '/images/generations';
   const payload = {
     ...wireParams,
