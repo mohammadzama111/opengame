@@ -1,3 +1,4 @@
+import { installStudioShell, stripBridgeDeclarations } from './studio-shell.ts';
 import { healthPaths } from '../../gateway/health-paths.ts';
 import { accountPaths, modelPaths, phaseOneCallPath } from '../../gateway/account-paths.ts';
 import {
@@ -4079,6 +4080,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
 
   const runtimeProductId = config.APP_PRODUCT;
   const isGame = runtimeProductId === 'opengame';
+  const declareShell = config.APP_STUDIO_SHELL_DECLARATION && isGame ? installStudioShell(app) : undefined;
   const motionLane = isGame && ((config.APP_MOTION_LANE_ENABLED ?? config.APP_GAME_SHELL_ENABLED) ||
     appOriginUrl.hostname.split('.')[0] === `${runtimeProductId}-ogsd`);
   const externalMcpCapabilities = isGame
@@ -5236,6 +5238,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
       return c.json({ code: 'CLOUD_BRIDGE_UNAVAILABLE', error: 'Games and conversations are not available on this server.' }, 503);
     }
     const { incoming, outgoing } = bindings;
+    if (declareShell) stripBridgeDeclarations(outgoing);
     const auth = getAuthContext(c);
     const bridge = await loadCloudBridge(config, authStore, authCache);
     if (((auth.authMethod === 'pat' && config.PAT_AUTH_ENABLED) || auth.authMethod === 'dev_bypass') && publicOriginForBridge) {
@@ -5801,10 +5804,6 @@ export function createApiApp(deps: CreateApiAppDeps): {
   const studioApp = createDisklessStudioApp(studioDeps);
   app.route('/', studioApp);
 
-  // -------------------------------------------------------------------------
-  // 10. Built Studio SPA Static Assets & `index.html` Fallback (Non-API Routes)
-  // -------------------------------------------------------------------------
-
   const isReservedApiPrefix = (pathname: string): boolean =>
     pathname === '/mcp' ||
     pathname.startsWith('/api/') ||
@@ -5855,9 +5854,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
     const page = await preparePage(c);
     if (page.redirect) return page.redirect;
 
-    // SPA index.html fallback for client-side routes, with runtime observability config injected when enabled.
-    // Unknown routes still serve the Studio shell so the browser renders the dedicated 404 page,
-    // while returning an authentic HTTP 404 status code.
+    // Unknown routes render the Studio error page with a real HTTP 404.
     try {
       const rawHtml = await readFile(path.join(studioBuildDir, 'index.html'), 'utf8');
       const localizedHtml = localizeStudioDocument(
@@ -5942,7 +5939,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
           },
         }));
       }
-      return page.finish(new Response(headOnly ? null : new Uint8Array(htmlPayload), {
+      const response = page.finish(new Response(headOnly ? null : new Uint8Array(htmlPayload), {
         status: notFoundRoute ? 404 : 200,
         headers: {
           ...documentSecurityHeaders,
@@ -5955,6 +5952,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
           ...originAgentClusterHeaders,
         },
       }));
+      if (!headOnly && !previewHostRequests.has(c.req.raw)) declareShell?.(requestUrl, response);
+      return response;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
