@@ -514,54 +514,45 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   }, [opening, routerLocation.pathname, routerLocation.search, routerLocation.hash]);
   const startGuestSignIn = useCallback((intent: GuestSignInIntent) => {
     const returnTo = currentReturnToPath();
-    const draftOnly = isHomeBriefDraftAction(intent.action);
-    // Opening existing work is not generation; only creation actions report `studio_generate`.
+    const isHomeBrief = isHomeBriefDraftAction(intent.action);
     const hookId: EntitlementHookId = intent.hookId
       ?? (intent.action === 'use_template' ? 'template_use' : intent.action === 'open_editor' ? 'other_hook' : 'studio_generate');
-    const persistDraft = () => saveAuthPendingDraft({
+    const pendingRedirectDraft = {
       action: intent.action,
-      templateId: intent.templateId,
-      instruction: intent.instruction,
-      idempotencyKey: intent.idempotencyKey,
-      returnTo,
-      autoResume: !draftOnly,
-    });
+      ...(intent.templateId ? { templateId: intent.templateId } : {}),
+      ...(intent.instruction ? { instruction: intent.instruction } : {}),
+    };
+    const persistDraft = () => saveAuthPendingDraft({ ...pendingRedirectDraft, idempotencyKey: intent.idempotencyKey, returnTo, autoResume: true });
     if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-      // Home Send saves text only when sign-in starts. Opening clicks stay in this dialog.
       const manual = hostedPopupApi && (intent.action === 'open_editor' || intent.action === 'use_template');
       const offerOpening = async () => {
         if (!matchesAuthReturnPath(returnTo)) return;
         const epoch = getPrivateStorageEpoch();
         const parent = new URL(returnTo, location.origin);
-        // Close the inert preview without changing the original page, including its trailing slash.
         if (parent.searchParams.has('template')) {
           parent.searchParams.delete('template');
           await navigateWorkspaceHistory(parent, true);
         }
         const target = parent.pathname + parent.search + parent.hash;
         if (!isCurrentPrivateStorageEpoch(epoch) || !matchesAuthReturnPath(target)) return;
-        setOpening({ epoch, draft: {
-          action: intent.action, templateId: intent.templateId, returnTo: target,
-          idempotencyKey: intent.idempotencyKey ?? crypto.randomUUID(), savedAt: Date.now(),
-        } });
+        setOpening({ epoch, draft: { action: intent.action, templateId: intent.templateId, returnTo: target, idempotencyKey: intent.idempotencyKey ?? crypto.randomUUID(), savedAt: Date.now() } });
       };
-      if (!draftOnly && !manual) persistDraft();
+      const saved = !manual ? persistDraft() : null;
+      const resolvedEntryId = intent.entryId ?? (isHomeBrief ? saved?.idempotencyKey : undefined);
       openEntitlementModal({
         mode: 'guest', hookId, returnTo,
-        ...(intent.entryId ? { entryId: intent.entryId } : {}),
+        ...(resolvedEntryId ? { entryId: resolvedEntryId } : {}),
         ...(intent.signInClickTracked ? { signInClickTracked: true } : {}),
-        ...(draftOnly ? { onBeforeAuthRedirect: persistDraft } : {}),
+        ...(isHomeBrief ? { pendingRedirectDraft, onBeforeAuthRedirect: persistDraft } : {}),
+        ...(intent.onAuthSuccess ? { onAuthSuccess: intent.onAuthSuccess } : {}),
         ...(manual ? { onOfferContinue: offerOpening } : {}),
       });
       return;
     }
     persistDraft();
     const loginUrl = buildLoginUrl(returnTo, intent.signInClickTracked && intent.entryId ? { hookId, entryId: intent.entryId } : reportSignInClick(hookId, 'entitlement_gate'));
-    if (isDesktopApp()) {
-      void startDesktopBrowserLogin({ loginUrl, returnTo });
-    } else {
-      window.location.assign(loginUrl);
-    }
+    if (isDesktopApp()) void startDesktopBrowserLogin({ loginUrl, returnTo });
+    else window.location.assign(loginUrl);
   }, [cloudWeb]);
   const resumePendingDraft = useCallback(async (draft: AuthPendingDraft): Promise<boolean> => {
     // Home drafts are restored by the original composer, never replayed.
@@ -645,6 +636,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   useEffect(() => {
     const pending = readAuthPendingDraft();
     if (!pending?.autoResume) return;
+    // Home brief composers and GameStudio remix consume their own pending drafts once mounted & signed in.
+    if (isHomeBriefDraftAction(pending.action) || pending.action === 'remix_game') return;
     const isGameDraft = pending.action === 'game_reaction' || pending.action === 'game_favorite';
     const hostedSignedOut =
       hostedAccount?.state === 'signed-out' || hostedAccount?.state === 'reauth-required';
@@ -816,6 +809,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   ), [navigatePage]);
   const openAccountSettings = useCallback(() => openSettings('account'), [openSettings]);
   const openSubscriptionSettings = useCallback(() => openSettings('subscription'), [openSettings]);
+  const openFreeImageStudio = useCallback((modelId?: string | null) => navigatePage({ studio: mediaEditorDestination('text-to-image', modelId ? `opendesign:${modelId}` : null), skill: null, studioTab: null, communityHub: null, settings: null, assets: false, skills: false, templates: false, ...lastExplore.current }, false, 'from-page'), [navigatePage]);
   const effectiveSaveState = editorState?.saveState || saveState;
   const chromeAssetsOpen = assetsOpen && !settings && !templatesPage;
   const chromeSkillsOpen = skillsOpen && !settings;
@@ -841,11 +835,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     openConnections,
     openModelSettings,
     openProviderSettings,
-    openAccountSettings,
-    openSubscriptionSettings,
-    openHome,
-    openAssets,
-    openAsset,
+    openAccountSettings, openSubscriptionSettings, openFreeImageStudio,
+    openHome, openAssets, openAsset,
     openInSuperAgent,
     openSuperAgentChat,
     preloadSurface: preloadWorkspaceSurface,
@@ -869,11 +860,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     openConnections,
     openModelSettings,
     openProviderSettings,
-    openAccountSettings,
-    openSubscriptionSettings,
-    openHome,
-    openAssets,
-    openAsset,
+    openAccountSettings, openSubscriptionSettings, openFreeImageStudio,
+    openHome, openAssets, openAsset,
     openInSuperAgent,
     openSuperAgentChat,
     chromeAssetsOpen,
@@ -1203,7 +1191,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const navStandaloneMcp = navPage.settings === 'mcp' && !navPage.mcpInSettings;
   const navSettings = navTemplatesPage || navStandaloneMcp ? null : navPage.settings;
   const navSuperAgentActive = navPage.superAgent && !navSettings && !navTemplatesPage;
-  const helpInSidebar = navPage.workflowApps || (narrow && navSuperAgentActive && (!navPage.superAgentMode || Boolean(navPage.superAgentChat)));
+  const helpInSidebar = navPage.workflowApps || (narrow && (navSuperAgentActive || (!navSettings && !navTemplatesPage && navPage.specialty?.id === 'game')));
   const navCurrentPage = navTemplatesPage || navPage.explore || ((Boolean(navPage.modelHub) || Boolean(navPage.modelOverview)) && !navSettings) || (navPage.skills && !navSettings) ? 'explore' : navStandaloneMcp ? 'mcp' : (navPage.plugins && !navSettings) ? 'plugins' : navSuperAgentActive ? 'agent' : null;
   const navEditorRoute = !navStandaloneMcp && !navSettings && !isWorkspacePageOpen(navPage, navTemplatesPage);
   const navEditorActive = navEditorRoute && !navConnectionsOpen;
@@ -1442,7 +1430,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
                 showFooterAccount={editorRoute}
                 visible={appSidebarOpen}
                 onCollapse={() => updateAppSidebarOpen(false)}
-                loginBonus={cloudWeb && !hostChrome && !presentation.embedded && !narrow && appSidebarOpen ? <SidebarLoginBonusCard page={navTrackingPage} guest={hostedAccount?.state === 'signed-out'} oneTapSettled={oneTapSettled && !campaignModalOpen} /> : undefined}
+                loginBonus={cloudWeb && !hostChrome && !presentation.embedded && !narrow && appSidebarOpen ? <SidebarLoginBonusCard page={navTrackingPage} guest={hostedAccount?.state === 'signed-out'} oneTapSettled={oneTapSettled && !campaignModalOpen} suppressed={campaignModalOpen} onActivateFreeImage={openFreeImageStudio} /> : undefined}
               />
             </div>
           )}
@@ -1491,7 +1479,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
               )}
               <div className="motion-workspace">
                 {cloudWeb && !hostChrome && !presentation.embedded && !navPage.workflowApps && (!dockWorkspaceRail || !appSidebarOpen || narrow) && <div className="om-app-floating-login-bonus">
-                  <SidebarLoginBonusCard page={navTrackingPage} guest={hostedAccount?.state === 'signed-out'} oneTapSettled={oneTapSettled && !campaignModalOpen} />
+                  <SidebarLoginBonusCard page={navTrackingPage} guest={hostedAccount?.state === 'signed-out'} oneTapSettled={oneTapSettled && !campaignModalOpen} suppressed={campaignModalOpen} onActivateFreeImage={openFreeImageStudio} />
                 </div>}
       {isRoutePending && <div className="motion-route-progress" role="progressbar" aria-hidden="true" />}
       <Dialog.Portal>

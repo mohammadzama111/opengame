@@ -24,7 +24,7 @@ import { useCloudDisklessMode } from '../../utils/cloudRuntime';
 import { useDeferredIframeSource } from '../../utils/useDeferredIframeSource';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { openEntitlementModal, useCloudWebMode, type EntitlementHookId } from '../entitlementModalBus';
-import { currentReturnToPath } from '../authRecoveryStore';
+import { usePendingGameRemix, type CloudGameSignInModalRequest } from './usePendingGameRemix';
 import { markHostedAccountSignedOut, upgradePlan, useAccountSignIn } from '../AccountSettings';
 import {
   YEAR_END_CAMPAIGN,
@@ -49,7 +49,7 @@ import {
   reportEntitlementModalView,
 } from '../pageTracking';
 import { trackV2ElementClicked, trackV2ElementViewed } from '../trackingV2';
-import { normalizeHookId, sanitizeV2EntityId } from '../../../../tracking/v2/contract.ts';
+import { normalizeHookId } from '../../../../tracking/v2/contract.ts';
 import { useOptionalWorkspaceChrome } from '../WorkspaceChromeContext';
 import { MotionIcon } from '../icons';
 import { isDeferredP2Error } from '../p2Deferred';
@@ -60,7 +60,7 @@ import { isExternalEmbedRemixBlocked, useExternalPlayableGames, warmExternalGame
 import { GameMasonry, orderGameGalleryDefault } from './GameMasonry';
 import { gamesByDate } from './gameCatalogValidation';
 import { GameFeedStage, type GameReactionOrder } from './GameFeedStage';
-import { canPromptGameInteractionSignIn, isConfirmedCloudGuest, openGameInteractionSignIn } from './gameAuthPrompt';
+import { canPromptGameInteractionSignIn, isConfirmedCloudGuest, openGameInteractionSignIn, requireGameRemixSignIn } from './gameAuthPrompt';
 import { useGameFeedController, type FeedTransitionDirection } from './gameFeedEngine';
 import { bundledGames, communityGames, communityRemixPrompt, composeBrief, coverUrl, firstSendRequestId, formatPlays, gameApi, gameRemixIntent, gameSource, isIsolatedGameFrame, isPlayableRemixDraft, isTopEarningGame, mergeGameInteraction, applyScopedInteractionPatch, pickFavoritePatch, pickPlayPatch, pickReactionPatch, mergeCardFields, storedInstruction, genreCovers, genreLabels, settingCovers, styleCovers, genrePlaceholders, isLocalOnly, playableUrl, studioFrameUrl, recordsGamePlay, applyCloudInteractionPatches, rememberInstruction, settingLabels, styleLabels, TOP_EARNING_TAG, type GameInteractionPatch, type GameInteractionSummary } from './gameCatalog';
 import { buildGameSearchCreatePrompt, popularGameSearchTopics, searchGamesWithFallback } from './gameSearch';
@@ -713,30 +713,16 @@ export function GameStudio({
     () => (chrome?.openSubscriptionSettings ?? chrome?.openAccountSettings ?? chrome?.openModelSettings)?.(),
     [chrome],
   );
+  const openCloudGameSignInModalRef = useRef<((request: CloudGameSignInModalRequest) => void) | null>(null);
   const requestSignIn = useCallback((request: Omit<GameAuthRequest, 'reauth'> & { reauth?: boolean }) => {
     const safeGameId = safeGameAttributionId(request.gameId);
     if (safeGameId) rememberActiveTemplateAttribution({ gameId: safeGameId, hookOrigin: request.hookId });
-    if (cloud) {
-      openEntitlementModal({
-        mode: 'guest', hookId: request.hookId, returnTo: currentReturnToPath(), preferPopup: true,
-        attribution: gameStudioAttribution(safeGameId),
-        ...(request.onSignedIn ? { onAuthSuccess: async () => { if (studioMountedRef.current) await request.onSignedIn?.(); } } : {}),
-      });
-      return;
-    }
+    if (cloud) { openCloudGameSignInModalRef.current?.({ ...request, safeGameId }); return; }
     setAuthRequest({ ...request, reauth: request.reauth ?? account?.state === 'reauth-required' });
   }, [account?.state, cloud]);
-
-  // Handles HTTP 401/402/403 auth & entitlement errors returned by Cloud/gateway proxies on /motion-api/games/*.
   const handleActionError = useCallback((
     error: unknown,
-    options: {
-      action: GameAuthAction;
-      modality?: 'all' | 'video';
-      gameId?: string;
-      workGameId?: string;
-      onRetry?: () => void | Promise<unknown>;
-    },
+    options: { action: GameAuthAction; modality?: 'all' | 'video'; gameId?: string; workGameId?: string; onRetry?: () => void | Promise<unknown> },
   ): boolean => {
     const safeGameId = safeGameAttributionId(options.gameId);
     const safeWorkGameId = safeGameAttributionId(options.workGameId);
@@ -781,7 +767,7 @@ export function GameStudio({
   };
   const remix = async (game: GameCard) => {
     if (remixPending.current || game.multiplayer || isExternalEmbedRemixBlocked(game.id)) return;
-    if (deferred) { notify(t('Game Studio is coming in Phase 2.'), 'info'); return; }
+    if (deferred) { notify(t('Game Studio is coming in Phase 2.'), 'info'); return; } if (requireGameRemixSignIn(cloud, guestNeedsSignIn, () => requestSignIn({ action: 'remix', hookId: 'template_use', gameId: game.id, onSignedIn: () => remix(game) }))) return;
     // Community games are not copied: a new original game is briefed from their genre, style and description.
     if (game.external && briefCloudAgent(communityRemixPrompt(game), { ...game, multiplayer: false })) return;
     remixPending.current = true;
@@ -857,6 +843,11 @@ export function GameStudio({
     ? applyCloudInteractionPatches([rawOpened], cloudInteractions)[0]!
     : rawOpened;
   const openedId = opened?.id, openedSource = opened?.source, openedRemixOf = opened?.remixOf;
+  const { openCloudGameSignInModal } = usePendingGameRemix({
+    cloud, deferred, guestNeedsSignIn, signedIn: account?.state === 'signed-in',
+    opened, all, externalPlayableGames, studioMountedRef, remix,
+  });
+  openCloudGameSignInModalRef.current = openCloudGameSignInModal;
   useEffect(() => { syncOpenedGameAttribution(openedId, openedSource, openedRemixOf); }, [openedId, openedSource, openedRemixOf]);
   useEffect(() => {
     if (
@@ -1438,9 +1429,6 @@ function GameProject({
   const trailerStep = trailer ? trailerStepLabel(trailer) : null;
   const trailerReady = trailersEnabled && trailer?.status === 'ready' && Boolean(trailer.videoUrl);
   const canTrailer = trailersEnabled && playable && !game.external && !offline;
-  const trailerFailureGate = trailer?.status === 'failed'
-    ? detectGameMonetizationGate({ message: trailer.error }, 'video')
-    : null;
   const status = statusLabel(game);
   useEffect(() => {
     if (!playable) return;
@@ -1739,33 +1727,9 @@ function GameProject({
               <Button variant="ghost" className="om-button h-auto" onClick={() => void startTrailer(true)}><RemixIcon name="refresh-line" size={15} />{t('Regenerate')}</Button>
             </span></>
           : <Button variant="ghost" className="om-button h-auto om-game-trailer-cta" onClick={() => void startTrailer(false)}><RemixIcon name="film-line" size={16} />{t('Create trailer')}</Button>}
-        {trailer?.status === 'failed' && <>
+        {trailer?.status === 'failed' && (
           <p className="om-game-trailer-error">{t('The trailer could not be made: {reason}', { reason: trailer.error ?? '' })}</p>
-          {trailerFailureGate && (
-            <Button
-              variant="ghost"
-              type="button"
-              className="om-button h-auto"
-              onClick={() => {
-                const entryId = newCampaignEntryId();
-                const safeAttributedGameId = attributedGameIdFor(game);
-                trackV2ElementClicked(
-                  { page: 'studio', area: 'entitlement_gate', element: 'recharge', hook_id: 'insufficient_balance_gate', entry_id: entryId, work_id: sanitizeV2EntityId(game.id) },
-                  { studio: 'game', workType: 'game' },
-                );
-                reportEntitlementGateClick('creative_studio', 'open_pricing', 'failure_card_topup', {
-                  entry_id: entryId, studio_id: 'game', modality: 'video', ...(safeAttributedGameId ? { game_id: safeAttributedGameId } : {}),
-                });
-                openMonetizationGate({
-                  ...trailerFailureGate, entryId, hookId: 'failure_card_topup', subGate: 'failure_topup',
-                  ...(safeAttributedGameId ? { gameId: safeAttributedGameId } : {}), onRecovered: () => startTrailer(true),
-                });
-              }}
-            >
-              {t('Top up or upgrade')}
-            </Button>
-          )}
-        </>}
+        )}
       </div>}
       {playable && !game.external && !mine && <footer className="om-game-actions" role="toolbar" aria-label={t('Game actions')}>
         {!game.multiplayer && <Button variant="ghost" className="om-button h-auto" data-primary onClick={() => onRemix()}><RemixIcon name="add-line" size={16} />{t('Remix', undefined, 'game')}</Button>}

@@ -6,7 +6,6 @@ import {
 } from '../../../shared/scenarios';
 import type { ScenarioRun } from '../../../shared/scenario-runs';
 import { assetMediaUrl } from '../../../shared/asset-library';
-import { activeSignupGrant } from '../../../shared/signup-grant';
 import type { TechniqueStudio } from '../../../shared/studio-catalog';
 import { buildAdsHeroHandoffPayload } from './adsHeroHandoff';
 import { useOptionalWorkspaceChrome } from '../motion/WorkspaceChromeContext';
@@ -59,6 +58,7 @@ import { AdsTemplateRecreateDialog, type AdsTemplateDraft, type RecreateSinglePa
 import { findCuratedAdTemplateById } from './adsTemplateLayout';
 import { reportAdsClick } from './adsTracking';
 import { curatedAdArtwork, type CuratedAdTemplate } from './curatedAdTemplates';
+import { handleScenarioBriefAccess, initialScenarioHeroUrl } from './scenarioBriefAccess';
 import type { StudioSceneId } from './scenarioStudios';
 import '../../../packages/design-system/studio/discovery.css';
 import '../motion/sceneDiscovery.css';
@@ -164,7 +164,7 @@ export function ScenarioHub({
     if (category === 'role') return 'social';
     return draft?.brief.current?.scene ?? 'all';
   });
-  const [heroUrl, setHeroUrl] = useState(() => draft?.brief.current?.heroUrl ?? '');
+  const [heroUrl, setHeroUrl] = useState(() => initialScenarioHeroUrl(draft?.brief.current?.heroUrl));
   useLayoutEffect(() => {
     if (draft) draft.brief.current = { heroUrl, agentFollowUp: '', verticalTrack, scene };
   }, [draft, heroUrl, verticalTrack, scene]);
@@ -433,6 +433,7 @@ export function ScenarioHub({
         promptEdited: Boolean(trimmed || hasPhoto),
       });
     }
+    if (handleScenarioBriefAccess({ cloudGuest, chrome, instruction: trimmed })) return;
 
     if (chrome?.openInSuperAgent) {
       setHeroSubmitting(true);
@@ -473,11 +474,6 @@ export function ScenarioHub({
         }
 
         const isQuickHero = activeHeroChannel.id === 'quick-hero';
-        const activeGrant = cloudGuest ? undefined : activeSignupGrant(account?.signupGrantUsage);
-        const signupGrantImageModels = (activeGrant?.models ?? [])
-          .filter(model => model.requestKind === 'image_generations')
-          .map(model => model.modelId || model.publicModelId)
-          .filter((id): id is string => Boolean(id));
         const payload = buildAdsHeroHandoffPayload({
           scenarioDef,
           ensuredRun,
@@ -497,8 +493,9 @@ export function ScenarioHub({
           activeStyleLabel,
           activeStyleSub,
           isQuickHero,
-          signupGrantImageModels,
-          preferStarterGrantModels: !isPaidPlan || account?.hasBalance === false,
+          signupGrantUsage: !cloudGuest && (!isPaidPlan || account?.hasBalance === false)
+            ? account?.signupGrantUsage
+            : undefined,
           agentSelection: heroAgentSelectionRef.current ?? undefined,
           t,
         });

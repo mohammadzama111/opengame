@@ -19,6 +19,8 @@ export type GuestSignInIntent = {
   entryId?: string;
   /** True when the direct trigger button already emitted v2 `element_clicked(sign_in)` with `entryId`. */
   signInClickTracked?: boolean;
+  /** Optional one-shot callback when in-place sign-in succeeds without a full-page reload. */
+  onAuthSuccess?: () => void | Promise<void>;
 };
 
 export type WorkspaceSurfaceKey =
@@ -49,6 +51,7 @@ export type WorkspaceChrome = {
   openProviderSettings?: (provider?: string, entryFrom?: ProviderSetupEntry) => void;
   openAccountSettings?: () => void;
   openSubscriptionSettings?: () => void;
+  openFreeImageStudio?: (modelId?: string | null) => void;
   openHome: () => void;
   openAssets: () => void;
   /** Opens one asset (and optionally one version) in Assets. */
