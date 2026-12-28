@@ -1,5 +1,7 @@
-import type { Hono, MiddlewareHandler } from 'hono';
+import type { Context, Hono, MiddlewareHandler } from 'hono';
 import type { Redis } from 'ioredis';
+import type { CloudTrackingBridgeActor } from '../../shared/cloud-tracking-bridge.ts';
+import type { CloudTrackingHandle, V2ServerActorContext } from '../cloud-tracking.ts';
 import type { AmrIdentityClient } from '../auth/amr-identity.ts';
 import type { AmrPilotSession } from '../auth/amr-pilot-auth.ts';
 import type { AuthEnv } from '../auth/middleware.ts';
@@ -37,6 +39,7 @@ import {
 } from '../channels/turn-job-port.ts';
 import type {
   ChannelCoordinatorPort,
+  ChannelOwner,
   ChannelStorePort,
   ChannelSuperAgentRunner,
 } from '../channels/types.ts';
@@ -141,6 +144,9 @@ export type CreateChannelsAndOdiWiringInput = {
   designPublication?: CloudPublicationPort;
   motionPublication?: CloudPublicationPort;
   isShuttingDown?: () => boolean;
+  cloudTracking?: Pick<CloudTrackingHandle, 'trackTurnFinished'>;
+  resolveTrackingActor?: (owner: ChannelOwner) => Promise<CloudTrackingBridgeActor | null | undefined>;
+  isSynthetic?: (c: Context<AuthEnv>) => boolean;
   logger: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
@@ -229,6 +235,22 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
     };
   };
 
+  const resolveV2Actor = async (owner: ChannelOwner): Promise<V2ServerActorContext | null> => {
+    if (!input.resolveTrackingActor) return null;
+    const bridgeActor = await input.resolveTrackingActor(owner).catch(() => {
+      // fail-open: tracking actor enrichment falls back to owner fields on lookup error.
+      return null;
+    });
+    if (!bridgeActor) return null;
+    return {
+      accountId: bridgeActor.accountId,
+      workspaceId: bridgeActor.externalWorkspaceId,
+      workspaceType: bridgeActor.workspaceType,
+      email: bridgeActor.email ?? null,
+      ...(bridgeActor.isSynthetic ? { isSynthetic: true } : {}),
+    };
+  };
+
   const cloudChannelAdapters = createCloudChannelAdapters({
     cloudBridgeEnabled: input.cloudBridgeEnabled,
     loadBridge: input.loadBridge,
@@ -247,7 +269,7 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
         ? createOwnerPilotSession(owner, ownerIdentityResolver)
         : undefined;
     },
-    resolveTrackingActor: async () => undefined,
+    resolveTrackingActor: async (owner) => (await input.resolveTrackingActor?.(owner)) ?? undefined,
     authStore: input.authStore,
     authMode: config.AUTH_MODE,
     assets: input.assets,
@@ -301,6 +323,8 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
     brain: personalAgentBrain,
     cloudMode: true,
     schedulerSupported: false,
+    ...(input.cloudTracking ? { cloudTracking: input.cloudTracking } : {}),
+    ...(input.resolveTrackingActor ? { resolveTrackingActor: resolveV2Actor } : {}),
   });
 
   const routerDeps: ChannelRouterDeps = {
@@ -313,6 +337,8 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
     publicOrigin: input.appOrigin,
     previewOrigin: config.PREVIEW_PUBLIC_ORIGIN ?? undefined,
     fetchImpl: channelFetch,
+    ...(input.cloudTracking ? { cloudTracking: input.cloudTracking } : {}),
+    ...(input.resolveTrackingActor ? { resolveTrackingActor: resolveV2Actor } : {}),
     logger: {
       info: (msg, meta) => logger.info(msg, meta),
       warn: (msg, meta) => logger.warn(msg, meta),
@@ -334,6 +360,8 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
       sessions: cloudChannelAdapters.personalAgentSessions,
       authorizeActor,
       isClosing: () => closing || Boolean(input.isShuttingDown?.()),
+      ...(input.cloudTracking ? { cloudTracking: input.cloudTracking } : {}),
+      ...(input.resolveTrackingActor ? { resolveTrackingActor: resolveV2Actor } : {}),
       logger: {
         warn: (msg, meta) => logger.warn(msg, meta),
         error: (msg, meta) => logger.error(msg, meta),
@@ -404,6 +432,7 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
         rateLimiter,
         forceRedactSecrets: true,
         patAuthEnabled: Boolean(config.PAT_AUTH_ENABLED),
+        ...(input.isSynthetic ? { isSynthetic: input.isSynthetic } : {}),
       });
       app.route('/motion-api/personal-agent', personalAgentRouter);
       app.route('/cloud-api/personal-agent', personalAgentRouter);

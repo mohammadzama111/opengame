@@ -96,6 +96,8 @@ export type PersonalAgentOwner = {
   authUserId?: string | null;
   appUserId?: string | null;
   externalWorkspaceId?: string | null;
+  workspaceType?: 'personal' | 'team' | null;
+  email?: string | null;
   amrWorkspaceMemberId?: string | null;
   amrWorkspaceRole?: AmrWorkspaceRole | null;
   amrWorkspaceLifecycleState?: string | null;

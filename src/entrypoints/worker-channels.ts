@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { isMain } from '../../shared/entry.ts';
 import { RuntimeEnv, runtimeEnv, type EnvSource } from '../../shared/runtime-env.ts';
+import { VERSION } from '../../shared/version.ts';
 import { AmrIdentityClient } from '../auth/amr-identity.ts';
 import { createRedisAuthCache } from '../auth/index.ts';
 import { createPgAuthStore } from '../auth/store.ts';
@@ -19,6 +20,7 @@ import {
   isChinesePrompt,
   markProgressMessageFinalized,
 } from '../channels/interaction.ts';
+import { logChannelStructured } from '../channels/observability.ts';
 import { createChannelRouter } from '../channels/router.ts';
 import { createPgChannelStore } from '../channels/stores/pg-store.ts';
 import {
@@ -31,19 +33,32 @@ import {
   DEFAULT_CALLBACK_MAX_ATTEMPTS,
   DEFAULT_CALLBACK_RETRY_BASE_MS,
   DEFAULT_CALLBACK_RETRY_MAX_MS,
+  inferCallbackPlatform,
   type CallbackDelivery,
   type CloudTurnJobPort,
 } from '../channels/turn-job-port.ts';
 import type {
   ChannelAdapter,
+  ChannelOwner,
   ChannelReactionEmoji,
   ChannelStorePort,
   DecryptedChannel,
   OutboundChannelMessage,
 } from '../channels/types.ts';
+import { createCloudTracking, type V2ServerActorContext } from '../cloud-tracking.ts';
 import type { AuthContext } from '../contracts/auth.ts';
 import { createDbHandle } from '../db/client.ts';
 import { createRedisClient, RedisEventBus } from '../infra/redis.ts';
+import {
+  METRICS_CONTENT_TYPE,
+  isMetricsScrapeAuthorized,
+  normalizeChannelMetricPlatform,
+  recordChannelCallbackDelivery,
+  recordChannelCryptoError,
+  registerChannelsMetricsCollector,
+  renderPrometheusMetrics,
+  type ChannelsMetricsCollectorTarget,
+} from '../observability/metrics.ts';
 import { createPgPersonalAgentStore } from '../personal-agent/pg-store.ts';
 import { createPersonalAgentRuntime } from '../personal-agent/runtime.ts';
 
@@ -64,6 +79,14 @@ export function validateChannelsWorkerEncryptionKey(env: EnvSource = runtimeEnv.
     keyring?.split(',').some((entry) => /^(?:v)?\d+:.{32,}$/.test(entry.trim()))
     || Boolean(keyring && keyring.startsWith('{'));
   if ((!secret || secret.length < 32) && !hasKeyringEntry) {
+    recordChannelCryptoError({ operation: 'keyring_init', reason: 'kek_unavailable' });
+    logChannelStructured('error', {
+      component: 'worker-channels',
+      event: 'channel_crypto_error',
+      operation: 'keyring_init',
+      reason: 'kek_unavailable',
+      error_code: 'CHANNEL_ENCRYPTION_UNAVAILABLE',
+    });
     throw new Error('CHANNEL_CREDENTIAL_ENCRYPTION_KEY or CHANNEL_CREDENTIAL_ENCRYPTION_KEYS is required for worker-channels');
   }
 }
@@ -75,6 +98,8 @@ export type ChannelsWorkerOptions = {
   checkHealth?: () => Promise<boolean> | boolean;
   releaseLeases?: () => Promise<void>;
   exitOnSignal?: boolean;
+  metricsAuthToken?: string;
+  metricsCollector?: ChannelsMetricsCollectorTarget;
 };
 
 /** Lightweight Channels-only worker probe. It intentionally has no CloudBridge import. */
@@ -84,8 +109,54 @@ export function startChannelsWorker(options: ChannelsWorkerOptions = {}): {
   shutdown: () => Promise<void>;
 } {
   const getState = options.getReadiness ?? (() => ({ gateway: 'ok', lastReconcileAt: null, leasedChannels: 0 }));
+  const unregisterMetricsCollector = options.metricsCollector
+    ? registerChannelsMetricsCollector(options.metricsCollector)
+    : undefined;
   const server = createServer((req, res) => {
+    const method = (req.method ?? 'GET').toUpperCase();
     const path = (req.url ?? '').split('?')[0];
+    if (method === 'GET' && path === '/metrics') {
+      const authToken = options.metricsAuthToken !== undefined
+        ? options.metricsAuthToken
+        : runtimeEnv.source.METRICS_AUTH_TOKEN;
+      if (
+        !isMetricsScrapeAuthorized({
+          headers: req.headers,
+          requestUrl: req.url ?? '/metrics',
+          remoteAddress: req.socket?.remoteAddress,
+          authToken,
+        })
+      ) {
+        res.writeHead(403, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        });
+        res.end(
+          JSON.stringify({
+            code: 'FORBIDDEN',
+            error: 'Metrics endpoint is restricted to internal network scraping or configured bearer auth.',
+          }),
+        );
+        return;
+      }
+      void renderPrometheusMetrics()
+        .then((body) => {
+          res.writeHead(200, {
+            'Content-Type': METRICS_CONTENT_TYPE,
+            'Cache-Control': 'no-store',
+          });
+          res.end(body);
+        })
+        .catch(() => {
+          // fail-open: return HTTP 500 JSON rather than crashing worker probe on scrape error.
+          res.writeHead(500, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+          });
+          res.end(JSON.stringify({ code: 'INTERNAL_ERROR', error: 'Failed to render metrics.' }));
+        });
+      return;
+    }
     if (path === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
@@ -113,6 +184,7 @@ export function startChannelsWorker(options: ChannelsWorkerOptions = {}): {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    unregisterMetricsCollector?.();
     await options.releaseLeases?.().catch(() => {
       // fail-open: leases expire via TTL if shutdown release encounters a transient error.
     });
@@ -264,6 +336,9 @@ export async function deliverChannelCallback(
 ): Promise<'delivered' | 'retrying' | 'failed'> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const payload = (cb.payload && typeof cb.payload === 'object' ? cb.payload : {}) as Record<string, unknown>;
+  let resolvedPlatform = inferCallbackPlatform(cb.payload, cb.platform);
+  let resolvedWorkspaceId: string | undefined;
+  let usedWebhookTarget = false;
   const recordAudit = async (status: 'sent' | 'failed', error?: string): Promise<void> => {
     await Promise.resolve(deps.store.recordMessage?.({
       channelId: cb.channelId,
@@ -292,6 +367,7 @@ export async function deliverChannelCallback(
       ? payload.deliveryUrl
       : deps.callbackWebhookUrl;
     if (targetUrl) {
+      usedWebhookTarget = true;
       const res = await fetchImpl(targetUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -308,12 +384,37 @@ export async function deliverChannelCallback(
       }
     } else {
       const channel = await deps.store.getByIdPublic(cb.channelId);
+      if (channel) {
+        resolvedPlatform = normalizeChannelMetricPlatform(channel.platform);
+        resolvedWorkspaceId = channel.workspaceId;
+      }
       const originSenderId = extractCallbackOriginSenderId(cb);
       if (!isChannelCallbackAuthorized(channel, originSenderId)) {
-        const failed = await deps.turnJobs.markCallbackFailed?.(cb.deliveryId, 'channel_access_revoked', cb.leaseToken);
+        const failed = await deps.turnJobs.markCallbackFailed?.(
+          cb.deliveryId,
+          'channel_access_revoked',
+          cb.leaseToken,
+          { deadLetter: false },
+        );
         if (failed !== null) {
           await recordAudit('failed', 'channel_access_revoked');
         }
+        recordChannelCallbackDelivery({
+          platform: resolvedPlatform,
+          outcome: 'revoked',
+          reason: 'access_revoked',
+        });
+        logChannelStructured('warn', {
+          component: 'worker-channels',
+          event: 'channel_callback_revoked',
+          platform: resolvedPlatform,
+          channel_id: cb.channelId,
+          workspace_id: resolvedWorkspaceId,
+          job_id: cb.jobId,
+          delivery_id: cb.deliveryId,
+          error_code: 'CHANNEL_ACCESS_REVOKED',
+          reason: 'access_revoked',
+        });
         return 'failed';
       }
       const adapter = getChannelAdapter(channel.platform);
@@ -348,9 +449,15 @@ export async function deliverChannelCallback(
     if (marked !== null) {
       await recordAudit('sent');
     }
+    recordChannelCallbackDelivery({
+      platform: resolvedPlatform,
+      outcome: 'delivered',
+      reason: 'none',
+    });
     return 'delivered';
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
+    const transportReason = usedWebhookTarget ? 'http_error' : 'adapter_error';
     if (deps.turnJobs.scheduleCallbackRetry) {
       const updated = await deps.turnJobs.scheduleCallbackRetry(
         cb.deliveryId,
@@ -363,15 +470,69 @@ export async function deliverChannelCallback(
         },
         cb.leaseToken,
       );
+      if (updated?.status === 'pending') {
+        recordChannelCallbackDelivery({
+          platform: resolvedPlatform,
+          outcome: 'retrying',
+          reason: transportReason,
+        });
+        logChannelStructured('warn', {
+          component: 'worker-channels',
+          event: 'channel_callback_retry',
+          platform: resolvedPlatform,
+          channel_id: cb.channelId,
+          workspace_id: resolvedWorkspaceId,
+          job_id: cb.jobId,
+          delivery_id: cb.deliveryId,
+          attempts: updated.attempts,
+          error_code: transportReason === 'http_error' ? 'CALLBACK_HTTP_ERROR' : 'CALLBACK_ADAPTER_ERROR',
+          reason: transportReason,
+        });
+        return 'retrying';
+      }
       if (updated?.status === 'failed') {
         await recordAudit('failed', errMsg);
       }
-      return updated?.status === 'pending' ? 'retrying' : 'failed';
+      recordChannelCallbackDelivery({
+        platform: resolvedPlatform,
+        outcome: 'failed',
+        reason: 'max_attempts',
+      });
+      logChannelStructured('error', {
+        component: 'worker-channels',
+        event: 'channel_callback_dlq',
+        platform: resolvedPlatform,
+        channel_id: cb.channelId,
+        workspace_id: resolvedWorkspaceId,
+        job_id: cb.jobId,
+        delivery_id: cb.deliveryId,
+        attempts: updated?.attempts ?? cb.attempts,
+        error_code: 'CALLBACK_MAX_ATTEMPTS',
+        reason: 'max_attempts',
+      });
+      return 'failed';
     }
     const failed = await deps.turnJobs.markCallbackFailed?.(cb.deliveryId, errMsg, cb.leaseToken);
     if (failed?.status === 'failed') {
       await recordAudit('failed', errMsg);
     }
+    recordChannelCallbackDelivery({
+      platform: resolvedPlatform,
+      outcome: 'failed',
+      reason: transportReason,
+    });
+    logChannelStructured('error', {
+      component: 'worker-channels',
+      event: 'channel_callback_dlq',
+      platform: resolvedPlatform,
+      channel_id: cb.channelId,
+      workspace_id: resolvedWorkspaceId,
+      job_id: cb.jobId,
+      delivery_id: cb.deliveryId,
+      attempts: failed?.attempts ?? cb.attempts,
+      error_code: transportReason === 'http_error' ? 'CALLBACK_HTTP_ERROR' : 'CALLBACK_ADAPTER_ERROR',
+      reason: transportReason,
+    });
     return 'failed';
   }
 }
@@ -396,11 +557,16 @@ export async function bootstrapChannelsWorkerFromEnv(
     const handle = startChannelsWorker({
       host: listenHost,
       port: listenPort,
+      metricsAuthToken: env.METRICS_AUTH_TOKEN,
       exitOnSignal: !env.CHANNELS_WORKER_NO_EXIT,
     });
     const { port } = await handle.ready;
     return { port, instanceId: env.CHANNELS_WORKER_INSTANCE_ID || 'probe-only', shutdown: handle.shutdown };
   }
+
+  const cloudTracking = createCloudTracking(VERSION, env as NodeJS.ProcessEnv, {
+    serviceEntrypoint: 'worker-channels',
+  });
 
   const dbHandle = createDbHandle({
     connectionString: env.DATABASE_URL,
@@ -486,6 +652,22 @@ export async function bootstrapChannelsWorkerFromEnv(
       }));
     },
   });
+  const resolveTrackingActor = async (
+    owner: Pick<ChannelOwner, 'workspaceId' | 'ownerId' | 'appUserId' | 'externalWorkspaceId'>,
+  ): Promise<V2ServerActorContext | null> => {
+    const membership = await authStore.findMembership(owner.workspaceId, owner.ownerId).catch(() => {
+      // fail-open: tracking actor enrichment falls back to owner fields if membership lookup fails.
+      return null;
+    });
+    if (!membership) return null;
+    return {
+      accountId: membership.user.appUserId ?? owner.appUserId ?? owner.ownerId,
+      workspaceId: membership.workspace.externalWorkspaceId ?? owner.externalWorkspaceId ?? null,
+      workspaceType: membership.workspace.workspaceType === 'team' ? 'team' : 'personal',
+      email: membership.user.email ?? null,
+    };
+  };
+
   const personalAgentRuntime = createPersonalAgentRuntime({
     store: personalAgentStore,
     sessions: workerPersonalAgentSessions,
@@ -494,6 +676,8 @@ export async function bootstrapChannelsWorkerFromEnv(
     brain: personalAgentBrain,
     cloudMode: true,
     schedulerSupported: false,
+    cloudTracking,
+    resolveTrackingActor,
   });
 
   const router = createChannelRouter({
@@ -506,6 +690,8 @@ export async function bootstrapChannelsWorkerFromEnv(
     publicOrigin,
     previewOrigin,
     fetchImpl: workerFetch,
+    cloudTracking,
+    resolveTrackingActor,
   });
 
   const gateway = createChannelGatewayManager({
@@ -566,6 +752,13 @@ export async function bootstrapChannelsWorkerFromEnv(
   const workerHandle = startChannelsWorker({
     host: listenHost,
     port: listenPort,
+    metricsAuthToken: env.METRICS_AUTH_TOKEN,
+    metricsCollector: {
+      getGatewayConnectedByPlatform: () => gateway.getConnectedCountsByPlatform(),
+      ...(turnJobs.getMetricsSnapshot
+        ? { getTurnJobMetricsSnapshot: (opts) => turnJobs.getMetricsSnapshot!(opts) }
+        : {}),
+    },
     getReadiness: () => ({
       ...gateway.getReadiness(),
       instanceId: coordinator.instanceId,
@@ -586,7 +779,12 @@ export async function bootstrapChannelsWorkerFromEnv(
     releaseLeases: async () => {
       clearInterval(callbackTimer);
       await gateway.close();
-      await Promise.allSettled([eventBus.close(), redis.quit(), dbHandle.close()]);
+      await Promise.allSettled([
+        cloudTracking.shutdown({ timeoutMs: 3000 }),
+        eventBus.close(),
+        redis.quit(),
+        dbHandle.close(),
+      ]);
     },
     exitOnSignal: !env.CHANNELS_WORKER_NO_EXIT,
   });

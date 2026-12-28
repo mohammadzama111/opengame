@@ -16,9 +16,14 @@ import {
   type FeishuRegistrationPollResult,
 } from '../../shared/channels.ts';
 import { CloudError } from '../contracts/errors.ts';
+import { recordChannelBotTest, recordChannelPairing } from '../observability/metrics.ts';
 import { getChannelAdapter } from './adapters/index.ts';
 import { generatePairingCode, maskChannelCredentials } from './crypto.ts';
 import { enrichChannelTestFailure } from './error-presenter.ts';
+import {
+  classifyChannelBotTestErrorReason,
+  logChannelStructured,
+} from './observability.ts';
 import {
   beginFeishuAppRegistration,
   createMemoryFeishuRegistrationStore,
@@ -114,6 +119,13 @@ export function createChannelService(deps: ChannelServiceDeps) {
   const feishuRegistrationStore = deps.feishuRegistrationStore ?? createMemoryFeishuRegistrationStore();
   const assertPlatformAllowed = (platform: DecryptedChannel['platform']) => {
     if (cloudMode && !(['feishu', 'discord', 'slack'] as const).includes(platform as 'feishu' | 'discord' | 'slack')) {
+      logChannelStructured('warn', {
+        component: 'channels-service',
+        event: 'channel_platform_disabled',
+        platform,
+        error_code: 'PLATFORM_DISABLED_IN_CLOUD',
+        reason: 'platform_disabled',
+      });
       throw new CloudError('FORBIDDEN', 'PLATFORM_DISABLED_IN_CLOUD', { status: 403 });
     }
   };
@@ -394,6 +406,19 @@ export function createChannelService(deps: ChannelServiceDeps) {
 
       const nextAllowedSet = new Set(updated.config.allowedSenders);
       const removedSenders = current.config.allowedSenders.filter((sender) => !nextAllowedSet.has(sender));
+      for (let i = 0; i < removedSenders.length; i += 1) {
+        recordChannelPairing({ platform: updated.platform, outcome: 'unbound' });
+      }
+      if (removedSenders.length > 0) {
+        logChannelStructured('info', {
+          component: 'channels-service',
+          event: 'channel_sender_unbound',
+          platform: updated.platform,
+          channel_id: updated.id,
+          workspace_id: owner.workspaceId,
+          reason: 'sender_removed',
+        });
+      }
       const flippedDisabled = current.enabled && !updated.enabled;
       const tightenedFromOpen = current.config.accessPolicy === 'open' && updated.config.accessPolicy !== 'open';
 
@@ -440,8 +465,23 @@ export function createChannelService(deps: ChannelServiceDeps) {
     },
 
     async remove(owner: ChannelOwner, id: string): Promise<{ deleted: true }> {
+      const existing = await store.getByOwner(owner, id).catch(() => {
+        // fail-open: pre-delete lookup is only for optional unbind telemetry; delete still executes.
+        return null;
+      });
       const deleted = await store.delete(owner, id);
       if (!deleted) throw new CloudError('NOT_FOUND', 'Channel not found.', { status: 404 });
+      if (existing && existing.config.allowedSenders.length > 0) {
+        recordChannelPairing({ platform: existing.platform, outcome: 'unbound' });
+        logChannelStructured('info', {
+          component: 'channels-service',
+          event: 'channel_deleted_unbound',
+          platform: existing.platform,
+          channel_id: id,
+          workspace_id: owner.workspaceId,
+          reason: 'channel_deleted',
+        });
+      }
       await coordinator.publishSync({
         channelId: id,
         action: 'revoke',
@@ -452,9 +492,15 @@ export function createChannelService(deps: ChannelServiceDeps) {
 
     async testDraft(owner: ChannelOwner, input: ChannelCreateInput): Promise<ChannelTestResult> {
       if (!isChannelPlatform(input.platform)) {
+        recordChannelBotTest({ platform: String(input.platform ?? ''), outcome: 'error', reason: 'platform_disabled' });
         throw new CloudError('INVALID_ARGUMENT', 'Unsupported channel platform.', { status: 400 });
       }
-      assertPlatformAllowed(input.platform);
+      try {
+        assertPlatformAllowed(input.platform);
+      } catch (error) {
+        recordChannelBotTest({ platform: input.platform, outcome: 'error', reason: 'platform_disabled' });
+        throw error;
+      }
       const spec = CHANNEL_PLATFORM_BY_ID[input.platform];
       const transport = input.transport && isChannelTransport(input.transport) && spec.supportedTransports.includes(input.transport)
         ? input.transport
@@ -480,15 +526,65 @@ export function createChannelService(deps: ChannelServiceDeps) {
         updatedAt: new Date().toISOString(),
         credentials: sanitizeCredentials(input.credentials),
       };
-      const result = await getChannelAdapter(draft.platform).testConnection(draft, fetchImpl);
-      return enrichChannelTestFailure(draft.platform, result);
+      try {
+        const result = enrichChannelTestFailure(
+          draft.platform,
+          await getChannelAdapter(draft.platform).testConnection(draft, fetchImpl),
+        );
+        if (result.ok) {
+          recordChannelBotTest({ platform: draft.platform, outcome: 'ok', reason: 'none' });
+        } else {
+          const reason = classifyChannelBotTestErrorReason(result.errorCode, result.error ?? result.message);
+          recordChannelBotTest({ platform: draft.platform, outcome: 'error', reason });
+          logChannelStructured('warn', {
+            component: 'channels-service',
+            event: 'channel_bot_test_failed',
+            platform: draft.platform,
+            workspace_id: owner.workspaceId,
+            error_code: result.errorCode ?? 'BOT_TEST_FAILED',
+            reason,
+          });
+        }
+        return result;
+      } catch (error) {
+        const rawErr = error instanceof Error ? error.message : String(error);
+        const reason = classifyChannelBotTestErrorReason(undefined, rawErr);
+        recordChannelBotTest({ platform: draft.platform, outcome: 'error', reason });
+        logChannelStructured('warn', {
+          component: 'channels-service',
+          event: 'channel_bot_test_failed',
+          platform: draft.platform,
+          workspace_id: owner.workspaceId,
+          error_code: 'BOT_TEST_EXCEPTION',
+          reason,
+        });
+        throw error;
+      }
     },
 
     async testSaved(owner: ChannelOwner, id: string): Promise<ChannelTestResult> {
       const channel = await requireOwned(owner, id);
-      const rawResult = await getChannelAdapter(channel.platform).testConnection(channel, fetchImpl);
+      let rawResult: ChannelTestResult;
+      try {
+        rawResult = await getChannelAdapter(channel.platform).testConnection(channel, fetchImpl);
+      } catch (error) {
+        const rawErr = error instanceof Error ? error.message : String(error);
+        const reason = classifyChannelBotTestErrorReason(undefined, rawErr);
+        recordChannelBotTest({ platform: channel.platform, outcome: 'error', reason });
+        logChannelStructured('warn', {
+          component: 'channels-service',
+          event: 'channel_bot_test_failed',
+          platform: channel.platform,
+          channel_id: channel.id,
+          workspace_id: owner.workspaceId,
+          error_code: 'BOT_TEST_EXCEPTION',
+          reason,
+        });
+        throw error;
+      }
       const result = enrichChannelTestFailure(channel.platform, rawResult);
       if (result.ok) {
+        recordChannelBotTest({ platform: channel.platform, outcome: 'ok', reason: 'none' });
         await store.updateRuntimeState(channel.id, {
           ...(result.botIdentity ? { botIdentity: result.botIdentity } : {}),
           lastError: null,
@@ -496,6 +592,17 @@ export function createChannelService(deps: ChannelServiceDeps) {
           // fail-open: connection probe result is still returned when runtime-state persistence fails.
         });
       } else {
+        const reason = classifyChannelBotTestErrorReason(result.errorCode, result.error ?? result.message);
+        recordChannelBotTest({ platform: channel.platform, outcome: 'error', reason });
+        logChannelStructured('warn', {
+          component: 'channels-service',
+          event: 'channel_bot_test_failed',
+          platform: channel.platform,
+          channel_id: channel.id,
+          workspace_id: owner.workspaceId,
+          error_code: result.errorCode ?? 'BOT_TEST_FAILED',
+          reason,
+        });
         await store.updateRuntimeState(channel.id, {
           lastError: result.error ?? 'Connection test failed',
         }).catch(() => {
@@ -552,7 +659,7 @@ export function createChannelService(deps: ChannelServiceDeps) {
     },
 
     async createCollaboratorInvite(owner: ChannelOwner, id: string, note?: string): Promise<{ pairing: ChannelPairingRecord; joinCommand: string }> {
-      await requireOwned(owner, id);
+      const channel = await requireOwned(owner, id);
       const code = generatePairingCode(8);
       const pairing = await store.createPairing({
         channelId: id,
@@ -562,6 +669,7 @@ export function createChannelService(deps: ChannelServiceDeps) {
         role: 'collaborator',
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       });
+      recordChannelPairing({ platform: channel.platform, outcome: 'requested' });
       return { pairing, joinCommand: `/join ${code}` };
     },
 
@@ -574,9 +682,11 @@ export function createChannelService(deps: ChannelServiceDeps) {
       const channel = await requireOwned(owner, id);
       const pairing = await store.findPairingById(id, pairingId);
       if (!pairing) {
+        recordChannelPairing({ platform: channel.platform, outcome: 'failed' });
         throw new CloudError('NOT_FOUND', 'Pairing request not found.', { status: 404 });
       }
       if (pairing.status !== 'pending') {
+        recordChannelPairing({ platform: channel.platform, outcome: 'failed' });
         throw new CloudError(
           'REVISION_CONFLICT',
           `Pairing request has already been ${pairing.status}.`,
@@ -591,6 +701,16 @@ export function createChannelService(deps: ChannelServiceDeps) {
       if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
         await store.updatePairingStatus(id, pairingId, 'expired').catch(() => {
           // fail-open: still reject the expired pairing even if status persistence fails.
+        });
+        recordChannelPairing({ platform: channel.platform, outcome: 'expired' });
+        logChannelStructured('warn', {
+          component: 'channels-service',
+          event: 'channel_pairing_expired',
+          platform: channel.platform,
+          channel_id: id,
+          workspace_id: owner.workspaceId,
+          error_code: 'PAIRING_EXPIRED',
+          reason: 'pairing_expired',
         });
         throw new CloudError(
           'PAIRING_EXPIRED',
@@ -618,6 +738,7 @@ export function createChannelService(deps: ChannelServiceDeps) {
           await store.updatePairingStatus(id, pairingId, 'expired').catch(() => {
             // fail-open: still reject the expired pairing even if status persistence fails.
           });
+          recordChannelPairing({ platform: channel.platform, outcome: 'expired' });
           throw new CloudError(
             'PAIRING_EXPIRED',
             'Pairing request has expired.',
@@ -629,6 +750,7 @@ export function createChannelService(deps: ChannelServiceDeps) {
           );
         }
         const latestStatus = latest?.status ?? 'decided';
+        recordChannelPairing({ platform: channel.platform, outcome: 'failed' });
         throw new CloudError(
           'REVISION_CONFLICT',
           `Pairing request has already been ${latestStatus}.`,
@@ -639,6 +761,7 @@ export function createChannelService(deps: ChannelServiceDeps) {
           },
         );
       }
+      recordChannelPairing({ platform: channel.platform, outcome: approved ? 'confirmed' : 'failed' });
       let updatedChannel = channel;
       if (approved && pairing.externalSenderId) {
         const latestChannel = (await store.getByOwner(owner, id)) ?? channel;

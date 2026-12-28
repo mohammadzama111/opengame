@@ -3827,7 +3827,17 @@ export function createApiApp(deps: CreateApiAppDeps): {
     deps, config, internalServiceToken, amrIdentity, db, eventBus, defaultFetch: lens.createFetch({ spanNamePrefix: 'channels-odi' }),
     cloudBridgeEnabled: isCloudBridgeEnabled(config), loadBridge: () => loadCloudBridge(config, authStore, authCache, db),
     authStore, assets, publishApprovals, appOrigin: appOriginUrl.origin, publication, designPublication, motionPublication,
-    isShuttingDown: deps.isShuttingDown, logger,
+    isShuttingDown: deps.isShuttingDown,
+    cloudTracking,
+    resolveTrackingActor: (owner) => resolveCloudTrackingActorForOwner(authStore, { workspaceId: owner.workspaceId, userId: owner.ownerId }),
+    isSynthetic: (c) => isSyntheticTraffic({
+      url: c.req.url,
+      headers: c.req.raw.headers,
+      remoteAddress: (c.env as Partial<HttpBindings> | undefined)?.incoming?.socket?.remoteAddress,
+      authToken: config.SYNTHETIC_PROBE_TOKEN,
+      allowUntrustedMarkers: !isProductionCloudConfig(config),
+    }),
+    logger,
   });
 
   const services: ApiAppServices = {

@@ -1,4 +1,5 @@
 import { getChannelAdapter } from './adapters/index.ts';
+import { logChannelStructured } from './observability.ts';
 import type { ChannelRouter } from './router.ts';
 import type {
   ChannelRateLimitDimension,
@@ -6,6 +7,12 @@ import type {
   ChannelSessionConcurrency,
 } from './stores/redis-coord.ts';
 import type { RateLimiter } from '../infra/redis.ts';
+import {
+  normalizeChannelMetricPlatform,
+  recordChannelGatewayEvent,
+  recordChannelInbound,
+  type ChannelMetricPlatform,
+} from '../observability/metrics.ts';
 import type {
   ActiveChannelTransport,
   ChannelCoordinatorPort,
@@ -17,6 +24,8 @@ import type {
 
 type RunningEntry = {
   channelId: string;
+  platform: DecryptedChannel['platform'];
+  workspaceId: string;
   generation: number;
   configSignature: string;
   transport: ActiveChannelTransport;
@@ -25,6 +34,7 @@ type RunningEntry = {
 };
 
 type PendingStartEntry = {
+  platform: DecryptedChannel['platform'];
   generation: number;
   abort: AbortController;
   renewTimer: ReturnType<typeof setInterval>;
@@ -81,6 +91,7 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
 
   const running = new Map<string, RunningEntry>();
   const pendingStarts = new Map<string, PendingStartEntry>();
+  const connectedChannels = new Map<string, ChannelMetricPlatform>();
   const channelGeneration = new Map<string, number>();
   const latestIntent = new Map<string, 'start' | 'stop'>();
   const inboundWindows = new Map<string, number[]>();
@@ -195,6 +206,11 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
       pending.abort.abort();
     }
     const entry = running.get(channelId);
+    const wasConnectedPlatform = connectedChannels.get(channelId);
+    if (wasConnectedPlatform) {
+      connectedChannels.delete(channelId);
+      recordChannelGatewayEvent({ platform: wasConnectedPlatform, event: 'disconnected' });
+    }
     if (!entry) {
       if (releaseLease && channelGeneration.get(channelId) === stopGen) {
         await coordinator.releaseLease(channelId);
@@ -228,6 +244,7 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
     latestIntent.set(channel.id, 'start');
     const leased = await coordinator.acquireLease(channel.id, leaseTtlMs);
     if (!leased) return;
+    recordChannelGatewayEvent({ platform: channel.platform, event: 'lease_acquired' });
 
     if (closed || channelGeneration.get(channel.id) !== gen) {
       if (channelGeneration.get(channel.id) === gen || latestIntent.get(channel.id) === 'stop') {
@@ -246,18 +263,36 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
     const renewTimer = setInterval(() => {
       void coordinator.renewLease(channel.id, leaseTtlMs).then((ok) => {
         if (!ok && channelGeneration.get(channel.id) === gen) {
+          recordChannelGatewayEvent({ platform: channel.platform, event: 'lease_lost' });
+          logChannelStructured('warn', {
+            component: 'worker-channels',
+            event: 'gateway_lease_lost',
+            platform: channel.platform,
+            channel_id: channel.id,
+            workspace_id: channel.workspaceId,
+            reason: 'lease_lost',
+          });
           logger?.warn('Lost channel transport lease; stopping', { channelId: channel.id });
           void stopEntry(channel.id, false);
         }
       }).catch(() => {
         // fail-open: transient lease renewal failure retries on next interval.
+        recordChannelGatewayEvent({ platform: channel.platform, event: 'lease_renew_failed' });
+        logChannelStructured('warn', {
+          component: 'worker-channels',
+          event: 'gateway_lease_renew_failed',
+          platform: channel.platform,
+          channel_id: channel.id,
+          workspace_id: channel.workspaceId,
+          reason: 'lease_renew_failed',
+        });
       });
     }, leaseRenewMs);
     if (typeof (renewTimer as unknown as { unref?: () => void }).unref === 'function') {
       (renewTimer as unknown as { unref: () => void }).unref();
     }
 
-    pendingStarts.set(channel.id, { generation: gen, abort, renewTimer });
+    pendingStarts.set(channel.id, { platform: channel.platform, generation: gen, abort, renewTimer });
 
     try {
       const transport = await adapter.startTransport(
@@ -274,6 +309,20 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
             const command = event.text.trim().toLowerCase().split(/\s+/, 1)[0];
             const isControlCommand = new Set(['/new', '/compact', '/reset', '/help', '/status']).has(command);
             if (!isControlCommand && !(await allowInbound({ ...event, workspaceId: fresh.workspaceId }))) {
+              recordChannelInbound({
+                platform: fresh.platform,
+                outcome: 'rate_limited',
+                reason: 'rate_limited',
+              });
+              logChannelStructured('warn', {
+                component: 'worker-channels',
+                event: 'channel_inbound_rate_limited',
+                platform: fresh.platform,
+                channel_id: fresh.id,
+                workspace_id: fresh.workspaceId,
+                error_code: 'CONCURRENCY_LIMITED',
+                reason: 'rate_limited',
+              });
               await router.handleConcurrencyLimited(fresh, event);
               return;
             }
@@ -284,6 +333,41 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
             }
           },
           onStatus: async (status, error, botIdentity) => {
+            if (channelGeneration.get(channel.id) === gen && !closed && !abort.signal.aborted) {
+              const metricPlatform = normalizeChannelMetricPlatform(channel.platform);
+              if (status === 'connected') {
+                connectedChannels.set(channel.id, metricPlatform);
+                recordChannelGatewayEvent({ platform: metricPlatform, event: 'connected' });
+              } else if (status === 'connecting') {
+                const wasConnected = connectedChannels.delete(channel.id);
+                if (wasConnected || Boolean(error)) {
+                  recordChannelGatewayEvent({ platform: metricPlatform, event: 'reconnecting' });
+                  logChannelStructured('warn', {
+                    component: 'worker-channels',
+                    event: 'gateway_reconnecting',
+                    platform: metricPlatform,
+                    channel_id: channel.id,
+                    workspace_id: channel.workspaceId,
+                    reason: 'reconnecting',
+                  });
+                }
+              } else if (status === 'disconnected') {
+                connectedChannels.delete(channel.id);
+                recordChannelGatewayEvent({ platform: metricPlatform, event: 'disconnected' });
+              } else if (status === 'error') {
+                connectedChannels.delete(channel.id);
+                recordChannelGatewayEvent({ platform: metricPlatform, event: 'error' });
+                logChannelStructured('error', {
+                  component: 'worker-channels',
+                  event: 'gateway_error',
+                  platform: metricPlatform,
+                  channel_id: channel.id,
+                  workspace_id: channel.workspaceId,
+                  error_code: 'GATEWAY_ERROR',
+                  reason: error ? error.slice(0, 160) : 'gateway_error',
+                });
+              }
+            }
             await store.updateRuntimeState(channel.id, {
               status,
               lastError: error ?? null,
@@ -319,6 +403,7 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
       if (staleGeneration || !stillEnabled || !stillLeased || channelGeneration.get(channel.id) !== gen) {
         clearInterval(renewTimer);
         abort.abort();
+        connectedChannels.delete(channel.id);
         await transport.stop().catch(() => {
           // fail-open: best-effort transport shutdown when start became stale in flight.
         });
@@ -331,6 +416,8 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
 
       running.set(channel.id, {
         channelId: channel.id,
+        platform: channel.platform,
+        workspaceId: channel.workspaceId,
         generation: gen,
         configSignature: signature,
         transport,
@@ -342,10 +429,21 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
         pendingStarts.delete(channel.id);
       }
       clearInterval(renewTimer);
+      connectedChannels.delete(channel.id);
       if (channelGeneration.get(channel.id) === gen) {
         await coordinator.releaseLease(channel.id);
         if (!closed && !abort.signal.aborted) {
           const errMsg = error instanceof Error ? error.message : 'Failed to start channel transport';
+          recordChannelGatewayEvent({ platform: channel.platform, event: 'error' });
+          logChannelStructured('error', {
+            component: 'worker-channels',
+            event: 'gateway_start_failed',
+            platform: channel.platform,
+            channel_id: channel.id,
+            workspace_id: channel.workspaceId,
+            error_code: 'GATEWAY_START_FAILED',
+            reason: errMsg.slice(0, 160),
+          });
           logger?.warn('Channel transport startup failed', { channelId: channel.id, platform: channel.platform, error: errMsg });
           await store.updateRuntimeState(channel.id, { status: 'error', lastError: errMsg }).catch(() => {
             // fail-open: startup failure is already logged above.
@@ -436,6 +534,18 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
     reloadChannel,
     stopChannel: (channelId: string) => stopEntry(channelId, true),
     activeCount: () => running.size,
+    getConnectedCountsByPlatform: (): Record<ChannelMetricPlatform, number> => {
+      const counts: Record<ChannelMetricPlatform, number> = {
+        feishu: 0,
+        discord: 0,
+        slack: 0,
+        other: 0,
+      };
+      for (const platform of connectedChannels.values()) {
+        counts[platform] += 1;
+      }
+      return counts;
+    },
     inboundWindowSize: () => inboundWindows.size,
     pruneInboundWindows: (now = Date.now()) => pruneInboundWindows(now),
     getReadiness: () => ({
