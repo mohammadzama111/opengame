@@ -702,36 +702,32 @@ export function ConversationStream({
   // leaving an open conversation) does not clear the prefill. Reset after every commit's effects.
   const seededThisCommitRef = useRef(false);
   const restoredStudioRef = useRef(false);
-  const invalidatePendingUploads = useCallback(() => {
+  const abortPendingUploads = useCallback(() => {
     uploadSessionRef.current += 1;
     sampleAttachSeqRef.current += 1;
     uploadAbortRef.current?.abort();
     uploadAbortRef.current = null;
     sampleUploadAbortRef.current?.abort();
     sampleUploadAbortRef.current = null;
-    sampleReferenceCacheRef.current.clear();
     pendingSampleUploadRef.current = null;
     activeUploadIdRef.current = null;
     setUploading(false);
+  }, []);
+  const invalidatePendingUploads = useCallback(() => {
+    abortPendingUploads();
+    sampleReferenceCacheRef.current.clear();
     setLocalMotionFiles([]);
     setUploadBatchItems([]);
-    if (uploadInputRef.current) uploadInputRef.current.value = '';
-    if (folderInputRef.current) folderInputRef.current.value = '';
-  }, []);
+  }, [abortPendingUploads]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      uploadSessionRef.current += 1;
-      sampleAttachSeqRef.current += 1;
-      uploadAbortRef.current?.abort();
-      uploadAbortRef.current = null;
-      sampleUploadAbortRef.current?.abort();
-      sampleUploadAbortRef.current = null;
-      activeUploadIdRef.current = null;
+      // Activity preserves the draft and completed attachments when it hides the editor.
+      abortPendingUploads();
     };
-  }, []);
+  }, [abortPendingUploads]);
 
   const applySeed = useCallback((draftSeed: Omit<SuperAgentDraftSeed, 'id'>) => {
     if (draftSeed.attachments) onAttachmentsChange(draftSeed.attachments);
@@ -2042,8 +2038,9 @@ export function ConversationStream({
         if (!complete) return; // The upload report owns failed files and retries.
       }
       if (pendingSampleUploadRef.current) {
+        const session = uploadSessionRef.current;
         await pendingSampleUploadRef.current;
-        if (!mountedRef.current || effectiveScopeKeyRef.current !== scopeAtStart) return;
+        if (!mountedRef.current || uploadSessionRef.current !== session || effectiveScopeKeyRef.current !== scopeAtStart) return;
       }
       const homeDesign = starterTemplate?.kind === 'design-template' ? starterTemplate : null;
       const motionStarterTemplate = starterTemplate?.kind === 'motion-template' ? starterTemplate : null;
@@ -2851,8 +2848,8 @@ export function ConversationStream({
           composerRef.current?.insertMention(attachment, { replaceTrigger: false, handoffUpload: source === 'handoff' });
         },
       });
-      if (uploadedMedia && mountedRef.current && activeRef.current) onResourcesUploaded?.();
       if (uploadSessionRef.current !== sessionAtStart) return;
+      if (uploadedMedia && mountedRef.current && activeRef.current) onResourcesUploaded?.();
       const next = [...attachmentsRef.current];
       for (const item of added) {
         if (!next.some(existing => resourceKey(existing) === resourceKey(item))) next.push(item);
@@ -2883,14 +2880,14 @@ export function ConversationStream({
       if (activeUploadIdRef.current === id) {
         activeUploadIdRef.current = null;
         setUploading(false);
-        if (!retry) {
-          if (uploadInputRef.current) uploadInputRef.current.value = '';
-          if (folderInputRef.current) folderInputRef.current.value = '';
-        }
       }
     }
   };
 
+  const handleFileInput = (event: React.ChangeEvent<HTMLInputElement>) => {
+    void runUploads({ files: event.currentTarget.files });
+    event.currentTarget.value = '';
+  };
   const handleRetryFailedUploads = (targetKey?: string) => runUploads({ retry: uploadBatchItemsRef.current, targetKey });
 
   const isExternalHandoffReady = Boolean(chat && !chat.messages.length && !effectivePendingSubmission && chat.externalHandoff && !loading && !loadFailed);
@@ -4216,14 +4213,14 @@ export function ConversationStream({
             type="file"
             multiple
             hidden
-            onChange={event => void runUploads({ files: event.target.files })}
+            onChange={handleFileInput}
           />
           <input
             ref={folderInputRef}
             type="file"
             multiple
             hidden
-            onChange={event => void runUploads({ files: event.target.files })}
+            onChange={handleFileInput}
           />
 
           <div className="om-sa-composer-bar">

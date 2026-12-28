@@ -26,13 +26,58 @@ export function useOwnerVerification(refresh: (billing: boolean, coalesce: boole
   return checking;
 }
 
-export function useGenerationSubmit(mounted: { current: boolean }) {
+export function useAssetUploadSession() {
+  const uploadSession = useRef(0);
+  const pickerSession = useRef(0);
+  const uploadingRef = useRef(false);
+  const [uploading, setUploading] = useState(false);
+  const [extendingVideoId, setExtendingVideoId] = useState<string | null>(null);
+  const beginUpload = () => {
+    uploadingRef.current = true;
+    setUploading(true);
+    return uploadSession.current;
+  };
+  const endUpload = (session: number) => {
+    if (session !== uploadSession.current) return;
+    uploadingRef.current = false;
+    setUploading(false);
+  };
+  useEffect(() => () => {
+    uploadSession.current++;
+    pickerSession.current++;
+    uploadingRef.current = false;
+    setUploading(false);
+    setExtendingVideoId(null);
+  }, []);
+  return { uploading, uploadingRef, uploadSession, pickerSession, beginUpload, endUpload, extendingVideoId, setExtendingVideoId };
+}
+
+export function useGenerationSubmit() {
   const draftEpoch = getPrivateStorageEpoch();
   const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});
-  const onRecovered = () => {
-    if (mounted.current && isCurrentPrivateStorageEpoch(draftEpoch)) return submitRef.current(true);
+  const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  const generation = useRef<symbol | null>(null);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      // Activity can reconnect the same editor. Retire its request before releasing the button.
+      mounted.current = false;
+      generation.current = null;
+      setBusy(false);
+    };
+  }, []);
+  const beginGeneration = () => {
+    const id = Symbol();
+    generation.current = id;
+    setBusy(true);
+    const isCurrent = () => mounted.current && generation.current === id;
+    const onRecovered = () => {
+      if (isCurrent() && isCurrentPrivateStorageEpoch(draftEpoch)) return submitRef.current(true);
+    };
+    return { isCurrent, onRecovered, draftEpoch };
   };
-  return { draftEpoch, submitRef, onRecovered };
+  return { busy, setBusy, mounted, submitRef, beginGeneration };
 }
 
 export function useOpeningDraft({ pathname, search, hash }: Pick<Location, 'pathname' | 'search' | 'hash'>) {

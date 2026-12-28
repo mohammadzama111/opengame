@@ -2,12 +2,13 @@
 // OPEND-6427: an in-flight attachment upload must never leak into a newly opened
 // conversation or blank task after the user switches away, nor leave the new task's
 // upload control stuck or prematurely cleared.
-import { act, useState } from 'react';
+import { Activity, act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NearScreenIntersectionObserver } from '../hooks/intersectionObserverTestUtils';
 import { I18nProvider } from '../i18n/I18n';
 import type { SuperAgentChat, SuperAgentResourceAttachment } from '../../../shared/super-agent';
+import { typeInComposer } from './motionComposer.test-utils';
 import { ConversationStream } from './ConversationStream';
 import { ResourcePickerPanel } from './ResourcePickerDialog';
 
@@ -111,6 +112,61 @@ afterEach(() => {
 });
 
 describe('ConversationStream upload session isolation (OPEND-6427)', () => {
+  it('allows a fresh upload after owner verification without attaching the interrupted file', async () => {
+    const old = deferred<SuperAgentResourceAttachment>();
+    const next = deferred<SuperAgentResourceAttachment>();
+    uploadSuperAgentFile.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+    const onSend = vi.fn(async () => true);
+    let attachments: SuperAgentResourceAttachment[] = [];
+    const chat = makeChat('chat-a');
+    const render = (mode: 'visible' | 'hidden') => act(async () => root!.render(
+      <Activity mode={mode}>
+        <I18nProvider initialLocale="en">
+          <ConversationStream active chat={chat} routedChatId={chat.id} loading={false} loadFailed={false}
+            sending={false} sidebarOpen={false} viewerOpen={false} counts={null} attachments={attachments}
+            agents={[{ id: 'codex', label: 'Codex', installed: true, auth: 'signed-in', models: [] }]}
+            selection={{ engine: 'codex', model: 'default', reasoning: 'default' }} permissionMode="auto"
+            onRetryLoad={vi.fn()} onOpenSidebar={vi.fn()} onToggleViewer={vi.fn()} onRenameChat={vi.fn()}
+            onChangeSelection={vi.fn()} onChangePermissionMode={vi.fn()} onSend={onSend} onStop={vi.fn()}
+            onApprove={vi.fn()} onAttachmentsChange={items => { attachments = items; }} onOpenArtifactId={vi.fn()}
+            onPreviewAttachment={vi.fn()} onOpenFilePath={vi.fn()} onOpenWebUrl={vi.fn()} onCopyText={vi.fn()}
+            onOpenAgentSettings={vi.fn()} onOpenMcp={vi.fn()} onError={vi.fn()} />
+        </I18nProvider>
+      </Activity>,
+    ));
+    await render('visible');
+    const editor = container!.querySelector<HTMLElement>('[contenteditable="true"]')!;
+    await typeInComposer(editor, 'Keep this draft');
+    const input = container!.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(['image'], 'photo.png', { type: 'image/png' });
+    const upload = () => act(async () => triggerFileInput(input, [file]));
+    const send = container!.querySelector<HTMLButtonElement>('.om-sa-send-btn')!;
+    const attach = container!.querySelector<HTMLButtonElement>('[data-mention-trigger="plus"]')!;
+    expect(send.disabled).toBe(false);
+    await upload();
+    expect(send.disabled).toBe(true);
+    await render('hidden');
+    expect(uploadSuperAgentFile.mock.calls[0][2].signal.aborted).toBe(true);
+    await render('visible');
+    expect(container!.querySelector('[contenteditable="true"]')).toBe(editor);
+    expect(editor.textContent).toContain('Keep this draft');
+    expect(send.disabled).toBe(false);
+    expect(attach.disabled).toBe(false);
+    expect(uploadSuperAgentFile).toHaveBeenCalledOnce();
+    await upload();
+    await act(async () => old.resolve(makeAttachment('old', 'photo.png')));
+    expect(attach.disabled).toBe(true);
+    expect(attachments).toEqual([]);
+    expect(container!.querySelector('.om-sa-inline-mention')).toBeNull();
+    const fresh = makeAttachment('new', 'photo.png');
+    await act(async () => next.resolve(fresh));
+    expect(attachments).toEqual([fresh]);
+    expect(container!.querySelectorAll('.om-sa-inline-mention')).toHaveLength(1);
+    expect(uploadSuperAgentFile).toHaveBeenCalledTimes(2);
+    expect(send.disabled).toBe(false);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it('discards an in-flight upload when switching to a blank new task and keeps the new task uploadable', async () => {
     const uploadG1 = deferred<SuperAgentResourceAttachment>();
     const uploadG2 = deferred<SuperAgentResourceAttachment>();

@@ -194,13 +194,12 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   // Image and video feature scenes scope to OpenDesign routes; eligibility itself is capability-driven.
   const featureMode = isFeatureScene(scene);
   const modelId = studio?.destination.model ?? draft.model;
-  const [busy, setBusy] = useState(false), [agentSending, setAgentSending] = useState(false);
+  const [agentSending, setAgentSending] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const directScrollRef = useRef<HTMLDivElement>(null);
   const lastScrolledJobIdRef = useRef<string | undefined>(undefined);
   const [parameterDrafts, setParameterDrafts] = useState<Record<string, ParameterDraft>>({});
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const { busy, setBusy, mounted, submitRef, beginGeneration } = useGenerationSubmit();
   const [syncing, setSyncing] = useState(false);
   const prevModelSwitchRef = useRef<{ sceneId?: string; refCount: number; modelId?: string; modelLabel?: string; modelLimit: number } | undefined>(undefined);
   const selectedTask = history.tasks.find(task => task.key === history.selectedKey);
@@ -357,7 +356,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       notifyProvidersChanged();
     }
     catch (error) { onError((error as Error).message); }
-    finally { if (mounted.current) setSyncing(false); }
+    finally { setSyncing(false); }
   };
   const capabilityBlocked = Boolean(activeCapability && (activeCapability.status !== 'live' || !activeCapability.channels.gui));
   const minimumReferences = Math.max(
@@ -438,7 +437,6 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   }, [grantJob, refreshAccount]);
   const promptOptional = Boolean(featureRule?.promptOptional || (activeCapability && !activeCapability.input.promptRequired));
   const promptReady = Boolean(draft.prompt.trim() || promptOptional);
-  const { draftEpoch, submitRef, onRecovered } = useGenerationSubmit(mounted);
   const submit = async (autoRetry = false) => {
     if (exhaustedGrant) { openGrantPricing('quota_exhausted'); return; }
     if (!selected || accountNotIncluded || !promptReady || busy || uploadingReferences || invalidReferences || capabilityBlocked) return;
@@ -448,7 +446,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       return;
     }
     setSubmitError(null);
-    setBusy(true);
+    const { isCurrent, onRecovered, draftEpoch } = beginGeneration();
     const jobScope = cloudWeb && selected.provider === 'opendesign' && selected.modelId === NB3_LITE_MODEL ? getPrivateSwrIdentity() : null;
     const studioContext = studio
       ? { studio: studio.destination.studio.id, scene: studio.destination.scene.id, model: selected.id, ...(activeCapability ? { capabilityId: activeCapability.id } : {}) }
@@ -518,15 +516,15 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       const createJob = (requestId: string) => assetRequest<{ job: GenerationJob }>({ ...baseRequest, requestId, draftEpoch });
       if (runCount <= 1) {
         const result = await createJob(requestIds[0]);
+        if (!isCurrent()) return;
         trackNb3GiftJob(result.job.id, jobScope);
-        if (mounted.current) {
-          // Keep the text-to-video ratio in the editor while the submitted video follows its first frame.
-          setDraft(current => current === draft ? { ...current, model: selected.id, parameters: { ...parameters.values, ...parsed }, source: undefined } : current);
-          onCreated(result.job);
-        }
+        // Keep the text-to-video ratio in the editor while the submitted video follows its first frame.
+        setDraft(current => current === draft ? { ...current, model: selected.id, parameters: { ...parameters.values, ...parsed }, source: undefined } : current);
+        onCreated(result.job);
         tracking.reportAssetGenerationSubmit(draft.modality, 'success', draft.references.length, Boolean(draft.target), studioContext, sourceContext);
       } else {
         const settled = await Promise.allSettled(requestIds.map(createJob));
+        if (!isCurrent()) return;
         const createdJobs = settled
           .filter((item): item is PromiseFulfilledResult<{ job: GenerationJob }> => item.status === 'fulfilled')
           .map(item => item.value.job);
@@ -536,16 +534,14 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         const primaryFailure = rejectedReasons.find(reason => Boolean(detectMonetizationGateFromError(reason, { provider: selected.provider }))) ?? rejectedReasons[0];
         if (createdJobs.length > 0) {
           for (const job of createdJobs) trackNb3GiftJob(job.id, jobScope);
-          if (mounted.current) {
-            setDraft(current => current === draft ? { ...current, model: selected.id, parameters: { ...parameters.values, ...parsed }, source: undefined } : current);
-            for (const job of createdJobs) onCreated(job);
-            if (primaryFailure) {
-              const gate = handleMonetizationGateError(
-                primaryFailure,
-                { pageName: trackingPage, studioId: effectiveStudioId, modality: draft.modality, provider: selected.provider },
-              );
-              if (!gate) onError((primaryFailure as Error).message);
-            }
+          setDraft(current => current === draft ? { ...current, model: selected.id, parameters: { ...parameters.values, ...parsed }, source: undefined } : current);
+          for (const job of createdJobs) onCreated(job);
+          if (primaryFailure) {
+            const gate = handleMonetizationGateError(
+              primaryFailure,
+              { pageName: trackingPage, studioId: effectiveStudioId, modality: draft.modality, provider: selected.provider },
+            );
+            if (!gate) onError((primaryFailure as Error).message);
           }
           tracking.reportAssetGenerationSubmit(draft.modality, 'success', draft.references.length, Boolean(draft.target), studioContext, sourceContext);
         } else if (primaryFailure) {
@@ -553,6 +549,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         }
       }
     } catch (error) {
+      if (!isCurrent()) return;
       tracking.reportAssetGenerationSubmit(draft.modality, 'failure', draft.references.length, Boolean(draft.target), studioContext, sourceContext);
       if (autoRetry) throw error;
       const gate = handleMonetizationGateError(
@@ -564,14 +561,13 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
           provider: selected.provider,
           onRecovered,
         },
-        { openModal: mounted.current },
       );
-      if (!gate && mounted.current) {
+      if (!gate) {
         const message = (error as Error).message;
         setSubmitError(message);
         onError(message);
       }
-    } finally { if (mounted.current) setBusy(false); }
+    } finally { if (isCurrent()) setBusy(false); }
   };
   submitRef.current = submit;
   const autoSubmitDraftKey = studio?.draftKey ?? (cloudWeb ? 'assets/create' : undefined);
@@ -866,7 +862,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       {!nb3LiteCatalogUnavailable && <div className="flex flex-wrap items-center gap-2">
         {!giftDoesNotCoverLite && <Button variant="ghost" disabled={syncing} onClick={() => {
           setSyncing(true);
-          void refreshAccount(true).then(() => notifyProvidersChanged()).finally(() => { if (mounted.current) setSyncing(false); });
+          void refreshAccount(true).then(() => notifyProvidersChanged()).finally(() => { setSyncing(false); });
         }}>{t(syncing ? 'Working…' : refreshGift ? 'Refresh account' : 'Sync models')}</Button>}
         {(refreshGift || giftDoesNotCoverLite) &&
           <Button variant="ghost" onClick={openSubscriptionSettings ?? openAccountSettings ?? openModelSettings}>{t('View plans')}</Button>}

@@ -178,9 +178,7 @@ export function useScenarioRun({
   const beginBusy = useCallback((intent: string) => {
     const nextCount = (busyCountsRef.current.get(intent) ?? 0) + 1;
     busyCountsRef.current.set(intent, nextCount);
-    if (mountedRef.current) {
-      setBusy(new Set(busyCountsRef.current.keys()));
-    }
+    setBusy(new Set(busyCountsRef.current.keys()));
   }, []);
 
   const endBusy = useCallback((intent: string) => {
@@ -190,9 +188,7 @@ export function useScenarioRun({
     } else {
       busyCountsRef.current.set(intent, currentCount - 1);
     }
-    if (mountedRef.current) {
-      setBusy(new Set(busyCountsRef.current.keys()));
-    }
+    setBusy(new Set(busyCountsRef.current.keys()));
   }, []);
 
   // Reset per-scenario draft request state when switching scenarios.
