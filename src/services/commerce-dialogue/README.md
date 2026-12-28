@@ -10,10 +10,16 @@ The director Skill asks the planner to check its storyboard before returning it 
 * Keep creative decisions in the director Skill and video guide. Text examples and approved shots belong in tests or the sample picker. Never require a particular label to occur verbatim in the generated prose. If Pilot is unavailable, stop new planning before submitting any media.
 * The preview and worker share `shared/drama-ad-template.ts`. The worker rechecks an adapted quote against the selected model before planning. It checks the compiled line text and start times against the accepted timeline before submitting images. Python consumes that timeline directly. Each shot retains its delivery guide for individual retries.
 * When resuming a saved `commerce-dialogue/yam-v1` job, the worker verifies its original text and historical timecodes. The preview never assigns this ID to new jobs.
-* A product photo can guide the turnaround. Video takes the approved sheet as a reference. AMR models must preserve the shot duration and portrait geometry. The worker checks all delivered clips and returns failed indices for explicit retry.
+* A product photo can guide the turnaround. Video takes the approved sheet as a reference. AMR models must preserve the shot duration and selected output geometry. Portrait (9:16) remains the default. Landscape (16:9) uses the same independent 3:2 cast sheet, native wide composition, and a landscape subtitle canvas. The worker requires a compatible catalog entry before generating and refuses clips that do not match the chosen frame. The worker checks all delivered clips and returns failed indices for explicit retry.
 * The media worker runs `finish_adapter.py` in a fresh directory with local files and CJK fonts. Hand-timed captions, alternate voices and picture edits belong to the recordings they were reviewed against. Never attach the demo edit lists to new video.
 * The director supplies literal keywords for each plan. Caption wrapping protects these terms and numeric amounts when they fit on a line. The same terms drive burned-in highlights. A missing keyword list leaves only numeric highlighting enabled.
 * Both finishing paths use `drama_caption_sync.py` on each shot's normalized audio before music. Subtitle boundaries follow sustained speech-band activity with room for consonants and gaps for longer pauses. Estimated timecodes provide a fallback for quiet, noisy or ambiguous tracks. Acoustic alignment leaves the source audio and video speed unchanged.
+
+## Fixed settings and clip revisions
+
+* Each script can pin one uploaded or separately generated location image. Generating a new image requires an explicit charge confirmation. A pending receipt can be checked again without another submission.
+* Keep the cast sheet as the first video reference. The template incorporates any product into the sheet. The general planner may also pass a standalone product reference. The location is always last. Check asset permissions, model capacity and framing before billing.
+* A single clip can be revised in its reroll confirmation. Preserve the original timing, words, voices, references and delivery guide. Replace only the reviewed camera block. Historical prompts that cannot be separated safely retain their original retry action.
 
 ## Validation
 

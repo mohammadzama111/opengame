@@ -89,8 +89,116 @@ function setup(failFirstBatch = false, llm?: WorkflowAppLlmPort) {
     return runs[0].runId;
   }
   const read = (runId: string) => store.getRun(auth, 'drama-ad', runId);
-  return { post, create, read, store, runner, jobs, paidPlans, settings };
+  return { routes, post, create, read, store, runner, jobs, paidPlans, settings };
 }
+
+describe('Pinned scene images', () => {
+  const sceneReference = { assetId: randomUUID(), versionId: randomUUID() };
+
+  it('requires a verified paid action and returns the pinned library image without starting a batch', async () => {
+    const { routes, settings, jobs, paidPlans } = setup();
+    const order = { requestId: randomUUID(), confirmed: true, description: 'A rainy shop entrance',
+      aspectRatio: '16:9', imageModel: image.id, script: 'dialogue to ignore' };
+    const generate = (body: unknown) => routes.request('/drama-ad/scene', {
+      method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' },
+    });
+    for (const change of [{ requestId: '' }, { confirmed: false }, { confirmed: 'yes' }, { imageModel: video.id },
+      { aspectRatio: '4:3' }, { description: ' ' , script: '' }]) {
+      assert.equal((await generate({ ...order, ...change })).status, 400);
+    }
+    settings.actor = { ...auth, scopes: ['assets:write', 'assets:read'] };
+    assert.equal((await generate(order)).status, 403);
+    settings.actor = auth;
+    assert.equal(jobs.length, 0);
+    const result = await generate(order);
+    assert.equal(result.status, 202);
+    const data = await result.json() as { state: string; reference: typeof sceneReference };
+    assert.equal(data.state, 'ready');
+    assert.deepEqual(data.reference, jobs[0].output);
+    assert.match(jobs[0].prompt, /16:9/);
+    assert.match(jobs[0].prompt, /rainy shop entrance/);
+    assert.doesNotMatch(jobs[0].prompt, /dialogue to ignore/);
+    assert.deepEqual(jobs.map(j => j.modality), ['image']);
+    assert.equal(paidPlans.length, 0);
+  });
+
+  it('checks access and reference counts before any billable work, including on a model switch', async () => {
+    const { post, settings, runner, jobs, paidPlans } = setup();
+    assert.equal((await post('', { items: [script], sceneReference })).status, 400);
+    assert.equal((await post('', { items: [{ ...script, sceneReference: 'file:///local' }] })).status, 400);
+    assert.equal((await post('', { items: [script, { ...item, sceneReference }] })).status, 400);
+    settings.available = false;
+    assert.equal((await post('', { items: [{ ...script, sceneReference }] })).status, 404);
+    assert.equal(await runner.tickOnce(), false);
+    assert.equal(paidPlans.length, 0);
+    settings.available = true;
+    const response = await post('', { items: [{ ...script, sceneReference }] });
+    assert.equal(response.status, 201);
+    const { runs } = await response.json() as { runs: WorkflowAppRunRecord[] };
+    await runner.tickOnce();
+    await runner.tickOnce();
+    settings.models = [image, { ...video, maxInputImages: 1 }];
+    assert.equal((await post('/' + runs[0].runId + '/confirm', {})).status, 400);
+    assert.equal(jobs.length, 1);
+  });
+
+  it('uses the fixed scene and product in a landscape template, edited single retry and clone', async () => {
+    const { post, runner, read, jobs, settings } = setup(false, {
+      commerceDirector: true,
+      async planDramaAd(input) {
+        assert.equal(input.hasSceneReference, true);
+        assert.equal(input.hasProductReference, true);
+        const director = (await commercePlanner(input))!;
+        assert.ok(JSON.parse(director.text).environment);
+        return director.complete({ title: '雨天', characters: ['店员', '顾客'], cast: '店员和顾客。',
+          continuity: '门洞朝街，两人左右相对。', shots: [
+            { name: '抬手', camera: '中景看向窗外。' }, { name: '接伞', camera: '柜台前近景。' },
+          ] }, director.model);
+      },
+    });
+    settings.models = [image, { ...video, nativeOptions: { ...video.nativeOptions, ratios: ['16:9', '9:16'], image_roles: ['reference'] } }];
+    const source = '(1) 5s\n店员：要不要借一把伞？\n(2) 5s\n顾客：那就谢谢了。';
+    const start = await post('', { mode: 'auto', items: [{ ...item, script: source, aspectRatio: '16:9', sceneReference }] });
+    assert.equal(start.status, 201);
+    const { runs } = await start.json() as { runs: WorkflowAppRunRecord[] };
+    const path = '/' + runs[0].runId;
+    for (let i = 0; i < 5; i++) await runner.tickOnce();
+    const run = (await read(runs[0].runId))!;
+    assert.equal(run.status, 'succeeded', run.errorMessage ?? undefined);
+    assert.deepEqual(jobs[0].references, [productReference]);
+    const shot = run.state.shots![1];
+    const edit = { prompt: '镜头向右摇，拍屋檐上的水珠。', version: shot.version, slot: shot.slot,
+      turnaroundVersion: run.state.turnaround!.version };
+    assert.equal((await post(path + '/shots/2/reroll', { videoModel: video.id, shotEdit: edit })).status, 200);
+    for (let i = 0; i < 3; i++) await runner.tickOnce();
+    assert.equal(jobs.length, 4);
+    for (const job of jobs.slice(1)) {
+      assert.deepEqual(job.references, [{ ...jobs[0].output, role: 'reference' }, { ...sceneReference, role: 'reference' }]);
+      assert.match(job.prompt, /16:9/);
+      assert.match(job.prompt, /图2固定场景/);
+    }
+    assert.ok(jobs[3].prompt.includes(edit.prompt));
+    assert.match(jobs[3].prompt, /那就谢谢了/);
+    assert.doesNotMatch(jobs[3].prompt, /柜台前近景/);
+    const clone = await post(path + '/clone-variants', { count: 1 });
+    assert.equal(clone.status, 201);
+    const copy = (await clone.json() as { runs: WorkflowAppRunRecord[] }).runs[0];
+    assert.deepEqual(copy.input.sceneReference, sceneReference);
+    assert.equal(copy.input.aspectRatio, '16:9');
+  });
+
+  it('keeps the scene at reference three on the general planner when a separate product is present', async () => {
+    const { post, runner, settings, jobs } = setup();
+    settings.models = [image, { ...video, maxInputImages: 3 }];
+    assert.equal((await post('', { mode: 'auto', items: [{ ...item, sceneReference }] })).status, 201);
+    for (let i = 0; i < 5; i++) await runner.tickOnce();
+    assert.equal(jobs.length, 3);
+    for (const job of jobs.slice(1)) {
+      assert.deepEqual(job.references, [jobs[0].output, productReference, sceneReference].map(r => ({ ...r, role: 'reference' })));
+      assert.match(job.prompt, /Image 3 is the fixed location/);
+    }
+  });
+});
 
 describe('Drama ad product photos', () => {
   it('prefers balanced retry cuts, falls back to 4+6 for sparse models and keeps supported clips whole', async () => {

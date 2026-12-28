@@ -67,8 +67,8 @@ export function buildDramaAdTurnaroundPrompt(input: {
     ].filter(Boolean).join('\n');
   }
   const props = turnaroundProps(plan);
-  // The film style may contain the portrait video ratio, which conflicts with the landscape sheet.
-  const style = plan.visualStyle.replace(/(?:竖屏\s*)?9[:：]16(?:\s*vertical)?/gi, '').trim();
+  // The film and the cast sheet have independent canvases.
+  const style = plan.visualStyle.replace(/(?:(?:竖屏|横屏|vertical|landscape)\s*)?(?:9[:：]16|16[:：]9)(?:\s*(?:vertical|landscape))?/gi, '').trim();
   const fallback = input.hasProductReference
     ? '3:2 studio reference sheet on a clean neutral backdrop.'
     : input.config.turnaroundPromptPrefix;
@@ -121,6 +121,7 @@ export interface WorkflowAppLlmPlanInput {
   readonly script: string;
   readonly timingMode?: WorkflowAppDramaPlan['timingMode'];
   readonly maxClipSec?: number;
+  readonly hasSceneReference?: boolean;
   readonly hasProductReference?: boolean;
   readonly adaptationNote?: string;
   readonly config: WorkflowAppDramaAdConfig;
@@ -288,9 +289,7 @@ export function compileDramaAdPlanFallback(input: {
 
   return {
     title: input.title,
-    visualStyle: input.adaptationNote?.trim()
-      ? `Story-faithful vertical short drama (${input.adaptationNote.trim()})`
-      : 'Story-faithful vertical short drama (9:16)',
+    visualStyle: `Story-faithful ${input.config.aspectRatio} short drama${noteSuffix}`,
     continuityNote: `Cast: ${castSummary}. Original dialogue & promo terms strictly locked.`,
     ...dramaPlanTiming(timeline, input.maxClipSec),
     characters,
@@ -400,7 +399,7 @@ export function createDefaultWorkflowAppLlmPort(
             : compileDramaAdPlanFallback(input).characters;
         return {
           title: String(parsed.title || input.title),
-          visualStyle: String(parsed.visualStyle || '9:16 vertical short drama'),
+          visualStyle: String(parsed.visualStyle || `${input.config.aspectRatio} short drama`),
           characters,
           beats,
           ...dramaPlanTiming(timeline, input.maxClipSec),
@@ -431,7 +430,7 @@ export function buildInitialWorkflowRunState(
         kind: 'checkpoint',
         status: mode === 'confirm_turnaround' ? 'pending' : 'skipped',
       },
-      { id: 'shots', label: 'Generate 6 vertical video shots', kind: 'video', status: 'pending' },
+      { id: 'shots', label: 'Generate video shots', kind: 'video', status: 'pending' },
       { id: 'stitch', label: 'FFmpeg stitch & burned subtitles', kind: 'stitch', status: 'pending' },
     ];
     return { steps, outputs: {}, traces: [] };

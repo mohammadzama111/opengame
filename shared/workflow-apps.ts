@@ -338,6 +338,8 @@ export interface WorkflowAppShotVersion {
 }
 
 export interface WorkflowAppShotState {
+  /** Keep the existing duration and submitted model when regenerating a user-edited shot. */
+  readonly promptEdited?: true;
   /** Index in the original script, retained across shorter model-specific retry clips. */
   readonly retryPart?: { readonly sourceIndex: number; readonly part: 1 | 2; readonly firstSec: number };
   readonly index: number;
@@ -389,10 +391,14 @@ export interface WorkflowAppAtomicTrace {
 
 export interface WorkflowAppRunInput {
   readonly title: string;
+  /** Output canvas for every video in this script. Existing jobs retain portrait delivery. */
+  readonly aspectRatio?: '9:16' | '16:9';
   /** Exact clip lengths accepted in the estimate. Never infer permission to add paid shots. */
   readonly adaptedDurationsSec?: readonly number[];
   /** Pin the user's product photo across approval, rerolls and variant cloning. */
   readonly productReference?: { readonly assetId: string; readonly versionId: string };
+  /** Immutable image version used for the environment across this script's clips and retries. */
+  readonly sceneReference?: { readonly assetId: string; readonly versionId: string };
   readonly timingMode?: 'smart' | 'original';
   readonly script?: string;
   readonly adaptationNote?: string;
@@ -403,6 +409,10 @@ export interface WorkflowAppRunInput {
   readonly variantLabel?: string;
   readonly values?: Record<string, string>;
 }
+
+export type DramaSceneResult =
+  | { state: 'ready'; jobId: string; reference: NonNullable<WorkflowAppRunInput['sceneReference']>; mimeType: string; sizeBytes: number }
+  | { state: 'pending' | 'failed' | 'cancelled' | 'unknown'; jobId: string };
 
 export interface WorkflowAppRunState {
   readonly steps: readonly WorkflowAppRunStepRecord[];
@@ -497,11 +507,11 @@ const DEFAULT_DRAMA_AD_CONFIG: WorkflowAppDramaAdConfig = {
   shotDurationSec: 5,
   aspectRatio: '9:16',
   systemPrompt:
-    'You are an expert short-drama storyboard director. Faithfully read the user script in any genre or language (fairy tale, folklore, historical costume, anime, comedy, sci-fi, modern drama, app promo, or product ad). Return ONLY valid JSON with zero alteration to original dialogue lines, brand names, or price terms. Extract EVERY real character actually present in the story (short names only in the script language—never treat prose speaker clauses like "Grandmother said to Big Bad Wolf" as character names) with accurate species, age, appearance, and period/genre wardrobe. Never invent unrelated modern knitwear or cosmetic/product packaging when not mentioned in the script; if the script promotes an app or software, depict natural smartphone/screen usage instead of physical jars/boxes. Write a clean English turnaroundPrompt for a 3:2 multi-character reference sheet with STRICTLY no speech bubbles, no text labels, and no watermarks, plus 6 coherent 9:16 vertical shots whose visualPrompt matches the characters, setting, and genre of the script.',
+    'You are an expert short-drama storyboard director. Faithfully read the user script in any genre or language (fairy tale, folklore, historical costume, anime, comedy, sci-fi, modern drama, app promo, or product ad). Return ONLY valid JSON with zero alteration to original dialogue lines, brand names, or price terms. Extract EVERY real character actually present in the story (short names only in the script language—never treat prose speaker clauses like "Grandmother said to Big Bad Wolf" as character names) with accurate species, age, appearance, and period/genre wardrobe. Never invent unrelated modern knitwear or cosmetic/product packaging when not mentioned in the script; if the script promotes an app or software, depict natural smartphone/screen usage instead of physical jars/boxes. Write a clean English turnaroundPrompt for a 3:2 multi-character reference sheet with STRICTLY no speech bubbles, no text labels, and no watermarks, plus coherent shots in the requested aspect ratio whose visualPrompt matches the characters, setting, and genre of the script.',
   turnaroundPromptPrefix:
     '3:2 character turnaround reference sheet on clean neutral backdrop, consistent character design, facial identity, and wardrobe across views, ultra detailed, strictly no text, no labels, no speech bubbles, no watermarks',
   shotPromptPrefix:
-    '9:16 vertical short-drama film shot, cinematic lighting matching story genre, expressive acting and natural motion, consistent character designs from reference sheet, strictly no watermarks, no speech bubbles, no on-screen gibberish text',
+    'Short-drama film shot, cinematic lighting matching story genre, expressive acting and natural motion, consistent character designs from reference sheet, strictly no watermarks, no speech bubbles, no on-screen gibberish text',
 };
 
 const BUILTIN_TIMESTAMP = '2026-01-01T00:00:00.000Z';

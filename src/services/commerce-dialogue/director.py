@@ -7,16 +7,18 @@ SKILL = ROOT / 'skills' / 'commerce-dialogue'
 GUIDE = (SKILL / 'video-guide.md').read_text(encoding='utf-8').strip()
 
 
-def compile_video(plan, scene):
+def compile_video(plan, scene, ratio='9:16'):
+    framing = '横屏16:9，原生全幅横向构图，利用左右空间调度，不加黑边' if ratio == '16:9' else '竖屏9:16'
+    guide = GUIDE.replace('{{framing}}', framing)
     timed = []
     for line in scene['lines']:
         timed.append(f"{line['start']:g}秒 {line['speaker']}：“{line['text']}”")
-    prompt = '\n'.join([GUIDE, plan['continuity'], scene['camera'], '对白时间表：' + ' '.join(timed)])
-    return dict(duration=scene['duration'], ratio='9:16', prompt=prompt)
+    prompt = '\n'.join([guide, plan['continuity'], scene['camera'], '对白时间表：' + ' '.join(timed)])
+    return dict(duration=scene['duration'], ratio=ratio, prompt=prompt)
 
 
-def planner_input(text, prompt, scenes):
-    user=json.dumps(dict(source=text,scenes=scenes,direction=prompt),ensure_ascii=False)
+def planner_input(text, prompt, scenes, ratio='9:16'):
+    user=json.dumps(dict(source=text,scenes=scenes,direction=prompt,aspectRatio=ratio),ensure_ascii=False)
     return dict(model='deepseek-v4-flash',messages=[
         dict(role='system',content=(SKILL/'SKILL.md').read_text().split('---',2)[-1]),
         dict(role='user',content=user)])

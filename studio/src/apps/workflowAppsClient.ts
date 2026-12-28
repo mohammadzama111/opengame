@@ -1,13 +1,16 @@
+import type { DramaShotEdit } from '../../../shared/drama-ad-shot-edit';
 import type { DramaRetrySplit } from '../../../shared/drama-ad-video';
 import {
   workflowAppsApiPath,
   type CloneVariantsInput,
+  type DramaSceneResult,
   type CreateWorkflowAppBatchInput,
   type WorkflowAppBootstrapInfo,
   type WorkflowAppDefinition,
   type WorkflowAppQueueScope,
   type WorkflowAppRunRecord,
 } from '../../../shared/workflow-apps';
+import type { Translate } from '../i18n/manifest';
 import { studioApiFetch } from '../utils/studioApiFetch';
 
 export interface WorkflowAppSessionOwner {
@@ -94,6 +97,19 @@ async function requestJson<T>(suffix = '', init: RequestInit = {}): Promise<T> {
     throw new WorkflowAppHttpError(message, response.status, code, current);
   }
   return (await response.json()) as T;
+}
+
+export function generateDramaScene(
+  order: { description: string; script: string; aspectRatio: string; imageModel: string; requestId: string; confirmed: true },
+  owner: WorkflowAppSessionOwner | undefined, signal: AbortSignal,
+) {
+  return requestJson<DramaSceneResult>('/drama-ad/scene', {
+    method: 'POST', headers: sessionOwnerHeaders(owner), body: JSON.stringify(order), signal,
+  });
+}
+
+export function readDramaScene(jobId: string, signal: AbortSignal) {
+  return requestJson<DramaSceneResult>('/drama-ad/scene/' + encodeURIComponent(jobId), { signal, cache: 'no-store' });
 }
 
 export function stageDramaProductPhoto(file: File, mimeType: string, signal?: AbortSignal) {
@@ -202,6 +218,7 @@ export async function rerollWorkflowAppShot(
         readonly retryAllFailed?: boolean;
         readonly expectedFailedClips?: readonly string[];
         readonly retrySplits?: readonly DramaRetrySplit[];
+        readonly shotEdit?: DramaShotEdit;
       },
   sessionOwner?: WorkflowAppSessionOwner,
 ): Promise<WorkflowAppRunRecord> {
@@ -214,6 +231,7 @@ export async function rerollWorkflowAppShot(
     if (options.retryAllFailed) payload.retryAllFailed = true;
     if (options.expectedFailedClips) payload.expectedFailedClips = options.expectedFailedClips;
     if (options.retrySplits) payload.retrySplits = options.retrySplits;
+    if (options.shotEdit) payload.shotEdit = options.shotEdit;
   }
   const data = await requestJson<{ run: WorkflowAppRunRecord }>(
     `/${encodeURIComponent(slug)}/runs/${encodeURIComponent(runId)}/shots/${encodeURIComponent(String(shotIndex))}/reroll`,
@@ -301,9 +319,28 @@ export function workflowExportZipUrl(slug: string, runId: string, include: reado
   return `${base}?include=${encodeURIComponent(include.join(','))}`;
 }
 
+class ScriptImportError extends Error {
+  constructor(readonly reason: 'size' | 'uncompressed' | 'legacy' | 'empty' | 'compression', message: string) {
+    super(message);
+  }
+}
+
+export function scriptImportErrorMessage(error: unknown, name: string, t: Translate): string {
+  if (error instanceof ScriptImportError) {
+    switch (error.reason) {
+      case 'size': return t('{name} exceeds the 8 MB limit. Choose a smaller file.', { name });
+      case 'uncompressed': return t('The contents of {name} exceed 32 MB. Split the document before importing.', { name });
+      case 'legacy': return t('Older Word files are unsupported. Save {name} as DOCX or TXT.', { name });
+      case 'empty': return t('No readable script text found in {name}.', { name });
+      case 'compression': return t('Cannot unpack {name}. Save the document as TXT and try again.', { name });
+    }
+  }
+  return t('Could not read {name}. Check the file or save it as DOCX or TXT.', { name });
+}
+
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
-    throw new Error('This browser does not support built-in DOCX decompression; please upload TXT instead.');
+    throw new ScriptImportError('compression', 'This browser does not support built-in DOCX decompression; please upload TXT instead.');
   }
   const stream = new DecompressionStream('deflate-raw');
   const writer = stream.writable.getWriter();
@@ -335,7 +372,7 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
           total += value.byteLength;
           if (total > 32 * 1024 * 1024) {
             await reader.cancel();
-            throw new Error('Uncompressed Word document exceeds 32 MB.');
+            throw new ScriptImportError('uncompressed', 'Uncompressed Word document exceeds 32 MB.');
           }
         }
       }
@@ -487,21 +524,21 @@ function readZip64Offsets(
 export async function parseScriptFileLocally(file: File): Promise<{ title: string; script: string }> {
   const maxBytes = 8 * 1024 * 1024;
   if (file.size > maxBytes) {
-    throw new Error(`File "${file.name}" exceeds the 8 MB limit.`);
+    throw new ScriptImportError('size', `File "${file.name}" exceeds the 8 MB limit.`);
   }
   const baseTitle = file.name.replace(/\.(?:docx|doc|txt|md)$/i, '').trim() || 'Untitled Script';
   const buffer = await file.arrayBuffer();
   const bytes = new Uint8Array(buffer);
 
   if (isLegacyOleDoc(bytes)) {
-    throw new Error(`Legacy .doc file "${file.name}" is not supported; please re-save as .docx or .txt.`);
+    throw new ScriptImportError('legacy', `Legacy .doc file "${file.name}" is not supported; please re-save as .docx or .txt.`);
   }
 
   const looksLikeZip = bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
   if (!/\.docx$/i.test(file.name) && !looksLikeZip) {
     const text = decodeTextFileBytes(bytes).replace(/\r\n?/g, '\n').trim();
     if (!text) {
-      throw new Error(`No readable script text found in "${file.name}".`);
+      throw new ScriptImportError('empty', `No readable script text found in "${file.name}".`);
     }
     return { title: baseTitle, script: text };
   }
@@ -605,12 +642,12 @@ export async function parseScriptFileLocally(file: File): Promise<{ title: strin
         ? await inflateRawBytes(slice)
         : null;
   if (!rawXmlBytes) {
-    throw new Error(`DOCX "${file.name}" uses an unsupported compression method (${targetEntry.method}).`);
+    throw new ScriptImportError('compression', `DOCX "${file.name}" uses an unsupported compression method (${targetEntry.method}).`);
   }
   const xml = decoder.decode(rawXmlBytes);
   const script = extractTextFromWordXml(xml).trim();
   if (!script) {
-    throw new Error(`No readable script text found in "${file.name}".`);
+    throw new ScriptImportError('empty', `No readable script text found in "${file.name}".`);
   }
   return { title: baseTitle, script };
 }

@@ -213,7 +213,7 @@ export function normalizeParsedDramaPlan(
   });
 
   const title = cleanString(parsed.title, 200) || input.title;
-  const visualStyle = cleanString(parsed.visualStyle, 400) || 'Cinematic 9:16 vertical short drama';
+  const visualStyle = cleanString(parsed.visualStyle, 400) || `Cinematic ${input.config.aspectRatio} short drama`;
   const productProp = cleanString(parsed.productProp, 400) || undefined;
   const turnaroundPrompt =
     cleanString(parsed.turnaroundPrompt, 2400) || cleanString(parsed.cast, 2400) || undefined;
@@ -293,6 +293,7 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
           plannedTotalSec: timeline.shots.reduce((sum, shot) => sum + shot.durationSec, 0),
         } : { preferredDurationPerShotSec: `4-${clipCap} (adapt flexibly to dialogue length so no line is rushed or cut off)` }),
         ...(input.hasProductReference ? { hasProductReference: true } : {}),
+        ...(input.hasSceneReference && { environment: 'A fixed location image accompanies the video shots. Preserve the set layout, entrances, light and spatial continuity across camera angles. Omit invented background changes.' }),
         ...(input.adaptationNote?.trim() ? { adaptationDirection: input.adaptationNote.trim() } : {}),
       },
       null,

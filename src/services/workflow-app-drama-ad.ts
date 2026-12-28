@@ -1,6 +1,6 @@
-import { incompatibleDramaClip, supportsDramaProductReference } from '../../shared/drama-ad-video.ts';
+import { incompatibleDramaClip } from '../../shared/drama-ad-video.ts';
 import { planDramaScript } from '../../shared/drama-ad-timeline.ts';
-import { commerceSchedule } from '../../shared/drama-ad-template.ts';
+import { preflightReferences } from './workflow-app-drama-references.ts';
 import {
   DRAMA_AD_MODEL_PRESETS,
   findDramaAdModelPreset,
@@ -15,7 +15,7 @@ import {
   type WorkflowAppShotState,
 } from '../../shared/workflow-apps.ts';
 import type { Model } from '../../shared/gateway.ts';
-import { hasScope, type AuthContext } from '../contracts/auth.ts';
+import type { AuthContext } from '../contracts/auth.ts';
 import { CloudError } from '../contracts/errors.ts';
 import type { Logger } from '../infra/logger.ts';
 import type { MediaJobPort } from '../routes/models.ts';
@@ -77,72 +77,30 @@ function dramaAdConfig(app: WorkflowAppDefinition, input: WorkflowAppRunInput): 
   return {
     ...DEFAULT_DRAMA_AD_CONFIG,
     ...app.config.dramaAd,
+    aspectRatio: input.aspectRatio ?? app.config.dramaAd?.aspectRatio ?? DEFAULT_DRAMA_AD_CONFIG.aspectRatio,
     imageModel: stripProviderPrefix(input.imageModel) ?? app.config.dramaAd?.imageModel ?? DEFAULT_DRAMA_AD_CONFIG.imageModel,
     videoModel: stripProviderPrefix(input.videoModel) ?? findDramaAdModelPreset(input.modelPresetId).modelId,
   };
 }
 
-// Reuse the same ACL-aware resolver as mediaJobs. Never use the stitcher's
-// system/blob fallback to load a user-supplied reference. Check all items
-// before enqueueing, then recheck access and model support before paid steps.
-export async function preflightDramaProducts(
+/** Fail closed for a landscape order even if the catalog changed during approval. */
+export function checkDramaLandscape(app: WorkflowAppDefinition, inputs: readonly WorkflowAppRunInput[], models: readonly Model[]) {
+  for (const input of inputs) {
+    if (input.aspectRatio !== '16:9') continue;
+    const cfg = dramaAdConfig(app, input);
+    const model = models.find(m => m.modality === 'video' && m.modelId === cfg.videoModel);
+    if (!model || incompatibleDramaClip(model, [], cfg.aspectRatio) === 0) {
+      throw new CloudError('INVALID_ARGUMENT', 'Select a video model that supports a 16:9 frame with reference images.', { status: 400 });
+    }
+  }
+}
+
+export function preflightDramaProducts(
   deps: Pick<DramaAdRunnerContext, 'resolveProducts' | 'listModels'>,
-  actor: AuthContext,
-  app: WorkflowAppDefinition,
-  inputs: readonly WorkflowAppRunInput[],
-  videoOnly = false,
-  useSheetOnly?: boolean,
-): Promise<readonly Model[]> {
-  const items = inputs.filter((input): input is WorkflowAppRunInput & { productReference: ProductReference } =>
-    Boolean(input.productReference));
-  if (!items.length) return [];
-  if (app.orchestratorKind !== 'drama_ad') {
-    throw new CloudError('INVALID_ARGUMENT', 'Product photos require a drama ad script.', { status: 400 });
-  }
-  if (!hasScope(actor, 'assets:read')) {
-    throw new CloudError('INSUFFICIENT_SCOPE', 'Missing required scope: assets:read', { status: 403 });
-  }
-  if (!deps.resolveProducts || !deps.listModels) {
-    throw new CloudError('SERVICE_UNAVAILABLE', 'Product photo validation is unavailable.', { status: 503 });
-  }
-  const key = (ref: ProductReference) => `${ref.assetId}/${ref.versionId}`;
-  const refs = new Map(items.map(({ productReference }) => [key(productReference), productReference]));
-  const resolved = await deps.resolveProducts(actor, [...refs.values()]);
-  const photos = new Map(resolved.map(asset => [key(asset), asset]));
-  for (const id of refs.keys()) {
-    const asset = photos.get(id);
-    if (!asset) throw new CloudError('ASSET_VERSION_UNAVAILABLE', 'Product photo unavailable.', { status: 404 });
-    if (asset.modality !== 'image' || !['image/jpeg', 'image/png', 'image/webp'].includes(asset.mimeType) ||
-      !Number.isSafeInteger(asset.sizeBytes) || asset.sizeBytes < 1 || asset.sizeBytes > 10 * 1024 * 1024) {
-      throw new CloudError('INVALID_ARGUMENT', 'Use a JPEG, PNG or WebP product photo up to 10 MB.', { status: 400 });
-    }
-  }
-  const unavailable = (cause?: unknown) => new CloudError(
-    'SERVICE_UNAVAILABLE', 'Cannot check product photo model support. Please retry.', { status: 503, cause },
-  );
-  const models = await deps.listModels(actor).catch(cause => { throw unavailable(cause); });
-  if (!models.length) throw unavailable();
-  for (const item of items) {
-    const photo = photos.get(key(item.productReference));
-    const config = dramaAdConfig(app, item);
-    // A producer's reference must never be silently dropped or routed to another model.
-    const image = models.find(m => m.modality === 'image' && m.modelId === config.imageModel);
-    const video = models.find(m => m.modality === 'video' && m.modelId === config.videoModel);
-    if (!videoOnly && !supportsDramaProductReference(image, photo)) {
-      throw new CloudError('INVALID_ARGUMENT', 'Select an image model that accepts a product photo.', { status: 400 });
-    }
-    const sheetOnly = useSheetOnly ?? Boolean(commerceSchedule(
-      item.script || item.title, config.shotCount, item.timingMode, item.adaptationNote,
-    ));
-    if (sheetOnly) {
-      if (!video || incompatibleDramaClip(video, [], config.aspectRatio) === 0) {
-        throw new CloudError('INVALID_ARGUMENT', 'Select a model that accepts a cast reference for portrait video.', { status: 400 });
-      }
-    } else if (!supportsDramaProductReference(video, photo) || incompatibleDramaClip(video, [], config.aspectRatio) === 0) {
-      throw new CloudError('INVALID_ARGUMENT', 'Select a video model that accepts two reference images.', { status: 400 });
-    }
-  }
-  return models;
+  actor: AuthContext, app: WorkflowAppDefinition, inputs: readonly WorkflowAppRunInput[],
+  videoOnly = false, useSheetOnly?: boolean,
+) {
+  return preflightReferences(deps, actor, app, inputs, dramaAdConfig, videoOnly, useSheetOnly);
 }
 
 async function loadLiveModels(ctx: DramaAdRunnerContext, actor: AuthContext): Promise<readonly Model[]> {
@@ -165,6 +123,7 @@ export async function advanceDramaAdRun(
   const cfg = dramaAdConfig(app, run.input);
   const product = run.input.productReference;
   const hasProductReference = Boolean(product);
+  const hasReferences = Boolean(product || run.input.sceneReference);
   const nowIso = new Date().toISOString();
   let state: WorkflowAppRunState = run.state;
 
@@ -182,10 +141,12 @@ export async function advanceDramaAdRun(
     });
     if (!planning) return;
     const script = run.input.script || run.title;
-    const models = product ? await preflightDramaProducts(ctx, actor, app, [run.input]) : undefined;
+    const models = hasReferences ? await preflightDramaProducts(ctx, actor, app, [run.input]) : undefined;
     const original = run.input.timingMode === 'original' ||
       (!ctx.llm.commerceDirector && planDramaScript(script, cfg.shotCount, run.input.timingMode).timingMode === 'original');
-    const liveModels = models ?? (ctx.llm.commerceDirector || !original ? await loadLiveModels(ctx, actor) : []);
+    const liveModels = models ?? (ctx.llm.commerceDirector || !original || cfg.aspectRatio === '16:9'
+      ? await loadLiveModels(ctx, actor) : []);
+    checkDramaLandscape(app, [run.input], liveModels);
     const { baseSchedule, schedule: capped, maxClipSec } = resolveDramaPlanSchedule({
       script, shotCount: cfg.shotCount, timingMode: run.input.timingMode, adaptationNote: run.input.adaptationNote,
       commerceDirector: Boolean(ctx.llm.commerceDirector), liveModels,
@@ -206,6 +167,7 @@ export async function advanceDramaAdRun(
         timingMode: run.input.timingMode,
         ...(maxClipSec ? { maxClipSec } : {}),
         hasProductReference,
+        hasSceneReference: Boolean(run.input.sceneReference),
         adaptationNote: run.input.adaptationNote,
         config: cfg,
         requestId,
@@ -324,9 +286,10 @@ export async function advanceDramaAdRun(
       if (!(await ctx.store.renewRunLease(run.workspaceId, run.runId, ctx.workerId, ctx.leaseMs))) {
         return;
       }
-      const liveModels = product
+      const liveModels = hasReferences
         ? await preflightDramaProducts(ctx, actor, app, [run.input], false, Boolean(state.plan.templateId))
         : await loadLiveModels(ctx, actor);
+      checkDramaLandscape(app, [run.input], liveModels);
       if (state.plan.templateId) checkTemplateModel(liveModels, cfg, state.shots ?? []);
       // Check the whole locked plan before spending on a sheet. Recheck at
       // video submission because the catalog can change during review.
@@ -564,7 +527,7 @@ export async function advanceDramaAdRun(
   if (!allShotsDone) {
     let liveModels: readonly Model[] = [];
     if (needsVideo) {
-      liveModels = product
+      liveModels = hasReferences
         ? await preflightDramaProducts(ctx, actor, app, [run.input], true, Boolean(state.plan.templateId))
         : await loadLiveModels(ctx, actor);
     }
@@ -577,6 +540,12 @@ export async function advanceDramaAdRun(
       turnaroundVersionId: state.turnaround.versionId,
     });
     const { matchedVideoModel, turnaroundRef } = target;
+    if (needsVideo) {
+      checkDramaLandscape(app, [run.input], liveModels);
+      if (cfg.aspectRatio === '16:9' && target.resolvedRatio !== cfg.aspectRatio) {
+        throw new Error('The selected model cannot preserve the requested 16:9 video frame.');
+      }
+    }
     if (needsVideo && state.plan.templateId) {
       checkTemplateModel(liveModels, cfg, existingShots.filter(s => s.status === 'pending' && !s.mediaJobId));
     }
@@ -602,9 +571,9 @@ export async function advanceDramaAdRun(
         }
       }
     }
-    if (needsVideo && (product || state.plan.templateId)) {
+    if (needsVideo && (hasReferences || state.plan.templateId)) {
       if (turnaroundRef.length !== 1 || turnaroundRef[0].role !== 'reference') {
-        throw new Error('Missing turnaround reference for the product shot.');
+        throw new Error('Missing turnaround reference for this shot.');
       }
     }
     return advanceDramaShots(ctx, run, actor, {

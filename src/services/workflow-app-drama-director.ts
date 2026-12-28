@@ -29,6 +29,7 @@ export function estimateDramaSpeechSeconds(lines: readonly string[]): number {
 export type DramaScriptLanguage = 'zh' | 'en' | 'other';
 
 interface ZhVideoMeta {
+  readonly framing: Readonly<Record<'9:16' | '16:9', string>>;
   readonly offscreenPrefix: string;
   readonly pacing: {
     readonly camera: string;
@@ -43,6 +44,7 @@ interface ZhVideoMeta {
   readonly sheetProductReference: string;
   readonly retryParts: readonly [string, string];
   readonly productReference: string;
+  readonly sceneReference: string;
   readonly smartTiming: string;
   readonly originalTiming: string;
   readonly propContinuity: string;
@@ -60,8 +62,10 @@ interface ZhVideoMeta {
 }
 
 interface EnVideoMeta {
+  readonly framing: Readonly<Record<'9:16' | '16:9', string>>;
   readonly retryParts: readonly [string, string];
   readonly productReference: string;
+  readonly sceneReference: string;
   readonly smartTiming: string;
   readonly originalTiming: string;
   readonly propContinuity: string;
@@ -266,16 +270,20 @@ function formatStartSec(startSec: number): string {
  */
 export function compileDramaAdVideoPrompt(input: {
   readonly plan: WorkflowAppDramaPlan;
-  readonly shot: Pick<WorkflowAppShotState, 'camera' | 'dialogue' | 'visualPrompt' | 'durationSec' | 'lines'> & { readonly index?: number };
+  readonly shot: Pick<WorkflowAppShotState, 'camera' | 'dialogue' | 'visualPrompt' | 'durationSec' | 'lines' | 'promptEdited'> & { readonly index?: number };
   readonly script?: string;
   readonly feedback?: string;
+  readonly aspectRatio?: string;
   readonly hasProductReference?: boolean;
+  readonly sceneReferenceIndex?: number;
 }): string {
   // Keep the template prompt intact. New plans store one delivery guide per
   // original shot index so retrying a subset uses exactly the same directions.
   if (input.plan.templateId) {
     const guide = input.plan.beats.find(beat => beat.index === input.shot.index)?.deliveryGuide;
-    const prompt = guide ? input.shot.visualPrompt + '\n' + guide : input.shot.visualPrompt;
+    const scene = input.sceneReferenceIndex && loadDramaAdDirectorSkill().meta.zh.sceneReference
+      .replace('{index}', String(input.sceneReferenceIndex));
+    const prompt = [input.shot.visualPrompt, guide, scene].filter(Boolean).join('\n');
     if (prompt.length > MAX_GENERATION_PROMPT_LENGTH) {
       throw new Error('Shot prompt exceeds the model limit. Shorten the script or visual notes before generating.');
     }
@@ -287,7 +295,8 @@ export function compileDramaAdVideoPrompt(input: {
     input.shot.dialogue ?? '',
     ...(input.shot.lines ?? []).map((l) => l.text),
     input.plan.continuityNote ?? '',
-    input.shot.visualPrompt ?? '',
+    // A visual note written in another language must not switch the spoken language.
+    input.shot.promptEdited ? '' : input.shot.visualPrompt ?? '',
   ].join('\n');
   const lang = detectDramaScriptLanguage(sampleText);
 
@@ -310,7 +319,9 @@ export function compileDramaAdVideoPrompt(input: {
           ? skill.videoGuideOther
           : skill.videoGuideEnSilent;
 
-  const parts: string[] = [guide];
+  const m = lang === 'zh' ? skill.meta.zh : skill.meta.en;
+  const framing = m.framing[input.aspectRatio === '16:9' ? '16:9' : '9:16'];
+  const parts: string[] = [guide.replace('{{framing}}', framing)];
   const continuity = input.plan.continuityNote?.trim();
   if (continuity) {
     parts.push(continuity);
@@ -334,8 +345,8 @@ export function compileDramaAdVideoPrompt(input: {
     parts.push(`${label}${feedback}`);
   }
 
-  const m = lang === 'zh' ? skill.meta.zh : skill.meta.en;
   if (input.hasProductReference) parts.push(m.productReference);
+  if (input.sceneReferenceIndex) parts.push(m.sceneReference.replace('{index}', String(input.sceneReferenceIndex)));
   if (input.hasProductReference || input.plan.productProp?.trim()) parts.push(m.propContinuity);
   if (hasDialogue) {
     if (input.plan.timingMode === 'original') parts.push(m.originalTiming);
@@ -491,8 +502,6 @@ export function resolveDramaAdVideoTarget(input: {
       const choices = (ratioField.choices ?? []).map((c) => String(c.value));
       if (choices.length === 0 || choices.includes(input.aspectRatio)) {
         resolvedRatio = input.aspectRatio;
-      } else if (typeof ratioField.default === 'string' && choices.includes(ratioField.default)) {
-        resolvedRatio = ratioField.default;
       }
     }
   }

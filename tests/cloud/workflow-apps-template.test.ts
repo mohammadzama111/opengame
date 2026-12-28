@@ -30,7 +30,7 @@ describe('Commerce director contract', () => {
     assert.equal(planner.instructions, skill.split('---').slice(2).join('---'));
     assert.equal(planner.model, 'deepseek-v4-flash');
     const payload = JSON.parse(planner.text);
-    assert.deepEqual(Object.keys(payload), ['source', 'scenes', 'direction']);
+    assert.deepEqual(Object.keys(payload), ['source', 'scenes', 'direction', 'aspectRatio']);
     assert.match(payload.scenes[0].pacing, /camera/);
     assert.equal(payload.scenes[1].lines[0].id, '2.1');
     assert.equal('speaker' in payload.scenes[1].lines[0], false);

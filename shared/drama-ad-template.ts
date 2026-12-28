@@ -137,9 +137,9 @@ type CommerceSchedule = {
 };
 
 /** Offer a new estimate only when the live model constrains otherwise untimed dialogue. */
-export function fitCommerceSchedule(schedule: CommerceSchedule, model: Model): CommerceSchedule | undefined {
+export function fitCommerceSchedule(schedule: CommerceSchedule, model: Model, aspectRatio = '9:16'): CommerceSchedule | undefined {
   const { timeline } = schedule;
-  const issue = incompatibleDramaClip(model, timeline.shots);
+  const issue = incompatibleDramaClip(model, timeline.shots, aspectRatio);
   if (issue === undefined) return schedule;
   if (issue === 0 || timeline.timingMode !== 'smart' || timeline.requestedSec !== undefined || timeline.canUseOriginal) return;
   const durationChoicesSec = [4, 5, 6, 7, 8, 9, 10].filter(sec =>

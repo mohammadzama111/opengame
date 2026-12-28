@@ -1,3 +1,4 @@
+import { dramaScene } from './workflow-app-drama-scene.ts';
 import { randomUUID } from 'node:crypto';
 import {
   workflowAssetContentPath,
@@ -14,7 +15,7 @@ import type { AuthContext } from '../contracts/auth.ts';
 import type { StoragePort } from '../contracts/storage.ts';
 import type { Logger } from '../infra/logger.ts';
 import type { MediaJobPort } from '../routes/models.ts';
-import { advanceDramaAdRun, preflightDramaProducts, type ResolveDramaProducts } from './workflow-app-drama-ad.ts';
+import { advanceDramaAdRun, checkDramaLandscape, preflightDramaProducts, type ResolveDramaProducts } from './workflow-app-drama-ad.ts';
 import {
   DEFAULT_DRAMA_AD_CONFIG,
   authFromSnapshot,
@@ -117,20 +118,28 @@ export class WorkflowAppRunner {
     };
   }
 
+  sceneImage(actor: AuthContext, request: Parameters<typeof dramaScene>[2]) {
+    return dramaScene({ mediaJobs: this.mediaJobs, resolveProducts: this.resolveProducts, listModels: this.listModels },
+      actor, request);
+  }
+
   async preflightProducts(
     actor: AuthContext,
     app: WorkflowAppDefinition,
     items: readonly WorkflowAppRunInput[],
     videoOnly = false,
   ): Promise<void> {
-    await preflightDramaProducts(
+    const models = await preflightDramaProducts(
       { resolveProducts: this.resolveProducts, listModels: this.listModels }, actor, app, items, videoOnly,
     );
+    if (items.some(item => item.aspectRatio === '16:9')) {
+      checkDramaLandscape(app, items, models.length ? models : await this.listModels?.(actor) ?? []);
+    }
   }
 
   async planRetrySplits(actor: AuthContext, app: WorkflowAppDefinition, run: WorkflowAppRunRecord, videoModel: string) {
     if (app.orchestratorKind !== 'drama_ad') return undefined;
-    const models = run.input.productReference
+    const models = run.input.productReference || run.input.sceneReference
       ? await preflightDramaProducts({ resolveProducts: this.resolveProducts, listModels: this.listModels },
         actor, app, [{ ...run.input, videoModel }], true)
       : await this.listModels?.(actor);
@@ -281,7 +290,7 @@ export class WorkflowAppRunner {
       return;
     }
 
-    if (run.input.productReference && (!actorSnapshot?.scopes?.length ||
+    if ((run.input.productReference || run.input.sceneReference) && (!actorSnapshot?.scopes?.length ||
       actorSnapshot.workspaceId !== run.workspaceId || actorSnapshot.userId !== run.userId)) {
       throw new Error('Missing or inconsistent product photo authorization.');
     }

@@ -44,7 +44,8 @@ export function useWorkflowAppSessionOwners({
   const hasAuthoredDramaDraft = useMemo(
     () =>
       drafts.some((draft) => draft.title.trim().length > 0 || draft.script.trim().length > 0 ||
-        draft.productPhoto?.status === 'ready' || draft.productPhoto?.status === 'uploading') ||
+        draft.productPhoto?.status === 'ready' || draft.productPhoto?.status === 'uploading' ||
+        Boolean(draft.sceneJob || draft.scenePhoto)) ||
       adaptationNote.trim().length > 0,
     [drafts, adaptationNote],
   );

@@ -1,7 +1,7 @@
 import { commerceSchedule, fitCommerceSchedule } from '../../../shared/drama-ad-template';
 import { dramaDurations, maxDramaClipSeconds } from '../../../shared/drama-ad-video-options';
 import { planDramaScript } from '../../../shared/drama-ad-timeline';
-import { incompatibleDramaClip, supportsDramaProductReference } from '../../../shared/drama-ad-video';
+import { incompatibleDramaClip, supportsDramaProductReference, supportsDramaSceneReference } from '../../../shared/drama-ad-video';
 import {
   isModelRunnableOnProvider,
   type Model,
@@ -38,7 +38,10 @@ export interface DraftScriptItem {
   readonly script: string;
   readonly selected: boolean;
   readonly timingMode?: WorkflowAppRunInput['timingMode'];
+  readonly aspectRatio?: WorkflowAppRunInput['aspectRatio'];
   readonly productPhoto?: DraftProductPhoto;
+  readonly scenePhoto?: DraftProductPhoto;
+  readonly sceneJob?: { status: 'generating'; controller: AbortController } | { status: 'unconfirmed'; jobId?: string };
 }
 
 export type DramaAdQueueFilter = 'all' | 'review' | 'running' | 'done' | 'error';
@@ -101,6 +104,15 @@ export function fmtUsd(value: number): string {
 }
 
 type TimedClip = { readonly durationSec: number };
+export type DramaAspectRatio = NonNullable<WorkflowAppRunInput['aspectRatio']>;
+export const portraitRatios: readonly DramaAspectRatio[] = ['9:16'];
+
+/** A shared video model must handle every selected draft, including mixed orientations. */
+export function supportsDramaBatch(
+  model: Model, clips: readonly TimedClip[], ratios: readonly DramaAspectRatio[],
+) {
+  return ratios.every(ratio => incompatibleDramaClip(model, clips, ratio) === undefined);
+}
 
 function clipLengths(model: Model): string | undefined {
   const lengths = dramaDurations(model);
@@ -116,16 +128,20 @@ function clipLengths(model: Model): string | undefined {
 
 export function dramaVideoWarning(
   model: Model | undefined, clips: readonly TimedClip[], t: Translate, alternatives: readonly Model[] = [],
+  ratios: readonly DramaAspectRatio[] = portraitRatios,
 ): string | undefined {
-  if (!model) return undefined;
-  const sec = incompatibleDramaClip(model, clips);
+  if (!model) return ratios.includes('16:9') ? t('Video model unavailable. Refresh or choose another model.') : undefined;
+  const incompatibleRatio = ratios.find(ratio => incompatibleDramaClip(model, [], ratio) === 0);
+  const sec = incompatibleRatio ? 0 : incompatibleDramaClip(model, clips, ratios[0]);
   if (sec === undefined) return undefined;
   const issue = sec === 0
-    ? t('{model} cannot use a turnaround for portrait video. Choose a different video model.', { model: model.label })
+    ? incompatibleRatio === '16:9'
+      ? t('{model} cannot use a turnaround for landscape video. Choose a different video model.', { model: model.label })
+      : t('{model} cannot use a turnaround for portrait video. Choose a different video model.', { model: model.label })
     : t('{model} cannot render {sec}s clips. Choose a different video model.', { model: model.label, sec });
   const durations = sec ? clipLengths(model) : undefined;
   const alternative = alternatives.find(candidate => candidate.modelId !== model.modelId &&
-    dramaDurations(candidate) && incompatibleDramaClip(candidate, clips) === undefined);
+    dramaDurations(candidate) && supportsDramaBatch(candidate, clips, ratios));
   return [
     issue,
     durations && t('Supported clip lengths: {durations}s.', { durations }),
@@ -139,7 +155,16 @@ export function productPhotoWarning(
   videoModel: Model | undefined,
   t: Translate,
 ): string | undefined {
-  for (const { productPhoto, templateId } of selectedDrafts) {
+  for (const { productPhoto, scenePhoto, sceneJob, templateId } of selectedDrafts) {
+    if (sceneJob) return sceneJob.status === 'generating'
+      ? t('Generating scene image...') : t('Check the scene image or dismiss the pending request.');
+    if (scenePhoto) {
+      if (scenePhoto.status === 'uploading') return t('Uploading reference...');
+      if (scenePhoto.status !== 'ready') return t('Replace or remove the flagged scene image.');
+      if (!supportsDramaSceneReference(videoModel, Boolean(!templateId && productPhoto), scenePhoto)) {
+        return t('Choose a video model that supports all reference images, including the scene.');
+      }
+    }
     if (!productPhoto) continue;
     if (productPhoto.status === 'uploading') return t('Uploading reference...');
     if (productPhoto.status !== 'ready') return t('Replace or remove the flagged product photo.');
@@ -155,6 +180,9 @@ export function productPhotoWarning(
 export function dramaJobError(error: string | null | undefined, t: Translate): string | undefined {
   if (!error) return undefined;
   switch (error) {
+    case 'cancelled':
+    case 'Cancelled':
+      return t('Cancelled');
     case 'The video estimate changed. Review the new clip count and price before generating.':
       return t('The video estimate changed. Review the new clip count and price before generating.');
     case 'Selected video model is unavailable. No substitute was submitted.':
@@ -207,9 +235,9 @@ export type PlannedDraft = ReturnType<typeof analyzeDraft> & {
 function fitSelectedDraft(draft: PlannedDraft, model: Model): PlannedDraft {
   const { plan, templateId } = draft;
   if (!draft.selected || !templateId || model.source === 'builtin' || plan.timingMode !== 'smart' ||
-      plan.requestedSec !== undefined || plan.requestedSections || !incompatibleDramaClip(model, plan.shots)) return draft;
+      plan.requestedSec !== undefined || plan.requestedSections || !incompatibleDramaClip(model, plan.shots, draft.aspectRatio)) return draft;
   const original = { templateId, timeline: plan };
-  const fitted = fitCommerceSchedule(original, model);
+  const fitted = fitCommerceSchedule(original, model, draft.aspectRatio);
   if (!fitted || fitted === original) return draft;
   return {
     ...draft, plan: fitted.timeline, templateId: fitted.templateId, originalShots: plan.shots,
@@ -232,8 +260,10 @@ export function draftRunItem(draft: PlannedDraft, title: string, videoModel?: st
     title,
     script: draft.script,
     timingMode: draft.timingMode,
+    ...(draft.aspectRatio && { aspectRatio: draft.aspectRatio }),
     ...(videoModel && draft.timingMode === 'smart' && draft.plan.shots.length
       ? { adaptedDurationsSec: draft.plan.shots.map(shot => shot.durationSec) } : {}),
+    ...(draft.scenePhoto?.status === 'ready' ? { sceneReference: draft.scenePhoto.reference } : {}),
     ...(draft.productPhoto?.status === 'ready' ? { productReference: draft.productPhoto.reference } : {}),
   };
 }
@@ -250,7 +280,7 @@ export function analyzeDraftsForVideoModel(
   return baseDrafts.map((draft, i) => {
     if (!draft.selected || draft.plan.timingMode !== 'smart') return draft;
     // Smart mode also covers an explicit opt-out of the script's authored timing.
-    if (draft.templateId && incompatibleDramaClip(videoModel, draft.plan.shots) === undefined) return draft;
+    if (draft.templateId && incompatibleDramaClip(videoModel, draft.plan.shots, draft.aspectRatio) === undefined) return draft;
     const fitted = fitSelectedDraft(draft, videoModel);
     if (fitted !== draft || cap === undefined || cap >= 10) return fitted;
     const capped = analyzeDraft(draftInputs[i], maxShots, adaptationNote, cap);
@@ -425,6 +455,8 @@ export function getRunStepLabel(step: string, t: Translate): string {
       return t('Step: Stitch');
     case 'completed':
       return t('Step: Completed');
+    case 'cancelled':
+      return t('Cancelled');
     default:
       return step;
   }
@@ -436,6 +468,7 @@ export function pickPreferredCatalogModel(
   preferredOrder: readonly string[],
   selectedId: string | null,
   clips?: readonly TimedClip[],
+  ratios: readonly DramaAspectRatio[] = portraitRatios,
 ): Model | undefined {
   if (models.length === 0) return undefined;
   if (selectedId) {
@@ -444,7 +477,7 @@ export function pickPreferredCatalogModel(
   }
   const runnable = models.filter((m) => isModelRunnableOnProvider(m, providers));
   const available = runnable.length > 0 ? runnable : models;
-  const compatible = clips && available.filter((m) => incompatibleDramaClip(m, clips) === undefined);
+  const compatible = clips && available.filter((m) => supportsDramaBatch(m, clips, ratios));
   const pool = compatible?.length ? compatible : available;
   for (const modelId of preferredOrder) {
     const hit = pool.find((m) => m.modelId === modelId);

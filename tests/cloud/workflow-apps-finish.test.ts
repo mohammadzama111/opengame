@@ -138,7 +138,12 @@ describe('drama ad post-production', () => {
     for (const templateId of ['commerce-dialogue', 'commerce-dialogue/yam-v1'] as const) {
       const finish = { templateId, shots };
       assert.equal(prepareDramaFinish(finish, [4]).aspectRatio, '9:16');
-      assert.throws(() => prepareDramaFinish({ ...finish, aspectRatio: '16:9' }, [4]), /9:16/);
+      if (templateId === 'commerce-dialogue/yam-v1') {
+        assert.throws(() => prepareDramaFinish({ ...finish, aspectRatio: '16:9' }, [4]), /9:16/);
+      } else {
+        assert.equal(prepareDramaFinish({ ...finish, aspectRatio: '16:9' }, [4]).aspectRatio, '16:9');
+      }
+      assert.throws(() => prepareDramaFinish({ ...finish, aspectRatio: '1:1' }, [4]), /9:16/);
       const result = await createFfmpegWorkflowAppStitcher().stitchDramaAd({
         workspaceId: 'w', runId: 'packaged', srt: 'discard', clips: [{ index: 4, buffer }], finish,
       });

@@ -1,3 +1,4 @@
+import { useDramaScene } from './useDramaScene';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { assetVersion } from '../../../shared/asset-library';
 import { isModelRunnableOnProvider } from '../../../shared/gateway';
@@ -52,6 +53,7 @@ import {
   confirmWorkflowAppRun,
   getWorkflowAppBootstrap,
   importScriptsLocally,
+  scriptImportErrorMessage,
   isWorkflowAppAuthError,
   listWorkflowAppRuns,
   listWorkflowApps,
@@ -263,7 +265,12 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   useEffect(() => subscribePrivateStorageInvalidation((leavingAccount) => {
     if (!leavingAccount) return;
     setLightboxUrl(null);
-    setDrafts((prev) => prev.map((d) => d.productPhoto ? { ...d, productPhoto: { status: 'failed' } } : d));
+    setDrafts(prev => prev.map(d => ({
+      ...d,
+      productPhoto: d.productPhoto && { status: 'failed' },
+      scenePhoto: (d.scenePhoto || d.sceneJob) && { status: 'failed' },
+      sceneJob: undefined,
+    })));
   }), []);
 
   useEffect(() => subscribePrivateAccountChanged(() => {
@@ -379,7 +386,17 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   // default retry model compatible with its saved timeline in that case.
   const modelClips = stageOpen && !baseSelectedDrafts.length && selectedRun?.state.plan?.sourceTimeline
     ? selectedRun.state.shots ?? baseSelectedClips : baseSelectedClips;
-  const models = useDramaAdModels(account, bootstrap?.modelPresets, modelClips);
+  const selectedRatios = useMemo(() => {
+    if (!baseSelectedDrafts.length) {
+      const active = draftInputs.find(item => item.id === activeDraftId);
+      return [active?.aspectRatio ?? '9:16'] as const;
+    }
+    return [...new Set(baseSelectedDrafts.map(draft => draft.aspectRatio ?? '9:16'))];
+  }, [baseSelectedDrafts, draftInputs, activeDraftId]);
+  const runRatio = stageOpen && selectedRun ? selectedRun.input.aspectRatio ?? '9:16' : undefined;
+  const modelRatios = useMemo(() => runRatio && !baseSelectedDrafts.length ? [runRatio] : selectedRatios,
+    [runRatio, baseSelectedDrafts.length, selectedRatios]);
+  const models = useDramaAdModels(account, bootstrap?.modelPresets, modelClips, modelRatios, runRatio);
   const selectedPreset = models.pricingRows.find((row) => row.isSelected)?.preset;
   const pricedModel = selectedPreset && !models.modelCheckWarning ? models.selectedVideoModel : undefined;
   const drafts = useMemo(
@@ -392,7 +409,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   const batchWarning = selectedDrafts.length ? models.modelCheckWarning
     ?? productPhotoWarning(selectedDrafts, models.selectedImageModel, models.selectedVideoModel, t)
     ?? dramaVideoWarning(models.selectedVideoModel, selectedClips, t, models.alternativeVideoModels.filter(model =>
-      !productPhotoWarning(selectedDrafts, models.selectedImageModel, model, t))) : undefined;
+      !productPhotoWarning(selectedDrafts, models.selectedImageModel, model, t)), selectedRatios) : undefined;
   const selectedShotCounts = useMemo(() => selectedDrafts.map((d) => d.plan.shots.length), [selectedDrafts]);
   const castUnitUsd = turnaroundUnitUsd(selectedPreset, bootstrap?.modelPresets);
   const castEstimateUsd = castUnitUsd === undefined ? undefined : selectedDrafts.length * castUnitUsd;
@@ -450,17 +467,18 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
           });
         }
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error), 'error', 'feedback');
+        showToast(scriptImportErrorMessage(error, file.name, t), 'error', 'feedback');
       }
     }
     if (parsed.length > 0) {
       setDrafts((prev) => {
         // The first imported script replaces the empty editor, including during an upload.
         const empty = prev.find((draft) => draft.id === 'initial' && !draft.title && !draft.script
-          && (!draft.productPhoto || activeDraft?.id === draft.id));
+          && ((!draft.productPhoto && !draft.scenePhoto && !draft.sceneJob) || activeDraft?.id === draft.id));
         return [
           ...prev.filter((draft) => draft !== empty),
-          { ...parsed[0], productPhoto: empty?.productPhoto },
+          { ...parsed[0], aspectRatio: empty?.aspectRatio, productPhoto: empty?.productPhoto,
+            scenePhoto: empty?.scenePhoto, sceneJob: empty?.sceneJob },
           ...parsed.slice(1),
         ];
       });
@@ -475,7 +493,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     setActiveDraftId(next.id);
   };
 
-  const updateActiveDraft = (patch: Partial<Pick<DraftScriptItem, 'title' | 'script' | 'timingMode'>>) => {
+  const updateActiveDraft = (patch: Partial<Pick<DraftScriptItem, 'title' | 'script' | 'timingMode' | 'aspectRatio'>>) => {
     if (!activeDraft) return;
     setDrafts((prev) => prev.map((d) => (d.id === activeDraft.id ? { ...d, ...patch } : d)));
   };
@@ -483,6 +501,8 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   const removeActiveDraft = () => {
     if (!activeDraft) return;
     if (activeDraft.productPhoto?.status === 'uploading') activeDraft.productPhoto.controller.abort();
+    if (activeDraft.scenePhoto?.status === 'uploading') activeDraft.scenePhoto.controller.abort();
+    if (activeDraft.sceneJob?.status === 'generating') activeDraft.sceneJob.controller.abort();
     const next = draftInputs.find((d) => d.id !== activeDraft.id);
     setDrafts((prev) => prev.filter((d) => d.id !== activeDraft.id));
     setActiveDraftId(next?.id ?? '');
@@ -494,24 +514,26 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     });
   }, [showToast]);
 
-  const handleProductPhoto = async (files: readonly File[] | null) => {
+  const handleProductPhoto = async (files: readonly File[] | null, key: 'productPhoto' | 'scenePhoto' = 'productPhoto') => {
     if (!activeDraft || submitting || files?.length === 0) return;
     if (files && authRequired) {
       triggerSignIn('studio_generate');
       return;
     }
-    if (activeDraft.productPhoto?.status === 'uploading') activeDraft.productPhoto.controller.abort();
+    if (key === 'scenePhoto' && activeDraft.sceneJob) return;
+    const current = activeDraft[key];
+    if (current?.status === 'uploading') current.controller.abort();
     const file = files?.[0];
     const valid = files?.length === 1 && file && isValidProductPhoto(inferUploadMimeType(file), file.size);
     const photo: DraftProductPhoto | undefined = !file ? undefined : valid
       ? { status: 'uploading', controller: new AbortController() }
       : { status: 'invalid' };
-    setDrafts((prev) => prev.map((d) => d.id === activeDraft.id ? { ...d, productPhoto: photo } : d));
+    setDrafts((prev) => prev.map((d) => d.id === activeDraft.id ? { ...d, [key]: photo } : d));
     if (!file || photo?.status !== 'uploading') return;
 
     // Match this specific upload even if the editor switched scripts, replaced the photo or removed it.
     const finish = (result: DraftProductPhoto) => {
-      setDrafts((prev) => prev.map((d) => d.productPhoto === photo ? { ...d, productPhoto: result } : d));
+      setDrafts((prev) => prev.map((d) => d[key] === photo ? { ...d, [key]: result } : d));
     };
     try {
       const asset = await uploadLibraryAsset(file, {
@@ -535,6 +557,11 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
       else finish({ status: 'failed', name: file.name, unconfirmed: error instanceof AssetUploadError && error.outcome === 'unknown' });
     }
   };
+
+  const scene = useDramaScene({
+    activeDraft, setDrafts, authRequired, submitting, owner: dramaDraftSessionOwner, models,
+    triggerSignIn, reportActionError, castUnitUsd,
+  });
 
   const handleSubmitDramaBatch = async () => {
     if (authRequired) {
@@ -778,6 +805,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     removeActiveDraft,
     handleFilesSelected,
     handleProductPhoto,
+    scene,
     triggerSignIn,
     handleSubmitDramaBatch,
     handleSubmitSchemaForm,

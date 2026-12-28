@@ -133,6 +133,8 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
             onUpdateActiveDraft={wb.updateActiveDraft}
             onRemoveActiveDraft={wb.removeActiveDraft}
             onFilesSelected={(files) => void wb.handleFilesSelected(files)}
+            scene={wb.scene}
+            onSceneUpload={files => void wb.handleProductPhoto(files, 'scenePhoto')}
             onProductPhotoChange={(files) => void wb.handleProductPhoto(files)}
             onPreviewProductPhoto={wb.setLightboxUrl}
             onRunModeChange={wb.setRunMode}
@@ -198,9 +200,7 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
               }}
               onConfirmRun={(run) => void wb.handleConfirmRun(run)}
               onRerollCast={(run) => void wb.handleRerollCast(run)}
-              onRerollShot={(run, shotIndex, retryAllFailed) =>
-                void wb.handleRerollShot(run, shotIndex, retryAllFailed)
-              }
+              onRerollShot={wb.handleRerollShot}
               onRetryStitch={(run) => void wb.handleRetryStitch(run)}
               recoveringClips={wb.recoveringClips}
               retryingClips={wb.retryingClips}

@@ -26,6 +26,8 @@ import {
   buildPricingComparisonRows,
   fmtUsd,
   pickPreferredCatalogModel,
+  portraitRatios,
+  type DramaAspectRatio,
   PREFERRED_IMAGE_MODEL_IDS,
   PREFERRED_VIDEO_MODEL_IDS,
 } from './dramaAdHelpers';
@@ -34,13 +36,15 @@ export function useDramaAdModels(
   account: CloudAccountSummary | null,
   bootstrapPresets: readonly DramaAdModelPreset[] | undefined,
   clips: readonly { readonly durationSec: number }[],
+  ratios: readonly DramaAspectRatio[] = portraitRatios,
+  retryRatio?: DramaAspectRatio,
 ) {
   const { t } = useI18n();
   const [modelPresetId, setModelPresetId] = useState<string>(DRAMA_AD_MODEL_PRESETS[0].id);
   const [selectedImageModelId, setSelectedImageModelId] = useState<string | null>(null);
   const [selectedVideoModelId, setSelectedVideoModelId] = useState<string | null>(null);
 
-  const { catalog, checking, unavailable } = useVerifiedDramaCatalog(selectedVideoModelId, clips);
+  const { catalog, checking, unavailable } = useVerifiedDramaCatalog(selectedVideoModelId, clips, ratios);
   const catalogProviders = useMemo(() => catalog?.status.providers ?? [], [catalog]);
   const unifiedCloudOnly = useMemo(() => isUnifiedCloudGateway(catalogProviders), [catalogProviders]);
   const accountPrompt = useMemo(() => generationAccountPrompt(catalogProviders), [catalogProviders]);
@@ -80,12 +84,20 @@ export function useDramaAdModels(
     const previews = guestMediaCatalog.models.filter((m) => m.modality === 'video' && !liveIds.has(m.id));
     return [...liveVideoModels, ...previews];
   }, [liveVideoModels, previewCatalogNeeded]);
+  const draftVideoModels = useMemo(
+    () => catalogVideoModels.filter(model => ratios.every(ratio => supportsDramaFrame(model, ratio))),
+    [catalogVideoModels, ratios],
+  );
   const pickerVideoModels = useMemo(() => {
-    const compatible = catalogVideoModels.filter(model => supportsDramaFrame(model));
     // An empty picker falls back to static presets. Keep an incompatible-only
     // catalogue visible so the existing model warning blocks paid generation.
-    return compatible.length ? compatible : catalogVideoModels;
-  }, [catalogVideoModels]);
+    if (!draftVideoModels.length) return catalogVideoModels;
+    // The same picker serves a reopened clip and unfinished drafts. Keep a manual
+    // choice visible across orientation changes so any incompatibility is explicit.
+    return catalogVideoModels.filter(model => draftVideoModels.includes(model) ||
+      model.id === selectedVideoModelId || model.modelId === selectedVideoModelId ||
+      (retryRatio && supportsDramaFrame(model, retryRatio)));
+  }, [catalogVideoModels, draftVideoModels, retryRatio, selectedVideoModelId]);
 
   const selectedImageModel = useMemo(
     () => pickPreferredCatalogModel(pickerImageModels, catalogProviders, PREFERRED_IMAGE_MODEL_IDS, selectedImageModelId),
@@ -94,8 +106,9 @@ export function useDramaAdModels(
   const selectedVideoModel = useMemo(
     () => selectedVideoModelId
       ? pickerVideoModels.find(m => m.id === selectedVideoModelId || m.modelId === selectedVideoModelId)
-      : pickPreferredCatalogModel(pickerVideoModels, catalogProviders, PREFERRED_VIDEO_MODEL_IDS, null, clips),
-    [pickerVideoModels, catalogProviders, selectedVideoModelId, clips],
+      : pickPreferredCatalogModel(draftVideoModels.length ? draftVideoModels : pickerVideoModels,
+        catalogProviders, PREFERRED_VIDEO_MODEL_IDS, null, clips, ratios),
+    [draftVideoModels, pickerVideoModels, catalogProviders, selectedVideoModelId, clips, ratios],
   );
 
   // A restored account can briefly receive the public catalogue before its live session is ready.

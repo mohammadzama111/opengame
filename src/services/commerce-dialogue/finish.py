@@ -102,19 +102,21 @@ def _clock(s, ass=False):
 
 def _captions(path, cues, plan):
     font = re.sub(r'[,\r\n]', '', str(plan.get('font', 'Hiragino Sans GB W6')))
+    wide = plan.get('aspectRatio') == '16:9'
+    res_x, res_y, size, bottom = (1920, 1080, 60, 90) if wide else (1080, 1920, 76, 425)
     pattern = [re.escape(k) for k in _keywords(plan.get('keywords'))]
     accent = re.compile('|'.join(pattern + [AMOUNT]))
     ass = [f"""[Script Info]
 ScriptType: v4.00+
-PlayResX: 1080
-PlayResY: 1920
+PlayResX: {res_x}
+PlayResY: {res_y}
 ScaledBorderAndShadow: yes
 WrapStyle: 2
 YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Voice,{font},76,&H00FFFFFF,&H00FFFFFF,&H000C0A0A,&H65070504,-1,0,0,0,100,100,1,0,1,5,3,2,64,64,425,1
+Style: Voice,{font},{size},&H00FFFFFF,&H00FFFFFF,&H000C0A0A,&H65070504,-1,0,0,0,100,100,1,0,1,5,3,2,64,64,{bottom},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""]
@@ -369,8 +371,10 @@ def assemble(folder, plan, progress=print):
     sources = [folder / f'{i+1:02d}.mp4' for i in range(len(scenes))]
     meta = [_probe(f) for f in sources]
     width, height, rate = meta[0][:3]
-    if abs(width / height - 9/16) > .025:
-        raise ValueError('首段视频不是 9∶16 竖屏。')
+    frame = plan.get('aspectRatio', '9:16')
+    if frame not in ('9:16', '16:9'):
+        raise ValueError('Invalid video aspect ratio.')
+    target = 16/9 if frame == '16:9' else 9/16
     if not 12 <= rate <= 60 or rate.denominator > 1001:
         rate = Fraction(24, 1)
     cues, tracks, filters = [], [], []
@@ -379,7 +383,7 @@ def assemble(folder, plan, progress=print):
     for i, (scene, src, (w, h, fps, dur, native)) in enumerate(zip(scenes, sources, meta)):
         frames = round(float(scene['duration']) * rate)
         length = float(frames / rate)
-        if abs(w/h - 9/16) > .025 or dur < length - .65:
+        if abs(w/h - target) > .025 or dur < length - .65:
             raise ValueError(f'第 {i+1} 段视频比例或时长不符合分镜。')
         tracks.append(_scene_audio(folder, i+1, scene, src, length, native, total, cues, progress,
                                    plan.get('keywords', ())))

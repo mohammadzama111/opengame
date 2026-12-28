@@ -6,7 +6,7 @@ import { useI18n } from '../i18n/I18n';
 import { publicUrl } from '../utils/publicBase';
 
 type Sheet = Pick<WorkflowAppTurnaroundVersion, 'assetId' | 'versionId' | 'url'>;
-type Run = Pick<WorkflowAppRunRecord, 'runId' | 'state' | 'status'>;
+type Run = Pick<WorkflowAppRunRecord, 'runId' | 'state' | 'status'> & Partial<Pick<WorkflowAppRunRecord, 'input'>>;
 type View = 'preview' | 'queue';
 type ReviewStatus = 'preview-error' | 'queue-error' | 'preview-ready';
 
@@ -65,7 +65,7 @@ export function TurnaroundImage({ run, sheet, version, label, onZoom }: Turnarou
   if (!original) {
     return onZoom
       ? <div className="od-wa-stage-empty" role="status">{t('Image failed to load')}</div>
-      : <span className="od-wa-mono">9:16</span>;
+      : <span className="od-wa-mono">{run.input?.aspectRatio ?? '9:16'}</span>;
   }
   const url = publicUrl(original);
   const key = reviewKey(run);

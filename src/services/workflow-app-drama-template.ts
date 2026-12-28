@@ -14,8 +14,8 @@ type Schedule = NonNullable<ReturnType<typeof commerceSchedule>>;
 
 function templateVideo(models: readonly Model[], cfg: WorkflowAppDramaAdConfig) {
   const video = models.find(m => m.modality === 'video' && m.modelId === cfg.videoModel);
-  if (!video || cfg.aspectRatio !== '9:16') {
-    throw new Error('The selected model is unavailable for the 9:16 template. Choose another model.');
+  if (!video || !['9:16', '16:9'].includes(cfg.aspectRatio)) {
+    throw new Error(`The selected model is unavailable for the ${cfg.aspectRatio} template. Choose another model.`);
   }
   return video;
 }
@@ -25,7 +25,7 @@ export function checkTemplateModel(
 ): void {
   const issue = incompatibleDramaClip(templateVideo(models, cfg), shots, cfg.aspectRatio);
   if (issue !== undefined) {
-    const reason = issue === 0 ? 'use a cast reference for portrait video' : `render ${issue}s clips`;
+    const reason = issue === 0 ? 'use a cast reference for this aspect ratio' : `render ${issue}s clips`;
     throw new Error(`The selected video model cannot ${reason}. Choose another model before generating.`);
   }
 }
@@ -42,7 +42,7 @@ export function confirmTemplateEstimate(
   capped?: Schedule,
 ): Schedule {
   if (estimate) {
-    schedule = fitCommerceSchedule(schedule, templateVideo(models, cfg)) ?? capped ?? schedule;
+    schedule = fitCommerceSchedule(schedule, templateVideo(models, cfg), cfg.aspectRatio) ?? capped ?? schedule;
     verifyDramaEstimate(estimate, schedule.timeline.shots);
   }
   checkTemplateModel(models, cfg, schedule.timeline.shots);
@@ -81,14 +81,17 @@ async function invoke<T>(data: object): Promise<T> {
   });
 }
 
-function toPlan({ timeline, templateId, durationChoicesSec, maxClipSec }: Schedule, plan: DirectedPlan, modelUsed?: string, delivery: string[] = []): WorkflowAppDramaPlan {
+function toPlan(
+  { timeline, templateId, durationChoicesSec, maxClipSec }: Schedule,
+  plan: DirectedPlan, aspectRatio: string, modelUsed: string, delivery: string[],
+): WorkflowAppDramaPlan {
   if (plan.scenes.length !== timeline.shots.length || plan.videos.length !== plan.scenes.length) {
     throw new Error('Director scene count changed. Review the script before generating.');
   }
   const beats = plan.scenes.map((scene, i) => {
     const { durationSec, lines } = timeline.shots[i];
     const video = plan.videos[i];
-    if (scene.duration !== durationSec || video.duration !== durationSec || video.ratio !== '9:16' ||
+    if (scene.duration !== durationSec || video.duration !== durationSec || video.ratio !== aspectRatio ||
         lines.length !== scene.lines.length || lines.some((line, j) =>
           line.text !== scene.lines[j].text || line.startSec !== scene.lines[j].start)) {
       throw new Error('Director timing differs from the preview. Review the script before generating.');
@@ -179,11 +182,14 @@ export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
     duration: shot.durationSec,
     lines: shot.lines.map(({ id, text, startSec }) => ({ id, text, start: startSec })),
   }));
-  const source = { script: input.script, direction: input.adaptationNote, locked };
+  const source = { script: input.script, direction: input.adaptationNote, aspectRatio: input.config.aspectRatio, locked };
   const request = await invoke<{ model: string; instructions: string; text: string }>(source);
   const meta = loadDramaAdDirectorSkill().meta.zh.pacing;
   const cues = guidePacing(schedule.timeline.shots);
   const payload = JSON.parse(request.text) as { scenes: { pacing?: string }[] };
+  if (input.hasSceneReference) Object.assign(payload, {
+    environment: 'A fixed location image accompanies video shots. Keep the same geometry, entrances and light across angles. Avoid inventing set changes. Respect any location change explicitly written in the script.',
+  });
   for (const [i, scene] of payload.scenes.entries()) {
     if (cues[i]) scene.pacing = meta.camera + cues[i];
   }
@@ -206,7 +212,7 @@ export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
       const delivery = guidePacing(timeline.shots).map(cue => cue && meta.performance + cue);
       const resolved = { ...timeline, roles };
       return {
-        ...toPlan({ ...schedule, timeline: resolved }, plan, model, delivery),
+        ...toPlan({ ...schedule, timeline: resolved }, plan, source.aspectRatio, model, delivery),
         ...(voiceReadings && { voiceReadings }),
       };
     },

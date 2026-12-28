@@ -186,7 +186,7 @@ export function DramaAdQueuePanel({
                       <span className={statusTagClass(run.status)}>{dramaRunLabel(run, t)}</span>
                     </div>
                     <div className="od-wa-q-meta">
-                      {[stepProgressText, clipSummary(runShots, t), runVideoModelLabel(run)].filter(Boolean).join(' · ')}
+                      {[stepProgressText, run.input.aspectRatio, clipSummary(runShots, t), runVideoModelLabel(run)].filter(Boolean).join(' · ')}
                     </div>
                     <div className="od-wa-q-bar">
                       <div className={barClass} style={{ width: `${pct}%` }} />

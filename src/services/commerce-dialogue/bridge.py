@@ -10,13 +10,16 @@ import director
 def run(request):
     text = request['script'].strip()
     direction = request.get('direction', '').strip()
+    ratio = request.get('aspectRatio', '9:16')
+    if ratio not in ('9:16', '16:9'):
+        raise ValueError('Invalid video aspect ratio.')
     scenes = request.get('locked')
     if not scenes:
         raise ValueError('Missing script timeline.')
     if 'answer' in request:
         plan = director.directed_plan(request['answer'], scenes, text)
-        return dict(**plan, videos=[director.compile_video(plan, scene) for scene in plan['scenes']])
-    req = director.planner_input(text, direction, scenes)
+        return dict(**plan, videos=[director.compile_video(plan, scene, ratio) for scene in plan['scenes']])
+    req = director.planner_input(text, direction, scenes, ratio)
     system, user = req['messages']
     return dict(model=req['model'], instructions=system['content'], text=user['content'])
 

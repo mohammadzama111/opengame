@@ -283,7 +283,7 @@ export async function readDramaProductPhoto(request: Request) {
   return { filename, mimeType, buffer };
 }
 
-function parseProductReference(raw: unknown, index: number): WorkflowAppRunInput['productReference'] {
+function parseImageReference(raw: unknown, index: number, field: 'productReference' | 'sceneReference'): WorkflowAppRunInput['productReference'] {
   if (raw === undefined) return undefined;
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const ref = raw as Record<string, unknown>;
@@ -292,7 +292,7 @@ function parseProductReference(raw: unknown, index: number): WorkflowAppRunInput
     }
   }
   throw new CloudError('INVALID_ARGUMENT',
-    `items[${index}].productReference requires only assetId and versionId UUIDs`, { status: 400 });
+    `items[${index}].${field} requires only assetId and versionId UUIDs`, { status: 400 });
 }
 
 export function parseCreateBatchInput(raw: unknown): {
@@ -320,6 +320,12 @@ export function parseCreateBatchInput(raw: unknown): {
       ? obj.adaptationNote.trim().slice(0, WORKFLOW_APP_LIMITS.maxNoteChars)
       : '';
 
+  const frame = (value: unknown, field: string): WorkflowAppRunInput['aspectRatio'] => {
+    if (value === undefined) return undefined;
+    if (value === '9:16' || value === '16:9') return value;
+    throw new CloudError('INVALID_ARGUMENT', field + ' must be 9:16 or 16:9', { status: 400 });
+  };
+  const defaultRatio = frame(obj.aspectRatio, 'aspectRatio');
   const rawItems = Array.isArray(obj.items)
     ? obj.items
     : obj.input && typeof obj.input === 'object'
@@ -328,6 +334,9 @@ export function parseCreateBatchInput(raw: unknown): {
         ? [obj]
         : [];
 
+  if (obj.sceneReference !== undefined && rawItems[0] !== obj) {
+    throw new CloudError('INVALID_ARGUMENT', 'Attach sceneReference to an individual script.', { status: 400 });
+  }
   if (obj.productReference !== undefined && rawItems[0] !== obj) {
     throw new CloudError('INVALID_ARGUMENT', 'Attach productReference to an individual script.', { status: 400 });
   }
@@ -347,7 +356,9 @@ export function parseCreateBatchInput(raw: unknown): {
       throw new CloudError('INVALID_ARGUMENT', `items[${i}] must be an object`, { status: 400 });
     }
     const item = entry as Record<string, unknown>;
-    const productReference = parseProductReference(item.productReference, i);
+    const productReference = parseImageReference(item.productReference, i, 'productReference');
+    const sceneReference = parseImageReference(item.sceneReference, i, 'sceneReference');
+    const aspectRatio = frame(item.aspectRatio, `items[${i}].aspectRatio`) ?? defaultRatio;
     const timingMode = item.timingMode;
     if (timingMode !== undefined && timingMode !== 'smart' && timingMode !== 'original') {
       throw new CloudError('INVALID_ARGUMENT', `items[${i}].timingMode must be smart or original`, { status: 400 });
@@ -392,10 +403,12 @@ export function parseCreateBatchInput(raw: unknown): {
 
     items.push({
       title,
+      ...(aspectRatio && { aspectRatio }),
       ...(Array.isArray(adapted) ? { adaptedDurationsSec: adapted } : {}),
       ...(timingMode === 'original' || timingMode === 'smart' ? { timingMode } : {}),
       ...(rawScript ? { script: rawScript } : {}),
       ...(productReference ? { productReference } : {}),
+      ...(sceneReference ? { sceneReference } : {}),
       ...(itemNote ? { adaptationNote: itemNote } : {}),
       ...(itemModelPreset ? { modelPresetId: itemModelPreset } : {}),
       ...(itemImageModel ? { imageModel: itemImageModel } : {}),

@@ -1,3 +1,4 @@
+import { DramaSceneField, type SceneActions } from './DramaSceneField';
 import { Button } from 'open-design-ui/button';
 import { Checkbox } from 'open-design-ui/checkbox';
 import { Input } from 'open-design-ui/input';
@@ -16,7 +17,7 @@ import type { CloudAccountSummary } from '../motion/AccountSettings';
 import { CreationModelPicker } from '../motion/GenerationModelPickers';
 import { clipSummary, fittedClipNotice, fmtUsd, type DraftProductPhoto, type PlannedDraft } from './dramaAdHelpers';
 
-interface DramaAdIntakePanelProps {
+interface DramaAdIntakePanelProps extends SceneActions {
   readonly drafts: readonly PlannedDraft[];
   readonly activeDraft: PlannedDraft | null;
   readonly selectedDraftCount: number;
@@ -45,7 +46,7 @@ interface DramaAdIntakePanelProps {
   readonly onAddBlankDraft: () => void;
   readonly onSelectDraft: (id: string) => void;
   readonly onToggleDraftSelected: (id: string, selected: boolean) => void;
-  readonly onUpdateActiveDraft: (patch: Partial<Pick<PlannedDraft, 'title' | 'script' | 'timingMode'>>) => void;
+  readonly onUpdateActiveDraft: (patch: Partial<Pick<PlannedDraft, 'title' | 'script' | 'timingMode' | 'aspectRatio'>>) => void;
   readonly onRemoveActiveDraft: () => void;
   readonly onFilesSelected: (files: readonly File[] | FileList | null) => void;
   readonly onProductPhotoChange: (files: readonly File[] | null) => void;
@@ -222,6 +223,8 @@ export function DramaAdIntakePanel({
   onUpdateActiveDraft,
   onRemoveActiveDraft,
   onFilesSelected,
+  scene,
+  onSceneUpload,
   onProductPhotoChange,
   onPreviewProductPhoto,
   onRunModeChange,
@@ -242,6 +245,7 @@ export function DramaAdIntakePanel({
 
   const summaryId = useId();
   const plan = activeDraft?.plan;
+  const frameLocked = submitting || activeDraft?.sceneJob?.status === 'generating';
   const tooManyScripts = selectedDraftCount > MAX_BATCH_ITEMS;
   const reviewFirst = runMode === 'confirm_turnaround';
   const stageUsd = reviewFirst ? castEstimateUsd : liveEstimate?.stageNowUsd;
@@ -343,10 +347,11 @@ export function DramaAdIntakePanel({
                   onClick={() => onSelectDraft(item.id)}
                 >
                   <span className="od-wa-draft-name">{draftTitle(item)}</span>
-                  {item.productPhoto?.status === 'ready' && <RemixIcon name="image-line" size={13} />}
-                  {(item.plan.warnings.length > 0 || item.productPhoto?.status === 'invalid' || item.productPhoto?.status === 'failed') && (
+                  {(item.productPhoto?.status === 'ready' || item.scenePhoto?.status === 'ready') && <RemixIcon name="image-line" size={13} />}
+                  {(item.plan.warnings.length > 0 || item.scenePhoto?.status === 'invalid' || item.scenePhoto?.status === 'failed' || item.sceneJob?.status === 'unconfirmed' || item.productPhoto?.status === 'invalid' || item.productPhoto?.status === 'failed') && (
                     <RemixIcon name="error-warning-line" size={13} />
                   )}
+                  {item.aspectRatio === '16:9' && <span className="od-wa-mono">{item.aspectRatio}</span>}
                   {item.sec > 0 && <span className="od-wa-draft-dur od-wa-mono">{`≈${item.sec}s`}</span>}
                 </Button>
               </div>
@@ -386,12 +391,35 @@ export function DramaAdIntakePanel({
               aria-describedby={activeDraft.script.trim() ? summaryId : undefined}
               placeholder={t('One line per dialogue turn: Character: Line...')}
             />
+            <div className="od-wa-frame">
+              <span className="od-wa-field-dim">{t('Aspect ratio')}</span>
+              <Tabs
+                value={activeDraft.aspectRatio ?? '9:16'}
+                onValueChange={ratio => {
+                  if (ratio === '9:16' || ratio === '16:9') onUpdateActiveDraft({ aspectRatio: ratio });
+                }}
+              >
+                <TabsList aria-label={t('Aspect ratio')} className="od-wa-tabs-list">
+                  <Tab value="9:16" className="od-wa-tab" disabled={frameLocked}>{t('Portrait')} 9:16</Tab>
+                  <Tab value="16:9" className="od-wa-tab" disabled={frameLocked}>{t('Landscape')} 16:9</Tab>
+                </TabsList>
+              </Tabs>
+            </div>
             <ProductPhotoField
               key={activeDraft.id}
               photo={activeDraft.productPhoto}
               submitting={submitting}
               onProductPhotoChange={onProductPhotoChange}
               onPreviewProductPhoto={onPreviewProductPhoto}
+            />
+            <DramaSceneField
+              key={'scene-' + activeDraft.id}
+              draft={activeDraft}
+              scene={scene}
+              onSceneUpload={onSceneUpload}
+              model={selectedImageModel}
+              preview={onPreviewProductPhoto}
+              submitting={submitting}
             />
             {activeDraft.script.trim() && plan && (
               <div className="od-wa-editor-foot" id={summaryId}>
@@ -454,6 +482,7 @@ export function DramaAdIntakePanel({
                 runnableModels={previewCatalogNeeded ? [...liveImageModels] : undefined}
                 signupOffer={activeGrant}
                 account={account}
+                popupClassName="od-wa-model-popup"
                 appearance="boxed"
                 hideProvider={unifiedCloudOnly}
                 suppressCampaign
@@ -480,6 +509,7 @@ export function DramaAdIntakePanel({
                 selected={selectedVideoModel}
                 runnableModels={previewCatalogNeeded ? [...liveVideoModels] : undefined}
                 account={account}
+                popupClassName="od-wa-model-popup"
                 appearance="boxed"
                 hideProvider={unifiedCloudOnly}
                 suppressCampaign

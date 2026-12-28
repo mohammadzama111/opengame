@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { MAX_DRAMA_SHOT_EDIT, type DramaShotEdit } from '../../shared/drama-ad-shot-edit.ts';
 import type { DramaRetrySplit } from '../../shared/drama-ad-video.ts';
 import { planDramaScript, validDramaRetryCut } from '../../shared/drama-ad-timeline.ts';
 import {
@@ -86,7 +87,7 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
   // to the runner rechecking the creator's access when submitting generation.
   async function checkRunProduct(auth: AuthContext, slug: string, runId: string, videoOnly: boolean, videoModel?: string) {
     const run = await deps.store.getRun(workspaceOwner(auth), slug, runId);
-    if (!run?.input.productReference) return;
+    if (!run || (!run.input.productReference && !run.input.sceneReference && run.input.aspectRatio !== '16:9')) return;
     const found = await deps.store.getApp(slug, auth.workspaceId);
     if (!found) throw new CloudError('NOT_FOUND', 'Workflow app not found', { status: 404 });
     await deps.runner.preflightProducts(auth, found, [videoModel ? { ...run.input, videoModel } : run.input], videoOnly);
@@ -138,6 +139,21 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
       },
       200,
     );
+  });
+
+  app.post('/drama-ad/scene', bodyLimit({ maxSize: 128 * 1024, onError: payloadTooLargeResponse }), async c => {
+    const auth = authorize(c, writeBillable);
+    const body = await readJsonBody(c);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new CloudError('INVALID_ARGUMENT', 'Expected a scene image request.', { status: 400 });
+    }
+    const order = body as Record<string, unknown>;
+    return c.json(await deps.runner.sceneImage(auth, { order }), 202);
+  });
+
+  app.get('/drama-ad/scene/:jobId', async c => {
+    const auth = authorize(c, readOnly);
+    return c.json(await deps.runner.sceneImage(auth, { jobId: c.req.param('jobId') }));
   });
 
   // Same-origin fallback for a failed direct PUT. Only stage a fresh ticket.
@@ -208,8 +224,11 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
     // explicit lock before creating any billable work in the batch.
     const items = requestedItems.map((item, i) => {
       if (found.orchestratorKind !== 'drama_ad' || !item.script) {
-        if (item.productReference) {
-          throw new CloudError('INVALID_ARGUMENT', `items[${i}] requires a drama script for a product photo`, { status: 400 });
+        if (item.aspectRatio) {
+          throw new CloudError('INVALID_ARGUMENT', 'Choosing a video aspect ratio requires a drama script.', { status: 400 });
+        }
+        if (item.productReference || item.sceneReference) {
+          throw new CloudError('INVALID_ARGUMENT', `items[${i}] requires a drama script for a reference image`, { status: 400 });
         }
         if (item.adaptedDurationsSec) {
           throw new CloudError('INVALID_ARGUMENT', 'Clip adaptation requires a drama script.', { status: 400 });
@@ -322,6 +341,18 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
       const rawVideoModel = typeof body.videoModel === 'string' ? body.videoModel.trim().slice(0, 120) : '';
       const videoModel = rawVideoModel || undefined;
       const retryAllFailed = body.retryAllFailed === true;
+      let shotEdit: DramaShotEdit | undefined;
+      if (body.shotEdit !== undefined) {
+        const edit = body.shotEdit as Partial<DramaShotEdit> | null;
+        if (!edit || retryAllFailed || body.adjustPrompt !== undefined || typeof edit.prompt !== 'string' ||
+          !edit.prompt.trim() || edit.prompt.length > MAX_DRAMA_SHOT_EDIT || edit.prompt.includes('\0') ||
+          typeof edit.slot !== 'string' || !edit.slot || typeof edit.version !== 'number' ||
+          !Number.isSafeInteger(edit.version) || edit.version < 1 || typeof edit.turnaroundVersion !== 'number' ||
+          !Number.isSafeInteger(edit.turnaroundVersion) || edit.turnaroundVersion < 1) {
+          throw new CloudError('INVALID_ARGUMENT', 'Invalid clip prompt or version. Review this clip before retrying.', { status: 400 });
+        }
+        shotEdit = { prompt: edit.prompt.trim(), slot: edit.slot, version: edit.version, turnaroundVersion: edit.turnaroundVersion };
+      }
       let expectedFailedClips: string[] | undefined;
       if (body.expectedFailedClips !== undefined) {
         const keys = body.expectedFailedClips;
@@ -357,7 +388,9 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
         c.req.param('runId'),
         shotIndex,
         adjustPrompt,
-        videoModel || retryAllFailed ? { videoModel, retryAllFailed, expectedFailedClips, retrySplits } : undefined,
+        videoModel || retryAllFailed || shotEdit
+          ? { videoModel, retryAllFailed, expectedFailedClips, retrySplits, shotEdit }
+          : undefined,
       );
       if (!updated) throw new CloudError('NOT_FOUND', 'Workflow run not found', { status: 404 });
       deps.runner.nudge();

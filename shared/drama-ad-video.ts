@@ -14,7 +14,9 @@ export function supportsDramaFrame(model: Model, aspectRatio = '9:16'): boolean 
   if (model.modality !== 'video' || !supportsDramaReference(model)) return false;
   if (usesInputImageRatio(model, [{ role: 'reference' }])) return false;
   const ratios = dramaVideoField(model, 'ratio')?.choices;
-  return !ratios?.length || ratios.some(r => r.value === aspectRatio);
+  // Older portrait catalogs sometimes omitted ratio metadata. A new landscape
+  // order needs an explicit 16:9 option before any spend on a reference sheet.
+  return ratios?.length ? ratios.some(r => r.value === aspectRatio) : aspectRatio === '9:16';
 }
 
 /** Use the template's 1080p option only when the catalogue explicitly offers it. */
@@ -43,6 +45,15 @@ export function supportsDramaProductReference(
   return model.modality === 'video' && modelReferenceLimit(model) >= 2 && supportsDramaReference(model);
 }
 
+/** Reference order is cast, optional standalone product, then the fixed set. */
+export function supportsDramaSceneReference(
+  model: Model | undefined, hasDirectProduct = false,
+  photo?: { readonly mimeType: string; readonly sizeBytes: number },
+): boolean {
+  return model?.modality === 'video' && supportsDramaProductReference(model, photo)
+    && modelReferenceLimit(model) >= (hasDirectProduct ? 3 : 2);
+}
+
 export type DramaRetrySplit = { index: number; firstSec: number };
 
 /** Only offer a paid split if every failed clip can keep its exact duration with the selected model. */
@@ -50,8 +61,9 @@ export function retryDramaSplits(run: WorkflowAppRunRecord, model: Model | undef
   if (run.state.plan?.templateId) return undefined;
   const shots = run.state.shots ?? [];
   if (!model || model.modality !== 'video' || run.status !== 'failed' || run.currentStep !== 'shots' ||
-      !run.state.plan?.sourceTimeline || incompatibleDramaClip(model, []) !== undefined ||
-      (run.input.productReference && !supportsDramaProductReference(model))) return undefined;
+      !run.state.plan?.sourceTimeline || incompatibleDramaClip(model, [], run.input.aspectRatio) !== undefined ||
+      (run.input.productReference && !supportsDramaProductReference(model)) ||
+      (run.input.sceneReference && !supportsDramaSceneReference(model, Boolean(run.input.productReference)))) return undefined;
 
   const supports = (durationSec: number) => snapVideoDurationToModel(durationSec, model, true)?.effectiveSec === durationSec;
   const splits: DramaRetrySplit[] = [];
