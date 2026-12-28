@@ -511,15 +511,14 @@ export function YearEndAccountMenuItem({
 
   if (!shown) return null;
   const source = productCampaignSource('header_pricing');
-  const resolveBinding = (targetAccount: HostedSubscriptionAccount | null) => ({
-    ...(targetAccount?.state === 'signed-in'
+  const resolveBinding = (targetAccount: HostedSubscriptionAccount | null) =>
+    targetAccount?.state === 'signed-in'
       ? {
           requireAuth: true,
           expectedAppUserId: targetAccount.appUserId,
           expectedExternalWorkspaceId: targetAccount.activeWorkspace?.externalWorkspaceId,
         }
-      : {}),
-  });
+      : {};
   const buildUpgradeHref = (id: string, targetAccount: HostedSubscriptionAccount | null, persistAuthContext = false) => {
     const handoff = cloudWeb && !isDesktopApp() && targetAccount?.authMode !== 'dev';
     if (handoff) {
