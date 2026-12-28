@@ -30,7 +30,7 @@ export const ACCOUNT_OFFER: AccountOffer | null = {
   startsAt: '2026-11-19T00:00:00Z',
 };
 
-export const DEFAULT_CONSOLE_URL = 'https://open-design.ai';
+export const DEFAULT_CONSOLE_URL = 'https://open-design.ai/cloud';
 
 function subscriptionHandoff(baseOrigin: string): URL {
   const handoff = new URL('/auth/upgrade-handoff', baseOrigin);
