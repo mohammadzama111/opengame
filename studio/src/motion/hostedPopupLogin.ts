@@ -154,7 +154,16 @@ export function beginStudioLogin(options: Options) {
         onPopupDisconnected: () => { disconnected = true; unlock(); },
       });
       if (!owns()) return;
-      if (outcome.kind === 'github_email_unverified') return unlock(provider === 'github' ? outcome.kind : true);
+      if (outcome.kind === 'github_email_unverified') {
+        if (provider !== 'github') return unlock(true);
+        // Let the server retire this popup before an email retry starts silent sign-in.
+        try {
+          await providerClient.cancel(id);
+        } catch {
+          // fail-open: keep the confirmed guidance. A pending transaction still blocks silent sign-in.
+        }
+        return unlock(outcome.kind);
+      }
       if (outcome.kind === 'provider-error') return unlock(true);
       if (outcome.kind === 'cancelled' || outcome.kind === 'closed' || (outcome.kind === 'timeout' && disconnected)) {
         unlock();

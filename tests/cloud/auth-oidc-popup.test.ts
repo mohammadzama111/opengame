@@ -887,6 +887,37 @@ describe('GitHub email verification recovery', () => {
     assert.doesNotMatch(html, /private@example/);
   });
 
+  it('cancels only the matching hosted transaction once and never clears another login', async () => {
+    const site = 'https://studio.example.test';
+    const gateway = { host: 'gateway.example.test', 'x-od-public-origin': site };
+    const { app, config, store } = await createOidcHarness({ gateway, configOverrides: {
+      APP_MERGED_SITE_ORIGIN: site, APP_MERGED_SITE_GATEWAY_HOST: gateway.host, APP_MERGED_SITE_PASSTHROUGH: 'true',
+      STUDIO_CSP_ENFORCE_ORIGIN: site, STUDIO_HOSTED_POPUP_ORIGIN: site, TRUST_PROXY_HOPS: '1',
+      PREVIEW_PUBLIC_ORIGIN: 'https://preview.example.test', OPENDESIGN_API_URL: 'https://idp.example.test',
+    } });
+    const start = async (id: string) => {
+      const res = await app.request('/auth/login?popup=1&prompt=none&popup_id=' + id, { headers: gateway });
+      const tx = extractCookieValue(res.headers.getSetCookie(), 'om_oidc_tx');
+      assert.ok(tx);
+      return 'om_oidc_tx=' + tx;
+    };
+    const cancel = (id: string, cookie: string, origin = config.APP_PUBLIC_ORIGIN) =>
+      app.request('/auth/popup-cancel', {
+        method: 'POST', headers: { ...gateway, cookie, origin, 'x-studio-popup-id': id },
+      });
+    const first = await start('studio_first');
+    const next = await start('studio_next');
+    assert.equal((await cancel('studio_next', next, 'https://other.example.test')).status, 403);
+    assert.equal((await cancel('studio_first', next)).headers.has('set-cookie'), false);
+    assert.equal((await cancel('studio_next', first)).headers.has('set-cookie'), false);
+    const result = await cancel('studio_next', next);
+    assert.equal(result.status, 204);
+    assert.equal(extractCookieValue(result.headers.getSetCookie(), 'om_oidc_tx'), '');
+    assert.equal(extractCookieValue(result.headers.getSetCookie(), SESSION_COOKIE_NAME), null);
+    assert.equal((await cancel('studio_next', next)).headers.has('set-cookie'), false);
+    assert.equal(store.sessions.size, 0);
+  });
+
   it('reports a confirmed hosted rejection before OIDC and keeps missing accounts generic', async () => {
     const site = 'https://studio.example.test';
     const gateway = { host: 'gateway.example.test', 'x-od-public-origin': site };

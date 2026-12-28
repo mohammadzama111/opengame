@@ -73,6 +73,13 @@ function popupResultScript(options: PopupResult) {
   const safeAttemptId = sanitizeAuthPopupAttemptId(options.attemptId);
   const attemptField = safeAttemptId ? `, attemptId: ${serializeScriptJson(safeAttemptId)}` : '';
   const hintField = options.signInHint ? `, signInHint: ${serializeScriptJson(options.signInHint)}` : '';
+  // Before OIDC starts, deliver the hint in memory only. Do not write a
+  // provider rejection to persistent browser storage.
+  const storageSignal = options.status === 'provider-error' && options.signInHint ? '' : `
+  try {
+    window.localStorage.setItem(${serializeScriptJson(AUTH_POPUP_STORAGE_KEY)}, JSON.stringify(payload));
+    window.localStorage.removeItem(${serializeScriptJson(AUTH_POPUP_STORAGE_KEY)});
+  } catch {}`;
   return `(() => {
   ${options.switchScript ?? ''}
   const payload = { type: ${serializeScriptJson(AUTH_POPUP_MESSAGE_TYPE)}, status: ${serializeScriptJson(options.status)}${attemptField}${hintField}, ts: Date.now() };
@@ -91,10 +98,7 @@ function popupResultScript(options: PopupResult) {
       channel.close();
     }
   } catch {}
-  try {
-    window.localStorage.setItem(${serializeScriptJson(AUTH_POPUP_STORAGE_KEY)}, JSON.stringify(payload));
-    window.localStorage.removeItem(${serializeScriptJson(AUTH_POPUP_STORAGE_KEY)});
-  } catch {}
+${storageSignal}
   try { window.close(); } catch {}
   if (!deliveredToOpener && ${serializeScriptJson(options.status === 'success')}) {
     window.setTimeout(() => {
