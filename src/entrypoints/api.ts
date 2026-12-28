@@ -141,8 +141,6 @@ import { VERSION } from '../../shared/version.ts';
 import { createStarsHandler, redisStarsCache } from '../services/github-stars.ts';
 import type { StarsCache } from '../../shared/github-stars.ts';
 import { editorProjectIdFromPath, isEditorSpaPath, isNotFoundSpaPath } from '../../shared/spa-routes.ts';
-import { resolveLegacyRedirect, type LegacyRedirectFlags } from '../../shared/legacy-redirects.ts';
-import { mergedStudioPath } from '../../shared/merged-studio-path.ts';
 import {
   providerSettingsPreview,
   sessionPath,
@@ -4536,72 +4534,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
   app.get('/motion-api/github-stars', respondGithubStars);
 
   const preparePage = createPageRollout(config, authStore, authCache);
-  registerLegacyPageRedirects(app, { config, preparePage });
-
-  // Converge legacy and deprecated Studio routes onto canonical destinations (OPEND-9244 PR 3).
-  // Tier A permanent deprecations emit 301 (or 302 with Cache-Control: no-store during rollout);
-  // Tier B feature-gated/exempted routes always emit 302 with Cache-Control: no-store.
-  const legacyRedirectFlags: LegacyRedirectFlags = {
-    designStudioEnabled,
-    opendesignCloudEnabled: externalOpenDesignConfigured(config),
-    gameStudioEnabled: isCloudBridgeEnabled(config),
-    opentvCloudEnabled: externalOpenTvConfigured(config),
-    motionLane,
-    gameShellEnabled: Boolean(config.APP_GAME_SHELL_ENABLED),
-  };
-  const legacyRedirectPaths = [
-    '/studios/marketing', '/studios/marketing/',
-    '/studios/3d', '/studios/3d/',
-    '/studios/shorts', '/studios/shorts/',
-    '/studios/explainer', '/studios/explainer/',
-    '/cinema', '/cinema/', '/cinema/*',
-    '/studios/cinema', '/studios/cinema/', '/studios/cinema/*',
-    '/scenarios', '/scenarios/',
-    '/sound', '/sound/', '/sound/*',
-    '/studios/sound', '/studios/sound/', '/studios/sound/*',
-    '/models/hub/*',
-    '/design', '/design/', '/design/*',
-    '/studios/design/*',
-    '/studios/:studioId/:scene', '/studios/:studioId/:scene/',
-    '/motion', '/motion/',
-    '/agent', '/agent/',
-  ];
-  app.on(['GET', 'HEAD'], legacyRedirectPaths, async (c, next) => {
-    const reqUrl = new URL(c.req.url);
-    const mergedBase = resolveMergedSiteBase(config, c.req.raw);
-    const match = resolveLegacyRedirect(reqUrl.pathname, reqUrl.search, '', {
-      ...legacyRedirectFlags,
-      // On the merged host, Game Shell and Motion Lane stay disabled just like the client router.
-      motionLane: Boolean(legacyRedirectFlags.motionLane) && !mergedBase,
-      gameShellEnabled: Boolean(legacyRedirectFlags.gameShellEnabled) && !mergedBase,
-    });
-    if (!match) return next();
-    const page = await preparePage(c, true);
-    if (page.redirect) {
-      const location = page.redirect.headers.get('location');
-      if (location) {
-        const rolloutUrl = new URL(location);
-        const pagePrefix = config.APP_MERGED_SITE_PAGE_PREFIX;
-        if (rolloutUrl.pathname === pagePrefix || rolloutUrl.pathname.startsWith(pagePrefix + '/')) {
-          const mergedTarget = mergedStudioPath(match.target);
-          const headers = new Headers(page.redirect.headers);
-          headers.set('Location', `${rolloutUrl.origin}${pagePrefix}${mergedTarget}`);
-          return new Response(null, { status: 302, headers });
-        }
-      }
-      return page.redirect;
-    }
-    const destination = mergedBase ? mergedStudioPath(match.target) : match.target;
-    const status = match.tier === 'permanent' && !page.eligible ? 301 : 302;
-    const headers = new Headers({ Location: destination });
-    if (status === 302) {
-      headers.set('Cache-Control', 'no-store');
-    }
-    if (config.APP_MERGED_SITE_ORIGIN) {
-      headers.set('Vary', appendVary(headers.get('Vary'), 'X-OD-Public-Origin'));
-    }
-    return page.finish(new Response(null, { status, headers }));
-  });
+  registerLegacyPageRedirects(app, { config, preparePage, designStudioEnabled, gameStudioEnabled: isCloudBridgeEnabled(config), motionLane });
 
   // -------------------------------------------------------------------------
   // 2. Auth & OAuth 2.1 Routes (`/auth/*`, `/.well-known/*`, `/oauth/*`, `/motion-api/tokens*`)

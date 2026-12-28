@@ -121,13 +121,8 @@ function templateShelfTarget(value: ExploreTemplateFilter | null) {
 }
 
 const templateVideoDestination = mediaEditorDestination('text-to-video');
-const DEPRECATED_DISCOVERY_STUDIO_IDS = new Set<string>(['3d', 'shorts', 'explainer', 'marketing']);
-const discoveryStudios = [
-  motionStudio,
-  ...creativeStudios.filter(
-    studio => studio.surface !== 'editor' && studio.id !== 'game' && !DEPRECATED_DISCOVERY_STUDIO_IDS.has(studio.id),
-  ),
-];
+const deprecatedDiscoveryIds = new Set<string>(['3d', 'shorts', 'explainer', 'marketing']);
+const discoveryStudios = [motionStudio, ...creativeStudios.filter(s => s.surface !== 'editor' && s.id !== 'game' && !deprecatedDiscoveryIds.has(s.id))];
 const mediaCollections = {
   image: { title: 'Image creation', description: 'Create an image from a description or edit a reference image.' },
   video: { title: 'Cinematic shots', description: 'Create a video shot from text or bring a still frame to life.' },
@@ -327,14 +322,7 @@ const StudioCollection = memo(function StudioCollection({ active, studio, medium
   const videoEditor = studio.id === 'cinema' ? mediaEditorDestination('text-to-video') : null;
   const mediaEditor = imageEditor ?? videoEditor;
   const openCollection = () => {
-    if (mediaEditor) {
-      track('explore_collection', 'open_scene', {
-        ...destinationTarget(mediaEditor),
-        collection: imageEditor ? 'image' : 'video',
-      });
-      onNavigate(mediaEditor);
-      return;
-    }
+    if (mediaEditor) { track('explore_collection', 'open_scene', { ...destinationTarget(mediaEditor), collection: imageEditor ? 'image' : 'video' }); onNavigate(mediaEditor); return; }
     track('explore_collection', 'open_studio', { studio: studio.id, collection: studio.id });
     onChooseStudio(studio);
   };
@@ -407,12 +395,7 @@ function FeaturedStudios({ onOpenGame, onSkill, onNavigate, onChooseStudio }: {
       </HorizontalRail>
       {studios.map(([id, studio]) => <TabPanel key={id} value={id} className="om-route-surface">
         <ExploreGridPreview cards={cards[id]} sectionLabel={studio.title} className="om-explore-cover-preview om-explore-studio-preview" onViewAll={() => {
-          if (id === 'cinema') {
-            const target = mediaEditorDestination('text-to-video');
-            track('explore_collection', 'open_scene', { ...destinationTarget(target), collection: 'featured_studios' });
-            onNavigate(target);
-            return;
-          }
+          if (id === 'cinema') { const target = mediaEditorDestination('text-to-video'); track('explore_collection', 'open_scene', { ...destinationTarget(target), collection: 'featured_studios' }); onNavigate(target); return; }
           track('explore_collection', 'open_studio', { studio: studio.id, collection: 'featured_studios' });
           onChooseStudio(studio);
         }} />

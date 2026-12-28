@@ -47,7 +47,7 @@ export interface LegacyRedirectMatch {
  * `/studios/* -> mergedStudioPath` 302 rewrite so `/studio/studios/<id>` resolves
  * to its canonical destination in a single redirect hop.
  */
-export const DEPRECATED_MERGED_STUDIOS: ReadonlySet<string> = new Set([
+const DEPRECATED_MERGED_STUDIOS: ReadonlySet<string> = new Set([
   '3d',
   'shorts',
   'explainer',
@@ -55,6 +55,10 @@ export const DEPRECATED_MERGED_STUDIOS: ReadonlySet<string> = new Set([
   'cinema',
   'sound',
 ]);
+
+export function isDeprecatedMergedStudioSegment(segment: string): boolean {
+  return DEPRECATED_MERGED_STUDIOS.has(segment);
+}
 
 /** Valid `/audio/:tab` tabs (1:1 parity with `SOUND_TABS` in `studio/src/motion/soundTabMeta.ts`). */
 export const CANONICAL_SOUND_TAB_IDS = [

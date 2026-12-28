@@ -407,6 +407,7 @@ test('shared legacy redirect engine enforces Tier A permanent deprecations, Tier
     CANONICAL_SOUND_TAB_IDS,
     canonicalizeAuthReturnUrl,
     isDeprecatedMergedStudioPath,
+    isDeprecatedMergedStudioSegment,
     isStudioDesignHtmlScenarioPath,
     resolveLegacyRedirect,
   } = await import('../shared/legacy-redirects.ts');
@@ -567,6 +568,12 @@ test('shared legacy redirect engine enforces Tier A permanent deprecations, Tier
     '/studios//3d',
   ]) {
     assert.equal(isDeprecatedMergedStudioPath(nonBypass), false, nonBypass);
+  }
+  for (const deprecatedSeg of ['3d', 'shorts', 'explainer', 'marketing', 'cinema', 'sound']) {
+    assert.equal(isDeprecatedMergedStudioSegment(deprecatedSeg), true, deprecatedSeg);
+  }
+  for (const activeSeg of ['game', 'motion', 'design', 'tv', 'ads']) {
+    assert.equal(isDeprecatedMergedStudioSegment(activeSeg), false, activeSeg);
   }
 
   // Prefixed merged-site `/studios/design/<htmlScenario>` allowlist guard

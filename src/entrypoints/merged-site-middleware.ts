@@ -5,8 +5,8 @@
  * application frame them also let the merged host frame them. With the switches off it is not installed at all.
  */
 import {
-  DEPRECATED_MERGED_STUDIOS,
   isDeprecatedMergedStudioPath,
+  isDeprecatedMergedStudioSegment,
   isStudioDesignHtmlScenarioPath,
 } from '../../shared/legacy-redirects.ts';
 import { internalStudioPath, mergedStudioPath } from '../../shared/merged-studio-path.ts';
@@ -273,7 +273,7 @@ export function installMergedSite<E extends Env>(app: Hono<E>, config: MergedSit
         // Fall through to the prefixed dispatch below so Hono redirects in 1 hop when design flags are enabled.
       } else {
         const studioSeg = relative.slice('/studios/'.length).split('/', 1)[0];
-        if (!DEPRECATED_MERGED_STUDIOS.has(studioSeg)) {
+        if (!isDeprecatedMergedStudioSegment(studioSeg)) {
           const canonical = mergedStudioPath(relative);
           if (canonical !== relative) {
             return new Response(null, { status: 302, headers: { Location: prefix + canonical + url.search, 'Cache-Control': 'no-store' } });

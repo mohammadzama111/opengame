@@ -24,7 +24,7 @@ import { useProjectArchives } from './ProjectArchives';
 import type { GalleryTemplate } from '../../../shared/catalog';
 import type { EntitlementHookId } from '../../../shared/entitlement-hooks';
 import type { McpClient } from './mcpClients';
-import { creativeStudios, findTechniqueStudio, type CreativeStudio, type TechniqueStudio } from '../../../shared/studio-catalog';
+import { creativeStudios, type CreativeStudio, type TechniqueStudio } from '../../../shared/studio-catalog';
 import type { Modality } from '../../../shared/gateway';
 import { mediaEditorDestination, scenesForStudio, studioDestination, studioDraftKey, type StudioDestination } from './studioDestinations';
 import { findMediaShowcaseHubTarget } from './mediaHubTargets';
@@ -75,7 +75,7 @@ import { dismissBannerToday, shouldShowBlackFridayBanner, useExploreCampaign, us
 import { reportSignInClick, type McpEntry } from './pageTracking';
 import { WorkspaceProjectsButton } from './WorkspaceProjectsButton';
 import { changesWorkspaceDestination, isLegacyWorkspaceHref, isUnsettledModelHubHref, readWorkspacePage, resolveAgentModeRoutePatch, shouldDeferSuperAgentHandoffAnnounce, unresolvedCreateSceneId, workspacePageHref, type DesignSceneTarget, type SettingsSection, type StudioRouteFlags, type SuperAgentRouteMode, type WorkspacePage, type WorkspacePagePatch } from './workspacePageRouting';
-import { deriveSuperAgentReturnSource, resolveChooseStudioCanonicalPatch, resolveOpenDesignScenePatch, resolveSuperAgentReturnPatch } from './workspaceFrameRouting';
+import { deriveSuperAgentReturnSource, resolveChooseStudioCanonicalPatch, resolveOpenDesignScenePatch, resolveScenarioHubPatch, resolveSuperAgentReturnPatch } from './workspaceFrameRouting';
 import { peekCachedGateway } from './gatewayClient';
 import { useCheckoutReturnRefresh } from './entitlementAttribution';
 import { studioHref } from '../utils/publicBase';
@@ -879,13 +879,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     chromeSettingsOpen,
   ]);
   const openSkill = (skill: string, mode?: 'sidebar-search') => {
-    // Only Marketing Studio (`ads`) owns inline technique routes; deprecated studios (`3d`, `shorts`,
-    // `explainer`, `marketing`) and non-technique hubs (`game`, `tv`) open `/skills/<skill>` cleanly.
-    const specialty = openAdsEnabled
-      ? creativeStudios.find((entry): entry is TechniqueStudio =>
-          entry.id === 'ads' && entry.surface === 'techniques' && entry.techniques.some(id => id === skill),
-        )
-      : undefined;
+    const specialty = openAdsEnabled ? creativeStudios.find((entry): entry is TechniqueStudio => entry.id === 'ads' && entry.surface === 'techniques' && entry.techniques.some(id => id === skill)) : undefined;
     navigatePage({ ...(specialty ? { specialty } : { skills: true }), skill, templates: false, ...lastExplore.current }, false, mode);
   };
   const selectAssetRoute = useCallback((assetId: string | null, assetVersion: string | null) => {
@@ -957,18 +951,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     openStandaloneModelHub(modelHub);
   };
   const openScenarioHub = useCallback((fromPage = false) => {
-    if (openAdsEnabled) {
-      const adsStudio = findTechniqueStudio('ads');
-      if (adsStudio) {
-        navigatePage(
-          { specialty: adsStudio, skill: null, settings: null, assets: false, skills: false, templates: false, ...lastExplore.current },
-          false,
-          fromPage ? 'from-page' : undefined,
-        );
-        return;
-      }
-    }
-    navigatePage({ scenarioHub: true, scenarioCategory: null, templates: false, ...lastExplore.current }, false, fromPage ? 'from-page' : undefined);
+    navigatePage(resolveScenarioHubPatch(openAdsEnabled, lastExplore.current), false, fromPage ? 'from-page' : undefined);
   }, [navigatePage, openAdsEnabled]);
   const openScenario = useCallback((scenario: ScenarioId, runId?: string, fromPage = false, scenarioEntry?: WorkspacePage['scenarioEntry']) => {
     navigatePage({ scenario, scenarioEntry, scenarioRun: runId ?? null, scenarioStep: null, templates: false, ...lastExplore.current }, false, fromPage ? 'from-page' : undefined);
@@ -1345,18 +1328,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       navigatePage({ settings: 'mcp', templates: false }, false, 'sidebar-search');
     },
     onOpenScenario: workflowsEnabled ? scenario => navigatePage({ scenario, templates: false, ...lastExplore.current }, false, 'sidebar-search') : undefined,
-    onOpenScenarioHub: workflowsEnabled
-      ? () => {
-          const adsStudio = openAdsEnabled ? findTechniqueStudio('ads') : undefined;
-          navigatePage(
-            adsStudio
-              ? { specialty: adsStudio, skill: null, settings: null, assets: false, skills: false, templates: false, ...lastExplore.current }
-              : { scenarioHub: true, templates: false, ...lastExplore.current },
-            false,
-            'sidebar-search',
-          );
-        }
-      : () => openPage('inspiration'),
+    onOpenScenarioHub: workflowsEnabled ? () => navigatePage(resolveScenarioHubPatch(openAdsEnabled, lastExplore.current), false, 'sidebar-search') : () => openPage('inspiration'),
     onOpenDesignScene: designScene => openDesignScene(designScene, 'sidebar-search'),
   };
   const appNavProps: AppNavigationProps = {

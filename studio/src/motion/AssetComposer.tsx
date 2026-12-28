@@ -28,8 +28,7 @@ import { openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
 import {
   armGuestStudioAutoSubmit,
   clearGuestStudioAutoSubmit,
-  currentReturnToPath,
-  matchesAuthReturnPath,
+  currentReturnToPath, matchesAuthReturnPath,
   hasPendingGuestStudioAutoSubmit,
   savePersistedStudioDraft,
 } from './authRecoveryStore';
