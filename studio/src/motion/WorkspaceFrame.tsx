@@ -1176,6 +1176,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const navStandaloneMcp = navPage.settings === 'mcp' && !navPage.mcpInSettings;
   const navSettings = navTemplatesPage || navStandaloneMcp ? null : navPage.settings;
   const navSuperAgentActive = navPage.superAgent && !navSettings && !navTemplatesPage;
+  const navOdiActive = Boolean(navPage.odi) && !navSettings && !navTemplatesPage;
   const helpInSidebar = navPage.workflowApps || (narrow && (navSuperAgentActive || (!navSettings && !navTemplatesPage && navPage.specialty?.id === 'game')));
   const navCurrentPage = navTemplatesPage || navPage.explore || ((Boolean(navPage.modelHub) || Boolean(navPage.modelOverview)) && !navSettings) || (navPage.skills && !navSettings) ? 'explore' : navStandaloneMcp ? 'mcp' : (navPage.plugins && !navSettings) ? 'plugins' : navSuperAgentActive ? 'agent' : null;
   const navEditorRoute = !navStandaloneMcp && !navSettings && !isWorkspacePageOpen(navPage, navTemplatesPage);
@@ -1315,7 +1316,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       ? (navPage.scenario ?? (navPage.scenarioHub ? 'hub' : null))
       : null,
     settings: navSettings,
-    odiActive: Boolean(navPage.odi) && !navSettings && !navTemplatesPage,
+    odiActive: navOdiActive,
     trackingPage: navTrackingPage,
     onNewTask: openNewAgentTask,
     onOpenOdi: openOdi,
@@ -1449,7 +1450,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
                 />
               )}
               <div className="motion-workspace">
-                {cloudWeb && !hostChrome && !presentation.embedded && !navPage.workflowApps && (!dockWorkspaceRail || !appSidebarOpen || narrow) && <div className="om-app-floating-login-bonus">
+                {cloudWeb && !hostChrome && !presentation.embedded && !navPage.workflowApps && !navOdiActive && navSettings !== 'channels' && (!dockWorkspaceRail || !appSidebarOpen || narrow) && <div className="om-app-floating-login-bonus">
                   <SidebarLoginBonusCard page={navTrackingPage} guest={hostedAccount?.state === 'signed-out'} oneTapSettled={oneTapSettled && !campaignModalOpen} suppressed={campaignModalOpen} onActivateFreeImage={openFreeImageStudio} />
                 </div>}
       {isRoutePending && <div className="motion-route-progress" role="progressbar" aria-hidden="true" />}
@@ -1557,7 +1558,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     </div>
     </Dialog.Root>
     <OverlayLayer {...overlaySharedProps} placement="portal" />
-    {!editorRoute && !hostChrome && !helpInSidebar && !(Boolean(navPage.odi) && !navSettings && !navTemplatesPage) && <HelpMenu />}
+    {!editorRoute && !hostChrome && !helpInSidebar && !navOdiActive && <HelpMenu />}
     {cloudWeb && <EntitlementModalHost />}
     <MonetizationGateModal />
     {magi2Activated && (
