@@ -66,12 +66,9 @@ ancestor or bind after insertion. An initialization-time lookup cannot bind a
 detail or cart action that does not exist yet. Reopening a view must retain a
 working handler without accumulating duplicate actions.
 
-Meet the quality floor below while authoring the source, then use the Skill's
-browser review to verify it in headless Chromium across target
-viewports before delivery (checking layout/overflow, real interactive flows,
-console/page errors, broken images, and visual screenshots). Present the
-verified artifact to the user, and disclose any unrun checks or residual risks
-honestly in the delivery summary.
+Meet the quality floor below while authoring the source. Follow the Skill's
+verification step for the current host and disclose unrun checks or residual
+risks in the delivery summary.
 
 ## Build Requirements
 
@@ -360,7 +357,7 @@ abstractions solely to follow this guidance.
 
 ### Quality floor
 
-Meet the following before presenting the prototype (and verify in headless Chromium):
+Meet the following before presenting the prototype.
 
 - Font references resolve; layout carries no overflow or clipping risk;
   alignment structure is complete.
