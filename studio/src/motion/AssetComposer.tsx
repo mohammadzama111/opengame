@@ -1,10 +1,11 @@
+import { useGenerationSubmit } from './useStudioDraftBoundary';
 import { FormItem } from 'open-design-ui-studio/form';
 import { studioDefaultValues } from './generationDefaults';
 import { useComposerGrant } from './useComposerGrant';
 import { useComposerUploads } from './useComposerUploads';
 import './signupGrant.css';
 import { trackNb3GiftJob } from './nb3GiftRefresh';
-import { getPrivateStorageEpoch, getPrivateSwrIdentity } from './swrCache';
+import { getPrivateSwrIdentity } from './swrCache';
 import { NB3_FLAGSHIP_MODEL, NB3_LITE_MODEL, signupGrantImageModel, signupImageParameters } from '../../../shared/signup-grant';
 import { useCreationModels } from './useCreationModels';
 import { Button } from 'open-design-ui-studio/button';
@@ -437,8 +438,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   }, [grantJob, refreshAccount]);
   const promptOptional = Boolean(featureRule?.promptOptional || (activeCapability && !activeCapability.input.promptRequired));
   const promptReady = Boolean(draft.prompt.trim() || promptOptional);
-  const draftEpoch = getPrivateStorageEpoch();
-  const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});
+  const { draftEpoch, submitRef, onRecovered } = useGenerationSubmit(mounted);
   const submit = async (autoRetry = false) => {
     if (exhaustedGrant) { openGrantPricing('quota_exhausted'); return; }
     if (!selected || accountNotIncluded || !promptReady || busy || uploadingReferences || invalidReferences || capabilityBlocked) return;
@@ -562,10 +562,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
           studioId: effectiveStudioId,
           modality: draft.modality,
           provider: selected.provider,
-          onRecovered: () => {
-            if (!mounted.current) return;
-            return submitRef.current(true);
-          },
+          onRecovered,
         },
         { openModal: mounted.current },
       );

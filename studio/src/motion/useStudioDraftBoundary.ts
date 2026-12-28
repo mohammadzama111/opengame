@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { SkillParameters } from './skillCatalog';
 import type { AssetDraft } from './AssetComposer';
-import { getPrivateAccountLeaveEpoch, getPrivateSwrIdentity, isVerifyingPrivateOwner, subscribePrivateStorageInvalidation, subscribePrivateSwrIdentity } from './swrCache';
+import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch, isVerifyingPrivateOwner, subscribePrivateStorageInvalidation, subscribePrivateSwrIdentity } from './swrCache';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
-import { clearGuestStudioAutoSubmit, retireUnclaimedStudioIntent } from './authRecoveryStore';
+import { clearGuestStudioAutoSubmit, matchesAuthReturnPath, retireUnclaimedStudioIntent, type AuthPendingDraft } from './authRecoveryStore';
 import { guestActionStore, revokeGuestAction } from './guestAction';
 import { subscribeStudioDraftReset } from './studioDraftSession';
 
@@ -24,6 +24,24 @@ export function useOwnerVerification(refresh: (billing: boolean, coalesce: boole
     return () => window.removeEventListener('online', reconnect);
   }, [checking, refresh]);
   return checking;
+}
+
+export function useGenerationSubmit(mounted: { current: boolean }) {
+  const draftEpoch = getPrivateStorageEpoch();
+  const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});
+  const onRecovered = () => {
+    if (mounted.current && isCurrentPrivateStorageEpoch(draftEpoch)) return submitRef.current(true);
+  };
+  return { draftEpoch, submitRef, onRecovered };
+}
+
+export function useOpeningDraft({ pathname, search, hash }: Pick<Location, 'pathname' | 'search' | 'hash'>) {
+  const [opening, setOpening] = useState<{ draft: AuthPendingDraft; epoch: number } | null>(null);
+  useEffect(() => subscribePrivateStorageInvalidation(() => setOpening(null)), []);
+  useEffect(() => {
+    if (opening && !matchesAuthReturnPath(opening.draft.returnTo)) setOpening(null);
+  }, [opening, pathname, search, hash]);
+  return [opening, setOpening] as const;
 }
 
 export function useGuestAction() {
@@ -50,6 +68,7 @@ export function useStudioDraftBoundary(pathname = window.location.pathname) {
   // Replace the map on departure so callbacks on retired pages can never write into the new one.
   const ownerDrafts = useMemo(() => ({
     ownerEpoch,
+    studioDrafts: { current: new Map<string, AssetDraft>() },
     skillBriefs: { current: new Map<string, SkillParameters>() },
   }), [ownerEpoch]);
   const previousPath = useRef(pathname);
@@ -61,7 +80,7 @@ export function useStudioDraftBoundary(pathname = window.location.pathname) {
     window.addEventListener('pagehide', leaveSignedInPage);
     return () => window.removeEventListener('pagehide', leaveSignedInPage);
   }, []);
-  const studioDrafts = useRef(new Map<string, AssetDraft>());
+  const { studioDrafts } = ownerDrafts;
   const [studioVisit, setStudioVisit] = useState(0);
   // Opening a seeded Studio scene changes studioVisit but must preserve the library draft.
   const [assetLibraryEpoch, setAssetLibraryEpoch] = useState(0);
@@ -69,6 +88,6 @@ export function useStudioDraftBoundary(pathname = window.location.pathname) {
     studioDrafts.current.clear();
     setAssetLibraryEpoch(epoch => epoch + 1);
     setStudioVisit(visit => visit + 1);
-  }, retireUnclaimedStudioIntent), []);
-  return { ...ownerDrafts, studioDrafts, studioVisit, setStudioVisit, assetLibraryEpoch };
+  }, retireUnclaimedStudioIntent), [studioDrafts]);
+  return { ...ownerDrafts, studioVisit, setStudioVisit, assetLibraryEpoch };
 }

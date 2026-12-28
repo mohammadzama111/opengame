@@ -5,7 +5,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { RouteLoadingFallback } from '../router/RouteViewportSettings';
 import { clearAuthPendingDraft, readAuthPendingDraft, saveAuthPendingDraft } from './authRecoveryStore';
 import { consumeSuperAgentHandoffEntry, holdSuperAgentHandoff, homeBriefHandoff, queueSuperAgentHandoff } from './superAgentHandoff';
-import { beginPrivateOwnerVerification, setPrivateSwrIdentity } from './swrCache';
+import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
+import { safeLocalStorage } from '../utils/safeStorage';
+import { PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
+import { beginPrivateOwnerVerification, isVerifyingPrivateOwner, setPrivateSwrIdentity } from './swrCache';
 import { useStudioDraftBoundary } from './useStudioDraftBoundary';
 
 const owner = { userId: 'first', workspaceId: 'one' };
@@ -91,4 +94,19 @@ it('offers a localized retry after verification fails and prevents duplicate ret
     expect(retry).toHaveBeenCalledOnce();
     expect(button.disabled).toBe(false);
   } finally { act(() => root.unmount()); }
+});
+
+it('keeps the editor locked when another tab publishes a new scope before the local summary', () => {
+  setPrivateSwrIdentity(owner);
+  beginPrivateOwnerVerification();
+  const storageArea = safeLocalStorage()!;
+  storageArea.setItem(PRIVATE_SCOPE_STORAGE_KEY, 'second:two');
+  simulateBrowserEvent(window, new StorageEvent('storage', {
+    key: PRIVATE_SCOPE_STORAGE_KEY, oldValue: 'first:one', newValue: 'second:two', storageArea,
+  }));
+  expect(isVerifyingPrivateOwner()).toBe(true);
+  queueSuperAgentHandoff(brief, { announce: false });
+  setPrivateSwrIdentity(other);
+  expect(isVerifyingPrivateOwner()).toBe(false);
+  expect(consumeSuperAgentHandoffEntry()).toBeNull();
 });

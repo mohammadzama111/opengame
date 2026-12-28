@@ -4,7 +4,6 @@ import { normalizeAccountSummary, privateAccountIdentity } from './normalizeAcco
 import { takeBillingAccountRefresh } from './billingReturn';
 import { deferLogoutNavigation, motionLaneEnabled, redirectAfterLogout } from '../utils/motionLane';
 import type { CloudAccountSummary, CloudSummaryApiResponse, CloudSummaryEpochStamp } from './cloudAccountTypes';
-import { isDesktopApp } from '../utils/platformHost';
 import {
   dispatchCloudSignOutAccountChanged, hasDocumentCloudAuthMeta, isCloudSignOutDispatch, isKnownCloudGuest, markInitialAccountHydrationEvent,
   resolvePendingCloudDisklessMode, setCloudAuthHint, useCloudDisklessMode, useIsKnownCloudGuest,
@@ -21,6 +20,7 @@ import { trackV2ElementViewedWithEntryId } from './trackingV2';
 import { startAccountLogin } from './accountLogin';
 import { finishHostedSignoutNavigation, isSigningOut, releaseHostedSignout, requestStudioLogout, shareHostedSignout, useSigningOut } from './hostedSignout';
 import { mergedSignoutEnabled, bindStudioSignoutOwner, noteOdSessionAccount, signOutMergedSiteAmrSessionBeforeNavigation, subscribeMergedSessionChanges, type MergedSessionSource, type MergedSessionState } from './odSessionChannel';
+import { isDesktopApp } from '../utils/platformHost';
 export { buildLoginUrl } from './accountLogin';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -712,7 +712,6 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
       }
       syncAccountAttributionBoundary(value);
       setMotionSignedIn(value.state === 'signed-in');
-      let identityChanged = false;
       const previousHostedState = hostedAccountSummary?.state ?? null;
       if (cloud) {
         if (value.state === 'signed-in') {
@@ -723,10 +722,9 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
           invalidateCloudBillingSummary();
           if (hasDocumentCloudAuthMeta()) setCloudAuthHint('guest');
         }
-        identityChanged = setPrivateSwrIdentity(identity);
       }
-      if (cloud) publishHostedAccount(value, result?.confirmedGuest);
-      else setLocalAccount(value);
+      const identityChanged = cloud && setPrivateSwrIdentity(identity);
+      updateAccount(value, result?.confirmedGuest);
       setError(false);
       if (identityChanged) {
         if (motionLaneEnabled() && value.state === 'signed-in' && result?.raw?.authenticated === true) {
@@ -762,7 +760,7 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
       stamp.resumeOneTap?.();
       if (cloud && checkingLogout === pendingMergedSessionSignOut && !superseded()) pendingMergedSessionSignOut = null;
     }
-  }, [cloud, setAccount]);
+  }, [cloud, setAccount, updateAccount]);
   useEffect(() => {
     if (!enabled) return;
     if (eager) {

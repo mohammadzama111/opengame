@@ -113,7 +113,9 @@ function invalidatePrivateAccountCaches(
     clearSwrScope('private');
   }
   if (storageBoundary) {
-    verifyingOwner = false;
+    // Remote storage can retire the old editor, but only a local summary can unlock the next one.
+    verifyingOwner = remote && leavingAccount && !!getPrivateSwrIdentity();
+    if (remote) scopeVerifiedInTab = false;
     if (remote || !getPrivateSwrIdentity()) retireWorkspaceRetry(getPrivateSwrIdentity());
     if (!remote) {
       try {

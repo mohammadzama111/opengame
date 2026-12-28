@@ -1,3 +1,4 @@
+import { useGenerationSubmit } from './useStudioDraftBoundary';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { CloudEmptyModelsNotice, isCloudEmptyCatalog, isUnifiedCloudGateway } from './ProviderSetupNotice';
 import { upgradePlan, useAccountSummary } from './AccountSettings';
@@ -27,7 +28,6 @@ import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import type { AssetDraft } from './AssetComposer';
-import { getPrivateStorageEpoch } from './swrCache';
 import { assetRequest } from './assetClient';
 import { findPreferredTemplateModel } from './creationModels';
 import { supportsScene } from './creativeStudios';
@@ -265,8 +265,7 @@ export function SoundComposer({
   const tags = tabId === 'sfx' ? SOUND_SFX_TAGS : SOUND_MUSIC_TAGS;
   const showStarterChips = effectiveTab === 'music' || effectiveTab === 'sfx' || effectiveTab === 'speech';
 
-  const draftEpoch = getPrivateStorageEpoch();
-  const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});
+  const { draftEpoch, submitRef, onRecovered } = useGenerationSubmit(mounted);
   const submit = async (autoRetry = false) => {
     if (!selected || accountNotIncluded || !promptReady || promptTooLong || !referencesReady || busy) return;
     setBusy(true);
@@ -317,10 +316,7 @@ export function SoundComposer({
           studioId,
           modality: 'audio',
           provider: selected.provider,
-          onRecovered: () => {
-            if (!mounted.current) return;
-            return submitRef.current(true);
-          },
+          onRecovered,
         },
         { openModal: mounted.current },
       );

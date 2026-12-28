@@ -1,7 +1,7 @@
 import { WorkspaceSidebar } from './WorkspaceSidebar';
 import { RouteLoadingFallback } from '../router/RouteViewportSettings';
 import { beginGuestAction, verifyGuestLoginReturn } from './guestAction';
-import { useGuestLoginReturn, useOwnerVerification, useStudioDraftBoundary } from './useStudioDraftBoundary';
+import { useGuestLoginReturn, useOpeningDraft, useOwnerVerification, useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { preloadWorkspaceSurface } from './workspacePreload';
 import { motionLaneEnabled } from '../utils/motionLane';
 import { useNb3GiftJobRefresh } from './nb3GiftRefresh';
@@ -9,7 +9,7 @@ import { queueSuperAgentHandoff } from './superAgentHandoff';
 import { type SuperAgentHandoffPayload } from '../../../shared/capability-hub';
 import { AuthRecoveryNotice } from './authRecovery';
 import { hostedPopupApi } from '../utils/hostedPopup';
-import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch, subscribePrivateStorageInvalidation } from './swrCache';
+import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch } from './swrCache';
 import { clearAuthPendingDraft, currentReturnToPath, hasPreservedUnsavedDraft, isHomeBriefDraftAction, matchesAuthReturnPath, readAuthPendingDraft, saveAuthPendingDraft, type AuthPendingDraft } from './authRecoveryStore';
 import { buildLoginUrl, useAccountSummary } from './AccountSettings';
 import { ArtifactViewActive } from './ArtifactViewState';
@@ -506,11 +506,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       // Ignore history API restrictions in embedded frames.
     }
   }, [guestMode, onInvalidProject, page.explore, page.motion, page.settings, page.assets, page.studio]);
-  const [opening, setOpening] = useState<{ draft: AuthPendingDraft; epoch: number } | null>(null);
-  useEffect(() => subscribePrivateStorageInvalidation(() => setOpening(null)), []);
-  useEffect(() => {
-    if (opening && !matchesAuthReturnPath(opening.draft.returnTo)) setOpening(null);
-  }, [opening, routerLocation.pathname, routerLocation.search, routerLocation.hash]);
+  const [opening, setOpening] = useOpeningDraft(routerLocation);
   const startGuestSignIn = useCallback((intent: GuestSignInIntent) => {
     const returnTo = currentReturnToPath();
     const isHomeBrief = isHomeBriefDraftAction(intent.action);
@@ -637,13 +633,11 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   useEffect(() => () => window.clearTimeout(autoResumeTimer.current), []);
   useEffect(() => {
     const epoch = getPrivateStorageEpoch();
-    if (checkingOwner || !isCurrentPrivateStorageEpoch(epoch)) return;
-    const pending = readAuthPendingDraft();
+    const pending = checkingOwner ? null : readAuthPendingDraft();
     if (!pending?.autoResume) return;
     if (isHomeBriefDraftAction(pending.action) || pending.action === 'remix_game') return;
     const isGameDraft = pending.action === 'game_reaction' || pending.action === 'game_favorite';
-    const hostedSignedOut =
-      hostedAccount?.state === 'signed-out' || hostedAccount?.state === 'reauth-required';
+    const hostedSignedOut = hostedAccount?.state === 'signed-out' || hostedAccount?.state === 'reauth-required';
     if (isGameDraft) {
       if (guestMode || hostedSignedOut || (hostedAccount?.state !== 'signed-in' && !workspace.status)) return;
     } else {

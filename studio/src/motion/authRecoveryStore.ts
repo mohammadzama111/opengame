@@ -345,7 +345,13 @@ type StoredDraft = AuthPendingDraft & { recoveryOwner?: string | null; awaitingL
 
 function endGuestRecoveryLogin() {
   const draft = storedPendingDraft(Date.now());
-  if (draft?.recoveryOwner === null && draft.awaitingLogin) clearAuthPendingDraft();
+  if (draft?.recoveryOwner !== null || !draft.awaitingLogin) return;
+  try {
+    studioSessionStorage()?.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify({ ...draft, awaitingLogin: false }));
+  } catch {
+    clearAuthPendingDraft();
+    console.warn('[auth] Could not cancel guest draft recovery.');
+  }
 }
 
 subscribeRemoteAccountChange(change => {
@@ -362,6 +368,7 @@ export function beginGuestRecoveryLogin(signal?: AbortSignal): boolean {
     signal?.addEventListener('abort', endGuestRecoveryLogin, { once: true });
     return true;
   } catch {
+    console.warn('[auth] Could not save the pending draft for manual recovery.');
     return false;
   }
 }

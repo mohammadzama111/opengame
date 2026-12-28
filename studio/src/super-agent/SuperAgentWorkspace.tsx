@@ -1779,9 +1779,10 @@ export function SuperAgentWorkspace({
 
   const applyPendingHandoff = useCallback(() => {
     if (!active) return;
-    const entry = consumeSuperAgentHandoffEntry(holdHandoff);
+    const entry = consumeSuperAgentHandoffEntry();
     if (!entry) return;
     const { payload } = entry;
+    if (!ownsHandoff(entry)) return holdHandoff(payload);
     const seq = ++handoffSeqRef.current;
     if (payload.existingChatId) {
       // A publish panel opened outside its conversation (a standalone preview): go there first.

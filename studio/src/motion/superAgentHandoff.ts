@@ -130,16 +130,13 @@ export function holdSuperAgentHandoff(
   notifySnapshotListeners();
 }
 
-export function consumeSuperAgentHandoffEntry(onRejected?: (payload: SuperAgentHandoffPayload) => void): PendingSuperAgentHandoffEntry | null {
+export function consumeSuperAgentHandoffEntry(): PendingSuperAgentHandoffEntry | null {
   const next = getPendingHandoffSnapshot();
   if (!next) return null;
   pendingEntry = null;
   notifySnapshotListeners();
-  if (!ownsHandoff(next)) {
-    onRejected?.(next.payload);
-    return null;
-  }
-  return next;
+  // Bound submissions still go to the workspace, which holds rejected drafts for manual retry.
+  return next.payload.submission || ownsHandoff(next) ? next : null;
 }
 
 export function consumeSuperAgentHandoff(): SuperAgentHandoffPayload | null {

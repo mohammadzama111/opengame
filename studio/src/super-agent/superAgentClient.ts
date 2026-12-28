@@ -1,4 +1,4 @@
-import { AcceptedChatOutsideScope, captureChatResponseScope } from '../utils/chatResponseScope';
+import { AcceptedChatOutsideScope, assertChatDispatch, captureChatResponseScope } from '../utils/chatResponseScope';
 import type { NewChat } from './chatSend';
 import { captureChatSubmission } from '../motion/chatOwnerBinding';
 import { chatHeaders, type ChatSubmission } from '../../../shared/chat-submission';
@@ -29,7 +29,7 @@ import { createGameEventSource, gameFetch, gamePageHideHandler, onGameApiDispose
 import { AssetUploadError } from '../motion/assetUploadError';
 import { isClientCacheEnabled } from '../utils/clientCacheMode';
 import { getCachedCloudDisklessMode, isKnownCloudGuest, subscribeCloudDisklessMode } from '../utils/cloudRuntime';
-import { getPrivateCacheEpoch, getPrivateSwrIdentity, isVerifyingPrivateOwner, subscribePrivateCacheInvalidation } from '../motion/swrCache';
+import { getPrivateCacheEpoch, getPrivateSwrIdentity, subscribePrivateCacheInvalidation } from '../motion/swrCache';
 import {
   ANNOTATION_PNG_MAX_BYTES,
   compressAnnotationPngDataUrl,
@@ -203,10 +203,7 @@ async function saRequest<T>(path: string, method = 'GET', body?: unknown, signal
   const owner = synchronizeCacheOwner();
   const scope = submission && owner !== 'local' ? captureChatResponseScope(submission) : undefined;
   const headers = submission ? await chatHeaders(submission) : {};
-  if ((method !== 'GET' && path.startsWith('/chats') && isVerifyingPrivateOwner())
-    || (submission?.canDispatch && !submission.canDispatch(submission))) {
-    throw new DOMException('The active workspace changed.', 'AbortError');
-  }
+  assertChatDispatch(method, path, submission);
   const response = await gameFetch(`${SUPER_AGENT_API}${path}`, {
     method,
     ...(signal ? { signal } : {}),
