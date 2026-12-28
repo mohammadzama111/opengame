@@ -47,3 +47,14 @@ it.each(['default', 'video-hero'] as const)('filters a long %s model list with o
   expect(options).toHaveLength(1);
   expect(options[0].textContent).toContain('PixVerse V7');
 });
+
+it('adapts monochrome provider fallbacks without inverting color model artwork', async () => {
+  await openPicker('video-hero');
+  const rows = [...document.querySelectorAll('.om-picker-popover [role="option"]')];
+  const mark = (name: string) => rows.find(row => row.textContent?.includes(name))!
+    .querySelector('.om-provider-avatar[data-mark="true"]')!;
+  for (const label of ['Kling 4.5 Preview', 'PixVerse V7']) {
+    expect(mark(label).getAttribute('data-monochrome')).toBe('true');
+  }
+  expect(mark('Seedance').hasAttribute('data-monochrome')).toBe(false);
+});
