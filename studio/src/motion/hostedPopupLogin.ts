@@ -5,6 +5,7 @@ import { buildLoginUrl } from './accountLogin';
 import { cancelAuthPendingIntent } from './authRecoveryStore';
 import { markOdSilentSignInResolved, odSilentSignInFrame, silentSignInFrameUrl } from './odSilentSignIn';
 import { createAuthPopupAttemptId, openAuthPopup } from './popupAuth';
+import { retireStudioDrafts } from './studioDraftSession';
 import { getV2ActivePageContext } from './trackingV2';
 import { dispatchPrivateAccountChanged, getPrivateStorageEpoch, subscribePrivateAccountChanged } from './swrCache';
 
@@ -62,8 +63,15 @@ export function beginStudioLogin(options: Options) {
   if (!options.preserveAutoSubmit) cancelAuthPendingIntent();
   // A guest probe can confirm this exchange before its own summary is decoded.
   let expectedLogin: string | undefined;
+  // The guest typed this draft for the popup account. First sign-in adopts guest drafts,
+  // so another confirmed account must not inherit the text.
+  const rejectAccount = () => {
+    cancel();
+    retireStudioDrafts();
+  };
   const unsubscribe = subscribePrivateAccountChanged(verifiedLogin => {
-    if (!verifiedLogin || verifiedLogin !== expectedLogin) cancel();
+    if (verifiedLogin && expectedLogin && verifiedLogin !== expectedLogin) rejectAccount();
+    else if (!verifiedLogin || verifiedLogin !== expectedLogin) cancel();
   });
   let waitingForProvider = false;
   let exchanging = false;
@@ -120,7 +128,7 @@ export function beginStudioLogin(options: Options) {
       if (!current()) return;
       const confirmed = await syncHostedAccountAfterSignIn(account => {
         if (account.appUserId === actual.appUserId) return current();
-        if (options.preserveAutoSubmit) cancel();
+        if (options.preserveAutoSubmit) rejectAccount();
         return false;
       });
       if (!confirmed) return fallback();

@@ -68,7 +68,7 @@ export function bindStudioStorage(storage: Storage, shared: Storage | null, scop
   storage.setItem(ownerKey, binding);
 }
 
-function retireStudioDrafts() {
+export function retireStudioDrafts() {
   try {
     const storage = safeSessionStorage();
     if (storage) {

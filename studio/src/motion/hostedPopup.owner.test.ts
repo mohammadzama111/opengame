@@ -12,6 +12,7 @@ import * as popupAuth from './popupAuth';
 import { beginStudioLogin } from './hostedPopupLogin';
 import { odSilentSignInFrame } from './odSilentSignIn';
 import { installPrivateSession, readPrivateView, verifyPrivateSession } from './privateSession';
+import { subscribeStudioDraftReset } from './studioDraftSession';
 import { clearPrivateSwrCache, getPrivateSwrIdentity } from './swrCache';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 
@@ -88,6 +89,8 @@ it.each(['matching', 'switched', 'mismatched first summary', 'replaced session']
   let signedIn = false;
   const send = vi.fn();
   const cancel = vi.fn();
+  const resetEditor = vi.fn();
+  const unsubscribeEditor = subscribeStudioDraftReset(resetEditor, vi.fn());
   const redirect = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
   vi.spyOn(popupAuth, 'openAuthPopup').mockResolvedValue({ kind: 'success', verifiedViaSession: true });
   vi.spyOn(odSilentSignInFrame, 'run').mockReturnValue(frame.promise);
@@ -143,6 +146,10 @@ it.each(['matching', 'switched', 'mismatched first summary', 'replaced session']
         expect(getPrivateSwrIdentity()).toBe('other:workspace');
         expect(safeLocalStorage()?.getItem('motion.super-agent.read-result.first')).toBeNull();
         expect(readDraft()).toBeNull();
+      } else if (mode === 'mismatched first summary') {
+        expect(getPrivateSwrIdentity()).toBe('other:workspace');
+        expect(readDraft()).toBeNull();
+        expect(resetEditor).toHaveBeenCalled();
       } else {
         expect(readDraft()).toEqual({ text: 'guest prompt', autoSend: false });
       }
@@ -150,6 +157,7 @@ it.each(['matching', 'switched', 'mismatched first summary', 'replaced session']
   } finally {
     await act(async () => root.unmount());
     host.remove();
+    unsubscribeEditor();
     dispose();
     clearPrivateSwrCache();
     resetAccountSummaryCacheForTest();
