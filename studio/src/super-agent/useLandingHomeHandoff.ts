@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import type { LocalAgent } from '../../../shared/local-agents';
 import { currentGameUrl, replaceGameUrl } from '../gameHostBoundary/chrome';
 import { readHostedAccountSummary } from '../motion/AccountSettings';
+import { getPrivateAccountLeaveEpoch } from '../motion/swrCache';
 import { holdSuperAgentHandoff } from '../motion/superAgentHandoff';
 import { getCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { safeSessionStorage } from '../utils/safeStorage';
 import type { AgentSelection } from './ConversationStream';
 import type { SuperAgentCreationModeId } from './ModeResourceShowcase';
 import {
@@ -73,10 +75,28 @@ interface PendingModelDispatch {
   urlHref: string;
 }
 
-async function readHostedAccountIdentity(): Promise<HostedAccountIdentity | 'signed-out' | 'incomplete' | null> {
+// Record entry before any account or model lookup. A login redirect can return as
+// a fresh navigation with the same URL and no IndexedDB claim.
+function startLandingVisit(id: string) {
+  const key = 'om:studio:landing-visited:' + id;
+  try {
+    const storage = safeSessionStorage();
+    if (!storage || storage.getItem(key) !== null) return null;
+    storage.setItem(key, '1');
+    const navigation = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
+    if (storage.getItem(key) !== '1' || (navigation && navigation.type !== 'navigate')) return null;
+    return { id, leaveEpoch: getPrivateAccountLeaveEpoch() };
+  } catch {
+    console.warn('[useLandingHomeHandoff] Cannot verify first visit. Keeping the prompt for manual submission.');
+    return null;
+  }
+}
+
+async function readHostedAccountIdentity(onLogin?: () => void): Promise<HostedAccountIdentity | 'signed-out' | 'incomplete' | null> {
   try {
     // A cached summary can outlive a session or workspace change in another tab.
     const account = await readHostedAccountSummary(false, false);
+    if (account.state === 'signed-out' || account.state === 'reauth-required') onLogin?.();
     if (account.state === 'signed-out') return 'signed-out';
     if (account.state !== 'signed-in') return null;
     const appUserId = account.appUserId?.trim();
@@ -182,11 +202,22 @@ function useStudioLandingHomeHandoff({
   const mounted = useRef(false);
   const completed = useRef<string | null>(null);
   const waitingForQueue = useRef<string | null>(null);
+  const visit = useRef<ReturnType<typeof startLandingVisit> | undefined>(undefined);
+  const uninterrupted = useCallback((id: string) =>
+    visit.current?.id === id && visit.current.leaveEpoch === getPrivateAccountLeaveEpoch(), []);
   const lastAttemptEpoch = useRef(cloudAccountEpoch);
   const lastLoaded = useRef(agentsLoaded);
   useEffect(() => {
     mounted.current = true;
+    const interrupt = () => { visit.current = null; };
+    const onShow = (event: PageTransitionEvent) => { if (event.persisted) interrupt(); };
+    window.addEventListener('pagehide', interrupt);
+    window.addEventListener('pageshow', onShow);
+    window.addEventListener('popstate', interrupt);
     return () => {
+      window.removeEventListener('pagehide', interrupt);
+      window.removeEventListener('pageshow', onShow);
+      window.removeEventListener('popstate', interrupt);
       mounted.current = false;
       window.clearTimeout(retry.current?.timer);
       clearReadLimit();
@@ -284,7 +315,7 @@ function useStudioLandingHomeHandoff({
         }
         return 'stop';
       }
-      return epoch === queued.epoch ? 'ready' : 'prefill';
+      return epoch === queued.epoch && uninterrupted(handoffId) ? 'ready' : 'prefill';
     };
     const result = await verify(Boolean(queued.targetModel));
     if (result === 'wait') return false;
@@ -370,15 +401,22 @@ function useStudioLandingHomeHandoff({
     if (routedChatIdRef.current) onChatIdChange(null, true, payload.mode ?? null);
     else applyPendingHandoff();
     return true;
-  }, [applyPendingHandoff, clear, conflict, markModelPicked, setSelection, onChatIdChange, remember, recoverPending, routedChatIdRef, stopForOwner, terminal, unlock]);
+  }, [applyPendingHandoff, clear, conflict, markModelPicked, setSelection, onChatIdChange, remember, recoverPending, routedChatIdRef, stopForOwner, terminal, uninterrupted, unlock]);
 
   useEffect(() => {
     if (!active || typeof window === 'undefined') {
+      if (visit.current) visit.current = null;
+      waitingForQueue.current = null;
       skipPointer.current = false;
       return;
     }
     const url = currentGameUrl();
     const explicitId = url.searchParams.get('home_handoff');
+    if (visit.current === undefined) visit.current = explicitId ? startLandingVisit(explicitId) : null;
+    if (cloudGuest || (visit.current && visit.current.id !== explicitId)) {
+      visit.current = null;
+      waitingForQueue.current = null;
+    }
     const link = readSuperAgentPromptLink(url.search);
     const hasLink = Boolean(link || url.searchParams.get('remix')?.trim());
     // Once this entry handled an explicit link, removing its query must not consume
@@ -512,7 +550,10 @@ function useStudioLandingHomeHandoff({
             if (!guestRead.current) return explainGuestFailure();
           }
           const check = guest ? guestRead.current : null;
-          const identity = verifyOwner ? await readHostedAccountIdentity() : null;
+          const identity = verifyOwner ? await readHostedAccountIdentity(() => {
+            // Ignore stale sign-out responses superseded by initial account hydration.
+            if (!accountEpochChanged()) visit.current = null;
+          }) : null;
           if (check && !retrying && (!verifyOwner || identity !== null)) {
             check.release();
             guestRead.current = null;
@@ -585,8 +626,7 @@ function useStudioLandingHomeHandoff({
           }
           const { record } = claimed;
           if (!mounted.current || currentGameUrl().href !== url.href) return;
-          const reload = (performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload';
-          let canAutoSend = !reload && !event.settled && claimed.canAutoSend && !attempt.claimed && !attempt.guestIdentityUncertain && record.rolloutAutoSend === true &&
+          let canAutoSend = uninterrupted(homeHandoffId) && !event.settled && claimed.canAutoSend && !attempt.claimed && !attempt.guestIdentityUncertain && record.rolloutAutoSend === true &&
             tracksCloudAccountEpoch && Boolean(tabId) && explicitId === record.id && landingOwnerAccess(record, owner) === 'auto';
           attempt.claimed = true;
           if (accountEpochChanged()) { unavailable = true; return; }
@@ -655,7 +695,7 @@ function useStudioLandingHomeHandoff({
     holdSuperAgentHandoff(link);
     if (chatId) onChatIdChange(null, true, link.mode ?? null);
     else applyPendingHandoff();
-  }, [active, clearReadLimit, conflict, dispatch, unlock, stopForOwner, terminal, recoverPending, agents, agentsLoaded, chatId, cloudAccountEpoch, cloudGuest, onChatIdChange, applyPendingHandoff, retryTick, routedChatIdRef, selection]);
+  }, [active, clearReadLimit, conflict, dispatch, uninterrupted, unlock, stopForOwner, terminal, recoverPending, agents, agentsLoaded, chatId, cloudAccountEpoch, cloudGuest, onChatIdChange, applyPendingHandoff, retryTick, routedChatIdRef, selection]);
 
   const finish = useCallback(async (submissionId: string) => {
     const requestId = sourceId(submissionId);

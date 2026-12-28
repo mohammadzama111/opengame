@@ -1,12 +1,89 @@
 // @vitest-environment happy-dom
 import { HandoffHarness, mocks, root } from './useLandingHomeHandoff.testSetup';
-import { act } from 'react';
+import type { LocalAgent } from '../../../shared/local-agents';
+import type { AgentSelection } from './ConversationStream';
+import { act, useRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { safeSessionStorage } from '../utils/safeStorage';
 import { flush, type HandoffHarnessControls } from './landingHandoff.testHarness';
-import { landingSubmissionGuard } from './useLandingHomeHandoff';
+import { landingSubmissionGuard, useLandingHomeHandoff } from './useLandingHomeHandoff';
 
 describe('useLandingHomeHandoff', () => {
+  it.each(['back_forward', 'page cache', 'popstate', 'login redirect', 'in-place login', 'signed-out', 'reauth-required', 'queued restore'])(
+    'allows a late model on the uninterrupted first visit but only prefills after %s', async scenario => {
+      const workspace = crypto.randomUUID();
+      const account = { state: 'signed-in', userId: 'user', appUserId: 'first', activeWorkspace: { id: workspace } };
+      const record = { id: 'h-model-1', createdAt: Date.now(), ownerKind: 'authenticated', ownerAccountId: 'first',
+        ownerWorkspaceId: workspace, rolloutAutoSend: true, prompt: 'Keep this text', model: 'default', media: {} };
+      const navigation = vi.spyOn(performance, 'getEntriesByType');
+      const navigate = (type: NavigationTimingType) => navigation.mockReturnValue([{ type } as PerformanceNavigationTiming]);
+      navigate('navigate');
+      mocks.readLandingHomeHandoff.mockResolvedValue(record);
+      mocks.claimLandingHomeHandoff.mockImplementation(async (_, _tab, _owner, bindOnly) =>
+        bindOnly ? { status: 'bound' } : { status: 'claimed', record, canAutoSend: true });
+      mocks.readHostedAccountSummary.mockResolvedValue(account);
+      const agents: LocalAgent[] = [{ id: 'pilot', label: 'Pilot', icon: 'codex', installed: true, auth: 'signed-in',
+        models: [{ id: 'default', label: 'Default' }] }];
+      function Harness({ ready, guest }: { ready: boolean; guest: boolean }) {
+        const [selection, setSelection] = useState<AgentSelection>({ engine: 'pilot', model: 'default', reasoning: 'default' });
+        useLandingHomeHandoff({ active: true, agents, agentsLoaded: ready, chatId: null, cloudGuest: guest,
+          cloudAccountEpoch: guest ? 2 : 1, selection, setSelection, markModelPicked: vi.fn(), routedChatIdRef: useRef(null),
+          onChatIdChange: vi.fn(), applyPendingHandoff: vi.fn() });
+        return null;
+      }
+      const render = async (key: number, ready: boolean, guest = false) => {
+        await act(async () => root.render(<Harness key={key} ready={ready} guest={guest} />));
+        await flush();
+      };
+      const listen = vi.spyOn(window, 'addEventListener');
+      const lifecycle = (event: Event) => {
+        const handler = listen.mock.calls.findLast(([name]) => name === event.type)?.[1];
+        if (typeof handler === 'function') handler.call(window, event);
+      };
+
+      // First prove a late catalog alone still permits exactly one submission.
+      await render(1, false);
+      expect(mocks.claimLandingHomeHandoff).toHaveBeenCalledWith(record.id, expect.any(String), expect.any(Object), true);
+      expect(mocks.holdSuperAgentHandoff).not.toHaveBeenCalled();
+      lifecycle(Object.assign(new Event('pageshow'), { persisted: false }));
+      await render(1, true);
+      const first = mocks.holdSuperAgentHandoff.mock.calls[0][0];
+      expect(first).toMatchObject({ autoSend: true, prompt: record.prompt });
+      const submit = landingSubmissionGuard(first)!;
+      if (scenario === 'queued restore') {
+        lifecycle(Object.assign(new Event('pagehide'), { persisted: true }));
+        await act(async () => { expect(await submit()).toBe(false); });
+        await flush();
+        expect(mocks.holdSuperAgentHandoff).toHaveBeenLastCalledWith(expect.objectContaining({ autoSend: false, prompt: record.prompt }));
+        return;
+      }
+      expect(await submit()).toBe(true);
+      expect(await submit()).toBe(false);
+      expect(mocks.holdSuperAgentHandoff).toHaveBeenCalledTimes(1);
+
+      safeSessionStorage()?.clear();
+      mocks.holdSuperAgentHandoff.mockClear();
+      mocks.claimLandingHomeHandoff.mockClear();
+      mocks.currentHref = 'https://example.test/agent?home_handoff=' + record.id;
+      if (scenario === 'signed-out' || scenario === 'reauth-required') {
+        mocks.readHostedAccountSummary.mockResolvedValueOnce({ state: scenario });
+      }
+      await render(2, false, scenario === 'login redirect');
+      expect(mocks.holdSuperAgentHandoff).not.toHaveBeenCalled();
+      if (scenario === 'back_forward') {
+        expect(mocks.claimLandingHomeHandoff).toHaveBeenCalledExactlyOnceWith(record.id, expect.any(String), expect.any(Object), true);
+        navigate('back_forward');
+      }
+      if (scenario === 'page cache') lifecycle(Object.assign(new Event('pageshow'), { persisted: true }));
+      if (scenario === 'popstate') lifecycle(new PopStateEvent('popstate'));
+      if (scenario === 'in-place login') await render(2, false, true);
+      await render(['back_forward', 'login redirect'].includes(scenario) ? 3 : 2, true);
+      expect(mocks.holdSuperAgentHandoff).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        prompt: record.prompt, autoSend: false,
+      }));
+    },
+  );
+
   it.each(['prefill', 'edited', 'retyped', 'cleared', 'sent', 'queued', 'sending', 'confirmed', 'different user',
     'different workspace', 'logout', 'unknown', 'disabled', 'corrupt', 'reload before claim', 'legacy'])(
     'restores only a verified, unsent manual draft on %s', async scenario => {

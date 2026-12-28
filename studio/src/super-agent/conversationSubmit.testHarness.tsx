@@ -60,6 +60,8 @@ function renderForSubmit(options: {
   onSendResult: boolean;
   onLandingEditor?: React.ComponentProps<typeof ConversationStream>['onLandingEditor'];
   chat?: SuperAgentChat;
+  onResolveInstantHandoff?: React.ComponentProps<typeof ConversationStream>['onResolveInstantHandoff'];
+  onHandoffInstantStarter?: React.ComponentProps<typeof ConversationStream>['onHandoffInstantStarter'];
   requestedMode?: SuperAgentCreationModeId | null;
   requestedModeExplicit?: boolean;
   onUpdateQueued?: React.ComponentProps<typeof ConversationStream>['onUpdateQueued'];
@@ -87,6 +89,8 @@ function renderForSubmit(options: {
           onLandingEditor={options.onLandingEditor}
           active
           chat={options.chat ?? null}
+          onResolveInstantHandoff={options.onResolveInstantHandoff}
+          onHandoffInstantStarter={options.onHandoffInstantStarter}
           requestedMode={options.requestedMode === undefined ? 'game' : options.requestedMode}
           requestedDesignModule={options.requestedDesignModule ?? null}
           requestedModeExplicit={options.requestedModeExplicit}

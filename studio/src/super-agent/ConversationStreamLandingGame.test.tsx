@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { safeSessionStorage } from '../utils/safeStorage';
 import { useLandingDraft } from './useLandingDraft';
 import { consumeSuperAgentHandoff } from '../motion/superAgentHandoff';
+import * as handoff from './optimisticHandoff';
 import { buildHandoffDraftSeed, type LandingEntry } from './optimisticHandoff';
 import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
 import { act } from 'react';
@@ -31,6 +32,33 @@ const landingOptions = {
   agents: [{ id: 'codex', label: 'Codex', icon: 'codex', installed: true, auth: 'signed-in', models: [] }] as LocalAgent[],
   engine: 'codex',
 };
+
+it('restores the original landing request and preparation callback after a failed instant preview handoff', async () => {
+  const text = 'Change the sky to orange';
+  const requestId = 'landing-preview';
+  const prepareLanding = vi.fn(() => requestId);
+  const preview = vi.fn().mockResolvedValue(false);
+  const prepareTurn = vi.spyOn(handoff, 'prepareDraftTurn');
+  try {
+    const { sends } = renderForSubmit({
+      ...landingOptions, onSendResult: true, draftSeed: { text, requestId, prepareLanding },
+      chat: { id: '__instant_starter_preview__', title: 'Preview', state: 'idle', engine: 'codex',
+        createdAt: 1, updatedAt: 1, messages: [], artifacts: [], approvals: [], permissionMode: 'on-request' },
+      onResolveInstantHandoff: vi.fn().mockReturnValueOnce({ prompt: text }).mockReturnValue(null),
+      onHandoffInstantStarter: preview,
+    });
+    await clickSend();
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(sends).toHaveLength(0);
+    expect(container!.querySelector('.om-sa-composer-editor')?.textContent).toContain(text);
+    await clickSend();
+    expect(prepareTurn.mock.calls[0]?.[0]).toMatchObject({ requestId, prepareLanding });
+    expect(prepareLanding).toHaveBeenCalledExactlyOnceWith(text, []);
+    expect(sends).toMatchObject([{ text, meta: { requestId } }]);
+  } finally {
+    prepareTurn.mockRestore();
+  }
+});
 
 it('explains each blocked Send and detaches a cleared homepage draft even when storage stays full', async () => {
   const owner = { appUserId: 'a', userId: 'u', workspaceId: 'w' };
