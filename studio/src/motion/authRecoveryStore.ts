@@ -1,3 +1,4 @@
+import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch } from './swrCache';
 import { GUEST_STUDIO_AUTOSUBMIT_KEY, STUDIO_DRAFTS_STORAGE_KEY, revokeStudioIntent, studioSessionStorage } from './studioDraftSession';
 import { localizedModelHubRedirect, parseLocalizedModelHubPath } from '../../../shared/localized-model-hub';
 import { studioPathname, studioHref } from '../utils/publicBase';
@@ -222,7 +223,7 @@ export function cancelAuthPendingIntent(): void {
   if (existing.instruction?.trim() || existing.homeDraftSnapshot?.trim()) {
     const preserved: AuthPendingDraft = { ...existing, autoResume: false };
     try {
-      window.sessionStorage.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify(preserved));
+      studioSessionStorage()?.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify(preserved));
     } catch {
       // Ignore storage failures.
     }
@@ -301,7 +302,7 @@ export function saveAuthPendingDraft(
   };
   if (typeof window !== 'undefined') {
     try {
-      window.sessionStorage.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify(draft));
+      studioSessionStorage()?.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify(draft));
     } catch {
       // Ignore storage quota / private mode failures.
     }
@@ -313,12 +314,12 @@ export function saveAuthPendingDraft(
 export function readAuthPendingDraft(nowMs = Date.now()): AuthPendingDraft | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.sessionStorage.getItem(AUTH_PENDING_DRAFT_KEY);
+    const raw = studioSessionStorage()?.getItem(AUTH_PENDING_DRAFT_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AuthPendingDraft>;
     if (!parsed || typeof parsed !== 'object' || typeof parsed.idempotencyKey !== 'string') return null;
     if (typeof parsed.savedAt !== 'number' || nowMs - parsed.savedAt > PENDING_DRAFT_TTL_MS) {
-      window.sessionStorage.removeItem(AUTH_PENDING_DRAFT_KEY);
+      studioSessionStorage()?.removeItem(AUTH_PENDING_DRAFT_KEY);
       return null;
     }
     const validGameSource =
@@ -349,6 +350,12 @@ export function readAuthPendingDraft(nowMs = Date.now()): AuthPendingDraft | nul
   }
 }
 
+// A late response must not overwrite a newer intent, even within the same account.
+export function capturePendingDraft(key = readAuthPendingDraft()?.idempotencyKey) {
+  const epoch = getPrivateStorageEpoch();
+  return () => isCurrentPrivateStorageEpoch(epoch) && readAuthPendingDraft()?.idempotencyKey === key;
+}
+
 export function restoreHomeDraftIfMissing(draft: AuthPendingDraft | null): void {
   if (!draft?.homeDraftSnapshot || typeof window === 'undefined') return;
   try {
@@ -363,7 +370,7 @@ export function restoreHomeDraftIfMissing(draft: AuthPendingDraft | null): void 
 export function clearAuthPendingDraft(): void {
   if (typeof window === 'undefined') return;
   try {
-    window.sessionStorage.removeItem(AUTH_PENDING_DRAFT_KEY);
+    studioSessionStorage()?.removeItem(AUTH_PENDING_DRAFT_KEY);
   } catch {
     // Ignore storage failures.
   }

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { SkillParameters } from './skillCatalog';
 import type { AssetDraft } from './AssetComposer';
 import { getPrivateAccountLeaveEpoch, getPrivateSwrIdentity, isVerifyingPrivateOwner, subscribePrivateStorageInvalidation, subscribePrivateSwrIdentity } from './swrCache';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
@@ -9,7 +10,8 @@ import { subscribeStudioDraftReset } from './studioDraftSession';
 export function useOwnerVerification(refresh: (billing: boolean, coalesce: boolean) => Promise<unknown>) {
   const checking = useSyncExternalStore(subscribePrivateSwrIdentity, isVerifyingPrivateOwner, () => false);
   useVisibilityPolling(async () => {
-    if (!isVerifyingPrivateOwner() || navigator.onLine === false) return;
+    if (!isVerifyingPrivateOwner()) return;
+    if (navigator.onLine === false) throw new Error('Offline');
     await refresh(false, true);
     // The summary hook reports transient failures as an empty result. Back off until verified.
     if (isVerifyingPrivateOwner()) throw new Error('Account verification pending');
@@ -30,6 +32,11 @@ function leaveSignedInPage() {
 
 export function useStudioDraftBoundary(pathname = window.location.pathname) {
   const ownerEpoch = useSyncExternalStore(subscribePrivateStorageInvalidation, getPrivateAccountLeaveEpoch, () => 0);
+  // Replace the map on departure so callbacks on retired pages can never write into the new one.
+  const ownerDrafts = useMemo(() => ({
+    ownerEpoch,
+    skillBriefs: { current: new Map<string, SkillParameters>() },
+  }), [ownerEpoch]);
   const previousPath = useRef(pathname);
   useLayoutEffect(() => {
     if (previousPath.current !== pathname) leaveSignedInPage();
@@ -48,5 +55,5 @@ export function useStudioDraftBoundary(pathname = window.location.pathname) {
     setAssetLibraryEpoch(epoch => epoch + 1);
     setStudioVisit(visit => visit + 1);
   }, retireUnclaimedStudioIntent), []);
-  return { studioDrafts, studioVisit, setStudioVisit, assetLibraryEpoch, ownerEpoch };
+  return { ...ownerDrafts, studioDrafts, studioVisit, setStudioVisit, assetLibraryEpoch };
 }

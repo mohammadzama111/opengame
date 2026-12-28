@@ -734,10 +734,10 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
       const result = cloud ? await readHostedAccountSummaryWithRaw(billing, coalesce, knownGuest, stamp, pending) : null;
       const value: CloudAccountSummary = result?.account ?? await fetchAccountSummary({ billing, coalesce });
       if (superseded()) return;
-      if (result && isVerifyingPrivateOwner() && !result.confirmedGuest && !privateAccountIdentity(value)) {
-        // An incomplete summary cannot unlock or discard the draft, or satisfy a retry.
-        invalidateCloudAccountSummary();
-        invalidateCloudBillingSummary();
+      if (result && isVerifyingPrivateOwner() && !result.confirmedGuest && !privateAccountIdentity(value, getPrivateSwrIdentity())) {
+        // Drop the incomplete result without superseding other consumers that need to show Retry.
+        recentCloudAccountSummary = null;
+        recentCloudBillingSummary = null;
         setError(true);
         return;
       }

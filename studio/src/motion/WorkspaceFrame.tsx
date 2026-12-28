@@ -28,7 +28,6 @@ import type { Modality } from '../../../shared/gateway';
 import { hasStudioHome, mediaEditorDestination, scenesForStudio, studioDestination, studioDraftKey, type StudioDestination } from './studioDestinations';
 import { findMediaShowcaseHubTarget } from './mediaHubTargets';
 import type { AssetDraft } from './AssetComposer';
-import type { SkillParameters } from './skillCatalog';
 import { OptionalModalErrorBoundary } from './OptionalModalErrorBoundary';
 import { Activity, Suspense, useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, useTransition, type ReactNode } from 'react';
 import { useInRouterContext, useLocation } from 'react-router';
@@ -171,7 +170,6 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   if (page.superAgent) lastAgentChat.current = page.superAgentChat ?? null;
   const agentRouteSnapshot = useRef({ page, templatesPage, gameStudioEnabled });
   agentRouteSnapshot.current = { page, templatesPage, gameStudioEnabled };
-  const skillBriefs = useRef(new Map<string, SkillParameters>());
   const { ownerEpoch, setStudioVisit, ...draftBoundary } = useStudioDraftBoundary(routerLocation.pathname);
   const [communityHubArrival, setCommunityHubArrival] = useState(0);
   const [agentHomeVisit, setAgentHomeVisit] = useState(0);
@@ -482,7 +480,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     return () => window.removeEventListener(MAGI2_MODAL_OPEN_EVENT, update);
   }, []);
   const [sourceUpdateAnchor, setSourceUpdateAnchor] = useState<HTMLElement | null>(null);
-  const { account: hostedAccount, refresh: refreshHostedAccount } = useAccountSummary({ eager: false });
+  const { account: hostedAccount, error: verificationError, refresh: refreshHostedAccount } = useAccountSummary({ eager: false });
   const checkingOwner = useOwnerVerification(refreshHostedAccount);
   useNb3GiftJobRefresh(cloudWeb && hostedAccount?.state === 'signed-in', refreshHostedAccount);
   const guestMode = cloudWeb && Boolean(workspace.authRequired);
@@ -1524,7 +1522,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         </div>
       ) : null}>
       <MediaTabsHost.Provider value={mediaTabsHost}>
-      {checkingOwner && <RouteLoadingFallback />}
+      {checkingOwner && <RouteLoadingFallback retryVerification={verificationError ? () => refreshHostedAccount(false, true) : undefined} />}
       <Activity key={ownerEpoch} mode={checkingOwner ? 'hidden' : 'visible'}>
       <RouteViewport
         page={page}
@@ -1547,7 +1545,6 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         communityHubArrival={communityHubArrival}
         agentHomeVisit={agentHomeVisit}
         selectedAgentMode={selectedAgentMode}
-        skillBriefs={skillBriefs}
         libraryTrigger={libraryTrigger}
         openLibrary={value.openLibrary}
         openModelSettings={value.openModelSettings}

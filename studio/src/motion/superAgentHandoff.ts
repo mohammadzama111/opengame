@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
+import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, isCurrentPrivateStorageEpoch, subscribePrivateStorageInvalidation, subscribePrivateSwrIdentity } from './swrCache';
 import { warmModule } from '../utils/chunkLoadRecovery';
 
 export const SUPER_AGENT_HANDOFF_EVENT = 'motion:super-agent-handoff';
@@ -7,6 +8,7 @@ export const SUPER_AGENT_HANDOFF_EVENT = 'motion:super-agent-handoff';
 export type PendingSuperAgentHandoffEntry = {
   id: string;
   queuedAt: number;
+  ownerEpoch: number;
   payload: SuperAgentHandoffPayload;
 };
 
@@ -20,10 +22,19 @@ function notifySnapshotListeners(): void {
   }
 }
 
+// A guest can sign in without departing an account. A subsequent switch retires even a held entry.
+subscribePrivateStorageInvalidation(leaving => {
+  if (!leaving || !pendingEntry) return;
+  pendingEntry = null;
+  notifySnapshotListeners();
+});
+subscribePrivateSwrIdentity(notifySnapshotListeners);
+
 function createHandoffEntry(payload: SuperAgentHandoffPayload): PendingSuperAgentHandoffEntry {
   return {
     id: `handoff-${++handoffEntrySeq}`,
     queuedAt: Date.now(),
+    ownerEpoch: getPrivateAccountLeaveEpoch(),
     payload,
   };
 }
@@ -66,6 +77,7 @@ export function queueSuperAgentHandoff(
   payload: SuperAgentHandoffPayload,
   options?: { announce?: boolean },
 ): void {
+  if (!isCurrentPrivateStorageEpoch(getPrivateStorageEpoch())) return;
   pendingEntry = createHandoffEntry(payload);
   if (payload.autoSend) {
     preloadSuperAgentHandoffTargets();
@@ -81,14 +93,17 @@ export function holdSuperAgentHandoff(
   payloadOrEntry: SuperAgentHandoffPayload | PendingSuperAgentHandoffEntry,
 ): void {
   if (pendingEntry) return;
-  pendingEntry = isHandoffEntry(payloadOrEntry) ? payloadOrEntry : createHandoffEntry(payloadOrEntry);
+  const entry = isHandoffEntry(payloadOrEntry) ? payloadOrEntry : createHandoffEntry(payloadOrEntry);
+  if (entry.ownerEpoch !== getPrivateAccountLeaveEpoch()) return;
+  pendingEntry = entry;
   notifySnapshotListeners();
 }
 
 export function consumeSuperAgentHandoffEntry(): PendingSuperAgentHandoffEntry | null {
-  const next = pendingEntry;
+  const next = getPendingHandoffSnapshot();
+  if (!next) return null;
   pendingEntry = null;
-  if (next) notifySnapshotListeners();
+  notifySnapshotListeners();
   return next;
 }
 
@@ -111,7 +126,8 @@ function subscribeHandoffSnapshot(listener: () => void): () => void {
 }
 
 function getPendingHandoffSnapshot(): PendingSuperAgentHandoffEntry | null {
-  return pendingEntry;
+  if (!pendingEntry || pendingEntry.ownerEpoch !== getPrivateAccountLeaveEpoch()) return null;
+  return isCurrentPrivateStorageEpoch(getPrivateStorageEpoch()) ? pendingEntry : null;
 }
 
 export function usePendingSuperAgentHandoff(): PendingSuperAgentHandoffEntry | null {

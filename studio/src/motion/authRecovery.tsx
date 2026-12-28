@@ -11,6 +11,7 @@ import {
   AUTH_PENDING_DRAFT_CHANGED_EVENT,
   AUTH_RECOVERY_EVENT,
   PENDING_DRAFT_TTL_MS,
+  capturePendingDraft,
   clearAuthPendingDraft,
   consumeAuthCancelledFromUrl,
   currentReturnToPath,
@@ -157,10 +158,13 @@ export function AuthRecoveryNotice({
     // Background timers can run late. Check the deadline again before any write.
     if ((openingDeadline !== null && Date.now() >= openingDeadline) ||
         (opening && !isCurrentPrivateStorageEpoch(opening.epoch))) return onDismissOpening?.();
+    const current = opening ? () => isCurrentPrivateStorageEpoch(opening.epoch) : capturePendingDraft(pendingDraft.idempotencyKey);
+    if (!current()) return;
     submitting.current = true;
     setResuming(true);
     try {
       const ok = onResumePendingDraft ? await onResumePendingDraft(pendingDraft) : true;
+      if (!current()) return;
       if (ok && opening) onDismissOpening?.();
       else if (ok) {
         clearAuthPendingDraft();

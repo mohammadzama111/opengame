@@ -216,17 +216,19 @@ async function mountAccount() {
   return { host, root };
 }
 
-it.each(['same owner', 'workspace switch', 'account switch', 'logout', 'network failure', 'missing identity'])(
+it.each(['same owner', 'workspace switch', 'account switch', 'logout', 'network failure', 'missing identity', 'missing workspace'])(
   'blocks draft access and late writes until a session notice is verified (%s)', async result => {
     resetAccountSummaryCacheForTest();
     setCachedCloudDisklessMode(true);
-    hooks.request.mockReset().mockResolvedValue(signedIn);
+    const initial = { ...signedIn, activeWorkspace: { id: 'known' } };
+    hooks.request.mockReset().mockResolvedValue(initial);
     const site = new BroadcastChannel(OD_SESSION_CHANNEL_NAME);
     const host = document.createElement('div');
     const root = createRoot(host);
     const Consumer = () => {
-      const { refresh } = useAccountSummary();
-      return useOwnerVerification(refresh) ? 'checking' : 'ready';
+      useAccountSummary();
+      const { refresh, error } = useAccountSummary({ eager: false });
+      return useOwnerVerification(refresh) ? (error ? 'retry' : 'checking') : 'ready';
     };
     try {
       await act(async () => root.render(createElement(Consumer)));
@@ -247,19 +249,20 @@ it.each(['same owner', 'workspace switch', 'account switch', 'logout', 'network 
       expect(safeSessionStorage()!.getItem(STUDIO_DRAFTS_STORAGE_KEY)).toBe(original);
       await act(async () => {
         if (result === 'network failure') response.resolve(Promise.reject(new Error('Offline')));
+        else if (result === 'missing workspace') response.resolve(signedIn);
         else if (result === 'missing identity') response.resolve({ authenticated: true, user: {} });
         else if (result === 'workspace switch') response.resolve({ ...signedIn, activeWorkspace: { id: 'changed' } });
         else if (result === 'account switch') response.resolve({ authenticated: true, user: { id: 'other' } });
-        else response.resolve(result === 'logout' ? { authenticated: false } : signedIn);
+        else response.resolve(result === 'logout' ? { authenticated: false } : initial);
       });
-      if (result === 'network failure' || result === 'missing identity') {
-        expect(host.textContent).toBe('checking');
+      if (result === 'network failure' || result === 'missing identity' || result === 'missing workspace') {
+        expect(host.textContent).toBe('retry');
         expect(isCurrentPrivateStorageEpoch(epoch)).toBe(false);
         expect(safeSessionStorage()!.getItem(STUDIO_DRAFTS_STORAGE_KEY)).toBe(original);
-        hooks.request.mockResolvedValue(signedIn);
+        hooks.request.mockResolvedValue(initial);
         await act(async () => { simulateBrowserEvent(window, new Event('online')); });
       }
-      const kept = ['same owner', 'network failure', 'missing identity'].includes(result);
+      const kept = ['same owner', 'network failure', 'missing identity', 'missing workspace'].includes(result);
       expect(host.textContent).toBe('ready');
       expect(isCurrentPrivateStorageEpoch(epoch)).toBe(kept);
       expect(readPersistedStudioDrafts().motion?.prompt).toBe(kept ? 'unsent' : undefined);

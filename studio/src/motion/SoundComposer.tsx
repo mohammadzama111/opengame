@@ -5,9 +5,7 @@ import { CloudEmptyModelsNotice, isCloudEmptyCatalog, isUnifiedCloudGateway } fr
 import { upgradePlan, useAccountSummary } from './AccountSettings';
 import { openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
 import {
-  armGuestStudioAutoSubmit,
-  clearGuestStudioAutoSubmit,
-  currentReturnToPath,
+  armGuestStudioAutoSubmit, clearGuestStudioAutoSubmit, currentReturnToPath,
   hasPendingGuestStudioAutoSubmit,
   savePersistedStudioDraft,
 } from './authRecoveryStore';
@@ -34,6 +32,7 @@ import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import type { AssetDraft } from './AssetComposer';
+import { getPrivateStorageEpoch } from './swrCache';
 import { assetRequest } from './assetClient';
 import { findPreferredTemplateModel } from './creationModels';
 import { supportsScene } from './creativeStudios';
@@ -271,6 +270,7 @@ export function SoundComposer({
   const tags = tabId === 'sfx' ? SOUND_SFX_TAGS : SOUND_MUSIC_TAGS;
   const showStarterChips = effectiveTab === 'music' || effectiveTab === 'sfx' || effectiveTab === 'speech';
 
+  const draftEpoch = getPrivateStorageEpoch();
   const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});
   const submit = async (autoRetry = false) => {
     if (!selected || accountNotIncluded || !promptReady || promptTooLong || !referencesReady || busy) return;
@@ -296,7 +296,7 @@ export function SoundComposer({
         ? buildCapabilityPrompt(activeCapability.id, draft.prompt, effectiveCapabilityOptions, runtimeCapabilities) || activeCapability.title
         : draft.prompt;
       const result = await assetRequest<{ job: GenerationJob }>({
-        action: 'generate',
+        action: 'generate', draftEpoch,
         requestId: crypto.randomUUID(),
         modality: 'audio',
         prompt: submittedPrompt,

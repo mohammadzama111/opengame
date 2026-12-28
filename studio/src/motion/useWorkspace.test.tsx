@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { observeStudioSavedAt } from '../utils/studioSaveState';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { readAuthPendingDraft, saveAuthPendingDraft, clearAuthPendingDraft } from './authRecoveryStore';
+import { beginPrivateOwnerVerification, setPrivateSwrIdentity } from './swrCache';
 import { useWorkspace } from './useWorkspace';
 import { notifyProjectActivity } from './workspaceRefresh';
 import { I18nProvider, useI18n } from '../i18n/I18n';
@@ -874,4 +876,55 @@ it('preserves existing projects when a rename PATCH response omits the catalog p
   expect(ok).toBe(true);
   expect(Array.isArray(workspace.projects)).toBe(true);
   expect(workspace.projects.map(project => project.id)).toEqual([first]);
+});
+
+it.each(['pending', 'switch', 'replacement'])('rechecks the session draft after delayed saves (%s)', async state => {
+  setPrivateSwrIdentity({ userId: 'first' });
+  onTestFinished(() => { setPrivateSwrIdentity(null); clearAuthPendingDraft(); });
+  const saves = Promise.withResolvers<void>();
+  await mount(() => saves.promise);
+  const draft = saveAuthPendingDraft({ action: 'start_session', instruction: 'unsent' });
+  await act(async () => {
+    const creating = workspace.startSession(draft.instruction, undefined, 'motion', draft.idempotencyKey);
+    if (state === 'replacement') saveAuthPendingDraft({ action: 'start_session', instruction: 'new' });
+    else beginPrivateOwnerVerification();
+    if (state === 'switch') setPrivateSwrIdentity({ userId: 'second' });
+    saves.resolve();
+    await creating;
+  });
+  expect(writes()).toHaveLength(0);
+});
+
+it.each([200, 401])('does not clear or replace a newer draft after an old session response (%s)', async statusCode => {
+  const response = Promise.withResolvers<Response>();
+  const sent = Promise.withResolvers<void>();
+  await mount(async () => {});
+  onTestFinished(() => clearAuthPendingDraft());
+  fetcher.mockImplementationOnce(() => { sent.resolve(); return response.promise; });
+  await act(async () => {
+    const creating = workspace.startSession('old');
+    await sent.promise;
+    saveAuthPendingDraft({ action: 'start_session', instruction: 'new' });
+    response.resolve(Response.json(statusCode === 401 ? { errorCode: 'auth_required' } : { sessionId: 'old' }, { status: statusCode }));
+    await creating;
+  });
+  expect(readAuthPendingDraft()?.instruction).toBe('new');
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it('ignores an in-flight 401 during verification without losing the original draft', async () => {
+  const owner = { userId: 'first', workspaceId: 'original' };
+  setPrivateSwrIdentity(owner);
+  onTestFinished(() => { setPrivateSwrIdentity(null); clearAuthPendingDraft(); });
+  await mount(async () => {});
+  const draft = saveAuthPendingDraft({ action: 'start_session', instruction: 'unsent' });
+  fetcher.mockImplementationOnce(async () => {
+    beginPrivateOwnerVerification();
+    return Response.json({ errorCode: 'auth_required' }, { status: 401 });
+  });
+  await act(async () => { await workspace.startSession(draft.instruction); });
+  expect(writes()).toHaveLength(1);
+  expect(readAuthPendingDraft()).toBeNull();
+  setPrivateSwrIdentity(owner);
+  expect(readAuthPendingDraft()).toEqual(draft);
 });

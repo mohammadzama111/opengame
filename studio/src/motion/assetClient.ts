@@ -88,16 +88,18 @@ export function prefetchAssetHistory(): void {
   });
 }
 
-export async function assetRequest<T>(args: Record<string, unknown>): Promise<T> {
+// Keep the originating editor epoch local, including for delayed retries and batched generation.
+export async function assetRequest<T>({ draftEpoch = getPrivateStorageEpoch(), ...args }: Record<string, unknown> & { draftEpoch?: number }): Promise<T> {
   const action = typeof args.action === 'string' ? args.action : '';
   const isRead = action === 'list' || action === 'get' || action === 'jobs';
   if (!isRead) {
+    if (!isCurrentPrivateStorageEpoch(draftEpoch)) throw new DOMException('The active workspace changed.', 'AbortError');
     invalidateAssetListCache();
     invalidateAssetHistoryCache();
   }
   const epoch = getPrivateCacheEpoch();
   const result = await gatewayRequest<T>('phase1/call', 'POST', { name: 'openmotion_assets_use', arguments: args, channel: 'gui' }, isRead ? { suppressAuthRecovery: true } : undefined);
-  if (epoch !== getPrivateCacheEpoch()) throw new DOMException('The active workspace changed.', 'AbortError');
+  if (epoch !== getPrivateCacheEpoch() || (!isRead && !isCurrentPrivateStorageEpoch(draftEpoch))) throw new DOMException('The active workspace changed.', 'AbortError');
   return result;
 }
 

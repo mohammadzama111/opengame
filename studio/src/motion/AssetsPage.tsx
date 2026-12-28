@@ -35,7 +35,7 @@ import { AssetGenerationPlaceholder } from './AssetGenerationPlaceholder';
 import { MediaGenerationHistory } from './MediaGenerationHistory';
 import { assetRequest, uploadLibraryAsset } from './assetClient';
 import { captureVideoLastFrame } from './videoLastFrame';
-import { getPrivateCacheEpoch, subscribePrivateCacheInvalidation } from './swrCache';
+import { getPrivateCacheEpoch, getPrivateStorageEpoch, subscribePrivateCacheInvalidation } from './swrCache';
 import { peekCachedAssetHistory, saveCachedAssetHistory } from './assetCache';
 import { AssetUploadError } from './assetUploadError';
 import { assetUploadMessage, type AssetUploadSummary } from '../i18n/assetUploadMessages';
@@ -537,6 +537,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     refresh();
     if (announce) toast.showToast(t(studio ? 'Added to Generations' : 'Generation started. Track it in Tasks.'), 'info');
   };
+  const draftEpoch = getPrivateStorageEpoch();
   const retryFailedJob = async (job: GenerationJob) => {
     const accountEpoch = getPrivateCacheEpoch();
     const request = await buildRetryAssetRequest(job, [...(studio?.catalog.catalog?.models ?? []), ...(peekCachedGateway()?.models ?? [])], getPrivateCacheEpoch, async () => {
@@ -544,14 +545,13 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       return typeof mod.loadGateway === 'function' ? (await mod.loadGateway()).models : undefined;
     });
     assertRetryEpoch(accountEpoch, getPrivateCacheEpoch);
-    const { job: next } = await assetRequest<{ job: GenerationJob }>(request);
+    const { job: next } = await assetRequest<{ job: GenerationJob }>({ ...request, draftEpoch });
     assertRetryEpoch(accountEpoch, getPrivateCacheEpoch);
     registerGeneratedJob(next);
   };
   const retryFailedSoundJob = async (job: GenerationJob) => {
     const { job: next } = await assetRequest<{ job: GenerationJob }>({
-      action: 'generate',
-      requestId: crypto.randomUUID(),
+      action: 'generate', requestId: crypto.randomUUID(), draftEpoch,
       modality: 'audio',
       prompt: job.prompt,
       model: job.model.id,

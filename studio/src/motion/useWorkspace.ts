@@ -11,6 +11,7 @@ import { diagnosticFetch } from './diagnosticRequests';
 import { initializeWorkspaceHistory, WORKSPACE_LOCATION_CHANGED, workspaceHistoryIndex, workspaceHistorySession, writeWorkspaceHistory } from '../utils/workspaceHistory';
 import { readWorkspacePage } from './workspacePageRouting';
 import {
+  capturePendingDraft,
   classifyAuthHttpError,
   clearAuthPendingDraft,
   notifyAuthRecovery,
@@ -18,7 +19,7 @@ import {
   saveAuthPendingDraft,
   type AuthRecoveryDetail,
 } from './authRecoveryStore';
-import { clearPrivateSwrCache, getPrivateCacheEpoch, getPrivateSwrIdentity, readSwrCache, subscribePrivateCacheInvalidation, writeSwrCache } from './swrCache';
+import { clearPrivateSwrCache, getPrivateCacheEpoch, getPrivateStorageEpoch, getPrivateSwrIdentity, readSwrCache, subscribePrivateCacheInvalidation, writeSwrCache } from './swrCache';
 import { apiUrl } from '../../../shared/api-paths';
 import { getCachedCloudDisklessMode, isKnownCloudGuest, setCloudAuthHint, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { readV2ShareReferral } from './trackingV2';
@@ -57,6 +58,7 @@ export type RenameConflictInfo = {
 
 export type MotionApiRequestInit = RequestInit & {
   suppressAuthRecovery?: boolean;
+  isCurrentDraft?: () => boolean;
 };
 
 async function readJsonObject(response: Response): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false }> {
@@ -80,7 +82,7 @@ function hasProjectCatalog(value: unknown): value is ProjectCatalog {
 
 export async function motionApi<T>(path: string, init?: MotionApiRequestInit, projectId?: string): Promise<T> {
   const accountEpoch = getPrivateCacheEpoch();
-  const { suppressAuthRecovery, ...fetchInit } = init ?? {};
+  const { suppressAuthRecovery, isCurrentDraft, ...fetchInit } = init ?? {};
   const endpoint = !getCachedCloudDisklessMode() && /^\/(?:sessions|modes)(?:[/?]|$)/.test(path) ? '/design-api' + path : apiUrl(path);
   const url = endpoint + (projectId ? (path.includes('?') ? '&' : '?') + 'projectId=' + encodeURIComponent(projectId) : '');
   const method = (fetchInit.method ?? 'GET').toUpperCase();
@@ -88,6 +90,7 @@ export async function motionApi<T>(path: string, init?: MotionApiRequestInit, pr
 
   // The public catalog can finish while the initial account identity is binding.
   const publicCatalog = method === 'GET' && !projectId && /^\/template-catalog(?:\?|$)/.test(path);
+  if (isCurrentDraft && !isCurrentDraft()) throw new DOMException('Draft changed.', 'AbortError');
   let response = await diagnosticFetch(url, fetchInit);
   let body = await readJsonObject(response);
   if (
@@ -104,6 +107,8 @@ export async function motionApi<T>(path: string, init?: MotionApiRequestInit, pr
     body = await readJsonObject(response);
   }
   const data = body.ok ? body.data : {};
+  // Discard superseded authorization failures before they can retire the current owner's drafts.
+  if (isCurrentDraft && !isCurrentDraft()) throw new DOMException('Draft changed.', 'AbortError');
   const currentAccount = accountEpoch === getPrivateCacheEpoch();
   // Concurrent denied reads can arrive after the first 401 has already retired
   // the guest's cache. They still need to report their typed auth error to the
@@ -228,7 +233,7 @@ export function useWorkspace(
       refreshWorkspaceCatalog.current?.(0);
     }
   }, [effectiveProjectId, sessionWithoutProject]);
-  const request = useCallback(<T,>(path: string, init?: RequestInit) => motionApi<T>(path, init, effectiveProjectId), [effectiveProjectId]);
+  const request = useCallback(<T,>(path: string, init?: MotionApiRequestInit) => motionApi<T>(path, init, effectiveProjectId), [effectiveProjectId]);
   const updateCatalog = useCallback((catalog: ProjectCatalog) => {
     if (!hasProjectCatalog(catalog)) return;
     // The catalog keeps project order; opening a project must not move its sidebar row.
@@ -476,9 +481,11 @@ export function useWorkspace(
 
   const transition = useCallback(async (path?: string, options?: { instruction?: string; mode?: string; templateId?: string; projectId?: string; requestId?: string; refShareId?: string }, route: { session?: boolean; revealArtifact?: boolean; existing?: OpenTarget } = {}) => {
     if (acting.current) return false;
+    const isCurrentDraft = capturePendingDraft();
     acting.current = true; setBusy(true); setError('');
     try {
       await waitForSaves();
+      if (!isCurrentDraft()) return false;
       if (!path) { navigate('/'); return true; }
       if (path === '/projects' && !options?.instruction) {
         const target = newMotionTarget();
@@ -486,7 +493,7 @@ export function useWorkspace(
       }
       // A supporting cloud server checks the source and activates the target in one request.
       if (route.existing && navigate !== navigateWorkspace && document.head.querySelector('meta[name="openmotion-runtime"][data-editor-open="1"]')) {
-        const opened = await request<OpenedPreview>(path + '?view=editor', { method: 'POST', ...jsonBody(options ?? {}) });
+        const opened = await request<OpenedPreview>(path + '?view=editor', { method: 'POST', isCurrentDraft, ...jsonBody(options ?? {}) });
         const target = route.existing;
         if ((target.projectId && target.projectId !== opened.projectId) || (target.sessionId && target.sessionId !== opened.sessionId)) {
           throw new Error('项目状态与当前页面不匹配，请重新打开对应项目。');
@@ -498,6 +505,7 @@ export function useWorkspace(
         const href = opened.sessionId
           ? sessionHref(opened.sessionId, opened.projectId, Boolean(route.session && opened.projectId && (route.revealArtifact ?? true)))
           : projectHref(opened.projectId!);
+        if (!isCurrentDraft()) return false;
         clearAuthPendingDraft();
         if (opened.projectId) setActiveProjectId(opened.projectId);
         navigate(href, false, resolved ?? undefined);
@@ -506,13 +514,15 @@ export function useWorkspace(
       const current = await request<WorkspaceStatus>(workspaceStatusPath);
       if (effectiveProjectId && current.projectId !== effectiveProjectId) throw new Error('当前项目已切换，请刷新后重试。');
       const next = await request<WorkspaceStatus>(path, {
-        method: 'POST', ...jsonBody({ expectedRevision: current.revision, expectedProjectId: current.projectId, ...options }),
+        method: 'POST', isCurrentDraft, ...jsonBody({ expectedRevision: current.revision, expectedProjectId: current.projectId, ...options }),
       });
+      if (!isCurrentDraft()) return false;
       if (options?.instruction) { try { localStorage.removeItem('motion.home.draft.v1'); } catch {} }
       clearAuthPendingDraft();
       navigate(route.session && next.sessionId ? sessionHref(next.sessionId, next.projectId, route.revealArtifact ?? true) : projectHref(next.projectId));
       return true;
     } catch (err) {
+      if (!isCurrentDraft()) return false;
       const apiErr = err as Error & { status?: number; errorCode?: string; code?: string };
       if (apiErr.status === 401 && (apiErr.errorCode === 'auth_required' || apiErr.code === 'UNAUTHORIZED')) {
         const draft = saveAuthPendingDraft({
@@ -553,11 +563,12 @@ export function useWorkspace(
   const home = useCallback(() => transition(), [transition]);
   const startSession = useCallback(async (instruction?: string, templateId?: string, mode: CreationMode = 'motion', requestId?: string) => {
     if (acting.current) return false;
+    let isCurrentDraft = capturePendingDraft();
     syncTemplateAttributionForProject(templateId ? { templateId, hookOrigin: 'start_session' } : null);
     acting.current = true; setBusy(true); setError('');
     let createdId: string | undefined;
     const options = { mode, ...(instruction?.trim() ? { instruction: instruction.trim() } : {}), ...(templateId ? { templateId } : {}) };
-    const key = JSON.stringify(options);
+    const key = JSON.stringify([getPrivateStorageEpoch(), options]);
     const preserved = readAuthPendingDraft();
     const preservedId =
       requestId ??
@@ -569,20 +580,23 @@ export function useWorkspace(
     }
     try {
       await waitForSaves();
+      if (!isCurrentDraft()) return false;
       if (!options.instruction && !templateId && mode === 'motion') {
         const target = newMotionTarget();
         if (target) { location.assign(publicUrl(target)); return true; }
       }
       const shareReferral = readV2ShareReferral();
-      const created = await motionApi<{ sessionId: string; session: CreativeSession }>('/sessions', { method: 'POST', ...jsonBody({ ...options, ...shareReferral, id: pendingSession.current.id }) });
+      const created = await motionApi<{ sessionId: string; session: CreativeSession }>('/sessions', { method: 'POST', isCurrentDraft, ...jsonBody({ ...options, ...shareReferral, id: pendingSession.current.id }) });
+      if (!isCurrentDraft()) return false;
       createdId = created.sessionId;
       try { localStorage.removeItem('motion.home.draft.v1'); } catch {}
       clearAuthPendingDraft();
+      isCurrentDraft = capturePendingDraft();
       const existing = created.session?.artifacts.find(item => item.id === created.session.activeArtifactId) ?? created.session?.artifacts[0];
       if (existing) { navigate(sessionHref(createdId, existing.projectId, true)); return true; }
       const current = await request<WorkspaceStatus>(workspaceStatusPath);
       const next = await request<WorkspaceStatus>(`/sessions/${createdId}/artifacts`, {
-        method: 'POST',
+        method: 'POST', isCurrentDraft,
         ...jsonBody({
           expectedRevision: current.revision,
           expectedProjectId: current.projectId,
@@ -591,8 +605,10 @@ export function useWorkspace(
           ...(templateId ? { templateId, projectType: 'template' } : {}),
         }),
       });
+      if (!isCurrentDraft()) return false;
       navigate(sessionHref(createdId, next.projectId, true)); return true;
     } catch (err) {
+      if (!isCurrentDraft()) return false;
       const apiErr = err as Error & { status?: number; errorCode?: string; code?: string };
       if (apiErr.status === 401 && (apiErr.errorCode === 'auth_required' || apiErr.code === 'UNAUTHORIZED')) {
         const draft = saveAuthPendingDraft({
