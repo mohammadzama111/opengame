@@ -158,7 +158,7 @@ it.each(['', '/studio'])('keeps only the official Brand Kit for the first manual
       { ...kit, id: 'catalog:  ' }, { ...kit, id: 'personal' },
     ] });
     await flush();
-    window.dispatchEvent(new Event('pagehide'));
+    document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
     const backup = JSON.parse(readStorage('session', DRAFT_KEY)!);
     expect(backup.attachments).toEqual([kit]);
     expect(backup.returnTo).toBe('/design');
@@ -195,7 +195,7 @@ it.each(['in place', 'full page'])('keeps explicit Motion settings and waits for
     act(() => option.click());
   }
   act(toggle);
-  if (flow === 'full page') window.dispatchEvent(new Event('pagehide'));
+  if (flow === 'full page') document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
   expect(guest.onSend).not.toHaveBeenCalled();
   cloudState.guest = false;
   const signedIn = render(undefined, undefined, { ...signedInSelection, mode: 'motion', key: flow === 'in place' ? 1 : 2 });
@@ -217,7 +217,7 @@ it.each(['in place', 'full page'])('keeps explicit Motion settings and waits for
 
 it('preserves a newer edit when a valid pagehide backup arrives late', async () => {
   render('Earlier message', undefined, { mode: null, key: 1 });
-  window.dispatchEvent(new Event('pagehide'));
+  document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
   expect(JSON.parse(readStorage('session', DRAFT_KEY)!).text).toBe('Earlier message');
   claimGuestSendDraft();
   render('Latest edit', undefined, { mode: null, key: 1 });
@@ -233,10 +233,10 @@ it('never replaces an explicit Send backup on pagehide or recreates it after log
   render('Unsent text');
   saveGuestSendDraft({ text: 'Explicit Send', hiddenInstructions: 'Saved context' });
   const original = readStorage('session', DRAFT_KEY);
-  window.dispatchEvent(new Event('pagehide'));
+  document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
   expect(readStorage('session', DRAFT_KEY)).toBe(original);
   act(() => dispatchCloudSignOutAccountChanged());
-  window.dispatchEvent(new Event('pagehide'));
+  document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
   expect(readStorage('session', DRAFT_KEY)).toBeNull();
 });
 

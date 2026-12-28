@@ -436,7 +436,7 @@ it.each(['', '/studio'].flatMap(prefix =>
       expect(readStorage('session', 'om:sa-guest-send-draft')).toBeNull();
     }
     if (flow !== 'popup') {
-      window.dispatchEvent(new Event('pagehide'));
+      document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
       expect(JSON.parse(readStorage('session', 'om:sa-guest-send-draft')!)).toMatchObject({
         text: before, returnTo: '/design', modeId: 'design',
         attachments: [expect.objectContaining({ kind: 'design-template', id: 'soft' })],
@@ -484,7 +484,7 @@ it.each(['', '/studio'].flatMap(prefix =>
       await flush();
       expect(editor().textContent).toBe('');
       expect(chip()).toBeUndefined();
-      window.dispatchEvent(new Event('pagehide'));
+      document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
       expect(readStorage('session', 'om:sa-guest-send-draft')).toBeNull();
       await act(async () => {
         userId = 'second';
