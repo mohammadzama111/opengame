@@ -27,6 +27,25 @@ export const SIDEBAR_STUDIO_LABELS: Partial<Record<string, string>> = {
 
 export const WORKSPACE_SIDEBAR_MEDIA_ORDER: readonly Modality[] = ['video', 'image', 'audio'];
 
+export const SIDEBAR_MODALITY_ICONS: Record<Modality, string> = {
+  image: 'image-line',
+  video: 'film-line',
+  audio: 'voiceprint-line',
+};
+
+export function cachedMenuLoader<T>(importer: () => Promise<{ default: T }>) {
+  let pending: Promise<{ default: T }> | null = null;
+  return () => {
+    if (!pending) {
+      pending = importer().catch(error => {
+        pending = null;
+        throw error;
+      });
+    }
+    return pending;
+  };
+}
+
 export type WorkspaceStudioEntry = { kind: 'studio'; studio: CreativeStudio } | { kind: 'short-drama' };
 
 export function buildWorkspaceStudioEntries(

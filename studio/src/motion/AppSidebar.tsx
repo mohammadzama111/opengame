@@ -67,6 +67,8 @@ import { WorkspaceSearchTrigger } from './WorkspaceSearchTrigger';
 import type { WorkspaceSearchProps } from './WorkspaceSearch';
 import {
   buildWorkspaceStudioEntries,
+  cachedMenuLoader,
+  SIDEBAR_MODALITY_ICONS,
   SIDEBAR_STUDIO_LABELS,
   SIDEBAR_STUDIO_ORDER,
   WORKSPACE_SIDEBAR_MEDIA_ORDER,
@@ -79,18 +81,6 @@ import './sidebarFlyout.css';
 import './appSidebarMotion.css';
 
 type SidebarFlyoutId = 'agent' | 'image' | 'video' | 'audio' | 'studios' | 'mcp';
-function cachedMenuLoader<T>(importer: () => Promise<{ default: T }>) {
-  let pending: Promise<{ default: T }> | null = null;
-  return () => {
-    if (!pending) {
-      pending = importer().catch(error => {
-        pending = null;
-        throw error;
-      });
-    }
-    return pending;
-  };
-}
 
 const loadImageMegaMenu = cachedMenuLoader(() => import('./ImageMegaMenu').then(module => ({ default: module.ImageMegaMenu })));
 const loadVideoMegaMenu = cachedMenuLoader(() => import('./VideoMegaMenu').then(module => ({ default: module.VideoMegaMenu })));
@@ -932,11 +922,7 @@ export function AppSidebar({
   }, []);
   const handleTasksPointerEnter = useCallback(() => scheduleCloseFlyout(70), [scheduleCloseFlyout]);
 
-  const modalityIcons: Record<Modality, string> = {
-    image: 'image-line',
-    video: 'film-line',
-    audio: 'voiceprint-line',
-  };
+  const modalityIcons = SIDEBAR_MODALITY_ICONS;
 
   const routeCtx = useV2RouteContext({ page: mapCreativePageToV2Page(trackingPage) });
   const navView = useNavigationViews(routeCtx, 'workspace_rail', visible);
