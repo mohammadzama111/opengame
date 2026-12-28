@@ -54,6 +54,7 @@ export interface GatewayUploadedInput {
 
 export interface GatewaySubmitInput {
   readonly requireSignupGrant?: boolean;
+  readonly preserveVideoParameters?: true;
   readonly jobId: string;
   readonly modality: Modality;
   readonly mode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
@@ -86,6 +87,8 @@ export interface GatewayTaskError {
 
 export interface GatewayTaskPollResult {
   readonly remoteTaskId: string;
+  /** AMR is reconciling an existing receipt, with no confirmed rendering progress yet. */
+  readonly awaitingConfirmation?: boolean;
   readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   readonly outputs?: readonly GatewayTaskOutput[];
   readonly metadata?: Record<string, unknown>;
@@ -297,9 +300,12 @@ export function classifyGatewayError(
 ): GatewayTaskError {
   const upstreamCode = rawCode ?? (status !== undefined ? `http_${status}` : undefined);
   let code = rawCode ? normalizeGatewayErrorCode(rawCode) : fallbackCode;
-  if (status === 408 || status === 504) code = 'upstream_timeout';
+  // An ambiguous charge takes precedence over transport-level retry hints.
+  const outcomeUnknown = code !== undefined && OUTCOME_UNKNOWN_CODES.has(code);
+  if (!outcomeUnknown && (status === 408 || status === 504)) code = 'upstream_timeout';
   if (
     status === 429
+    && !outcomeUnknown
     && !(
       code
       && (
@@ -320,7 +326,7 @@ export function classifyGatewayError(
     code,
     message: normalizeGatewayErrorMessage(code, status),
     retryable: retryable ?? code === 'provider_concurrency_exceeded',
-    outcomeUnknown: OUTCOME_UNKNOWN_CODES.has(code),
+    outcomeUnknown,
     ...(upstreamCode ? { upstreamCode } : {}),
     ...(validRetryAfterMs !== undefined ? { retryAfterMs: validRetryAfterMs } : {}),
   };

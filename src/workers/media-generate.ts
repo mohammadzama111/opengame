@@ -9,7 +9,6 @@ import { pipeline } from 'node:stream/promises';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { MAX_MEDIA_BYTES, ProviderError, mediaType } from '../../gateway/network.ts';
 import { DEFAULT_GALLERY_THUMBNAIL_SPEC, type AssetReference } from '../../shared/asset-library.ts';
-import type { Model } from '../../shared/gateway.ts';
 import { normalizeClientApp, normalizeStudio, normalizeWorkType, normalizeWorkspaceType, sanitizeV2EntityId, sanitizeV2UpstreamErrorCode } from '../../tracking/v2/contract.ts';
 import type { V2FailureCategory, V2GenerationFailureCode, V2GenerationFailureStage, V2Modality } from '../../tracking/v2/enums.ts';
 import type { CloudTrackingHandle } from '../cloud-tracking.ts';
@@ -17,7 +16,9 @@ import { defaultVisibilityForWorkspace } from '../auth/resource-visibility.ts';
 import {
   GatewayError,
   hasSpendableWalletBalance,
-  type GatewayBillingSummary,
+  type GatewayTaskOutput,
+  type GatewayTaskPollResult,
+  type GatewayUploadedInput,
 } from '../services/model-gateway.ts';
 import {
   clearMediaBalanceCircuit,
@@ -64,6 +65,7 @@ import {
   type ParsedGenerationInput,
 } from './media-claim-lifecycle.ts';
 import { classifyMediaGenerationFailure } from './media-generate-failure.ts';
+import type { GatewayCallContext, PlatformModelGateway } from './media-worker-gateway.ts';
 import {
   defaultGenerateThumbnailBuffer,
   normalizeSdrPngFileIfApplicable,
@@ -114,74 +116,8 @@ export {
   type MediaDownloadSemaphore,
   type MediaQueueCoordinationStore,
 } from './media-queue-coordination.ts';
-export interface GatewayCallContext {
-  readonly workspaceId: string;
-  readonly externalWorkspaceId?: string;
-  readonly externalUserId?: string;
-  readonly appUserId?: string;
-  readonly amrWorkspaceMemberId?: string;
-  readonly amrWorkspaceRole?: 'owner' | 'admin' | 'member';
-  readonly amrWorkspaceLifecycleState?: string;
-  readonly signal: AbortSignal;
-  readonly idempotencyKey?: string;
-}
-export interface GatewayUploadedInput {
-  readonly remoteAssetId: string;
-  readonly role?: 'first_frame' | 'last_frame' | 'reference';
-}
-export interface GatewaySubmitInput {
-  readonly requireSignupGrant?: boolean;
-  readonly jobId: string;
-  readonly modality: AssetModality;
-  readonly mode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
-  readonly modelId: string;
-  readonly prompt: string;
-  readonly parameters: Record<string, unknown>;
-  readonly inputs: readonly GatewayUploadedInput[];
-}
-export interface GatewayTaskOutput {
-  readonly remoteAssetId?: string;
-  readonly downloadUrl?: string;
-  readonly contentPath?: string;
-  readonly inlineBytes?: Buffer;
-  readonly mimeType?: string;
-  readonly sizeBytes?: number;
-}
-export interface GatewayTaskPollResult {
-  readonly remoteTaskId: string;
-  readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-  readonly outputs?: readonly GatewayTaskOutput[];
-  readonly metadata?: Record<string, unknown>;
-  readonly error?: {
-    readonly code: string;
-    readonly message: string;
-    readonly retryable?: boolean;
-    readonly outcomeUnknown?: boolean;
-    readonly upstreamCode?: string;
-    readonly retryAfterMs?: number;
-  };
-}
-export interface PlatformModelGateway {
-  readonly providerId: 'opendesign';
-  listMediaModels(ctx: GatewayCallContext): Promise<Model[]>;
-  getBillingSummary?(
-    ctx: GatewayCallContext,
-    options?: { refresh?: boolean },
-  ): Promise<GatewayBillingSummary>;
-  uploadReference(
-    ctx: GatewayCallContext,
-    input: { bytes: Buffer; mimeType: string; idempotencyKey: string },
-  ): Promise<{ remoteAssetId: string }>;
-  submitTask(ctx: GatewayCallContext, input: GatewaySubmitInput): Promise<{ remoteTaskId: string }>;
-  pollTask(
-    ctx: GatewayCallContext,
-    input: { modality: AssetModality; remoteTaskId: string },
-  ): Promise<GatewayTaskPollResult>;
-  downloadOutput(
-    ctx: GatewayCallContext,
-    output: GatewayTaskOutput,
-  ): Promise<ReadableStream<Uint8Array>>;
-}
+export type { GatewayCallContext, GatewaySubmitInput, PlatformModelGateway } from './media-worker-gateway.ts';
+export type { GatewayTaskOutput, GatewayTaskPollResult, GatewayUploadedInput } from '../services/model-gateway.ts';
 export interface MediaGenerateDeps {
   readonly db: Database;
   readonly storage: StoragePort;
@@ -241,6 +177,7 @@ export interface MediaGenerateDeps {
 }
 const defaultProcessDownloadSemaphore = createMediaDownloadSemaphore(DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY);
 const MAX_TRANSIENT_POLL_ERRORS = 5;
+const MAX_UNKNOWN_VIDEO_RECHECKS = 2;
 async function writeGeneratedThumbnail(
   storage: StoragePort,
   key: string,
@@ -443,6 +380,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     const jobCreatedAtMs = claimedJob?.createdAt?.getTime() ?? 0;
     const isExternalMcpJob = parsedSpec.caller === 'external_client';
     if (resolvedExternalWorkspaceId && deps.mcpRecovery && jobCreatedAtMs > 0) {
+      // fail-open: keep the confirmed balance refusal effective if the recovery history is unavailable.
       const stale = await deps.mcpRecovery.isStaleJobForRound(resolvedExternalWorkspaceId, jobCreatedAtMs).catch(() => false);
       if (stale) return;
     }
@@ -451,15 +389,19 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     if (!isExternalMcpJob || !resolvedExternalWorkspaceId || !deps.mcpRecovery) return;
 
     const observedAtMs = Date.now();
+    // fail-open: an unreadable round cannot establish a repeated refusal. Use the first-refusal path.
     const alreadyBlocked = await deps.mcpRecovery.hasActiveBlockedRound(resolvedExternalWorkspaceId).catch(() => false);
     if (!alreadyBlocked) {
+      // fail-open: recovery notifications must not replace the original failure after the circuit trips.
       await deps.mcpRecovery.reportBlocked(resolvedExternalWorkspaceId, observedAtMs, { jobCreatedAtMs }).catch(() => {});
       return;
     }
     // Only report `still_402` after verifying positive post-debt wallet balance for the same workspace and pool.
     if (options.callCtx && deps.gateway.getBillingSummary) {
+      // fail-open: skip the repeated refusal report unless the refreshed balance is available.
       const billing = await deps.gateway.getBillingSummary(options.callCtx, { refresh: true }).catch(() => null);
       if (hasSpendableWalletBalance(billing)) {
+        // fail-open: a failed follow-up notification must not obscure the original balance refusal.
         await deps.mcpRecovery.reportStill402(resolvedExternalWorkspaceId, observedAtMs, { jobCreatedAtMs }).catch(() => {});
       }
     }
@@ -943,6 +885,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             prompt: spec.prompt,
             parameters: spec.parameters,
             ...(spec.requireSignupGrant ? { requireSignupGrant: true } : {}),
+            ...(spec.preserveVideoParameters ? { preserveVideoParameters: true } : {}),
             inputs: uploadedInputs,
           }).catch((error: unknown) => {
             submitRefused = error instanceof GatewayError && !error.outcomeUnknown;
@@ -1029,6 +972,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     const useCooperativePollYield = Boolean(deps.delayJob) && !retrySave;
     let pollResult: GatewayTaskPollResult | null = null;
     let transientErrors = spec.transientPollErrors;
+    let unknownVideoRechecks = spec.modality === 'video' ? spec.pollAttempts : 0;
     let localPollTicks = 0;
     while (Date.now() < pollDeadline) {
       if (abortController.signal.aborted) {
@@ -1036,6 +980,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       }
       if (!useCooperativePollYield && localPollTicks > 0) {
         await delayWithSignal(pollIntervalMs, abortController.signal);
+        if (Date.now() >= pollDeadline) break;
       }
       localPollTicks += 1;
       try {
@@ -1043,13 +988,21 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
           modality: spec.modality,
           remoteTaskId: remoteId,
         });
-        transientErrors = 0;
       } catch (pollErr) {
         if (abortController.signal.aborted) throw new MediaJobCancelledError();
+        if (transientErrors + 1 >= MAX_TRANSIENT_POLL_ERRORS) throw pollErr;
+        pollResult = null;
+      }
+      // The video may already be paid for. Recheck only this remote task,
+      // keeping the deadline and the read budget across worker wakeups.
+      const recheck = !retrySave && spec.modality === 'video' && Boolean(remoteId) && pollResult?.remoteTaskId === remoteId
+        && pollResult.status === 'failed' && pollResult.error?.outcomeUnknown
+        && (pollResult.error.code === 'request_state_unknown' || pollResult.error.code === 'media_execution_unknown')
+        && unknownVideoRechecks < MAX_UNKNOWN_VIDEO_RECHECKS
+        && Date.now() + Math.max(10, pollIntervalMs) < pollDeadline;
+      if (!pollResult || recheck) {
+        if (recheck) rawInputRecord.__pollAttempts = ++unknownVideoRechecks;
         transientErrors += 1;
-        if (transientErrors >= MAX_TRANSIENT_POLL_ERRORS) {
-          throw pollErr;
-        }
         const reconnectProgress = Math.min(80, Math.max(Number(claimedJob.progress ?? 25), 25) + 3);
         if (useCooperativePollYield) {
           const remainingMs = pollDeadline - Date.now();
@@ -1082,6 +1035,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         await publishProgress('running', 'reconnecting', reconnectProgress);
         continue;
       }
+      transientErrors = 0;
       if (pollResult.status === 'succeeded') {
         await deps.coordination?.clearConcurrencyCooldown(workspaceId, spec.modality);
         break;
@@ -1164,7 +1118,8 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       }
 
       if (pollResult.status === 'failed') {
-        if (pollResult.error) {
+        // A later busy response cannot prove the earlier ambiguous attempt was unbilled.
+        if (pollResult.error && unknownVideoRechecks === 0) {
           const requeued = await tryCooperativeBusyRequeue(classifyRemoteTerminalBusyError(pollResult.error));
           if (requeued) return releaseCancelledResult(requeued);
         }
@@ -1273,8 +1228,13 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         });
       }
 
+      // A submitted video can have a receipt before the provider confirms acceptance.
+      // Keep polling that ID without presenting reconciliation as rendering progress.
+      const awaitingConfirmation = spec.modality === 'video' && pollResult.awaitingConfirmation === true
+        && (pollResult.status === 'pending' || pollResult.status === 'running');
+      const nextStage = awaitingConfirmation ? 'awaiting_confirmation' : 'generating';
       const baseProgress = Math.max(Number(claimedJob.progress ?? 25), 25);
-      const estimatedProgress = Math.min(80, Math.max(30, baseProgress + 5));
+      const nextProgress = awaitingConfirmation ? baseProgress : Math.min(80, Math.max(30, baseProgress + 5));
       if (useCooperativePollYield) {
         const remainingMs = pollDeadline - Date.now();
         if (remainingMs <= 0) break;
@@ -1287,8 +1247,8 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
           claimToken,
           remoteId,
           pollDeadline,
-          nextStage: 'generating',
-          nextProgress: estimatedProgress,
+          nextStage,
+          nextProgress,
           prevTransientErrors: spec.transientPollErrors,
           nextTransientErrors: 0,
           delayMs: Math.max(10, Math.min(pollIntervalMs, remainingMs)),
@@ -1303,8 +1263,22 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         });
         if (yielded) return releaseCancelledResult(yielded);
       }
-      claimedJob = { ...claimedJob, progress: estimatedProgress };
-      await publishProgress('running', 'generating', estimatedProgress);
+      // Inline polling normally emits only SSE. Persist confirmation transitions too
+      // so workflow runs reading the job row see the same stage as live subscribers.
+      if (!useCooperativePollYield && spec.modality === 'video' &&
+          awaitingConfirmation !== (claimedJob.stage === 'awaiting_confirmation')) {
+        try {
+          await deps.db.update(jobs)
+            .set(asUpdate(jobs, { stage: nextStage, progress: nextProgress, updatedAt: new Date() }))
+            .where(and(eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId),
+              eq(jobs.claimToken, claimToken), eq(jobs.state, 'running')));
+        } catch (error) {
+          // A progress-only write must not abandon a potentially paid remote task.
+          deps.logger.warn('Could not persist video confirmation stage', { jobId, stage: nextStage, error });
+        }
+      }
+      claimedJob = { ...claimedJob, stage: nextStage, progress: nextProgress };
+      await publishProgress('running', nextStage, nextProgress);
     }
 
     if (!pollResult || pollResult.status !== 'succeeded') {
@@ -1821,6 +1795,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     throw persistedRejection ?? error;
   } finally {
     await cleanupUncommittedLibraryLocations();
+    // fail-open: best-effort listener cleanup must not interrupt removal of the worker's temporary files.
     if (unsubscribeCancel) await unsubscribeCancel().catch(() => {});
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }

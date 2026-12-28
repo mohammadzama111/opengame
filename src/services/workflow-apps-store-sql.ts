@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { CloudDataOwner } from '../../shared/cloud-data-dir.ts';
 import {
   BUILTIN_WORKFLOW_APPS,
@@ -71,12 +71,15 @@ export function createPgWorkflowAppsStore(db: Database): WorkflowAppsStore {
           eq(workflowAppRuns.workspaceId, owner.workspaceId),
           eq(workflowAppRuns.appSlug, appSlug),
           eq(workflowAppRuns.runId, runId),
-          ne(workflowAppRuns.status, 'cancelled'),
+          eq(workflowAppRuns.status, existing.status),
+          eq(workflowAppRuns.updatedAtMs, existing.updatedAtMs),
+          // Allow early recovery only between polls. Never displace a worker submitting or resuming a clip.
+          currentStep === 'shots' && existing.status === 'running' ? isNull(workflowAppRuns.leaseOwner) : undefined,
         ),
       )
       .returning();
     if (!row) {
-      throw new CloudError('VERSION_CONFLICT', `Cannot ${actionLabel} on cancelled run ${runId}`, { status: 409 });
+      throw new CloudError('VERSION_CONFLICT', `Run ${runId} changed before ${actionLabel}`, { status: 409 });
     }
     return toRunRecord(row);
   }
@@ -379,7 +382,7 @@ export function createPgWorkflowAppsStore(db: Database): WorkflowAppsStore {
       return row ? toRunRecord(row) : null;
     },
 
-    async confirmRunsBatch(owner, appSlug, runIds, feedback) {
+    async confirmRunsBatch(owner, appSlug, runIds, feedback, preflight) {
       const rows = await db
         .select()
         .from(workflowAppRuns)
@@ -391,6 +394,7 @@ export function createPgWorkflowAppsStore(db: Database): WorkflowAppsStore {
             ...(runIds && runIds.length > 0 ? [inArray(workflowAppRuns.runId, [...runIds])] : []),
           ),
         );
+      if (preflight) await preflight(rows.map(row => toRunRecord(row).input));
       const updated: WorkflowAppRunRecord[] = [];
       for (const row of rows) {
         const res = await this.confirmRunCheckpoint(owner, appSlug, row.runId, feedback);
