@@ -77,6 +77,8 @@ describe('Drama ad dialogue timeline', () => {
     assert.equal(dramaSpeakerName('男生路人（蓝色外套）问道'), '男生路人');
     assert.equal(dramaSpeakerName('小蓝色调'), '小蓝色调');
     assert.equal(dramaSpeakerName('女记者看向镜头说道'), '女记者');
+    assert.equal(dramaSpeakerName('女主角，穿着西装，看向镜头说道'), '女主角');
+    assert.equal(dramaSpeakerName('周琳，手持书本，接着说'), '周琳');
     assert.equal(dramaSpeakerName('女记者笑着说'), '女记者');
     assert.equal(dramaSpeakerName('女记者说到'), '女记者');
     assert.equal(dramaSpeakerName('外婆对大灰狼和小红帽说'), '外婆');
@@ -126,6 +128,28 @@ describe('Drama ad dialogue timeline', () => {
     assert.deepEqual(saved.shots.map(s => s.sectionIndex), [1, 1, 2, 2, 3]);
     assert.deepEqual(saved.warnings, ['dense']);
     assert.equal(dialogue(saved), dialogue(plan));
+  });
+
+  it('counts a group greeting and voice-over as turns while excluding scene and audio labels from the cast', () => {
+    const script = [
+      '年夜饭桌上，朋友聚会2女1男，3人一起举杯：新年快乐！',
+      '小李说：要不要一起拍张合照？', '小周：等我一下。', '小吴：好啊。',
+      '（画外音）：大家看镜头！',
+    ].join('\n');
+    for (const cap of [5, 10]) {
+      const plan = planDramaScript(script, 6, 'smart', cap);
+      const lines = plan.shots.flatMap(s => s.lines);
+      assert.deepEqual(plan.roles, ['小李', '小周', '小吴']);
+      assert.equal(plan.turns, 5);
+      assert.equal(lines[0].speaker, '齐声');
+      assert.equal(lines.at(-1)?.offscreen, true);
+      assert.equal(dialogue(plan), '新年快乐！要不要一起拍张合照？等我一下。好啊。大家看镜头！');
+    }
+    const named = planDramaScript('小李、小周、小吴，三人一起挥手：再见！\n(VO): Goodbye!');
+    assert.deepEqual(named.roles, ['小李', '小周', '小吴']);
+    assert.equal(named.turns, 2);
+    assert.equal(named.shots.at(-1)?.lines.at(-1)?.offscreen, true);
+    assert.equal(dialogue(planDramaScript('（画外音）：出发（现在）')), '出发（现在）');
   });
 
   it('uses a standalone total or numbered sections, without treating spoken durations as instructions', () => {
@@ -293,5 +317,19 @@ describe('Drama ad dialogue timeline', () => {
     for (const script of ['', '远处的灯亮了。', '画面：天空\n音效：风声', '甲：出发！\n还有一句未标说话人。']) {
       assert.deepEqual(planDramaScript(script).shots, []);
     }
+  });
+
+  it('respects a shorter model duration cap (e.g. 5s tier cap) in smart scheduling', () => {
+    const script = [
+      '短发妹妹说：春晚播完了，咱们看会儿短剧啊，最近仙侠剧特别火！',
+      '长发姐姐说：别提了，我入坑了好几部短剧都断更了，等更新太煎熬。',
+      '男生说：是啊，看不到大结局可太难受了！',
+      '短发妹妹说：那你们用番茄免费小说，好多热门短剧都是从这里改编的，想看大结局直接找原著就行！',
+    ].join('\n');
+    const capped = planDramaScript(script, 6, 'smart', 5);
+    assert.deepEqual(capped.roles, ['短发妹妹', '长发姐姐', '男生']);
+    assert.ok(capped.shots.length >= 4 && capped.shots.length <= 12);
+    assert.ok(capped.shots.every(s => s.durationSec >= 4 && s.durationSec <= 5));
+    assert.ok(dialogue(capped).includes('番茄免费小说'));
   });
 });

@@ -128,6 +128,7 @@ export function createFakeDb(options: {
         const result = Promise.resolve().then(() => options.onInsert ? options.onInsert(table, values) : [values]);
         const chain = Object.assign(result, {
           onConflictDoUpdate: () => chain,
+          onConflictDoNothing: () => chain,
           returning: () => result,
         });
         return chain;

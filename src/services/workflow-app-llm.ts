@@ -130,6 +130,7 @@ export function normalizeParsedDramaPlan(
     readonly title: string;
     readonly script?: string;
     readonly timingMode?: WorkflowAppDramaPlan['timingMode'];
+    readonly maxClipSec?: number;
     readonly config: WorkflowAppDramaAdConfig;
   },
   modelUsed?: string,
@@ -142,15 +143,19 @@ export function normalizeParsedDramaPlan(
   const lang = detectDramaScriptLanguage(
     [input.script ?? '', input.title, cleanString(parsed.continuityNote, 400)].join('\n'),
   );
+  const clipCap = typeof input.maxClipSec === 'number' && Number.isFinite(input.maxClipSec)
+    ? Math.max(4, Math.min(10, Math.floor(input.maxClipSec)))
+    : 10;
   const maxShots = Math.max(1, Math.min(12, input.config.shotCount || 6));
-  const preview = planDramaScript(input.script ?? '', maxShots, input.timingMode);
+  const preview = planDramaScript(input.script ?? '', maxShots, input.timingMode, input.maxClipSec);
   const voiceReadings = directorReadings(input.script ?? '', preview, rawBeats);
   const timeline = withDirectorVoices(preview, voiceReadings);
+  const effectiveMaxShots = clipCap < 10 ? Math.min(12, Math.max(maxShots, timeline.shots.length)) : maxShots;
   const locked = timeline.shots.length > 0;
   if (locked && rawBeats.length !== timeline.shots.length) {
     throw new Error(`Storyboard must match all ${timeline.shots.length} scheduled shots. Please retry planning.`);
   }
-  const beats: WorkflowAppPlanBeat[] = rawBeats.slice(0, maxShots).map((raw, idx) => {
+  const beats: WorkflowAppPlanBeat[] = rawBeats.slice(0, effectiveMaxShots).map((raw, idx) => {
     const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
     const scheduled = timeline.shots[idx];
     const cameraDirection = cleanString(item.camera, 800);
@@ -165,12 +170,15 @@ export function normalizeParsedDramaPlan(
           ? Math.round(item.duration)
           : input.config.shotDurationSec;
     const rawDialogue = cleanString(item.dialogue, 800);
-    const provisionalDur = Math.max(4, Math.min(10, rawDur));
+    const provisionalDur = Math.max(4, Math.min(clipCap, rawDur));
     const lines = scheduled?.lines ?? normalizeBeatLines(item.lines, provisionalDur, rawDialogue);
     const dialogue = scheduled ? dialogueFromBeatLines(lines) : rawDialogue || dialogueFromBeatLines(lines);
-    const durationSec = scheduled?.durationSec ?? estimateNaturalShotDurationSec(
-      { lines, dialogue, requestedDurationSec: provisionalDur },
-      lang,
+    const durationSec = scheduled?.durationSec ?? Math.min(
+      clipCap,
+      estimateNaturalShotDurationSec(
+        { lines, dialogue, requestedDurationSec: provisionalDur },
+        lang,
+      ),
     );
     const camera = cameraDirection || `Shot ${idx + 1}`;
     const action = cleanString(item.action, 500) || dialogue || `Shot ${idx + 1}`;
@@ -234,7 +242,7 @@ export function normalizeParsedDramaPlan(
     ...(turnaroundPrompt ? { turnaroundPrompt } : {}),
     ...(lockedKeywords.length > 0 ? { lockedKeywords } : {}),
     ...(modelUsed ? { modelUsed } : {}),
-    ...dramaPlanTiming(timeline),
+    ...dramaPlanTiming(timeline, input.maxClipSec),
     ...(voiceReadings && { voiceReadings }),
     characters,
     beats,
@@ -248,7 +256,10 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
   const customPrompt = input.config.systemPrompt.trim();
   const scriptLang = detectDramaScriptLanguage(input.script || input.title);
   const candidateRoster = extractSoftRoleRoster(input.script);
-  const timeline = planDramaScript(input.script, maxShots, input.timingMode);
+  const timeline = planDramaScript(input.script, maxShots, input.timingMode, input.maxClipSec);
+  const clipCap = typeof input.maxClipSec === 'number' && Number.isFinite(input.maxClipSec)
+    ? Math.max(4, Math.min(10, Math.floor(input.maxClipSec)))
+    : 10;
   const locked = timeline.shots.length > 0;
   const timingDirection = dramaPlannerTimingDirection(timeline);
   const instructions = [
@@ -275,13 +286,13 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
       {
         title: input.title,
         aspectRatio: input.config.aspectRatio,
-        maxShots,
+        maxShots: Math.max(maxShots, timeline.shots.length),
         timingMode: timeline.timingMode,
         ...(locked ? {
           lockedTimeline: timeline.shots.map((shot, i) => ({ index: i + 1, ...shot })),
           requiredBeatCount: timeline.shots.length,
           plannedTotalSec: timeline.shots.reduce((sum, shot) => sum + shot.durationSec, 0),
-        } : { preferredDurationPerShotSec: '4-10 (adapt flexibly to dialogue length so no line is rushed or cut off)' }),
+        } : { preferredDurationPerShotSec: `4-${clipCap} (adapt flexibly to dialogue length so no line is rushed or cut off)` }),
         ...(candidateRoster.length > 0 ? { advisoryRoleRoster: candidateRoster } : {}),
         ...(input.hasProductReference ? { hasProductReference: true } : {}),
         ...(input.adaptationNote?.trim() ? { adaptationDirection: input.adaptationNote.trim() } : {}),

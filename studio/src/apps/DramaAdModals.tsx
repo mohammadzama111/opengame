@@ -1,22 +1,20 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { Modal } from 'open-design-ui/modal';
-import { useId } from 'react';
-import type { CloneVariantsInput, DramaAdModelPreset, WorkflowAppRunRecord } from '../../../shared/workflow-apps';
+import type { DramaAdModelPreset, WorkflowAppRunRecord } from '../../../shared/workflow-apps';
 import { Checkbox } from '../components/ui/Checkbox';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
+import { DramaResilientImage } from './DramaResilientImage';
 import {
   buildExportTreePreview,
+  CLONE_PERSONA_POOL,
+  CLONE_SCENE_POOL,
   estimateDraftBatch,
   fmtUsd,
   type PricingComparisonRow,
 } from './dramaAdHelpers';
 import { workflowExportZipUrl } from './workflowAppsClient';
-
-function variantOptions(value: FormDataEntryValue | null): string[] {
-  return typeof value === 'string' ? value.split(/\r\n?|\n/u).map(line => line.trim()).filter(Boolean) : [];
-}
 
 interface DramaAdModalsProps {
   readonly activeSlug: string;
@@ -27,13 +25,17 @@ interface DramaAdModalsProps {
   readonly pricingRows: readonly PricingComparisonRow[];
   readonly cloneModalOpen: boolean;
   readonly cloneCount: number;
+  readonly cloneScenes: readonly string[];
+  readonly clonePersonas: readonly string[];
   readonly exportModalOpen: boolean;
   readonly exportIncludes: readonly string[];
   readonly pricingModalOpen: boolean;
   readonly lightboxUrl: string | null;
   readonly onCloneModalOpenChange: (open: boolean) => void;
   readonly onCloneCountChange: (count: number) => void;
-  readonly onSubmitCloneVariants: (input: CloneVariantsInput) => void;
+  readonly onToggleCloneScene: (scene: string) => void;
+  readonly onToggleClonePersona: (persona: string) => void;
+  readonly onSubmitCloneVariants: () => void;
   readonly onExportModalOpenChange: (open: boolean) => void;
   readonly onToggleExportInclude: (key: string, enabled: boolean) => void;
   readonly onPricingModalOpenChange: (open: boolean) => void;
@@ -49,12 +51,16 @@ export function DramaAdModals({
   pricingRows,
   cloneModalOpen,
   cloneCount,
+  cloneScenes,
+  clonePersonas,
   exportModalOpen,
   exportIncludes,
   pricingModalOpen,
   lightboxUrl,
   onCloneModalOpenChange,
   onCloneCountChange,
+  onToggleCloneScene,
+  onToggleClonePersona,
   onSubmitCloneVariants,
   onExportModalOpenChange,
   onToggleExportInclude,
@@ -62,7 +68,6 @@ export function DramaAdModals({
   onCloseLightbox,
 }: DramaAdModalsProps) {
   const { t } = useI18n();
-  const variantHintId = useId();
   const exportTreePreview = buildExportTreePreview(selectedRun, exportIncludes);
 
   return (
@@ -76,21 +81,7 @@ export function DramaAdModals({
         labels={{ close: t('Close') }}
         footer={null}
       >
-        <form
-          key={selectedRun?.runId}
-          aria-label={t('Clone variants')}
-          className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            onSubmitCloneVariants({
-              count: cloneCount,
-              scenes: variantOptions(data.get('scenes')),
-              personas: variantOptions(data.get('personas')),
-              mode: 'auto',
-            });
-          }}
-        >
+        <div aria-label={t('Clone variants')} className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
           <div className="od-wa-modal-bd">
             <div>
               <div className="od-wa-field-lbl">{t('Variant count')}</div>
@@ -100,7 +91,6 @@ export function DramaAdModals({
                     key={cnt}
                     variant="plain"
                     type="button"
-                    aria-pressed={cloneCount === cnt}
                     className={cloneCount === cnt ? 'od-wa-chip-opt od-wa-chip-opt-active' : 'od-wa-chip-opt'}
                     onClick={() => onCloneCountChange(cnt)}
                   >
@@ -109,17 +99,44 @@ export function DramaAdModals({
                 ))}
               </div>
             </div>
-            <span id={variantHintId} className="od-wa-field-dim">
-              {t('Enter one option per line. Variants cycle through each list. Leave a field blank to keep the original.')}
-            </span>
-            <label>
-              <span className="od-wa-field-lbl">{t('Scene variations')}</span>
-              <textarea name="scenes" className="od-wa-textarea-sm" aria-describedby={variantHintId} />
-            </label>
-            <label>
-              <span className="od-wa-field-lbl">{t('Character and voice variations')}</span>
-              <textarea name="personas" className="od-wa-textarea-sm" aria-describedby={variantHintId} />
-            </label>
+            <div>
+              <div className="od-wa-field-lbl">{t('Scene pool (auto-rotated)')}</div>
+              <div className="od-wa-chip-wrap">
+                {CLONE_SCENE_POOL.map((scene) => {
+                  const active = cloneScenes.includes(scene);
+                  return (
+                    <Button
+                      key={scene}
+                      variant="plain"
+                      type="button"
+                      className={active ? 'od-wa-chip-opt od-wa-chip-opt-active' : 'od-wa-chip-opt'}
+                      onClick={() => onToggleCloneScene(scene)}
+                    >
+                      {t(scene)}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
+              <div className="od-wa-field-lbl">{t('Persona & voice pool')}</div>
+              <div className="od-wa-chip-wrap">
+                {CLONE_PERSONA_POOL.map((persona) => {
+                  const active = clonePersonas.includes(persona);
+                  return (
+                    <Button
+                      key={persona}
+                      variant="plain"
+                      type="button"
+                      className={active ? 'od-wa-chip-opt od-wa-chip-opt-active' : 'od-wa-chip-opt'}
+                      onClick={() => onToggleClonePersona(persona)}
+                    >
+                      {t(persona)}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
           <div className="od-wa-modal-ft">
             <span className="od-wa-mono">
@@ -137,12 +154,12 @@ export function DramaAdModals({
               <Button variant="secondary" size="sm" type="button" onClick={() => onCloneModalOpenChange(false)}>
                 {t('Cancel')}
               </Button>
-              <Button variant="primary" size="sm" type="submit">
+              <Button variant="primary" size="sm" type="button" onClick={onSubmitCloneVariants}>
                 {t('Queue {count} variants', { count: cloneCount })}
               </Button>
             </div>
           </div>
-        </form>
+        </div>
       </Modal>
 
       <Modal
@@ -261,7 +278,7 @@ export function DramaAdModals({
           <Dialog.Backdrop className="od-wa-dialog-backdrop" />
           <Dialog.Popup className="od-wa-lightbox-popup" aria-label={t('Zoom preview')}>
             {lightboxUrl && (
-              <img
+              <DramaResilientImage
                 src={lightboxUrl}
                 alt={t('Zoom preview')}
                 className="od-wa-lightbox-img"

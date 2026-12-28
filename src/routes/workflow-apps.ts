@@ -220,8 +220,7 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
         return item;
       }
       try {
-        const { timingMode, requestedSec } = planDramaScript(item.script, found.config.dramaAd?.shotCount, item.timingMode);
-        if (item.adaptedDurationsSec && requestedSec !== undefined) throw new Error('Explicit timing cannot be adapted.');
+        const { timingMode } = planDramaScript(item.script, found.config.dramaAd?.shotCount, item.timingMode);
         return { ...item, timingMode };
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'Invalid section durations';

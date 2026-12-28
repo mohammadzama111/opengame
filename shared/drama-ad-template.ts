@@ -136,6 +136,7 @@ type CommerceSchedule = {
   templateId: 'commerce-dialogue' | 'commerce-dialogue/locked';
   timeline: DramaScriptPlan;
   durationChoicesSec?: readonly number[];
+  maxClipSec?: number;
 };
 
 /** Offer a new estimate only when the live model constrains otherwise untimed dialogue. */
@@ -156,11 +157,21 @@ export function commerceSchedule(
   maxShots?: number,
   timingMode?: 'smart' | 'original',
   _adaptationNote?: string,
+  maxClipSec?: number,
 ): CommerceSchedule | undefined {
+  const clipCap = typeof maxClipSec === 'number' && Number.isFinite(maxClipSec) && maxClipSec >= 4 && maxClipSec < 10
+    ? Math.floor(maxClipSec)
+    : undefined;
   const preview = templateTimeline(script);
-  if (preview) return { templateId: 'commerce-dialogue', timeline: preview };
-  const timeline = planDramaScript(script, maxShots, timingMode);
+  if (preview && (!clipCap || preview.shots.every(shot => shot.durationSec <= clipCap))) {
+    return { templateId: 'commerce-dialogue', timeline: preview };
+  }
+  const timeline = planDramaScript(script, maxShots, timingMode, clipCap);
   const dialogue = timeline.shots.flatMap(shot => shot.lines.map(line => line.text)).join('');
   if (!timeline.shots.length || !hasChineseDialogue(dialogue)) return undefined;
-  return { templateId: 'commerce-dialogue/locked', timeline };
+  return {
+    templateId: 'commerce-dialogue/locked',
+    timeline,
+    ...(clipCap && timeline.timingMode === 'smart' ? { maxClipSec: clipCap } : {}),
+  };
 }

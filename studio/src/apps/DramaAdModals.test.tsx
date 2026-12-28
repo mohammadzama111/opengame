@@ -8,11 +8,13 @@ import { DramaAdModals } from './DramaAdModals';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-it('clones only user-entered variations and never reuses them for another script', async () => {
+it('offers optional scene and voice presets without selecting them implicitly', async () => {
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
   const submit = vi.fn();
+  const scene = vi.fn();
+  const persona = vi.fn();
   const now = new Date().toISOString();
   const render = async (runId: string) => {
     const run: WorkflowAppRunRecord = {
@@ -28,30 +30,25 @@ it('clones only user-entered variations and never reuses them for another script
           activeSlug="drama-ad" selectedRun={run} selectedRunPreset={undefined}
           selectedShotCounts={[]} concurrencyLimit={1} pricingRows={[]}
           cloneModalOpen cloneCount={3} onCloneModalOpenChange={vi.fn()} onCloneCountChange={vi.fn()}
+          cloneScenes={[]} clonePersonas={[]} onToggleCloneScene={scene} onToggleClonePersona={persona}
           onSubmitCloneVariants={submit} exportModalOpen={false} exportIncludes={[]}
           onExportModalOpenChange={vi.fn()} onToggleExportInclude={vi.fn()}
           pricingModalOpen={false} onPricingModalOpenChange={vi.fn()} lightboxUrl={null} onCloseLightbox={vi.fn()}
         />
       </I18nProvider>,
     ));
-    return document.querySelector<HTMLFormElement>('form[aria-label="Clone variants"]')!;
+    return document.querySelector<HTMLElement>('[aria-label="Clone variants"]')!;
   };
 
   try {
-    const form = await render('a');
-    const scenes = form.querySelector('textarea[name="scenes"]') as HTMLTextAreaElement;
-    const personas = form.querySelector('textarea[name="personas"]') as HTMLTextAreaElement;
-    expect([scenes.value, personas.value]).toEqual(['', '']);
-    scenes.value = '  机场，傍晚  \n   \n Two rooms, one window ';
-    personas.value = '  低声交谈  ';
-    await act(async () => form.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
-    expect(submit).toHaveBeenLastCalledWith({
-      count: 3, mode: 'auto', scenes: ['机场，傍晚', 'Two rooms, one window'], personas: ['低声交谈'],
-    });
-
-    const other = await render('b');
-    await act(async () => other.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
-    expect(submit).toHaveBeenLastCalledWith({ count: 3, mode: 'auto', scenes: [], personas: [] });
+    const modal = await render('a');
+    const button = (label: string) => [...modal.querySelectorAll('button')].find(b => b.textContent?.includes(label))!;
+    expect(modal.querySelectorAll('.od-wa-chip-opt-active')).toHaveLength(1);
+    await act(async () => button('Office pantry').click());
+    await act(async () => button('Picky foodie').click());
+    expect(scene).toHaveBeenCalledWith('Office pantry');
+    expect(persona).toHaveBeenCalledWith('Picky foodie · witty tone');
+    expect(submit).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());
     container.remove();

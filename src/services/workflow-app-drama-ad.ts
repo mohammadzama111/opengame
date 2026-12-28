@@ -1,4 +1,5 @@
 import { incompatibleDramaClip, supportsDramaProductReference } from '../../shared/drama-ad-video.ts';
+import { planDramaScript } from '../../shared/drama-ad-timeline.ts';
 import { commerceSchedule } from '../../shared/drama-ad-template.ts';
 import {
   DRAMA_AD_MODEL_PRESETS,
@@ -32,11 +33,12 @@ import {
 } from './workflow-app-runner-helpers.ts';
 import {
   resolveDramaAdVideoTarget,
+  resolveDramaPlanSchedule,
   verifyDramaSourceTimeline,
 } from './workflow-app-drama-director.ts';
 import { advanceDramaShots, cancelOrphanJob } from './workflow-app-drama-media.ts';
 import { WorkflowAppLeaseLostError } from './workflow-app-llm.ts';
-import { checkTemplateModel, confirmTemplateEstimate } from './workflow-app-drama-template.ts';
+import { checkTemplateModel, confirmTemplateEstimate, verifyDramaEstimate } from './workflow-app-drama-template.ts';
 import { DramaClipAspectError, DramaClipDurationError, type WorkflowAppStitchPort } from './workflow-app-stitcher.ts';
 import type { WorkflowAppsStore } from './workflow-apps-store.ts';
 
@@ -180,17 +182,20 @@ export async function advanceDramaAdRun(
     });
     if (!planning) return;
     const script = run.input.script || run.title;
-    let schedule = ctx.llm.commerceDirector
-      ? commerceSchedule(script, cfg.shotCount, run.input.timingMode, run.input.adaptationNote)
-      : undefined;
     const models = product ? await preflightDramaProducts(ctx, actor, app, [run.input]) : undefined;
-    if (run.input.adaptedDurationsSec && !schedule) {
-      throw new Error('The video estimate changed. Review the new clip count and price before generating.');
+    const original = run.input.timingMode === 'original' ||
+      (!ctx.llm.commerceDirector && planDramaScript(script, cfg.shotCount, run.input.timingMode).timingMode === 'original');
+    const liveModels = models ?? (ctx.llm.commerceDirector || !original ? await loadLiveModels(ctx, actor) : []);
+    const { baseSchedule, schedule: capped, maxClipSec } = resolveDramaPlanSchedule({
+      script, shotCount: cfg.shotCount, timingMode: run.input.timingMode, adaptationNote: run.input.adaptationNote,
+      commerceDirector: Boolean(ctx.llm.commerceDirector), liveModels,
+      preferredModelId: cfg.videoModel, fallbackModelIds: preset.fallbackModelIds, aspectRatio: cfg.aspectRatio,
+    });
+    const estimate = run.input.adaptedDurationsSec;
+    if (estimate && !baseSchedule) {
+      verifyDramaEstimate(estimate, planDramaScript(script, cfg.shotCount, run.input.timingMode, maxClipSec).shots);
     }
-    if (schedule) {
-      const live = models ?? await loadLiveModels(ctx, actor);
-      schedule = confirmTemplateEstimate(schedule, live, cfg, run.input.adaptedDurationsSec);
-    }
+    const schedule = baseSchedule && confirmTemplateEstimate(baseSchedule, liveModels, cfg, estimate, capped);
     const requestId = `${run.runId}_llm_plan`;
     let plan: WorkflowAppDramaPlan;
     try {
@@ -199,6 +204,7 @@ export async function advanceDramaAdRun(
         script,
         commerce: schedule,
         timingMode: run.input.timingMode,
+        ...(maxClipSec ? { maxClipSec } : {}),
         hasProductReference,
         adaptationNote: run.input.adaptationNote,
         config: cfg,
@@ -213,6 +219,7 @@ export async function advanceDramaAdRun(
       throw error;
     }
 
+    if (estimate) verifyDramaEstimate(estimate, plan.beats);
     if (schedule && plan.templateId !== schedule.templateId) {
       throw new Error('The packaged director is unavailable. No images or videos were submitted.');
     }
@@ -221,7 +228,7 @@ export async function advanceDramaAdRun(
     }
     if (plan.sourceTimeline) {
       verifyDramaSourceTimeline(script, cfg.shotCount, plan.beats, savedTimelineMode(plan), plan.templateId,
-        plan.durationChoicesSec, plan.voiceReadings);
+        plan.durationChoicesSec ?? plan.maxClipSec, plan.voiceReadings);
     }
     const shots: WorkflowAppShotState[] = plan.beats.map((beat) => ({
       index: beat.index,
@@ -303,7 +310,7 @@ export async function advanceDramaAdRun(
   if (state.plan.sourceTimeline && (needsImage || needsVideo)) {
     verifyDramaSourceTimeline(
       run.input.script || run.title, cfg.shotCount, state.shots ?? [], savedTimelineMode(state.plan), state.plan.templateId,
-      state.plan.durationChoicesSec, state.plan.voiceReadings, state.plan.beats,
+      state.plan.durationChoicesSec ?? state.plan.maxClipSec, state.plan.voiceReadings, state.plan.beats,
     );
   }
 

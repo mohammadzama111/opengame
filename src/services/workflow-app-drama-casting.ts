@@ -1,3 +1,4 @@
+import { unwrapDialogueRow } from '../../shared/drama-ad-cues.ts';
 import type { DramaScriptPlan } from '../../shared/drama-ad-timeline.ts';
 import type { DramaVoiceReading, WorkflowAppDramaPlan } from '../../shared/workflow-apps.ts';
 
@@ -22,8 +23,10 @@ function readVoice(raw: unknown, text: string, script: string, rows: Set<string>
   const item = object(raw);
   if (!item) return;
   if ('direction' in item) {
-    if (typeof item.direction !== 'string' || !rows.has(item.direction) || 'speaker' in item) return;
-    const sourceText = /^[^:：]+[:：](.+)$/u.exec(item.direction)?.[1].trim();
+    if (typeof item.direction !== 'string' || 'speaker' in item) return;
+    const row = unwrapDialogueRow(item.direction.trim());
+    if (!rows.has(row)) return;
+    const sourceText = /^[^:：]+[:：](.+)$/u.exec(row)?.[1].trim();
     if (sourceText === text && text && script.indexOf(text) === script.lastIndexOf(text)) {
       return { direction: text };
     }
@@ -37,7 +40,7 @@ function readVoice(raw: unknown, text: string, script: string, rows: Set<string>
 
 /** Optional semantic readings from the same storyboard turn, never rewritten dialogue or timing. */
 export function directorReadings(script: string, timeline: DramaScriptPlan, shots: unknown[]): Readings {
-  const rows = new Set(script.split(/\r\n?|\n/u).map(row => row.trim()));
+  const rows = new Set(script.split(/\r\n?|\n/u).map(row => unwrapDialogueRow(row.trim())));
   const result = timeline.shots.map(({ lines }, i) => {
     const voices = object(shots[i])?.voices;
     if (!Array.isArray(voices) || !lines.length || voices.length !== lines.length) return null;

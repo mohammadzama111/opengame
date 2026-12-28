@@ -2,7 +2,7 @@ import { directorReadings, withDirectorVoices } from '../../src/services/workflo
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { commerceSchedule } from '../../shared/drama-ad-template.ts';
-import { extractSoftRoleRoster, verifyDramaSourceTimeline } from '../../src/services/workflow-app-drama-director.ts';
+import { dialogueFromBeatLines, extractSoftRoleRoster, verifyDramaSourceTimeline } from '../../src/services/workflow-app-drama-director.ts';
 import { commercePlanner } from '../../src/services/workflow-app-drama-template.ts';
 import { DEFAULT_DRAMA_AD_CONFIG as config } from '../../src/services/workflow-app-runner-helpers.ts';
 
@@ -103,6 +103,37 @@ describe('Shared dialogue and direction parsing', () => {
     }
   });
 
+  it('counts every scheduled turn across chorus, cast and bracketed voice labels in the preview', () => {
+    const source = [
+      '门厅里，三人一起招手：到了！', ...dialogue.slice(0, 3),
+      '（旁白）：众人拍下了本届赛事最难忘的瞬间（完）',
+    ].join('\n');
+    for (const cap of [5, 10]) {
+      const { timeline } = commerceSchedule(source, 6, undefined, undefined, cap)!;
+      assert.deepEqual(timeline.roles, ['队长', '摄影师', '队员']);
+      assert.equal(timeline.turns, 5);
+      const lines = timeline.shots.flatMap(s => s.lines);
+      assert.equal(lines[0].speaker, '齐声');
+      assert.equal(lines.filter(l => l.offscreen).map(l => l.text).join(''), '众人拍下了本届赛事最难忘的瞬间（完）');
+    }
+  });
+
+  it('retains spoken job titles and uses the exact bracketed source row to identify visual instructions', () => {
+    const script = '(1) 8s\n场记：第三场，第二次，开始！\n（布光方案：高亮冷光。）\n导演：先等等！';
+    const { timeline } = commerceSchedule(script)!;
+    assert.deepEqual(timeline.shots[0].lines.map(l => l.speaker), ['场记', '布光方案', '导演']);
+    for (const direction of ['（布光方案：高亮冷光。）', '布光方案：高亮冷光。']) {
+      const readings = directorReadings(script, timeline, [{ voices: [
+        { speaker: '场记', delivery: 'off' }, { direction }, { speaker: '导演', delivery: 'on' },
+      ] }]);
+      const resolved = withDirectorVoices(timeline, readings);
+      assert.deepEqual(resolved.shots[0].lines.map(l => l.text), ['第三场，第二次，开始！', '先等等！']);
+      assert.equal(resolved.shots[0].lines[0].offscreen, true);
+      assert.equal(resolved.shots[0].lines[1].startSec, timeline.shots[0].lines[2].startSec);
+      assert.equal(resolved.shots[0].durationSec, 8);
+    }
+  });
+
   it('keeps wrapped dialogue and only excludes an unambiguous, intact source direction', () => {
     const script = '(1) 8s\n甲：明天几点出发？\n（乙：上午八点，车站集合。）\n甲：那就这么定了！\n(2) 5s\n乙：上午八点，车站集合。';
     const { timeline } = commerceSchedule(script)!;
@@ -124,6 +155,43 @@ describe('Shared dialogue and direction parsing', () => {
     verify(beat);
     for (const edit of [{ speaker: '旁人' }, { text: '改动' }, { startSec: 1 }]) {
       assert.throws(() => verify({ ...beat, lines: [{ ...lines[0], ...edit }] }), /mismatch/);
+    }
+  });
+
+  it('reproduces stored locked timing across changes to stage directions and speaker aliases', () => {
+    const locked = 'commerce-dialogue/locked';
+    for (const { script, mode, cap, durationSec, lines } of [
+      {
+        script: '(1) 8s\n甲：我们今天去哪儿玩呀？\n（布光方案：高亮冷光。）\n乙：到公园去吧。',
+        mode: 'original' as const, cap: undefined, durationSec: 8,
+        lines: [
+          { speaker: '甲', text: '我们今天去哪儿玩呀？', startSec: 0.1 },
+          { speaker: '乙', text: '到公园去吧。', startSec: 5.117 },
+        ],
+      }, {
+        script: '男生路人：咱们几点出发？\n男生说：我觉得七点刚刚好。',
+        mode: 'smart' as const, cap: 5, durationSec: 4,
+        lines: [
+          { speaker: '男生', text: '咱们几点出发？', startSec: 0.1 },
+          { speaker: '男生', text: '我觉得七点刚刚好。', startSec: 1.752 },
+        ],
+      },
+    ]) {
+      const beat = { index: 1, lines, durationSec, dialogue: dialogueFromBeatLines(lines), camera: '', action: '', visualPrompt: '' };
+      const verify = (shot: typeof beat, stored = beat) =>
+        verifyDramaSourceTimeline(script, 6, [shot], mode, locked, cap, undefined, [stored]);
+      verify(structuredClone(beat));
+      assert.throws(() => verifyDramaSourceTimeline(script, 6, [beat], mode, locked, cap), /mismatch/);
+      assert.throws(() => verifyDramaSourceTimeline(script, 6, [beat], mode, locked, cap, [null], [beat]), /mismatch/);
+      assert.throws(() => verifyDramaSourceTimeline(script, 6, [beat], mode, locked, [4, 5, 8], undefined, [beat]));
+      assert.throws(() => verify({ ...beat, dialogue: '别的台词' }), /mismatch/);
+      assert.throws(() => verify(beat, { ...beat, dialogue: '别的台词' }), /mismatch/);
+      for (const edited of [lines.slice(1), [...lines].reverse(), [lines[0], lines[0]],
+        [lines[0], { ...lines[1], startSec: 2 }], [lines[0], { ...lines[1], text: '替换' }]]) {
+        const changed = { ...beat, lines: edited, dialogue: dialogueFromBeatLines(edited) };
+        assert.throws(() => verify(changed), /mismatch/);
+        assert.throws(() => verify(changed, changed), /mismatch/);
+      }
     }
   });
 });

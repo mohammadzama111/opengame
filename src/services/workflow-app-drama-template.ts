@@ -31,17 +31,20 @@ export function checkTemplateModel(
   }
 }
 
-/** A client quote can authorize an exact sequence, never arbitrary extra model calls. */
+/** Refuse a changed clip count or duration before a paid call, even after a catalog refresh. */
+export function verifyDramaEstimate(estimate: readonly number[], shots: readonly { durationSec: number }[]): void {
+  if (estimate.length !== shots.length || shots.some((shot, i) => shot.durationSec !== estimate[i])) {
+    throw new Error('The video estimate changed. Review the new clip count and price before generating.');
+  }
+}
+
 export function confirmTemplateEstimate(
   schedule: Schedule, models: readonly Model[], cfg: WorkflowAppDramaAdConfig, estimate?: readonly number[],
+  capped?: Schedule,
 ): Schedule {
   if (estimate) {
-    const fitted = fitCommerceSchedule(schedule, templateVideo(models, cfg));
-    if (!fitted?.durationChoicesSec || estimate.length !== fitted.timeline.shots.length ||
-        fitted.timeline.shots.some((shot, i) => shot.durationSec !== estimate[i])) {
-      throw new Error('The video estimate changed. Review the new clip count and price before generating.');
-    }
-    schedule = fitted;
+    schedule = fitCommerceSchedule(schedule, templateVideo(models, cfg)) ?? capped ?? schedule;
+    verifyDramaEstimate(estimate, schedule.timeline.shots);
   }
   checkTemplateModel(models, cfg, schedule.timeline.shots);
   return schedule;
@@ -79,7 +82,7 @@ async function invoke<T>(data: object): Promise<T> {
   });
 }
 
-function toPlan({ timeline, templateId, durationChoicesSec }: Schedule, plan: DirectedPlan, modelUsed?: string, delivery: string[] = []): WorkflowAppDramaPlan {
+function toPlan({ timeline, templateId, durationChoicesSec, maxClipSec }: Schedule, plan: DirectedPlan, modelUsed?: string, delivery: string[] = []): WorkflowAppDramaPlan {
   if (plan.scenes.length !== timeline.shots.length || plan.videos.length !== plan.scenes.length) {
     throw new Error('Director scene count changed. Review the script before generating.');
   }
@@ -102,6 +105,7 @@ function toPlan({ timeline, templateId, durationChoicesSec }: Schedule, plan: Di
     turnaroundPrompt: plan.cast, continuityNote: plan.continuity, lockedKeywords: plan.keywords,
     sourceTimeline: true, timingVersion: 2, timingMode: timeline.timingMode, modelUsed,
     ...(durationChoicesSec && { durationChoicesSec }),
+    ...(maxClipSec && { maxClipSec }),
     characters: timeline.roles.map(name => ({ name, appearance: '', wardrobe: '' })),
     beats, srt: buildSrtFromBeats(beats, plan.keywords),
   };

@@ -1158,6 +1158,22 @@ describe('Script-owned dialogue and timing', () => {
     assert.throws(() => verifyDramaSourceTimeline(FAIRY_TALE_SCRIPT, 6, old, 'smart'), /mismatch|no longer matches/);
   });
 
+  it('preserves all quoted short shots across generic planning and resume', () => {
+    const source = Array.from({ length: 10 }, (_, i) =>
+      'Alex: I brought a book for the library number ' + i + '.').join('\n');
+    const preview = planDramaScript(source, 6, 'smart', 5);
+    assert.ok(preview.shots.length > 6);
+    const plan = normalizeParsedDramaPlan({
+      characters: [{ name: 'Alex', wardrobe: 'Green sweater' }],
+      beats: preview.shots.map((_, i) => ({ index: i + 1, camera: 'Follow Alex.' })),
+    }, { ...input, script: source, timingMode: 'smart', maxClipSec: 5 });
+    assert.equal(plan.maxClipSec, 5);
+    assert.deepEqual(plan.beats.map(b => b.durationSec), preview.shots.map(s => s.durationSec));
+    assert.ok(plan.beats.every(b => b.durationSec <= 5));
+    verifyDramaSourceTimeline(source, 6, plan.beats, plan.timingMode, undefined, plan.maxClipSec, plan.voiceReadings);
+    assert.deepEqual(extractSoftRoleRoster('（Alex：Come in!）'), [{ name: 'Alex', voiceOnly: false }]);
+  });
+
   it('keeps the director cast independent of scene cues, aliases and shared or off-camera lines', () => {
     const source = [
       '(1) 6s', 'From the corridor: Doors closing!', 'Alex and Sam: Wait!',

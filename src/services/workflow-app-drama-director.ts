@@ -1,9 +1,10 @@
 import { withDirectorVoices } from './workflow-app-drama-casting.ts';
+import { isDramaDirection, unwrapDialogueRow } from '../../shared/drama-ad-cues.ts';
 import { speechUnits } from '../../shared/drama-ad-speech.ts';
 import { fitDramaTimeline } from '../../shared/drama-ad-duration-fit.ts';
-import { commerceSampleScript, templateTimeline } from '../../shared/drama-ad-template.ts';
+import { commerceSampleScript, commerceSchedule, templateTimeline } from '../../shared/drama-ad-template.ts';
 import legacyCommerce from '../../shared/drama-ad-example.json' with { type: 'json' };
-import { supportsDramaReference } from '../../shared/drama-ad-video-options.ts';
+import { maxDramaClipSeconds, supportsDramaReference } from '../../shared/drama-ad-video-options.ts';
 export { snapVideoDurationToModel } from '../../shared/drama-ad-video-options.ts';
 import {
   dramaSpeakerName, splitDramaDialogue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript,
@@ -146,7 +147,7 @@ export function detectDramaScriptLanguage(text: string): DramaScriptLanguage {
 export function extractSoftRoleRoster(script: string): DramaSoftRoleHint[] {
   const roster = new Map<string, { voiceOnly: boolean }>();
   for (const rawLine of script.split(/\r?\n/)) {
-    const line = rawLine.trim();
+    const line = unwrapDialogueRow(rawLine.trim());
     if (!line || isDramaTimingHeader(line) || /^[(\uff08[].+[)\uff09\]]$/.test(line)) continue;
     const match = /^([^:\uff1a]{1,64})[:\uff1a]\s*(.+)$/.exec(line);
     if (!match) continue;
@@ -529,14 +530,86 @@ export function resolveDramaAdVideoTarget(input: {
   return { matchedVideoModel, resolvedVideoModelId, turnaroundRef, resolvedRatio, enableAudioToggle };
 }
 
+export function resolveDramaPlanSchedule(input: {
+  readonly script: string;
+  readonly shotCount: number;
+  readonly timingMode?: 'smart' | 'original';
+  readonly adaptationNote?: string;
+  readonly commerceDirector: boolean;
+  readonly liveModels: readonly Model[];
+  readonly preferredModelId: string;
+  readonly fallbackModelIds?: readonly string[];
+  readonly aspectRatio: string;
+}) {
+  const baseSchedule = input.commerceDirector
+    ? commerceSchedule(input.script, input.shotCount, input.timingMode, input.adaptationNote)
+    : undefined;
+  const usesOriginal = input.timingMode === 'original' ||
+    (baseSchedule?.timeline ?? planDramaScript(input.script, input.shotCount, input.timingMode)).timingMode === 'original';
+  const { matchedVideoModel } = resolveDramaAdVideoTarget({
+    liveModels: input.liveModels,
+    preferredModelId: input.preferredModelId,
+    fallbackModelIds: input.fallbackModelIds,
+    aspectRatio: input.aspectRatio,
+  });
+  const cap = !usesOriginal ? maxDramaClipSeconds(matchedVideoModel, true) : undefined;
+  const maxClipSec = cap && cap < 10 ? cap : undefined;
+  const schedule = input.commerceDirector
+    ? maxClipSec
+      ? commerceSchedule(input.script, input.shotCount, input.timingMode, input.adaptationNote, maxClipSec)
+      : baseSchedule
+    : undefined;
+  return { baseSchedule, schedule, maxClipSec };
+}
+
+type TimelineShot = Pick<WorkflowAppShotState, 'index' | 'dialogue' | 'lines' | 'durationSec' | 'retryPart'>;
+
+function matchesTimelineShot(shot: TimelineShot, index: number, duration: number,
+  lines: readonly WorkflowAppPlanLine[], checkVoice = true): boolean {
+  const actual = shot.lines ?? [];
+  return shot.index === index && shot.durationSec === duration && shot.dialogue === dialogueFromBeatLines(lines) &&
+    actual.length === lines.length && actual.every((line, j) => line.speaker === lines[j].speaker &&
+      (!checkVoice || line.offscreen === lines[j].offscreen) && line.text === lines[j].text &&
+      line.startSec === lines[j].startSec);
+}
+
+// Before director readings, a standalone parenthesis was a stage direction.
+// Rebuild only speaker equality for pauses. Recompute every word, cut and time
+// from source, including when one turn spanned multiple clips.
+function replaySpeakerChanges(script: string, beats: WorkflowAppDramaPlan['beats']): string {
+  const lines = beats.flatMap(beat => beat.lines ?? []);
+  const labels = new Map<string, number>();
+  const rows = script.split(/\r\n?|\n/u);
+  let cursor = 0;
+  for (const [i, raw] of rows.entries()) {
+    const row = raw.trim();
+    if (/^[（(][^（）()]*[）)]$/u.test(row)) {
+      rows[i] = '()';
+      continue;
+    }
+    const match = /^([^：:]{1,64})[:：]\s*(.+)$/u.exec(row);
+    if (!match || isDramaTimingHeader(row) || isDramaDirection(match[1])) continue;
+    const speaker = lines[cursor]?.speaker;
+    let rest = match[2];
+    while (rest) {
+      const line = lines[cursor++];
+      if (!line?.text || line.speaker !== speaker || !rest.startsWith(line.text)) return script;
+      rest = rest.slice(line.text.length);
+    }
+    if (!labels.has(speaker)) labels.set(speaker, labels.size);
+    rows[i] = `P${labels.get(speaker)}: ${match[2]}`;
+  }
+  return cursor === lines.length ? rows.join('\n') : script;
+}
+
 /** Check the persisted payload again before paying for media, including after a pause or a reroll. */
 export function verifyDramaSourceTimeline(
   script: string,
   maxShots: number,
-  shots: readonly Pick<WorkflowAppShotState, 'index' | 'dialogue' | 'lines' | 'durationSec' | 'retryPart'>[],
+  shots: readonly TimelineShot[],
   mode?: DramaTimelineMode,
   templateId?: WorkflowAppDramaPlan['templateId'],
-  durationChoicesSec?: readonly number[],
+  savedDurations?: number | readonly number[],
   voiceReadings?: WorkflowAppDramaPlan['voiceReadings'],
   savedBeats?: WorkflowAppDramaPlan['beats'],
 ): void {
@@ -553,8 +626,20 @@ export function verifyDramaSourceTimeline(
     })));
     sources = legacyCommerce.scenes.map(({ durationSec, lineCount }) => ({ durationSec, lines: lines.splice(0, lineCount) }));
   } else {
-    const original = templateId === 'commerce-dialogue' ? templateTimeline(script) : planDramaScript(script, maxShots, mode);
-    const timeline = durationChoicesSec && original ? fitDramaTimeline(original, durationChoicesSec) : original;
+    // Existing capped schedules and exact discrete schedules are alternative
+    // ways to fit the source. Never apply one on top of the other.
+    const maxClipSec = typeof savedDurations === 'number' ? savedDurations : undefined;
+    if (templateId === 'commerce-dialogue/locked' && savedBeats && !voiceReadings && !Array.isArray(savedDurations) &&
+        (mode === 'smart' || mode === 'original') && !shots.some(shot => shot.retryPart)) {
+      if (shots.length !== savedBeats.length || savedBeats.some((beat, i) => beat.index !== i + 1 ||
+          beat.dialogue !== shots[i].dialogue || !matchesTimelineShot(shots[i], i + 1, beat.durationSec, beat.lines ?? []))) {
+        throw new Error('Dialogue or timing mismatch with the saved storyboard. Please replan before generating.');
+      }
+      script = replaySpeakerChanges(script, savedBeats);
+    }
+    const original = templateId === 'commerce-dialogue' ? templateTimeline(script)
+      : planDramaScript(script, maxShots, mode, maxClipSec);
+    const timeline = Array.isArray(savedDurations) && original ? fitDramaTimeline(original, savedDurations) : original;
     sources = timeline ? withDirectorVoices(timeline, voiceReadings).shots : [];
   }
   const expected: { durationSec: number; lines: readonly WorkflowAppPlanLine[] }[] = [];
@@ -587,12 +672,7 @@ export function verifyDramaSourceTimeline(
         ...line, speaker: previous[j].speaker, offscreen: previous[j].offscreen,
       }));
     }
-    const lines = shot.lines ?? [];
-    if (shot.index !== i + 1 || shot.durationSec !== source.durationSec ||
-        shot.dialogue !== dialogueFromBeatLines(source.lines) || lines.length !== source.lines.length ||
-        lines.some((line, j) => line.speaker !== source.lines[j].speaker ||
-          ((templateId || voiceReadings || previous) && line.offscreen !== source.lines[j].offscreen) ||
-          line.text !== source.lines[j].text || line.startSec !== source.lines[j].startSec)) {
+    if (!matchesTimelineShot(shot, i + 1, source.durationSec, source.lines, Boolean(templateId || voiceReadings || previous))) {
       throw new Error(`Dialogue or timing mismatch at shot ${i + 1}. Please replan before generating.`);
     }
   }

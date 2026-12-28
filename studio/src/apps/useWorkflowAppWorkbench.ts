@@ -4,7 +4,6 @@ import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import {
   BUILTIN_WORKFLOW_APPS,
   isWorkflowAppRunTerminal,
-  type CloneVariantsInput,
   type WorkflowAppBootstrapInfo,
   type WorkflowAppDefinition,
   type WorkflowAppQueueScope,
@@ -27,12 +26,12 @@ import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { isCloudSignOutDispatch } from '../utils/cloudRuntime';
 import {
   analyzeDraft,
+  analyzeDraftsForVideoModel,
   clipSummary,
   DEFAULT_SLUG,
   dramaVideoWarning,
   draftRunItem,
   estimateDraftBatch,
-  fitSelectedDraft,
   productPhotoWarning,
   runPricingPreset,
   turnaroundUnitUsd,
@@ -112,6 +111,8 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
 
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [cloneCount, setCloneCount] = useState<number>(5);
+  const [cloneScenes, setCloneScenes] = useState<string[]>([]);
+  const [clonePersonas, setClonePersonas] = useState<string[]>([]);
 
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportIncludes, setExportIncludes] = useState<string[]>(['clean', 'raw_clips', 'subs', 'film', 'cast']);
@@ -145,7 +146,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     [apps, activeSlug],
   );
   const maxShots = activeApp.config.dramaAd?.shotCount;
-  const sourceDrafts = useMemo(
+  const baseDrafts = useMemo(
     () => draftInputs.map((draft) => analyzeDraft(draft, maxShots, adaptationNote)),
     [draftInputs, maxShots, adaptationNote],
   );
@@ -372,23 +373,27 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     }
   };
 
-  // Verify against the source plan so adapting a draft never changes the model choice.
-  const source = sourceDrafts.filter(d => d.selected && d.script.trim());
-  const modelClips = stageOpen && !source.length && selectedRun?.state.plan?.sourceTimeline
-    ? selectedRun.state.shots ?? [] : source.flatMap(d => d.plan.shots);
+  const baseSelectedDrafts = useMemo(() => baseDrafts.filter((d) => d.selected && d.script.trim()), [baseDrafts]);
+  const baseSelectedClips = useMemo(() => baseSelectedDrafts.flatMap((draft) => draft.plan.shots), [baseSelectedDrafts]);
+  // Reopening a run after refresh may leave the editor empty. Keep the
+  // default retry model compatible with its saved timeline in that case.
+  const modelClips = stageOpen && !baseSelectedDrafts.length && selectedRun?.state.plan?.sourceTimeline
+    ? selectedRun.state.shots ?? baseSelectedClips : baseSelectedClips;
   const models = useDramaAdModels(account, bootstrap?.modelPresets, modelClips);
-  const selectedPreset = models.pricingRows.find(row => row.isSelected)?.preset;
-  const fitModel = selectedPreset && models.manualVideoModel;
-  const drafts = useMemo(() => fitModel ? sourceDrafts.map(d => fitSelectedDraft(d, fitModel)) : sourceDrafts,
-    [sourceDrafts, fitModel]);
-  const activeDraft = drafts.find(item => item.id === activeDraftId) ?? drafts[0] ?? null;
-  const selectedDrafts = drafts.filter(d => d.selected && d.script.trim());
-  const selectedClips = selectedDrafts.flatMap(draft => draft.plan.shots);
+  const selectedPreset = models.pricingRows.find((row) => row.isSelected)?.preset;
+  const pricedModel = selectedPreset && !models.modelCheckWarning ? models.selectedVideoModel : undefined;
+  const drafts = useMemo(
+    () => analyzeDraftsForVideoModel(draftInputs, baseDrafts, pricedModel, maxShots, adaptationNote),
+    [draftInputs, baseDrafts, pricedModel, maxShots, adaptationNote],
+  );
+  const activeDraft = useMemo(() => drafts.find((item) => item.id === activeDraftId) ?? drafts[0] ?? null, [drafts, activeDraftId]);
+  const selectedDrafts = useMemo(() => drafts.filter((d) => d.selected && d.script.trim()), [drafts]);
+  const selectedClips = useMemo(() => selectedDrafts.flatMap((draft) => draft.plan.shots), [selectedDrafts]);
   const batchWarning = selectedDrafts.length ? models.modelCheckWarning
     ?? productPhotoWarning(selectedDrafts, models.selectedImageModel, models.selectedVideoModel, t)
     ?? dramaVideoWarning(models.selectedVideoModel, selectedClips, t, models.alternativeVideoModels.filter(model =>
       !productPhotoWarning(selectedDrafts, models.selectedImageModel, model, t))) : undefined;
-  const selectedShotCounts = selectedDrafts.map(d => d.plan.shots.length);
+  const selectedShotCounts = useMemo(() => selectedDrafts.map((d) => d.plan.shots.length), [selectedDrafts]);
   const castUnitUsd = turnaroundUnitUsd(selectedPreset, bootstrap?.modelPresets);
   const castEstimateUsd = castUnitUsd === undefined ? undefined : selectedDrafts.length * castUnitUsd;
   const liveEstimate = selectedPreset ? estimateDraftBatch(selectedPreset, selectedShotCounts, runMode) : null;
@@ -563,7 +568,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
       const res = await submitWorkflowAppBatch(activeSlug, {
         ...generation,
         mode: runMode,
-        items: selectedDrafts.map(d => ({ ...generation, ...draftRunItem(d, draftTitle(d)) })),
+        items: selectedDrafts.map(d => ({ ...generation, ...draftRunItem(d, draftTitle(d), generation.videoModel) })),
       }, dramaDraftSessionOwner);
       applyRunChanges(res.runs, 'insert');
       setQueueOpen(true);
@@ -654,13 +659,13 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     activeSlug, models, applyRunChanges, sessionOwner: runActionSessionOwner, reportActionError, notify,
   });
 
-  const handleCloneVariants = async (input: CloneVariantsInput) => {
+  const handleCloneVariants = async () => {
     if (!selectedRun) return;
     try {
       const res = await cloneWorkflowAppVariants(
         activeSlug,
         selectedRun.runId,
-        input,
+        { count: cloneCount, scenes: cloneScenes, personas: clonePersonas, mode: 'auto' },
         runActionSessionOwner,
       );
       applyRunChanges(res.runs, 'insert');
@@ -752,6 +757,10 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     setCloneModalOpen,
     cloneCount,
     setCloneCount,
+    cloneScenes,
+    setCloneScenes,
+    clonePersonas,
+    setClonePersonas,
     exportModalOpen,
     setExportModalOpen,
     exportIncludes,

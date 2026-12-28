@@ -118,6 +118,7 @@ export interface WorkflowAppLlmPlanInput {
   readonly title: string;
   readonly script: string;
   readonly timingMode?: WorkflowAppDramaPlan['timingMode'];
+  readonly maxClipSec?: number;
   readonly hasProductReference?: boolean;
   readonly adaptationNote?: string;
   readonly config: WorkflowAppDramaAdConfig;
@@ -218,11 +219,15 @@ export function buildSrtFromBeats(beats: readonly WorkflowAppPlanBeat[], lockedK
   return `${blocks.join('\n\n')}\n`;
 }
 
-export function dramaPlanTiming(timeline: DramaScriptPlan) {
+export function dramaPlanTiming(timeline: DramaScriptPlan, maxClipSec?: number) {
+  const clipCap = typeof maxClipSec === 'number' && Number.isFinite(maxClipSec) && maxClipSec >= 4 && maxClipSec < 10
+    ? Math.floor(maxClipSec)
+    : undefined;
   return {
     timingVersion: 2 as const,
     timingMode: timeline.timingMode,
     ...(timeline.shots.length ? { sourceTimeline: true as const } : {}),
+    ...(clipCap && timeline.timingMode === 'smart' ? { maxClipSec: clipCap } : {}),
   };
 }
 
@@ -242,11 +247,12 @@ export function compileDramaAdPlanFallback(input: {
   title: string;
   script: string;
   timingMode?: WorkflowAppDramaPlan['timingMode'];
+  maxClipSec?: number;
   adaptationNote?: string;
   config: WorkflowAppDramaAdConfig;
 }): WorkflowAppDramaPlan {
   const maxShots = Math.max(1, Math.min(12, input.config.shotCount || 6));
-  const timeline = planDramaScript(input.script, maxShots, input.timingMode);
+  const timeline = planDramaScript(input.script, maxShots, input.timingMode, input.maxClipSec);
   const characters: WorkflowAppPlanCharacter[] = extractSoftRoleRoster(input.script)
     .filter((role) => !role.voiceOnly)
     .map(({ name }) => ({
@@ -279,7 +285,7 @@ export function compileDramaAdPlanFallback(input: {
       ? `Story-faithful vertical short drama (${input.adaptationNote.trim()})`
       : 'Story-faithful vertical short drama (9:16)',
     continuityNote: `Cast: ${castSummary}. Original dialogue & promo terms strictly locked.`,
-    ...dramaPlanTiming(timeline),
+    ...dramaPlanTiming(timeline, input.maxClipSec),
     characters,
     beats,
     srt: buildSrtFromBeats(beats),
@@ -305,7 +311,12 @@ export function createDefaultWorkflowAppLlmPort(
         return compileDramaAdPlanFallback(input);
       }
       try {
-        const timeline = planDramaScript(input.script, Math.max(1, Math.min(12, input.config.shotCount || 6)), input.timingMode);
+        const timeline = planDramaScript(
+          input.script,
+          Math.max(1, Math.min(12, input.config.shotCount || 6)),
+          input.timingMode,
+          input.maxClipSec,
+        );
         const endpoint = apiUrl.endsWith('/chat/completions')
           ? apiUrl
           : `${apiUrl.replace(/\/+$/, '')}/chat/completions`;
@@ -385,7 +396,7 @@ export function createDefaultWorkflowAppLlmPort(
           visualStyle: String(parsed.visualStyle || '9:16 vertical short drama'),
           characters,
           beats,
-          ...dramaPlanTiming(timeline),
+          ...dramaPlanTiming(timeline, input.maxClipSec),
           srt: !timeline.shots.length && typeof parsed.srt === 'string' && parsed.srt.trim() ? parsed.srt : buildSrtFromBeats(beats),
         };
       } catch (error) {
@@ -434,6 +445,7 @@ export interface ParsedMediaJobResult {
   readonly state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   readonly progress?: number;
   readonly stage?: string;
+  readonly queueReason?: 'concurrency_limit' | 'server_busy';
   readonly assetId?: string;
   readonly versionId?: string;
   readonly error?: string;
@@ -463,11 +475,21 @@ export function parseMediaJobPayload(raw: Record<string, unknown>): ParsedMediaJ
       : typeof job.phase === 'string' && job.phase.trim()
         ? job.phase.trim()
         : undefined;
+  const queueReason: ParsedMediaJobResult['queueReason'] =
+    job.queueReason === 'concurrency_limit' || job.queueReason === 'server_busy'
+      ? job.queueReason
+      : rawStage === 'queued_concurrency'
+        ? 'concurrency_limit'
+        : undefined;
+  const normalizedStage =
+    state === 'queued' && queueReason === 'concurrency_limit'
+      ? 'queued_concurrency'
+      : rawStage;
   const progress =
     state === 'completed' ? 100 : state === 'failed' || state === 'cancelled' ? 0 : rawProgress;
   const outcomeUnknown = state === 'failed' &&
     (job.errorCode === 'request_state_unknown' || job.errorCode === 'media_execution_unknown');
-  const stage = outcomeUnknown ? 'request_state_unknown' : state === 'queued' || state === 'running' ? rawStage : state;
+  const stage = outcomeUnknown ? 'request_state_unknown' : state === 'queued' || state === 'running' ? normalizedStage : state;
   let assetId = typeof job.assetId === 'string' && job.assetId ? job.assetId : undefined;
   let versionId = typeof job.versionId === 'string' && job.versionId ? job.versionId : undefined;
   if ((!assetId?.trim() || !versionId?.trim()) && Array.isArray(job.libraryAssets)) {
@@ -483,7 +505,16 @@ export function parseMediaJobPayload(raw: Record<string, unknown>): ParsedMediaJ
       : typeof job.errorMessage === 'string' && job.errorMessage
         ? job.errorMessage
         : undefined;
-  return { jobId, state, progress, stage, assetId, versionId, error };
+  return {
+    jobId,
+    state,
+    progress,
+    stage,
+    ...(queueReason ? { queueReason } : {}),
+    assetId,
+    versionId,
+    error,
+  };
 }
 
 export function parseTurnaroundJob(

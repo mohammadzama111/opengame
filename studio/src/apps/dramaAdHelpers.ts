@@ -1,5 +1,5 @@
 import { commerceSchedule, fitCommerceSchedule } from '../../../shared/drama-ad-template';
-import { dramaDurations } from '../../../shared/drama-ad-video-options';
+import { dramaDurations, maxDramaClipSeconds } from '../../../shared/drama-ad-video-options';
 import { planDramaScript } from '../../../shared/drama-ad-timeline';
 import { incompatibleDramaClip, supportsDramaProductReference } from '../../../shared/drama-ad-video';
 import {
@@ -56,6 +56,26 @@ export interface PricingComparisonRow {
 }
 
 export const DEFAULT_SLUG = 'drama-ad';
+
+export const CLONE_SCENE_POOL = [
+  'Late-night convenience store',
+  'Office pantry',
+  'Bustling street market',
+  'Warm cozy living room',
+  'Subway night food street',
+] as const;
+
+export const CLONE_PERSONA_POOL = [
+  'Savvy homemaker · crisp voice',
+  'Picky foodie · witty tone',
+  'Friendly stall boss · warm accent',
+] as const;
+
+export const CAST_QUICK_CHIPS = [
+  'Switch lead to relatable 38yo everyday shopper',
+  'Make hero product packaging larger and sharper',
+  'Warm neighborhood market lighting',
+] as const;
 
 export const PREFERRED_IMAGE_MODEL_IDS = [
   'seedream-5.0-flash',
@@ -162,11 +182,16 @@ export function clipSummary(clips: readonly TimedClip[], t: Translate): string {
   return clips.length ? t('Clips: {count} · {sec}s', { count: clips.length, sec: totalSeconds(clips) }) : '';
 }
 
-export function analyzeDraft(draft: DraftScriptItem, maxShots?: number, adaptationNote?: string) {
+export function analyzeDraft(
+  draft: DraftScriptItem,
+  maxShots?: number,
+  adaptationNote?: string,
+  maxClipSec?: number,
+) {
   // Keep an explicit opt-out. Otherwise revalidate the script's timing after every edit.
   const mode = draft.timingMode === 'smart' ? 'smart' : undefined;
-  const schedule = commerceSchedule(draft.script, maxShots, mode, adaptationNote);
-  const plan = schedule?.timeline ?? planDramaScript(draft.script, maxShots, mode);
+  const schedule = commerceSchedule(draft.script, maxShots, mode, adaptationNote, maxClipSec);
+  const plan = schedule?.timeline ?? planDramaScript(draft.script, maxShots, mode, maxClipSec);
   const { timingMode, canUseOriginal } = plan;
   const sections = new Map<number, number>();
   for (const { sectionIndex, durationSec } of plan.shots) {
@@ -179,7 +204,7 @@ export type PlannedDraft = ReturnType<typeof analyzeDraft> & {
   readonly originalShots?: readonly TimedClip[];
 };
 
-export function fitSelectedDraft(draft: PlannedDraft, model: Model): PlannedDraft {
+function fitSelectedDraft(draft: PlannedDraft, model: Model): PlannedDraft {
   const { plan, templateId } = draft;
   if (!draft.selected || !templateId || model.source === 'builtin' || plan.timingMode !== 'smart' ||
       plan.requestedSec !== undefined || plan.requestedSections || !incompatibleDramaClip(model, plan.shots)) return draft;
@@ -202,14 +227,37 @@ export function fittedClipNotice(drafts: readonly PlannedDraft[], model: Model |
   });
 }
 
-export function draftRunItem(draft: PlannedDraft, title: string) {
+export function draftRunItem(draft: PlannedDraft, title: string, videoModel?: string) {
   return {
     title,
     script: draft.script,
     timingMode: draft.timingMode,
-    ...(draft.originalShots ? { adaptedDurationsSec: draft.plan.shots.map(shot => shot.durationSec) } : {}),
+    ...(videoModel && draft.timingMode === 'smart' && draft.plan.shots.length
+      ? { adaptedDurationsSec: draft.plan.shots.map(shot => shot.durationSec) } : {}),
     ...(draft.productPhoto?.status === 'ready' ? { productReference: draft.productPhoto.reference } : {}),
   };
+}
+
+export function analyzeDraftsForVideoModel(
+  draftInputs: readonly DraftScriptItem[],
+  baseDrafts: readonly PlannedDraft[],
+  videoModel: Model | undefined,
+  maxShots?: number,
+  adaptationNote?: string,
+): readonly PlannedDraft[] {
+  if (!videoModel || videoModel.source === 'builtin') return baseDrafts;
+  const cap = maxDramaClipSeconds(videoModel, true);
+  return baseDrafts.map((draft, i) => {
+    if (!draft.selected || draft.plan.timingMode !== 'smart') return draft;
+    // Smart mode also covers an explicit opt-out of the script's authored timing.
+    if (draft.templateId && incompatibleDramaClip(videoModel, draft.plan.shots) === undefined) return draft;
+    const fitted = fitSelectedDraft(draft, videoModel);
+    if (fitted !== draft || cap === undefined || cap >= 10) return fitted;
+    const capped = analyzeDraft(draftInputs[i], maxShots, adaptationNote, cap);
+    if (draft.plan.shots.length === capped.plan.shots.length &&
+          draft.plan.shots.every((shot, index) => shot.durationSec === capped.plan.shots[index].durationSec)) return capped;
+    return { ...capped, originalShots: draft.plan.shots };
+  });
 }
 
 /** The cast step is billable before any video. Without an exact video preset,
@@ -293,8 +341,11 @@ export function mediaStageLabel(
   switch (stage) {
     case 'awaiting_confirmation':
       return t('Checking the original job without resubmitting');
-    case 'queued':
+    case 'queued_concurrency':
+      return t('Queued · waiting for concurrency slot...');
     case 'queued_busy':
+      return t('Cloud busy · retrying automatically...');
+    case 'queued':
       return t('Queued in cloud...');
     case 'uploading':
       return t('Uploading reference...');

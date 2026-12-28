@@ -60,6 +60,7 @@ function render(viewing: number | null = null, current = run) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -71,6 +72,7 @@ afterEach(() => {
   document.head.querySelectorAll('meta[name="od-public-base"]').forEach(node => node.remove());
   resetPublicBaseCache();
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
 
 it('loads private per-version paths on a merged Studio host, without substituting V2 for V1', () => {
@@ -81,28 +83,34 @@ it('loads private per-version paths on a merged Studio host, without substitutin
   document.head.insertAdjacentHTML('beforeend', renderPublicBaseMeta(base));
   resetPublicBaseCache();
   render(1);
-  expect(preview()?.getAttribute('src')).toBe('/studio/_api/site/motion-api/assets/first/versions/v1/file');
+  expect(preview()?.getAttribute('src')).toBe('/studio/_api/site/motion-api/assets/first/versions/v1/thumbnail?spec=w960_webp');
   expect(thumbnail()?.getAttribute('src')).toContain('/studio/_api/site/motion-api/assets/second/versions/v2/thumbnail');
   expect(approve().disabled).toBe(true);
   render(2);
-  expect(preview()?.getAttribute('src')).toBe('/studio/_api/site/motion-api/assets/second/versions/v2/file');
+  expect(preview()?.getAttribute('src')).toBe('/studio/_api/site/motion-api/assets/second/versions/v2/thumbnail?spec=w960_webp');
   expect(approve().disabled).toBe(false);
   render(1, { ...run, state: { ...run.state, turnaround: { ...run.state.turnaround!, versions: [] } } });
   expect(preview()).toBeNull();
   expect(approve().disabled).toBe(true);
 });
 
-it('falls back once, blocks approvals on a broken preview, and retries only image loading', () => {
+it('blocks approvals on a broken preview and throughout automatic and manual reloads', () => {
   render();
-  signal(preview(), 'error');
   expect(preview()?.src).toContain('/thumbnail?spec=w960_webp');
   signal(preview(), 'error');
+  expect(preview()?.src).toContain('/v2/file');
+  signal(preview(), 'error');
   signal(thumbnail(), 'load');
+  for (const delay of [800, 2200]) {
+    expect(approve().disabled).toBe(true);
+    act(() => { vi.advanceTimersByTime(delay); });
+    signal(preview(), 'error');
+  }
   expect(preview()).toBeNull();
   expect(approve().disabled).toBe(true);
   expect(batchBlocked()).toBe(true);
-  act(() => container.querySelector<HTMLButtonElement>('[role=status] button')!.click());
-  expect(preview()?.src).toContain('/v2/file');
+  act(() => container.querySelector<HTMLButtonElement>('[role=alert] button')!.click());
+  expect(preview()?.src).toContain('/v2/thumbnail?spec=w960_webp');
   expect(approve().disabled).toBe(true);
   signal(preview(), 'load');
   expect(approve().disabled).toBe(false);
@@ -143,4 +151,17 @@ it('an incomplete restored checkpoint offers no paid approval or automatic regen
   expect(batchBlocked()).toBe(true);
   expect(confirm).not.toHaveBeenCalled();
   expect(reroll).not.toHaveBeenCalled();
+});
+
+it('revalidates a thumbnail when a running job reaches paid review', () => {
+  render(null, { ...run, status: 'running' });
+  const pending = thumbnail();
+  signal(pending, 'error');
+  render();
+  expect(thumbnail()).not.toBe(pending);
+  expect(thumbnail()?.src).toContain('/thumbnail?spec=w320');
+  signal(thumbnail(), 'error');
+  expect(batchBlocked()).toBe(true);
+  signal(thumbnail(), 'load');
+  expect(batchBlocked()).toBe(false);
 });

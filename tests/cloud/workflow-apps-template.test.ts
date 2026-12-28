@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { commerceSchedule, commerceSampleScript } from '../../shared/drama-ad-template.ts';
 import { compileDramaAdVideoPrompt, verifyDramaSourceTimeline } from '../../src/services/workflow-app-drama-director.ts';
 import { commercePlanner } from '../../src/services/workflow-app-drama-template.ts';
-import { buildDramaAdTurnaroundPrompt, DEFAULT_DRAMA_AD_CONFIG as config } from '../../src/services/workflow-app-runner-helpers.ts';
+import { buildDramaAdTurnaroundPrompt, DEFAULT_DRAMA_AD_CONFIG as config, parseMediaJobPayload } from '../../src/services/workflow-app-runner-helpers.ts';
 
 const script = '(1) 8s\n店主：这是我原来用的。\n客人：换这只试试！\n(2) 5s\n店主（画外）：看，水滴落在桌上。';
 const output = {
@@ -155,5 +155,78 @@ describe('Commerce director contract', () => {
     await assert.rejects(planner.complete({ ...response, shots: shots.map(() => ({ name: '镜头', camera: '' })) }, planner.model), /分镜 JSON/);
     assert.equal(await prepare('Host: Welcome!'), undefined);
     assert.equal(await prepare('晨曦中的玻璃杯。'), undefined);
+  });
+
+  it('does not reject freeform scene prefixes or trailing 说/问 cues in director.py cast output', async () => {
+    const newYearScript = [
+      '年夜饭桌上，环境要求要新年氛围浓厚，朋友聚会2女1男，3人一起举杯：新年快乐！',
+      '短发妹妹说：春晚播完了，咱们看会儿短剧啊，最近仙侠剧特别火！',
+      '长发姐姐说：别提了，我入坑了好几部短剧都断更了，等更新太煎熬',
+      '男生说：是啊，看不到大结局可太难受了！',
+      '短发妹妹说：那你们用番茄免费小说，好多热门的短剧都是从这里改编的，想看大结局直接找到对应的原著就可以了啊！而且除了小说，它也可以看短剧，一集几分钟，正好咱们吃饱了消消食～',
+      '长发姐姐说：那我赶紧把我断更的大结局给补上！',
+    ].join('\n');
+    const schedule = commerceSchedule(newYearScript, 6, undefined, undefined);
+    assert.ok(schedule);
+    assert.equal(schedule.timeline.shots[0].lines[0].speaker, '齐声');
+    assert.ok(schedule.timeline.shots[0].lines[0].text.includes('新年快乐！'));
+    assert.deepEqual(schedule.timeline.roles, ['短发妹妹', '长发姐姐', '男生']);
+    const planner = (await commercePlanner({
+      title: '年夜饭短剧', requestId: 'ny-test', config, script: newYearScript, commerce: schedule,
+    }))!;
+    const payload = JSON.parse(planner.text);
+    const shots = payload.scenes.map((_: unknown, i: number) => ({ name: `镜头${i + 1}`, camera: '0秒 客厅团聚举杯。' }));
+    const plan = await planner.complete({
+      title: '年夜饭看短剧', characters: ['短发妹妹', '长发姐姐', '男生'],
+      cast: '短发妹妹、长发姐姐、男生三视图及手机道具。',
+      continuity: '温馨客厅餐桌，短发妹妹居中，长发姐姐在左，男生在右。',
+      keywords: ['番茄免费小说'],
+      shots,
+    }, planner.model);
+    verifyDramaSourceTimeline(newYearScript, 6, plan.beats, 'smart', plan.templateId, plan.maxClipSec);
+    assert.equal(plan.beats.length, shots.length);
+    assert.deepEqual(plan.characters.map(c => c.name), ['短发妹妹', '长发姐姐', '男生']);
+    assert.equal(plan.beats[0].lines?.[0]?.speaker, '齐声');
+    const alias = await planner.complete({
+      title: '年夜饭看短剧', characters: ['短发妹妹', '长发姐姐', '阿健'],
+      cast: '短发妹妹、长发姐姐、阿健三视图。', continuity: '阿健坐在两姐妹旁边。', shots,
+    }, planner.model);
+    assert.deepEqual(alias.characters.map(c => c.name), ['短发妹妹', '长发姐姐', '阿健']);
+  });
+
+  it('adapts commerce-dialogue schedule to a 5s tier/model duration cap and maps concurrency queueReason', async () => {
+    const newYearScript = [
+      '短发妹妹说：春晚播完了，咱们看会儿短剧啊，最近仙侠剧特别火！',
+      '长发姐姐说：别提了，我入坑了好几部短剧都断更了，等更新太煎熬。',
+      '男生说：是啊，看不到大结局可太难受了！',
+      '短发妹妹说：那你们用番茄免费小说，好多热门的短剧都是从这里改编的，想看大结局直接找到对应的原著就可以了啊！',
+      '长发姐姐说：那我赶紧把我断更的大结局给补上！',
+    ].join('\n');
+    const schedule = commerceSchedule(newYearScript, 6, undefined, undefined, 5);
+    assert.ok(schedule);
+    assert.equal(schedule.templateId, 'commerce-dialogue/locked');
+    assert.equal(schedule.maxClipSec, 5);
+    assert.ok(schedule.timeline.shots.every(s => s.durationSec >= 4 && s.durationSec <= 5));
+    const planner = (await commercePlanner({
+      title: '5s测试', requestId: 'cap5', config, script: newYearScript, commerce: schedule,
+    }))!;
+    const payload = JSON.parse(planner.text);
+    const shots = payload.scenes.map((_: unknown, i: number) => ({ name: `段${i + 1}`, camera: '0秒 餐桌对话。' }));
+    const plan = await planner.complete({
+      title: '5s测试',
+      cast: '短发妹妹、长发姐姐、男生三视图。',
+      continuity: '短发妹妹、长发姐姐、男生在餐桌旁。',
+      keywords: ['番茄免费小说'],
+      shots,
+    }, planner.model);
+    assert.equal(plan.maxClipSec, 5);
+    verifyDramaSourceTimeline(newYearScript, 6, plan.beats, 'smart', plan.templateId, plan.maxClipSec);
+
+    const conc = parseMediaJobPayload({ job: { id: 'j1', state: 'queued', stage: 'queued_busy', queueReason: 'concurrency_limit', progress: 0 } });
+    assert.equal(conc.stage, 'queued_concurrency');
+    assert.equal(conc.queueReason, 'concurrency_limit');
+    const busy = parseMediaJobPayload({ job: { id: 'j2', state: 'queued', stage: 'queued_busy', queueReason: 'server_busy', progress: 0 } });
+    assert.equal(busy.stage, 'queued_busy');
+    assert.equal(busy.queueReason, 'server_busy');
   });
 });

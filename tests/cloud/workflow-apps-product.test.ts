@@ -417,13 +417,51 @@ describe('Original commerce-dialogue template in the Studio runner', () => {
     assert.deepEqual(saved.state.shots?.map(s => s.durationSec), adapted.adaptedDurationsSec);
   });
 
+  it('honors an explicit switch from timed Chinese sections to the quoted smart cap', async () => {
+    const { post, runner, jobs, read, settings } = setup(false, {
+      commerceDirector: true,
+      async planDramaAd(input) {
+        const planner = (await commercePlanner(input))!;
+        return planner.complete({
+          title: '约电影', characters: ['李明'], cast: '李明三视图', continuity: '李明在车站。', keywords: [],
+          shots: input.commerce!.timeline.shots.map(() => ({ name: '致电', camera: '跟拍。' })),
+        }, planner.model);
+      },
+    });
+    settings.models = [image, shortModel];
+    const text = '(1) 9s\n李明：我和老周好久没见过面了，你什么时候有时间，我请你们去看电影吧！';
+    const input = { ...adapted, script: text, adaptedDurationsSec: [4, 4] };
+    const response = await post('', { mode: 'confirm_turnaround', items: [input] });
+    assert.equal(response.status, 201);
+    const { runs } = await response.json() as { runs: WorkflowAppRunRecord[] };
+    for (let i = 0; i < 3; i++) await runner.tickOnce();
+    const waiting = (await read(runs[0].runId))!;
+    assert.equal(waiting.status, 'awaiting_confirmation', waiting.errorMessage ?? undefined);
+    assert.equal(waiting.state.plan?.maxClipSec, 5);
+    assert.deepEqual(waiting.state.shots?.map(s => s.durationSec), [4, 4]);
+    assert.equal(jobs.length, 1);
+  });
+
+  it('stops before Pilot if the model tier would add an unquoted generic shot', async () => {
+    const { post, runner, jobs, read, settings } = setup(false, {
+      commerceDirector: true, async planDramaAd() { assert.fail('unexpected planning'); },
+    });
+    settings.models = [image, shortModel];
+    const text = 'Alice: The train will leave in three minutes, so grab the last bags now, and run to platform four. I have both tickets in my backpack.\nBob: Wait. I left a bag at the station.';
+    const response = await post('', { items: [{ ...adapted, script: text, adaptedDurationsSec: [7, 6] }] });
+    const { runs } = await response.json() as { runs: WorkflowAppRunRecord[] };
+    await runner.tickOnce();
+    assert.match((await read(runs[0].runId))?.errorMessage ?? '', /estimate changed/);
+    assert.equal(jobs.length, 0);
+  });
+
   it('rejects invalid or stale clip estimates before any paid planner or media call', async () => {
     const { post, runner, jobs, read, settings } = setup(false, {
       commerceDirector: true, async planDramaAd() { assert.fail('unexpected planning'); },
     });
     settings.models = [image, shortModel];
     for (const patch of [{ adaptedDurationsSec: [5.5] }, { adaptedDurationsSec: [] },
-      { adaptedDurationsSec: Array(13).fill(5) }, { timingMode: 'original' }, { script: '(1) 9s\n店主：请喝茶。' }]) {
+      { adaptedDurationsSec: Array(13).fill(5) }, { timingMode: 'original' }, { script: '(1) 9s\n店主：请喝茶。', timingMode: 'original' }]) {
       assert.equal((await post('', { items: [{ ...adapted, ...patch }] })).status, 400);
     }
     const response = await post('', { items: [{ ...adapted, adaptedDurationsSec: Array(8).fill(5) }] });
