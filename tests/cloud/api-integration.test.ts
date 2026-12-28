@@ -2,7 +2,7 @@ import { projectSessionRequest, verifyProjectSessionSwitch } from './session-rec
 import { registerMediaQueue100ApiCases } from './media-queue-100-api-cases.ts';
 import { registerMergedPreviewOriginCases } from './merged-preview-origin-cases.ts';
 import { registerPrismReadinessCases } from './prism-readiness-api-cases.ts';
-import { connectMcp, registerSignupGrantCases } from './signup-grant-api-cases.ts';
+import { connectMcp, registerAccountApiCases } from './signup-grant-api-cases.ts';
 import { registerSeedance26VideoCases } from './seedance26-api-cases.ts';
 import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server';
 import { parseHTMLContent } from '@hyperframes/core/compiler/html-document';
@@ -741,7 +741,7 @@ it('returns an uncacheable 413 for oversized user feedback without an unhandled 
   assert.ok(!lines.some(line => JSON.parse(line).msg === 'Unhandled API error'));
 });
 
-registerSignupGrantCases(createApiFixture, SILENT_LOGGER, 'opengame');
+registerAccountApiCases(createApiFixture, SILENT_LOGGER, 'opengame');
 
 describe('Cloud read ownership', () => {
   it('isolates project reads across OpenGame workspaces', async (t) => {
@@ -3818,11 +3818,11 @@ describe('Cloud API Entrypoint — Static Assets, Read-Only GSAP & API 404 vs SP
     assert.equal(spaRes.status, studioBuilt ? 200 : 503);
     if (studioBuilt) {
       const spaHtml = await spaRes.text();
-      assert.match(spaHtml, /<title>OpenDesign — AI Game &amp; Video Studio<\/title>/);
+      assert.match(spaHtml, /<title>OpenDesign — AI Creative Suite<\/title>/);
       const descriptions = [...spaHtml.matchAll(/<meta (?:name|property)="(?:description|og:description|twitter:description)" content="([^"]+)"/g)];
       assert.equal(descriptions.length, 3);
       assert.equal(new Set(descriptions.map(([, description]) => description)).size, 1);
-      assert.match(descriptions[0][1], /^AI Game &amp; Video Studio/);
+      assert.match(descriptions[0][1], /^AI Creative Suite/);
       assert.doesNotMatch(spaHtml, /open.source|开源/i);
       assert.match(spaHtml, /<link rel="preconnect" href="https:\/\/r\.open-design\.ai" crossorigin>/);
       assert.doesNotMatch(spaHtml, /cloud-features|data-game-shell/);

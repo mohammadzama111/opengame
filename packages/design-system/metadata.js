@@ -89,7 +89,7 @@ const copy = {
 export const socialImage = Object.freeze({
   url: 'https://r.open-design.ai/files/5c295d283b05b17f6e6ae90bd82c71a08673cf5c178151a4f93c9c43cb0bc987',
   width: 2000, height: 1050, type: 'image/jpeg',
-  alt: 'OpenDesign — Your Open-Source AI Creative Suite',
+  alt: 'OpenDesign — AI Creative Suite',
 });
 
 export function pageMetadata(locale = 'zh-CN', cloudDiskless = false, pathname = '/') {
@@ -98,7 +98,9 @@ export function pageMetadata(locale = 'zh-CN', cloudDiskless = false, pathname =
   const routeEntry = routeKey !== '/' ? (studioRouteMetadata[routeKey]?.[locale] ?? studioRouteMetadata[routeKey]?.en) : undefined;
 
   const description = routeEntry ? routeEntry[1] : (cloudDiskless ? cloudIntro : ossIntro) + details;
-  const keywords = routeEntry ? routeEntry[2] : rootKeywords;
+  const keywords = routeEntry
+    ? routeEntry[2]
+    : (cloudDiskless ? rootKeywords.replace(/open-source |开源 |オープンソース |오픈소스 |Open-Source |open source|открытый |açık kaynaklı /gi, '') : rootKeywords);
   const tagline = cloudDiskless ? cloudIntro : brand.website.tagline;
   const title = routeEntry ? routeEntry[0] : `${brand.website.name} — ${tagline}`;
   const shareTitle = routeEntry ? routeEntry[0] : title;

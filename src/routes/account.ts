@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { imageResolutionCapForPlan } from '../../shared/image-resolution-cap.ts';
+import { imageResolutionCapForModel } from '../../shared/image-resolution-cap.ts';
 import { buildCloudIntegrationInfo } from '../../shared/integration.ts';
 import { cloudPhase1Tools } from '../../shared/cloud-phase1-tools.ts';
 import { isUuid } from '../../shared/project-validation.ts';
@@ -83,6 +83,7 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
               slug: activeWorkspace.slug,
               name: activeWorkspace.name,
               role: auth.role,
+              workspaceType: activeWorkspace.workspaceType ?? auth.workspaceType ?? 'personal',
               externalWorkspaceId: activeWorkspace.externalWorkspaceId,
             }
           : {
@@ -90,6 +91,7 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
               slug: 'workspace',
               name: 'Workspace',
               role: auth.role,
+              workspaceType: auth.workspaceType ?? 'personal',
               externalWorkspaceId: auth.externalWorkspaceId ?? null,
             },
         workspaces,
@@ -122,7 +124,7 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
       return null;
     });
     const cap = billing && !billing.unavailable
-      ? imageResolutionCapForPlan(billing.plan, c.req.query('modelId'))
+      ? imageResolutionCapForModel(billing.imageResolutionLimits, c.req.query('modelId'))
       : undefined;
     c.header('Cache-Control', 'private, no-store');
     c.header('Vary', 'Cookie, Authorization');

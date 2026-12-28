@@ -152,6 +152,10 @@ export function I18nProvider({ children, initialLocale, initialRouteLocale }: {
   useEffect(() => {
     const syncMetadata = () => {
       document.documentElement.lang = locale;
+      // Expose the canonical 11-locale Prism code on <html> so non-URL-locale Prism Visual
+      // sessions resolve the active SPA language immediately without route prefixes.
+      const prismLocale = locale === 'zh-CN' ? 'zh' : locale === 'pt-BR' ? 'pt-br' : locale.toLowerCase();
+      document.documentElement.setAttribute('data-prism-locale', prismLocale);
       syncDesktopLocale(locale);
       const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
       const metadata = pageMetadata(locale, cloudDiskless, pathname);

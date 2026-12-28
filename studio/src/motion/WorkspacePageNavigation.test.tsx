@@ -264,7 +264,7 @@ it.each(settingsSections)('restores a copied %s page on a fresh mount', async se
       expect(container.querySelector('#mcp-title')?.textContent).toContain('Claude Code');
       expect(container.querySelector('[role=tab][data-state=active]') || container.querySelector('a[download]')).toBeTruthy();
       expect(container.querySelector('a[download]')?.getAttribute('href')).toBe('/connect/config?host=claude');
-    } else if (section === 'brand-kit') expect(document.querySelector('.om-gallery-collection-tabs [aria-current=page]')?.textContent).toContain('Official collection');
+    } else if (section === 'brand-kit') expect(document.querySelector('.om-brand-collection-switch [aria-current=page]')?.textContent).toContain('Official collection');
     else expect(container.querySelector('.om-settings-sections [aria-current=page]')?.textContent).toBeTruthy();
     expect(location.hash).toContain('t=12');
   }
@@ -272,7 +272,7 @@ it.each(settingsSections)('restores a copied %s page on a fresh mount', async se
 
 it('keeps the Brand Kit collection in browser history and copied URLs', async () => {
   history.replaceState(null, '', firstUrl.replace('#', '&page=brand-kit#'));
-  const activeTab = () => document.querySelector('.om-gallery-collection-tabs [aria-current=page]')?.textContent;
+  const activeTab = () => document.querySelector('.om-brand-collection-switch [aria-current=page]')?.textContent;
   await mount();
   expect(activeTab()).toBe('Official collection');
   await click('My brand kits');
@@ -1691,21 +1691,21 @@ it('lists primary destinations in the browse top bar and switches to the Super A
   expect(container.querySelector('.om-app-sidebar-new-task')?.getAttribute('aria-current')).toBe('page');
   const railNav = container.querySelector('.om-app-sidebar nav.om-app-sidebar-nav')!;
   const railDestinations = [...railNav.querySelectorAll('button')].map(node => node.querySelector('.om-app-sidebar-item-label')?.textContent?.trim());
-  expect(railDestinations).toEqual(['Explore inspiration', 'Library', 'MCP', 'Game Studio', 'Marketing Studio', 'Motion Studio', 'Design Studio', 'Short Drama Studio', 'Image', 'Video', 'Audio']);
+  expect(railDestinations).toEqual(['Explore inspiration', 'Library', 'MCP', 'Marketing & Ads', 'Film & Drama', 'Motion Studio', 'Design Studio', 'Game Studio', 'Video', 'Image', 'Audio']);
   expect([...railNav.querySelectorAll('[data-badge]')].map(node => [node.getAttribute('data-studio'), node.getAttribute('data-badge')]))
-    .toEqual([['game', 'HOT']]);
+    .toEqual([['short-drama', 'NEW']]);
   expect(railNav.querySelector('[data-studio="ads"] [data-variant="line"]')?.getAttribute('data-remix-icon')).toBe('ads-studio-line');
   const createAction = container.querySelector('.om-app-sidebar .om-app-sidebar-new-task')!;
   expect(createAction.querySelector('.om-app-sidebar-item-label')?.textContent?.trim()).toBe('Create');
   expect(createAction.querySelector('[data-variant="line"]')?.getAttribute('data-remix-icon')).toBe('sparkling-square-line');
   expect(createAction.querySelector('[data-variant="fill"]')?.getAttribute('data-remix-icon')).toBe('sparkling-square-fill');
 
-  // Switching to Marketing Studio from the workspace sidebar opens /studios/ads while keeping the sidebar docked.
-  await click('Marketing Studio');
+  // Switching to Marketing & Ads from the workspace sidebar opens /studios/ads while keeping the sidebar docked.
+  await click('Marketing & Ads');
   expect(location.pathname).toBe('/studios/ads');
   expect(container.querySelector('.om-home-topnav')).toBeNull();
-  expect(button('Marketing Studio').getAttribute('aria-current')).toBe('page');
-  expect(button('Marketing Studio').querySelector('[data-filled="true"] [data-variant="fill"]')?.getAttribute('data-remix-icon')).toBe('ads-studio-fill');
+  expect(button('Marketing & Ads').getAttribute('aria-current')).toBe('page');
+  expect(button('Marketing & Ads').querySelector('[data-filled="true"] [data-variant="fill"]')?.getAttribute('data-remix-icon')).toBe('ads-studio-fill');
   expect(button('Game Studio').getAttribute('aria-current')).toBeNull();
   expect(button('Game Studio').querySelector('[data-filled="true"]')).toBeNull();
 
@@ -1784,11 +1784,11 @@ it('keeps the workspace sidebar docked across asset generation, scene changes an
   history.replaceState(null, '', '/agent');
   await mount();
   const rail = container.querySelector('.om-app-sidebar')!;
-  const group = rail.querySelector('[role="group"][aria-label="Asset generation"]')!;
+  const group = rail.querySelector('[role="group"][aria-label="Generate"]')!;
   expect([...group.querySelectorAll('button')].map(node => [
     node.querySelector('.om-app-sidebar-item-label')?.textContent,
     node.querySelector('.om-app-sidebar-model-slot[aria-hidden="true"]')?.textContent,
-  ])).toEqual([['Image', 'Nano Banana 3'], ['Video', 'HappyWan'], ['Audio', undefined]]);
+  ])).toEqual([['Video', 'HappyWan'], ['Image', 'Nano Banana 3'], ['Audio', undefined]]);
   expect(group.querySelectorAll('.om-app-sidebar-model svg')).toHaveLength(2);
   expect(group.querySelector('.om-app-sidebar-model rect')).toBeNull();
   const expectGenerator = (label: string, scene: string) => {
@@ -1830,8 +1830,8 @@ it('localizes every top navigation destination and workspace rail label in Chine
   expect(container.querySelector('.om-home-topnav')).toBeNull();
   const railNav = container.querySelector('.om-app-sidebar nav.om-app-sidebar-nav')!;
   const railDestinations = [...railNav.querySelectorAll('button')].map(node => node.querySelector('.om-app-sidebar-item-label')?.textContent?.trim());
-  expect(railNav.querySelector('[role="group"][aria-label="素材生成"] h2')?.textContent).toBe('素材生成');
-  expect(railDestinations).toEqual(['灵感探索', '资产库', 'MCP', '游戏工作室', '营销工作室', 'Motion 工作室', '设计工作室', '短剧工作室', '图片', '视频', '音频']);
+  expect(railNav.querySelector('[role="group"][aria-label="快速生成"] h2')?.textContent).toBe('快速生成');
+  expect(railDestinations).toEqual(['灵感探索', '资产库', 'MCP', '营销广告', '影视漫剧', '视频工作室', '设计工作室', '游戏工作室', '视频', '图片', '音频']);
   expect(container.querySelector('.om-app-sidebar-tasks .om-sa-chat-empty')?.textContent).toBe('创作任务会记录在这里');
   expect(container.querySelector('.om-app-sidebar .om-app-sidebar-new-task .om-app-sidebar-item-label')?.textContent?.trim()).toBe('创作');
 });
@@ -2073,8 +2073,8 @@ it.each([
   ['Marketing Studio', 'Create an ad clip', 'marketing', 'text-to-video', 'Video'],
   ['Explainer Studio', 'Create an explainer clip', 'explainer', 'text-to-video', 'Video'],
 ])('opens %s through %s in the unified editor without selecting a Skill', async (title, action, id, scene, tab) => {
-  await mount();
-  await clickSearchWorkspace(title);
+  if (id === 'marketing') history.replaceState(null, '', firstUrl.replace('#', '&page=marketing#'));
+  await mount(); if (id !== 'marketing') await clickSearchWorkspace(title);
   await click(action);
   expect(page()).toMatchObject({ studio: { landing: true, scene: { id: scene } }, specialty: null, skill: null });
   expect(location.pathname).toBe(`/create/${scene}`);
@@ -2634,7 +2634,7 @@ it('surfaces Game Studio on home through the top bar, the deduplicated game shel
   expect(page().specialty?.id).toBe('game');
   expect(location.pathname).toBe('/studios/game');
   const gameComposer = container.querySelector('.om-sa-stream[data-mode="game"] .om-sa-composer')!;
-  expect(gameComposer.querySelector('.om-sa-composer-top-bar')).not.toBeNull();
+  expect(gameComposer.querySelector('.om-sa-game-footer-controls')).not.toBeNull();
   expect(gameComposer.querySelector('.om-sa-active-mode-pill')).toBeNull();
 
   await visitExplore();
@@ -2677,7 +2677,7 @@ it('surfaces Game Studio on home through the top bar, the deduplicated game shel
 
 const creationBreadcrumb = () => container.querySelector('.om-sa-mode-hero .om-breadcrumb');
 const creationExit = () => container.querySelector<HTMLButtonElement>('.om-sa-mode-hero button[aria-label="Back to home"]');
-const selectedDesignModule = () => container.querySelector('.om-sa-design-deck-card[aria-pressed="true"]')?.textContent?.trim();
+const selectedDesignModule = () => container.querySelector('.om-sa-design-deck-card[aria-pressed="true"]')?.textContent?.trim() ?? container.querySelector('.om-sa-showcase-tab[aria-selected="true"] > span:first-child')?.textContent?.trim();
 
 const openNewTaskFromSidebar = async () => {
   expect(creationBreadcrumb()).toBeNull();
@@ -3119,17 +3119,16 @@ it('keeps separate drafts across workspace destinations and direct visits to Ope
     expect(editor().textContent).toBeTruthy();
     return editor().textContent;
   };
+  const tabFill = async () => { await act(async () => { editor().focus(); editor().dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })); }); const v = editor().textContent; expect(v).toBeTruthy(); return v; };
   const home = await fill(1);
-  await click('Game Studio');
-  const game = await fill(0);
+  await click('Game Studio'); expect(editor().textContent).toBe('');
+  const game = await tabFill();
   await click('Motion Studio');
   await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-motion-tab')!.click());
   const motion = await fill(0);
-  await click('Design Studio');
-  expect(editor().textContent).toBe('');
-  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.om-sa-design-module-card')]
-    .find(card => card.textContent?.trim() === 'Slide deck')!.click());
-  const design = await fill(0);
+  await click('Design Studio'); expect(editor().textContent).toBe('');
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.om-sa-design-module-card')].find(card => card.textContent?.trim() === 'Slide deck')!.click());
+  const design = await tabFill();
   expect(new Set([home, game, motion, design]).size).toBe(4);
   await visitPath('/studios/ads');
   const brief = () => container.querySelector<HTMLTextAreaElement>('.om-fr-hero-command-bar textarea')!;
