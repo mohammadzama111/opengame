@@ -278,6 +278,51 @@ describe('manual workspace account changes', () => {
     }
   });
 
+  it.each(['stay', 'return'])('binds the first load to the workspace that answers a retry (%s)', async then => {
+    const { commands, open, savedBriefs, created } = await mountCampaign(true, null);
+    await act(async () => root.render(null));
+    commands.length = 0;
+    const network = vi.mocked(fetch);
+    const account = (id: string) => Response.json({ authenticated: true, user: { id: 'first' }, activeWorkspaceId: id },
+      { headers: { 'X-Studio-Owner': 'first-' + id } });
+    network.mockResolvedValueOnce(account('default'));
+    const dispose = installPrivateSession(acceptVerifiedSession);
+    try {
+      await act(async () => verifyPrivateSession());
+      const first = Promise.withResolvers<Response>();
+      const reply = network.getMockImplementation()!;
+      let held = false;
+      network.mockImplementation((input, init) => {
+        if (held || !String(init?.body).includes('"command":"list"')) return reply(input, init);
+        held = true;
+        return first.promise;
+      });
+      await open(null);
+      expect(held).toBe(true);
+      network.mockResolvedValueOnce(account('two'));
+      await act(async () => verifyPrivateSession());
+      await act(async () => first.resolve(jsonResponse({ runs: [], nextOffset: null })));
+      const button = (text: string) => Array.from(container.querySelectorAll('button')).find(item => item.textContent?.includes(text));
+      await act(async () => button('Retry')!.click());
+      if (button('All fields')) await act(async () => button('All fields')!.click());
+      vi.useFakeTimers();
+      created.resolve();
+      await act(async () => setFieldValue(container.querySelector<HTMLInputElement>('#brief-black-friday-productName')!, 'only in two'));
+      if (then === 'return') {
+        network.mockResolvedValueOnce(account('default'));
+        await act(async () => verifyPrivateSession());
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      await act(async () => root.render(null));
+      expect(savedBriefs).toEqual(then === 'stay' ? [{ productName: 'only in two' }] : []);
+      expect(commands.includes('create')).toBe(then === 'stay');
+    } finally {
+      vi.useRealTimers();
+      await act(async () => root.render(null));
+      dispose();
+    }
+  });
+
   it.each(['second', 'first'])('binds a pending new brief to the account before the timer or unmount (%s)', async next => {
     const { commands, created, savedBriefs } = await mountCampaign(true, null);
     const network = vi.mocked(fetch);

@@ -219,8 +219,15 @@ export function useScenarioRun({
   }, []);
 
   // Another draft opened after a workspace switch needs a fresh editor. The old edits stay bound to theirs.
+  const loadedRef = useRef(false);
   const leaveWorkspaceDraft = useCallback((nextRunId: string | null) => {
-    const { owner } = readPrivateView();
+    const view = readPrivateView(), { owner } = view;
+    if (!loadedRef.current) {
+      // Nothing was editable before the first load, so bind to the workspace that answered it.
+      loadedRef.current = true;
+      account.current = view;
+      return false;
+    }
     if (!account.current.owner || account.current.owner === owner || (runRef.current?.id ?? null) === nextRunId) return false;
     onWorkspaceRunRef.current?.();
     return true;
