@@ -1306,9 +1306,7 @@ export function ConversationStream({
     motionGallery, modeId: activeMode?.id ?? null, modeOptions,
     appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current, cloneUrl, ...options,
   });
-  const guestOwner = useGuestChatOwner(effectiveScopeKey, hasDraft, cloudGuest, draftSubmission.current, workspace =>
-    (onNotify ?? onError)(workspace ? t('Your workspace changed. Refresh the page and send again.')
-      : t('Account changed. Nothing was sent. Switch back to the original account to retry.')));
+  const guestOwner = useGuestChatOwner(effectiveScopeKey, hasDraft, cloudGuest, draftSubmission.current, onNotify ?? onError);
   const { startAutoSend, clearPendingAutoSend, onGuestDraftRestored, isUnchanged } = useGuestSendDraftLifecycle({
     active, cloudGuest, awaitingCloudIdentity, hasMessages: Boolean(chat?.messages.length),
     canSubmit, submittingRef, content: guestDraftContent, localMotionFiles, activeModeId: activeMode?.id, gameTemplateId: modeOptionsRef.current.gameTemplate?.id,
@@ -1616,16 +1614,15 @@ export function ConversationStream({
   });
 
   const readyForRecovery = active && !cloudGuest && !loading && (!activeUploadChatId || activeUploadChatId === chat?.id);
-  useDraftRecovery(readyForRecovery, effectiveScopeKey, draftSeed, composerRef, attachmentsRef, setText, () => {
-    return restoreRejectedChatDraft(draftRoute(activeUploadChatId, draftStudio), queuedMessages, {
+  useDraftRecovery(readyForRecovery, effectiveScopeKey, draftSeed, composerRef, attachmentsRef, setText, () =>
+    restoreRejectedChatDraft(draftRoute(activeUploadChatId, draftStudio), queuedMessages, {
       applySeed,
       edit: (item, submission) => {
         draftSubmission.current = submission;
         handleStartEditQueued(item);
       },
       missing: () => (onNotify ?? onError)(t('This message is no longer queued. Your edits are in the composer. Nothing was sent.')),
-    });
-  });
+    }));
 
   // Restoring a draft is independent of the login permission checked at submit time.
   useEffect(() => {
