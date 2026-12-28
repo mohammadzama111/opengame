@@ -1,7 +1,7 @@
 import { extname } from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import { internalStudioPath, mergedStudioPath } from '../../shared/merged-studio-path.ts';
-import { isNotFoundSpaPath, isSpaRoutePath } from '../../shared/spa-routes.ts';
+import { isNotFoundSpaPath, isPricingRedirectPath, isSpaRoutePath } from '../../shared/spa-routes.ts';
 import {
   configuredMergedSiteBase, directApplicationHost, resolveMergedSiteBase, type MergedSiteConfig,
 } from '../infra/merged-site.ts';
@@ -71,7 +71,7 @@ function safePath(path: string): boolean {
 }
 
 function eligiblePage(path: string, search: string): boolean {
-  return isSpaRoutePath(path) && !isNotFoundSpaPath(path, search);
+  return isSpaRoutePath(path) && !isNotFoundSpaPath(path, search) && !isPricingRedirectPath(path);
 }
 
 // Compare the Node request target before WHATWG URL normalization can hide a dot segment or backslash.

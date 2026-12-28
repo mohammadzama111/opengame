@@ -135,6 +135,7 @@ it('redirects to corresponding trusted pages once, retaining the exact query and
     ['/', '/'], ['/?page=game&game=demo', '/?page=game&game=demo'], ['/agent', '/agent/'], ['/agent/', '/agent/'],
     ['/super-agent', '/agent/'], ['/super-agent/chat', '/agent/chat'], ['/studios/game?game=x&tag=a&tag=b', '/game/?game=x&tag=a&tag=b'],
     ['/game', '/game/'], ['/studios/game/play/x', '/game/play/x'], ['/studios/game/editor/x', '/game/editor/x'],
+    ['/studios/tv', '/tv/'], ['/studios/tv/projects/p1/canvas/c1', '/tv/projects/p1/canvas/c1'],
     ['/motion', '/motion/'], ['/studios/motion', '/motion/'], ['/mcp-setup', '/mcp/'], ['/assets', '/assets'],
     ['/editor/a%20b', '/editor/a%20b'], ['/settings/subscription', '/settings/subscription'],
     ['/zh/models/nano-banana-3', '/zh/models/nano-banana-3'], ['/open?type=game&slug=demo', '/open?type=game&slug=demo'],
@@ -152,6 +153,22 @@ it('redirects to corresponding trusted pages once, retaining the exact query and
   assert.ok(metrics.some(line => line.includes('decision="redirect"')));
   assert.ok(metrics.some(line => line.includes('site="studio"') && line.includes('status="200"')));
   assert.doesNotMatch(metrics.join('\n'), /utm_source|nano-banana|fixture|om_session|example\.test/);
+});
+
+it('redirects /short-drama directly to /studio/tv/ during rollout when OpenTV Cloud is enabled', async () => {
+  const cache = new InMemoryAuthCache();
+  const store = new InMemoryAuthStore();
+  const tvApp = createMergedSiteTestApp(root, {
+    ...env,
+    OPENTV_INTERNAL_BASE_URL: 'https://tv.example.test',
+    OPENTV_SUPERAGENT_SERVICE_TOKEN: 'test-tv-service-token',
+  }, store, cache);
+  await cache.set(key, 'v1:1:100', 60);
+  const res = await tvApp.request('/short-drama?utm_source=rollout', { headers: nav });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), site + '/studio/tv/?utm_source=rollout');
+  assert.match(res.headers.get('cache-control') ?? '', /no-store/);
+  assert.equal(res.headers.has('set-cookie'), false);
 });
 
 it('keeps the original response for explicit ports and credential query names even at 100%', async () => {
