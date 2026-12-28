@@ -278,7 +278,7 @@ describe('manual workspace account changes', () => {
     }
   });
 
-  it.each(['stay', 'return'])('binds the first load to the workspace that answers a retry (%s)', async then => {
+  it.each([['list', 'stay'], ['list', 'return'], ['get', 'stay'], ['get', 'return']])('binds the first load to the workspace that answers a retry (%s, %s)', async (pending, then) => {
     const { commands, open, savedBriefs, created } = await mountCampaign(true, null);
     await act(async () => root.render(null));
     commands.length = 0;
@@ -293,15 +293,20 @@ describe('manual workspace account changes', () => {
       const reply = network.getMockImplementation()!;
       let held = false;
       network.mockImplementation((input, init) => {
-        if (held || !String(init?.body).includes('"command":"list"')) return reply(input, init);
-        held = true;
-        return first.promise;
+        if (held) return reply(input, init);
+        if (String(init?.body).includes('"command":"' + pending + '"')) {
+          held = true;
+          return first.promise;
+        }
+        return String(init?.body).includes('"command":"list"')
+          ? Promise.resolve(jsonResponse({ runs: [{ id: RUN_ID, archivedAt: null, updatedAt: Date.now() }], nextOffset: null }))
+          : reply(input, init);
       });
       await open(null);
       expect(held).toBe(true);
       network.mockResolvedValueOnce(account('two'));
       await act(async () => verifyPrivateSession());
-      await act(async () => first.resolve(jsonResponse({ runs: [], nextOffset: null })));
+      await act(async () => first.resolve(jsonResponse(pending === 'list' ? { runs: [], nextOffset: null } : { run: makeRun() })));
       const button = (text: string) => Array.from(container.querySelectorAll('button')).find(item => item.textContent?.includes(text));
       await act(async () => button('Retry')!.click());
       if (button('All fields')) await act(async () => button('All fields')!.click());

@@ -297,11 +297,11 @@ export function useScenarioRun({
 
         // No runId: check latest non-archived run within 14 days.
         const listed = await scenarioClient.list({ scenarioId, limit: 1 });
-        if (cancelled || leaveWorkspaceDraft(null)) return;
+        if (cancelled) return;
         const latest = listed.runs[0];
         if (latest && latest.archivedAt === null && Date.now() - latest.updatedAt <= FOURTEEN_DAYS_MS) {
           const res = await scenarioClient.get(latest.id);
-          if (cancelled) return;
+          if (cancelled || leaveWorkspaceDraft(null)) return;
           applyRun(res.run, false);
           setLoading(false);
           onRunCreatedRef.current(res.run.id, true);
@@ -327,6 +327,7 @@ export function useScenarioRun({
         }
 
         // Draft mode: run stays null until first mutation.
+        if (leaveWorkspaceDraft(null)) return;
         applyRun(null, false);
         setLoading(false);
       } catch (err) {
