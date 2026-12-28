@@ -53,7 +53,6 @@ import { useDockPanelVisible } from "../dock/Dock";
 import { ItemLoadErrorBadge } from "../ui/ItemLoadErrorBadge";
 import { Tooltip } from "../ui/Tooltip";
 import { OverflowText } from "../ui/OverflowText";
-
 interface CompositionsTabProps {
   projectId: string;
   compositions: string[];

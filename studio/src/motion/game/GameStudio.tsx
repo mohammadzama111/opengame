@@ -87,7 +87,6 @@ import '../monetization/monetizationGate.css';
 import '../sceneDiscovery.css';
 import './gameStudio.css';
 import { publicUrl } from '../../utils/publicBase';
-
 type Menu = 'genre' | 'style' | 'setting';
 type Sort = 'relevance' | 'plays' | 'newest';
 type InteractionWriteField = 'reaction' | 'favorite' | 'play';

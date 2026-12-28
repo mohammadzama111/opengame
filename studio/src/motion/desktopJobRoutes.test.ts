@@ -21,7 +21,7 @@ it('keeps desktop job paths aligned with the media catalog and both Studio mount
   expect(catalog.sort()).toEqual([...paths].sort());
   for (const prefix of ['', '/studio']) {
     if (prefix) document.head.insertAdjacentHTML('beforeend', renderPublicBaseMeta({
-      origin: location.origin, pagePrefix: prefix, apiPrefix: '/api', authPrefix: '/auth', assetPrefix: '/assets',
+      origin: location.origin, pagePrefix: prefix, apiPrefix: '/studio/_api/site', authPrefix: '/studio/_api/game', assetPrefix: '/studio',
     }));
     resetPublicBaseCache();
     try {

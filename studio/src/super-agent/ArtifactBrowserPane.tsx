@@ -139,7 +139,6 @@ import {
 } from './MotionProjectArtifactView';
 import { SimpleMarkdown } from './SimpleMarkdown';
 import { PreviewLinkContext } from './PreviewLink';
-
 type WebDevicePresetId = 'responsive' | 'desktop' | 'tablet' | 'mobile';
 
 const COMPACT_VIEWER_TOOLBAR_WIDTH = 540;

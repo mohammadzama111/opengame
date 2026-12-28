@@ -7,15 +7,22 @@ export function desktopJobsBridge() {
     if (typeof window === 'undefined' || window.top !== window) return;
     const host = (window as Window & { odJobsV1?: Bridge }).odJobsV1;
     if (typeof host?.report === 'function') return host;
-  } catch { /* Optional desktop capability. */ }
+  } catch {
+    // fail-open: A revoked desktop getter must leave the browser flow available.
+    return undefined;
+  }
 }
 
 // Scripted user previews must not share the editor's origin when it has a desktop bridge.
 export function previewSandbox(url: string | null | undefined, permissions: string) {
   if (!desktopJobsBridge()) return permissions;
-  try {
-    const target = new URL(url || 'about:blank', window.location.href);
-    if (/^https?:$/.test(target.protocol) && target.origin !== window.location.origin) return permissions;
-  } catch { /* Keep invalid or unresolved sources opaque. */ }
+  const target = URL.parse(url || 'about:blank', window.location.href);
+  if (target && /^https?:$/.test(target.protocol) && target.origin !== window.location.origin) return permissions;
   return permissions.split(' ').filter(token => token !== 'allow-same-origin').join(' ');
+}
+
+export function subscribeDesktopJobs(source: EventTarget, signal: 'ready' | 'reconcile', listener: () => void) {
+  const event = signal === 'ready' ? 'od-jobs-v1-ready' : 'od-jobs-v1-reconcile';
+  source.addEventListener(event, listener);
+  return () => source.removeEventListener(event, listener);
 }

@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+// @vitest-environment-options {"url":"https://apps.open-design.ai/"}
+import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
 import { act, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
@@ -77,8 +79,8 @@ it.each(['/create/text-to-image', '/design/image-edit'].flatMap(path =>
       first.resolve({ ok: true, data: null });
       generated.resolve();
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      window.dispatchEvent(new Event('od-jobs-v1-ready'));
-      window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+      simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
+      simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(report).not.toHaveBeenCalled();
       expect(vi.mocked(gatewayRequest).mock.calls.filter(([route]) => route === 'phase1/call')).toHaveLength(0);
@@ -90,11 +92,11 @@ it.each(['/create/text-to-image', '/design/image-edit'].flatMap(path =>
     first.resolve({ ok: false });
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     vi.stubGlobal('odJobsV1', { report });
-    window.dispatchEvent(new Event('od-jobs-v1-ready'));
-    window.dispatchEvent(new Event('od-jobs-v1-ready'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
     await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
     expect(report).toHaveBeenCalledExactlyOnceWith({ jobId: 'opengame/image/edit', state: 'QUEUED', seq: 1 });
-    window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(report).toHaveBeenCalledTimes(2);
     expect(report).toHaveBeenLastCalledWith({ jobId: 'opengame/image/edit', state: 'SUCCEEDED', seq: 2 });
@@ -122,8 +124,10 @@ it.each([
   const original = location.href;
   const state = history.state;
   const path = '/studio/create/text-to-image';
+  const { happyDOM } = window as unknown as import('happy-dom').Window;
+  happyDOM.setURL('https://open-design.ai/');
   document.head.insertAdjacentHTML('beforeend', renderPublicBaseMeta({
-    origin: location.origin, pagePrefix: '/studio', apiPrefix: '/api', authPrefix: '/auth', assetPrefix: '/assets',
+    origin: location.origin, pagePrefix: '/studio', apiPrefix: '/studio/_api/site', authPrefix: '/studio/_api/game', assetPrefix: '/studio',
   }));
   resetPublicBaseCache();
   history.replaceState(null, '', path);
@@ -154,15 +158,15 @@ it.each([
     vi.stubGlobal('odJobsV1', undefined);
     if (mode === 'pushState') history.pushState(null, '', target);
     else history.replaceState(null, '', target);
-    if (mode === 'workspace') window.dispatchEvent(new Event(WORKSPACE_LOCATION_CHANGED));
+    if (mode === 'workspace') simulateBrowserEvent(window, new Event(WORKSPACE_LOCATION_CHANGED));
     if (mode === 'render') await act(async () => root.render(<Page />));
     history.replaceState(null, '', path);
     if (mode === 'in flight') pending.resolve({ ok: false });
     await vi.advanceTimersByTimeAsync(120_000);
     expect(vi.getTimerCount()).toBe(0);
     expect(session?.connected ?? false).toBe(false);
-    window.dispatchEvent(new Event('od-jobs-v1-ready'));
-    window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
     await vi.advanceTimersByTimeAsync(30_000);
     expect(report).toHaveBeenCalledTimes(2);
     expect(gatewayRequest).not.toHaveBeenCalled();
@@ -180,14 +184,15 @@ it.each([
     await act(async () => root.render(null));
     expect(session!.connected).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
-    window.dispatchEvent(new Event('od-jobs-v1-ready'));
-    window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
     await vi.advanceTimersByTimeAsync(30_000);
     expect(report).toHaveBeenCalledTimes(3);
     expect(gatewayRequest).not.toHaveBeenCalled();
     expect(assetRequest).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
+    happyDOM.setURL(original);
     history.replaceState(state, '', original);
     document.querySelector('meta[name="od-public-base"]')?.remove();
     resetPublicBaseCache();

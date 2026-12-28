@@ -47,7 +47,6 @@ import motionSocialArt from './stage-art/motion-social.webp';
 import motionSoundtrackArt from './stage-art/motion-soundtrack.webp';
 import motionStoryboardArt from './stage-art/motion-storyboard.webp';
 import { poolKindIcon } from './steps/stepUtils';
-
 export type ScenarioStageProps = {
   scenario: ScenarioDefinition;
   run: ScenarioRun | null;

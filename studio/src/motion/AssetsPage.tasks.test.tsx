@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+// @vitest-environment-options {"url":"https://apps.open-design.ai/"}
+import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
 import { act, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -575,11 +577,11 @@ it.each(['browser', 'legacy', 'supported'])('does not submit on return in a %s h
     const gateway = vi.mocked(gatewayRequest).mockClear();
     gateway.mockResolvedValue({ job: job('edit', 60, 'failed') });
     await act(async () => {
-      window.dispatchEvent(new Event('offline'));
-      window.dispatchEvent(new Event('od-jobs-v1-ready'));
-      window.dispatchEvent(new Event('online'));
-      window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
-      window.dispatchEvent(new Event('focus'));
+      simulateBrowserEvent(window, new Event('offline'));
+      simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
+      simulateBrowserEvent(window, new Event('online'));
+      simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
+      simulateBrowserEvent(window, new Event('focus'));
       await vi.advanceTimersByTimeAsync(600);
     });
     expect(assetRequest).not.toHaveBeenCalled();
@@ -603,7 +605,7 @@ it.each(['late', 'present'])('registers once and reconciles only by ID with a %s
     const listen = vi.spyOn(window, 'addEventListener');
     await renderJobPage();
     vi.stubGlobal('odJobsV1', { report });
-    const ready = () => window.dispatchEvent(new Event('od-jobs-v1-ready'));
+    const ready = () => simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
     ready();
     ready();
     await click('Selected picture');
@@ -615,8 +617,8 @@ it.each(['late', 'present'])('registers once and reconciles only by ID with a %s
     const gateway = vi.mocked(gatewayRequest).mockClear();
     gateway.mockResolvedValue({ job: job('edit', 60, 'failed') });
     await act(async () => {
-      window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
-      window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+      simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
+      simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
       await vi.advanceTimersByTimeAsync(600);
     });
     expect(assetRequest).not.toHaveBeenCalled();
@@ -646,7 +648,7 @@ it('ignores event payloads without a bridge and registers again after returning'
     vi.mocked(assetRequest).mockClear();
     const detail = vi.fn(() => ({ report }));
     for (const name of ['od-jobs-v1-ready', 'od-jobs-v1-reconcile']) {
-      window.dispatchEvent(Object.defineProperty(new Event(name), 'detail', { get: detail }));
+      simulateBrowserEvent(window, Object.defineProperty(new Event(name), 'detail', { get: detail }));
     }
     expect(detail).not.toHaveBeenCalled();
     expect(gateway).not.toHaveBeenCalled();
@@ -654,12 +656,12 @@ it('ignores event payloads without a bridge and registers again after returning'
     await act(async () => root.render(<AssetsPage active={false} />));
     vi.stubGlobal('odJobsV1', { report });
     const listen = vi.spyOn(window, 'addEventListener');
-    window.dispatchEvent(new Event('od-jobs-v1-ready'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
     expect(listen).not.toHaveBeenCalledWith('od-jobs-v1-reconcile', expect.any(Function));
     vi.stubGlobal('odJobsV1', undefined);
     await render();
     vi.stubGlobal('odJobsV1', { report });
-    window.dispatchEvent(new Event('od-jobs-v1-ready'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
     expect(report).not.toHaveBeenCalled();
     await click('Selected picture');
     await click('Edit as new version');
@@ -686,7 +688,7 @@ it.each([false, true])('keeps pre-bridge submissions only for the active page (l
       await render();
     }
     vi.stubGlobal('odJobsV1', { report });
-    window.dispatchEvent(new Event('od-jobs-v1-ready'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
     await tick();
     expect(report.mock.calls).toEqual(left ? [] : [
       [{ jobId: 'opengame/image/edit', state: 'RUNNING', seq: 0 }],
@@ -714,8 +716,8 @@ it.each(identityChanges)('discards submissions from the previous $key (late brid
     vi.mocked(gatewayRequest).mockClear();
     await act(async () => { setPrivateSwrIdentity({ ...identity, [key]: 'other' }); });
     vi.stubGlobal('odJobsV1', { report });
-    window.dispatchEvent(new Event('od-jobs-v1-ready'));
-    window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
     await tick();
     expect(report).not.toHaveBeenCalled();
     expect(vi.mocked(gatewayRequest).mock.calls.some(([route]) => route === 'phase1/call')).toBe(false);
@@ -735,17 +737,82 @@ it('does not backfill the seventeenth pre-bridge submission when a reporting slo
     jobs = Array.from({ length: 17 }, (_, index) => job(String(index + 1)));
     await act(async () => { for (const submittedJob of jobs) composer.onCreated(submittedJob); });
     vi.stubGlobal('odJobsV1', { report });
-    window.dispatchEvent(new Event('od-jobs-v1-ready'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
     await flush();
     expect(report.mock.calls.map(([input]) => input.jobId)).toEqual(jobs.slice(0, 16).map(item => 'opengame/image/' + item.id));
     jobs[0] = job('1', 40, 'failed');
     await tick();
     expect(report).toHaveBeenLastCalledWith({ jobId: 'opengame/image/1', state: 'FAILED', seq: 1 });
-    window.dispatchEvent(new Event('od-jobs-v1-ready'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
     jobs[16] = job('17', 50, 'failed');
     await tick();
     expect(report).toHaveBeenCalledTimes(17);
   } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  ['image', 'completed', 'library'],
+  ['video', 'completed', 'library'],
+  ['image', 'failed', 'library'],
+  ['image', 'completed', 'guide'],
+] as const)('focuses a reported %s execution after %s from %s', async (modality, state, tab) => {
+  const { sceneDestination } = await import('./creativeStudios');
+  const { studioScenes } = await import('../../../shared/studio-catalog');
+  const { WorkspaceChromeContext } = await import('./WorkspaceChromeContext');
+  const original = location.href;
+  const scene = modality === 'image' ? 'text-to-image' : 'text-to-video';
+  history.replaceState(null, '', '/create/' + scene);
+  const report = vi.fn().mockResolvedValue({ ok: true, data: null });
+  vi.stubGlobal('odJobsV1', { report });
+  const onSelectStudioTab = vi.fn();
+  const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
+  const studio = {
+    destination: sceneDestination(studioScenes.find(item => item.id === scene)!),
+    chooseModel: vi.fn(), remember: vi.fn(), onSelectStudioTab,
+    catalog: { catalog: { models: [], status: { routes: {}, providers: [] } }, failed: false, retry: vi.fn() },
+  };
+  const show = async (initialTab: 'library' | 'guide') => {
+    await act(async () => root.render(
+      <WorkspaceChromeContext.Provider value={{ openModelSettings: vi.fn() } as never}>
+        <AssetsPage active studio={{ ...studio, initialTab }} />
+      </WorkspaceChromeContext.Provider>,
+    ));
+    await flush();
+  };
+  try {
+    submitted = { ...job(), modality, model: { ...job().model, modality }, library: undefined };
+    jobs = [job('historical')];
+    await show('library');
+    await click('Submit fixture task');
+    jobs = [{ ...submitted, state, updatedAt: 40, ...(state === 'failed'
+      ? { error: 'Fixture failure' } : { libraryAssets: [{ assetId: asset.id, versionId: 'v2' }] }) }];
+    await tick();
+    await show(tab);
+    const page = container.querySelector('.om-assets-page')!;
+    expect(page.getAttribute('data-studio-tab')).toBe(tab);
+    const targets = page.querySelectorAll<HTMLElement>('[data-od-job-id]');
+    expect(targets).toHaveLength(1);
+    expect(targets[0].dataset.odJobId).toBe('opengame/' + modality + '/edit');
+    expect(targets[0].tabIndex).toBe(-1);
+    expect(targets[0].textContent).toBe('');
+    expect(report).toHaveBeenLastCalledWith({ jobId: targets[0].dataset.odJobId, state: state === 'failed' ? 'FAILED' : 'SUCCEEDED', seq: 1 });
+    onSelectStudioTab.mockClear();
+    await act(async () => targets[0].focus());
+    expect(onSelectStudioTab).toHaveBeenCalledExactlyOnceWith('library', null, true);
+    expect(page.getAttribute('data-studio-tab')).toBe('library');
+    expect(composer.taskIds.direct).toBe('edit');
+    const card = page.querySelector('[aria-current="true"] > .om-creation-job')!;
+    expect(card.getAttribute('data-state')).toBe(state);
+    expect(card.getAttribute('data-modality')).toBe(modality);
+    expect(document.activeElement).toBe(card.parentElement);
+    expect(scroll.mock.instances).toContain(card.parentElement);
+    expect(vi.mocked(assetRequest).mock.calls.some(([args]) => args.action === 'generate')).toBe(false);
+    await act(async () => root.render(<AssetsPage active={false} />));
+    expect(container.querySelector('[data-od-job-id]')).toBeNull();
+  } finally {
+    history.replaceState(null, '', original);
     vi.unstubAllGlobals();
   }
 });

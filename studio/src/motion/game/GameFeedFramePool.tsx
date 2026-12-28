@@ -37,7 +37,6 @@ import {
   type GameLoadStatus,
 } from './gameCatalog';
 import type { FeedTransitionDirection } from './gameFeedEngine';
-
 const POSTER_PROGRESS_DELAY_MS = 220;
 const POSTER_FADE_OUT_MS = 180;
 const QUICK_SKIP_DELAY_MS = 3000;

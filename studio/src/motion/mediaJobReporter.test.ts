@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+// @vitest-environment-options {"url":"https://apps.open-design.ai/"}
+import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GenerationJob } from '../../../shared/gateway';
 import { gatewayRequest } from './gatewayClient';
@@ -18,11 +20,11 @@ let online: boolean;
 let hidden: boolean;
 const hide = () => {
   hidden = true;
-  document.dispatchEvent(new Event('visibilitychange'));
+  simulateBrowserEvent(document, new Event('visibilitychange'));
 };
 const connect = (value: boolean) => {
   online = value;
-  window.dispatchEvent(new Event(value ? 'online' : 'offline'));
+  simulateBrowserEvent(window, new Event(value ? 'online' : 'offline'));
 };
 
 beforeEach(() => {
@@ -182,7 +184,7 @@ it.each([
   lease.reporter.created(job({ modality }));
   await vi.advanceTimersByTimeAsync(1000);
   read.mockResolvedValue({ job: result });
-  window.dispatchEvent(new Event('focus'));
+  simulateBrowserEvent(window, new Event('focus'));
   await vi.advanceTimersByTimeAsync(500);
   expect(read).toHaveBeenCalledTimes(1);
   expect(read.mock.calls[0][2]).toEqual({
@@ -200,9 +202,9 @@ it('coalesces online, visible, pageshow and focus and only reads the tracked exe
   read.mockResolvedValue({ job: saved });
   connect(true);
   hidden = false;
-  document.dispatchEvent(new Event('visibilitychange'));
-  window.dispatchEvent(new Event('pageshow'));
-  window.dispatchEvent(new Event('focus'));
+  simulateBrowserEvent(document, new Event('visibilitychange'));
+  simulateBrowserEvent(window, new Event('pageshow'));
+  simulateBrowserEvent(window, new Event('focus'));
   await vi.advanceTimersByTimeAsync(1000);
   expect(read.mock.calls.map(([, , body]) => body)).toEqual([
     { name: 'openmotion_assets_use', channel: 'gui', arguments: { action: 'status', jobId: 'execution' } },
@@ -217,12 +219,12 @@ it('keeps the latest snapshot through a missing bridge and deduplicates accepted
   await vi.advanceTimersByTimeAsync(500);
   vi.stubGlobal('odJobsV1', undefined);
   r.beginPoll()!([job({ updatedAt: 2 })]);
-  window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+  simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
   vi.stubGlobal('odJobsV1', { report });
   read.mockResolvedValue({ job: job({ updatedAt: 2 }) });
-  window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+  simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
   await vi.advanceTimersByTimeAsync(600);
-  window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+  simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
   await vi.advanceTimersByTimeAsync(600);
   expect(report.mock.calls.map(([input]) => input.state)).toEqual(['QUEUED', 'RUNNING']);
   expect(read).toHaveBeenCalledTimes(2);
@@ -237,7 +239,7 @@ it.each([
   lease.reporter.created(job());
   for (let i = 0; i < 6; i++) {
     await vi.advanceTimersByTimeAsync(600);
-    window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+    simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
   }
   await vi.advanceTimersByTimeAsync(600);
   expect(report).toHaveBeenCalledTimes(count);
@@ -268,7 +270,7 @@ it.each([401, 403])('discards pending retries after status access is denied with
   lease.reporter.created(job());
   await vi.advanceTimersByTimeAsync(500);
   read.mockRejectedValueOnce({ status });
-  window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+  simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
   await vi.advanceTimersByTimeAsync(600);
   lease.reporter.ready();
   lease.reporter.beginPoll()!([saved]);
@@ -307,7 +309,7 @@ it.each([false, true])('waits a full rate window after the response despite wake
     await vi.advanceTimersByTimeAsync(205);
     if (wake) {
       lease.reporter.ready();
-      window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+      simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
     }
   }
   await vi.advanceTimersByTimeAsync(74); // 1099 ms since the response.
@@ -341,7 +343,7 @@ async function startHiddenTerminalRetries() {
 
 function wake(signal: string) {
   if (signal === 'ready') lease.reporter.ready();
-  else window.dispatchEvent(new Event('od-jobs-v1-reconcile'));
+  else simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
 }
 
 it.each(['ready', 'reconcile'])('keeps the first %s after pausing inside the previous recovery window', async signal => {
@@ -518,4 +520,36 @@ it('stops an idle hidden heartbeat without a bridge and restarts it on a valid r
   expect(read).toHaveBeenCalledTimes(1);
   expect(report.mock.calls.at(-1)?.[0].state).toBe('SUCCEEDED');
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('keeps user content, fragments and non-canonical destinations outside the reporter', () => {
+  for (const path of ['/create/text-to-image#detail', '/create/text-to-image#', '/preview', '/share', '/game', '/motion', '/design', '/studio/create/text-to-image']) {
+    history.replaceState(null, '', path);
+    expect(acquireMediaJobReporter(), path).toBeUndefined();
+  }
+  history.replaceState(null, '', '/create/text-to-image?tab=library');
+  vi.spyOn(location, 'origin', 'get').mockReturnValue('https://preview.example.org');
+  expect(acquireMediaJobReporter()).toBeUndefined();
+});
+
+it('ignores non-execution identifiers and preserves unknown progress', () => {
+  for (const id of ['https://example.org/', 'x?query', 'x#hash', 'a b', 'x'.repeat(242)]) lease.reporter.created(job({ id }));
+  lease.reporter.created({ ...job(), progress: Number.NaN });
+  expect(report).toHaveBeenCalledExactlyOnceWith({ jobId: 'opengame/image/execution', state: 'RUNNING', seq: 0 });
+});
+
+it('defers new submissions when fast completions fill the rolling call limit', async () => {
+  const r = lease.reporter;
+  const batch = (offset: number) => Array.from({ length: 16 }, (_, i) => job({ id: String(offset + i) }));
+  for (const offset of [0, 16]) {
+    const entries = batch(offset);
+    for (const entry of entries) r.created(entry);
+    await vi.advanceTimersByTimeAsync(500);
+    r.beginPoll()!(entries.map(entry => ({ ...saved, id: entry.id })));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  for (const entry of batch(32)) r.created(entry);
+  expect(report).toHaveBeenCalledTimes(76);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(report).toHaveBeenCalledTimes(80);
 });
