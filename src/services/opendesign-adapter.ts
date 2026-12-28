@@ -1,3 +1,4 @@
+import { normalizeCapabilities } from './opendesign-media-capabilities.ts';
 import { Readable } from 'node:stream';
 import {
   ProviderError,
@@ -9,7 +10,6 @@ import {
   type Fetcher,
 } from '../../gateway/network.ts';
 import { OPEN_DESIGN_MAX_SOURCE_REFERENCE_BYTES } from '../../shared/asset-limits.ts';
-import { amrInputCapabilities } from '../../shared/amr-media-contract.ts';
 import { OPEN_DESIGN_MEDIA_MODELS_PATH } from '../../gateway/opendesign.ts';
 import { httpGatewayError, parseErrorBody, readErrorDetails } from './amr-error.ts';
 import { signupRestrictionMessage } from './signup-restriction.ts';
@@ -369,7 +369,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
           mode,
           ...(audioKind ? { audioKind } : {}),
           source: 'live',
-          ...amrInputCapabilities(row),
+          ...normalizeCapabilities(row),
         };
         const opts = generationOptions(model);
         if (opts) model.generationOptions = opts;
@@ -609,10 +609,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     }
   }
 
-  /**
-   * Submit a paid generation task with stable `Idempotency-Key`.
-   * NEVER wrapped in automatic retry to prevent silent double-billing.
-   */
+  // Use a stable idempotency key and never retry automatically to avoid double billing.
   async submitTask(
     ctx: GatewayCallContext,
     input: GatewaySubmitInput,
@@ -670,11 +667,23 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
         resolvedParameters: resolved,
       }));
     } else if (input.modality === 'image') {
+      if (modelForValidation.imageAccess === 'grant' && !input.requireSignupGrant) {
+        throw new GatewayError('invalid_request', 'This model requires signup credit.', { status: 403, retryable: false });
+      }
       const wireParams = this.buildImageWireParameters(resolved);
       const imageIds = input.inputs.map((entry) => entry.remoteAssetId);
       const isEdit =
         imageIds.length > 0 || (Array.isArray(resolved.images) && resolved.images.length > 0);
-      endpoint = isEdit ? '/images/edits' : '/images/generations';
+      if (isEdit && !input.requireSignupGrant && (modelForValidation.supportsSignupGrantReference || modelForValidation.nativeOptions?.edits === false)) {
+        throw new GatewayError('invalid_request', 'This model does not support paid reference edits.', { status: 400 });
+      }
+      if (input.requireSignupGrant && (resolved.images !== undefined || imageIds.some(id => !id.trim()))) {
+        throw new GatewayError('invalid_request', 'Signup image references must use uploaded assets.', { status: 400 });
+      }
+      // Older generation handlers silently drop images. Never retry this as a paid edit.
+      endpoint = isEdit && input.requireSignupGrant
+        ? '/images/signup-grant/generations'
+        : isEdit ? '/images/edits' : '/images/generations';
       payload = {
         ...wireParams,
         model: input.modelId,
