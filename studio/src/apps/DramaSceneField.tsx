@@ -100,7 +100,7 @@ export function DramaSceneField({
           </>}>
           <label className="block">
             <span className="font-medium">{t('Scene description')}</span>
-            <textarea rows={4} maxLength={1500} className="mt-2 mb-2 block w-full resize-y rounded-lg bg-(--motion-inset) p-2 text-text-0"
+            <textarea rows={4} maxLength={1500} className="my-2 block w-full resize-y rounded-lg bg-(--motion-inset) p-2 text-text-0"
               placeholder={t('Leave blank to infer the setting from this script.')}
               value={description} onChange={e => setDescription(e.target.value)} />
           </label>
