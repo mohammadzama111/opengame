@@ -9,6 +9,7 @@ import RiLoginBoxLine from 'open-design-ui/icons/login-box-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
+import { Input } from 'open-design-ui/input';
 import { getModelPresentation } from '@shared/model-presentation';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AccountStatus, ModelDescriptor, ModelModality, ProviderConfig } from '@shared/types';
@@ -16,6 +17,7 @@ import { ModelAvatar } from '@/components/common/BrandIcons';
 import { AttributedOutboundLink } from '@/components/common/AttributedOutboundLink';
 import { modelKey } from '@/platform/models';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
+import { formatUsdTwoDecimals } from '@/store/cloudQuotePlan';
 import type { VideoModelSelectionPlan } from './nodeModeSelection';
 
 export interface IncompatibleModelEntry {
@@ -86,7 +88,9 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
     const primaryTag = meta.tags[0];
     const priceText =
       m.priceLabel ??
-      (meta.powerCredits !== undefined ? `⚡ ${meta.powerCredits}` : undefined);
+      (typeof m.priceUsd === 'number' && Number.isFinite(m.priceUsd) && m.priceUsd >= 0
+        ? formatUsdTwoDecimals(m.priceUsd)
+        : undefined);
 
     const button = (
       <Button
@@ -268,15 +272,15 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
           ))}
         </div>
 
-        <div className="otv-search-wrap">
-          <RiSearchLine size={13} className="otv-subtle" />
-          <input
-            type="text"
-            value={modelSearch}
-            onChange={(e) => onModelSearchChange(e.target.value)}
-            placeholder={isZh ? '搜索模型名称…' : 'Search models…'}
-          />
-        </div>
+        <Input
+          type="text"
+          size="default"
+          prefix={<RiSearchLine size={13} className="otv-subtle" aria-hidden="true" />}
+          value={modelSearch}
+          onChange={(e) => onModelSearchChange(e.target.value)}
+          placeholder={isZh ? '搜索模型名称…' : 'Search models…'}
+          aria-label={isZh ? '搜索模型名称' : 'Search models'}
+        />
       </div>
 
       {!isCloud() && canLogin && !hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (

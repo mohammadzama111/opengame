@@ -1,6 +1,8 @@
+import { hostedPopupApi } from '../utils/hostedPopup';
 import { getCachedCloudDisklessMode, useCloudDisklessMode } from '../utils/cloudRuntime';
 import { ENTITLEMENT_HOOK_IDS, type EntitlementHookId } from '../../../shared/entitlement-hooks';
-import type { AuthPendingDraft } from './authRecoveryStore';
+import { readAuthPendingDraft, type AuthPendingDraft } from './authRecoveryStore';
+import { beginGuestAction } from './guestAction';
 
 export { ENTITLEMENT_HOOK_IDS, type EntitlementHookId };
 
@@ -19,6 +21,8 @@ export interface EntitlementAttributionContext {
   modelProvider?: string;
   modality?: 'image' | 'video' | 'audio';
   studioId?: string;
+  workType?: string;
+  signInClickReported?: boolean;
   sceneId?: string;
   gameId?: string;
   templateId?: string;
@@ -35,6 +39,8 @@ export interface EntitlementModalRequest {
   triggerLabel?: string;
   returnTo?: string;
   entryId?: string;
+  /** True when the direct trigger button already emitted v2 `element_clicked(sign_in)` with this `entryId`. */
+  signInClickTracked?: boolean;
   attribution?: EntitlementAttributionContext;
   /** Prefer in-place OIDC popup sign-in so active stages (e.g., a running game) do not reload. */
   preferPopup?: boolean;
@@ -50,6 +56,8 @@ export interface EntitlementModalRequest {
   onBeforeAuthRedirect?: () => void;
   /** Called in place after popup sign-in refreshes the session, before closing the modal. */
   onAuthSuccess?: () => void | Promise<void>;
+  /** Offer an opening action for manual confirmation in the originating page. */
+  onOfferContinue?: () => void | Promise<void>;
   /** Called when the user dismisses the guest sign-in prompt without signing in. */
   onAuthCancel?: () => void;
 }
@@ -94,9 +102,22 @@ export function setEntitlementModalOpenSignal(open: boolean): void {
   }
 }
 
-export function openEntitlementModal(request: EntitlementModalRequest): void {
+export function openEntitlementModal(request: EntitlementModalRequest, options?: { signInClickReported: boolean }): void {
+  const draft = request.pendingRedirectDraft;
+  if (request.mode === 'guest' && (draft?.action === 'create_brief' || draft?.action === 'remix_game')) {
+    const saved = readAuthPendingDraft();
+    if (saved?.autoResume && saved.action === draft.action && saved.instruction === draft.instruction && saved.gameId === draft.gameId) {
+      const entryId = request.entryId ?? crypto.randomUUID();
+      const confirm = beginGuestAction(saved.idempotencyKey, entryId);
+      const resume = request.onAuthSuccess;
+      request = { ...request, entryId, onAuthSuccess: () => { if (confirm()) return resume?.(); } };
+    }
+  }
+  const message = hostedPopupApi && request.mode === 'guest' && options?.signInClickReported
+    ? { ...request, attribution: { ...request.attribution, signInClickReported: true } }
+    : request;
   for (const listener of listeners) {
-    listener(request);
+    listener(message);
   }
 }
 

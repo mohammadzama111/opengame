@@ -511,7 +511,12 @@ test('Contract 2 atomic SuperAgent HTTP API & Two-Phase Offline Legacy Migration
       assert.equal(commit1.status, 200);
       assert.equal(commit1.json.revision, '2');
 
+      const sha = createHash('sha256').update('<h1>v2</h1>').digest('hex');
+      await targetPool.query(`UPDATE design_project_versions
+        SET files_manifest=jsonb_set(files_manifest, '{0,blobSha256}', to_jsonb($1::text))
+        WHERE version_id=$2`, ['"sha256:' + sha + '"', commit1.json.versionId]);
       const commitReplay = await callInternal('projects/commit', commitPayload);
+      assert.equal((commitReplay.json.files as Array<{ sha256: string }>)[0]!.sha256, sha);
       assert.equal(commitReplay.status, 200);
       assert.equal(commitReplay.json.revision, '2');
       assert.equal(commitReplay.json.versionId, commit1.json.versionId);
@@ -548,7 +553,9 @@ test('Contract 2 atomic SuperAgent HTTP API & Two-Phase Offline Legacy Migration
 
       const fetched = await callInternal('projects/get', { actor, projectId });
       assert.equal(fetched.status, 200);
-      assert.equal((fetched.json.versions as unknown[]).length, 2);
+      const versions = fetched.json.versions as Array<{ files: Array<{ sha256: string }> }>;
+      assert.equal(versions.length, 2);
+      assert.equal(versions[1]!.files[0]!.sha256, sha);
       const fetchedProj = fetched.json.project as { visibility?: string; ownerAppUserId?: string; isOwner?: boolean } | null;
       assert.equal(fetchedProj?.visibility, 'private');
       assert.equal(fetchedProj?.ownerAppUserId, actor.appUserId);
@@ -758,16 +765,19 @@ test('Contract 2 atomic SuperAgent HTTP API & Two-Phase Offline Legacy Migration
         );
 
         // Pass 1: full migration
-        const pass1 = await runLegacyDesignMigration(sourcePool, targetPool, { mode: 'full' });
+        const memberId = `member_${randomUUID()}`;
+        const memberMap = { [`${canonicalWs}:${canonicalAppUser}`]: memberId };
+        const pass1 = await runLegacyDesignMigration(sourcePool, targetPool, { mode: 'full', memberMap });
         assert.ok(pass1.insertedProjects >= 1);
         assert.ok(pass1.insertedVersions >= 1);
 
         // Verify canonical workspace mapping & zero-copy shelf_project_id preservation
-        const migratedRow = await targetPool.query<{ workspace_id: string; shelf_project_id: string; head_revision: string }>(
-          'SELECT workspace_id, shelf_project_id, head_revision FROM design_projects WHERE project_id = $1',
+        const migratedRow = await targetPool.query<{ workspace_id: string; owner_member_id: string; shelf_project_id: string; head_revision: string }>(
+          'SELECT workspace_id, owner_member_id, shelf_project_id, head_revision FROM design_projects WHERE project_id = $1',
           [legacyProj1],
         );
         assert.equal(migratedRow.rows[0]?.workspace_id, canonicalWs);
+        assert.equal(migratedRow.rows[0]?.owner_member_id, memberId);
         assert.equal(migratedRow.rows[0]?.shelf_project_id, shelfId1);
         assert.equal(migratedRow.rows[0]?.head_revision, '1');
 
@@ -801,6 +811,7 @@ test('Contract 2 atomic SuperAgent HTTP API & Two-Phase Offline Legacy Migration
         const pass2 = await runLegacyDesignMigration(sourcePool, targetPool, {
           mode: 'incremental',
           sinceIso: pass1.watermarkIso,
+          memberMap,
         });
         assert.equal(pass2.insertedProjects, 1);
         assert.equal(pass2.updatedProjects, 1);

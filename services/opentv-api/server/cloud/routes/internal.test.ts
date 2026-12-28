@@ -6,7 +6,9 @@ import {
   INTERNAL_SERVICE_TOKEN_HEADER,
   type TvCanvasGraphDocument,
 } from '../../../../../packages/opentv-contracts/index.ts';
+import { createPlaySession, stepPlaySession } from '../../../../../packages/opentv-shared/interactive-engine.ts';
 import { createBlankStory } from '../../../../../packages/opentv-shared/interactive-templates.ts';
+import { normalizeNodeSettings, normalizeStorySettings } from './internal-interactive-normalize.ts';
 import { defaultEstimateNodeCredits, internalSuperAgentRoutes, preserveServerNodeOutputs } from './internal.ts';
 import {
   canonicalQuoteNodeScope,
@@ -16,9 +18,9 @@ import {
 import { media as pilotMedia } from '../pilot/media.ts';
 import { pilot as openTvPilotRouter } from '../pilot/index.ts';
 import { storySchema } from './interactive/schema.ts';
-import type { Transport } from '../workers/gen/queue.ts';
+import { jobDiagnosticView, jobResponse, type Transport } from '../workers/gen/queue.ts';
 import type { Plan } from '../workers/gen/plan.ts';
-import { dispatch as dispatchVideoOrder } from '../workers/gen/orders.ts';
+import { dispatch as dispatchVideoOrder, inspectDue } from '../workers/gen/orders.ts';
 import { writeTake } from '../workers/gen/media.ts';
 import type { Amr } from '../auth/amr.ts';
 import { migrate } from '../../db/migrate.ts';
@@ -1760,7 +1762,8 @@ describe('OpenTV Internal SuperAgent Contract #2 Routes & Hardening', () => {
     assert.equal(wfCreateRes.status, 201);
     assert.equal(lastCreatedCanvasGraph?.aspectRatio, '16:9');
     assert.equal(lastCreatedCanvasGraph?.templateId, 'tpl-comic-changan-16x9');
-    assert.ok(Array.isArray(lastCreatedCanvasGraph?.nodes) && (lastCreatedCanvasGraph?.nodes as unknown[]).length >= 8);
+    const createdNodes = lastCreatedCanvasGraph?.nodes;
+    assert.ok(Array.isArray(createdNodes) && createdNodes.length >= 8);
 
     const interactiveCreateRes = await app.request('/canvases', {
       method: 'POST',
@@ -2995,6 +2998,83 @@ describe('OpenTV Internal SuperAgent Contract #2 Routes & Hardening', () => {
       timeoutTargetNodeId: persistedNodesBefore[1].id,
       pauseOnPrompt: true,
     });
+
+    async function call(subAction: string, params: Record<string, unknown> = {}) {
+      const response = await app.request('/projects/p-int/interactive', {
+        method: 'POST', headers: { [INTERNAL_SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' },
+        body: JSON.stringify({ workspaceId: 'ws-1', memberId: 'm-1', subAction, params: { storyId: 'cast-test', ...params } }),
+      });
+      const result = await response.json();
+      assert.ok(response.ok, JSON.stringify(result));
+      return result;
+    }
+    await call('create', {
+      storyId: 'padded-ids', startNodeId: ' a ', cast: [{ id: ' hero ', name: 'Ada' }],
+      nodes: [
+        { id: ' a ', characterIds: [' hero '], choices: [{ id: ' c1 ', label: 'Go', targetNodeId: ' b ' }],
+          choiceTrigger: { mode: 'at_end', countdownMs: 1000, timeoutChoiceId: ' c1 ', timeoutTargetNodeId: ' b ' } },
+        { id: ' b ', role: 'ending' },
+      ],
+    });
+    const saved = await call('get', { storyId: 'padded-ids' });
+    const opening = saved.nodes[0];
+    assert.equal(saved.startNodeId, 'a');
+    assert.equal(opening.id, 'a');
+    assert.equal(saved.cast[0].id, 'hero');
+    assert.deepEqual(opening.characterIds, ['hero']);
+    assert.equal(opening.choices[0].id, 'c1');
+    assert.equal(opening.choices[0].targetNodeId, 'b');
+    assert.equal(opening.choiceTrigger.timeoutChoiceId, 'c1');
+    assert.equal(opening.choiceTrigger.timeoutTargetNodeId, 'b');
+    const playable = storySchema.parse(saved);
+    const started = createPlaySession(playable, { autoStart: true });
+    const ready = stepPlaySession(playable, started, { type: 'clip_end' }).state;
+    assert.equal(stepPlaySession(playable, ready, { type: 'timeout' }).state.currentNodeId, 'b');
+
+    // A partial edit must not carry an old, unnormalized destination into the next revision.
+    const legacy = stories.get('padded-ids')!;
+    const legacyNodes = storySchema.parse(legacy.draft).nodes;
+    legacyNodes[0].choices[0].targetNodeId = ' b ';
+    legacy.draft.nodes = legacyNodes;
+    await call('update', { storyId: 'padded-ids', title: 'New title' });
+    assert.equal((await call('get', { storyId: 'padded-ids' })).nodes[0].choices[0].targetNodeId, 'b');
+
+    const created = await call('create', {
+      aspectRatio: '9:16', default_branch_mode: 'character_walk', style: 'anime_2d', generateAudio: false,
+      characters: [{ name: 'Ada', bio: 'Pilot', portrait: 'https://example.test/portrait' },
+        { id: 'char-1', name: 'Ben', assetPath: 'https://example.test/img', imageUrl: 'data:image/svg+xml,invalid' }],
+      nodes: [{ id: 'a', characters: ['ada', { name: 'Ada' }, { id: 'char-1' }],
+        countdownMs: 3000, countdownSec: 7, timeoutChoice: 'go', choices: [{ id: 'go', label: 'Go', target: 'b' }] },
+        { id: 'b', role: 'ending' }],
+    });
+    assert.deepEqual(created.story.cast, [{ id: 'char-2', name: 'Ada', description: 'Pilot' }, { id: 'char-1', name: 'Ben' }]);
+    assert.ok(created.warnings.length >= 2);
+    assert.deepEqual(created.story.nodes[0].characterIds, ['char-2', 'char-1']);
+    assert.equal(created.story.nodes[0].choiceTrigger.countdownMs, 3000);
+    await call('update', { characterList: [{ name: 'Ben' }, { name: ' ADA ', reference_url: 'data:image/png;base64,' + 'A'.repeat(600) }] });
+    await call('update', { visualStyle: 'ink and wash', defaultDurationSec: 8 });
+    await call('update', { story: { production: { defaultDurationSec: 61, imageModel: 'custom' } },
+      nodes: [{ id: 'a', choice_trigger: { countdown_sec: 5 } }] });
+    const full = await call('get');
+    assert.deepEqual(full.cast.map((member: { id: string }) => member.id), ['char-1', 'char-2']);
+    assert.equal(full.cast[1].referenceUrl, '[inline-media-omitted]');
+    assert.equal(full.defaultBranchMode, 'character_walk');
+    assert.equal(full.aspectRatio, '9:16');
+    assert.deepEqual(full.variables, []);
+    assert.deepEqual(full.production, { stylePreset: 'anime_2d', stylePrompt: 'ink and wash',
+      generateAudio: false, defaultDurationSec: 8, imageModel: 'custom' });
+    assert.deepEqual(full.nodes[0].choiceTrigger, { mode: 'at_end', countdownMs: 5000, timeoutChoiceId: 'go' });
+    const brief = (await call('list')).stories.find((story: { id: string }) => story.id === 'cast-test');
+    for (const key of ['cast', 'production', 'variables', 'aspectRatio', 'defaultBranchMode']) assert.ok(!(key in brief));
+    const patch = async (node: Record<string, unknown>) => (await call('update', { nodeId: 'a', node })).story.nodes[0];
+    assert.equal((await patch({ countdownMs: -2 })).choiceTrigger.countdownMs, 5000);
+    assert.equal((await patch({ countdownSeconds: 0 })).choiceTrigger.countdownMs, undefined);
+    assert.equal((await patch({ choiceTrigger: { countdownSec: 4 } })).choiceTrigger.countdownMs, 4000);
+    assert.equal((await patch({ choiceTrigger: { countdownMs: null } })).choiceTrigger.countdownMs, undefined);
+    assert.deepEqual((await patch({ cast_ids: null })).characterIds, []);
+    assert.equal((await patch({ choiceTrigger: null })).choiceTrigger, undefined);
+    assert.equal((await call('update', { production: { imageModel: null } })).story.production.imageModel, undefined);
+    assert.equal((await call('update', { production: null })).story.production, undefined);
   });
 
   it('OPEND-8875: POST /canvases instantiating built-in workflow templates adapts models & TTS voices against live catalog', async () => {
@@ -3658,6 +3738,75 @@ function subsetGraph(batchCount = 1, completed = true): TvCanvasGraphDocument {
   };
 }
 
+it('settles ambiguous PostgreSQL video orders once and skips the dependent editor', { skip: !testDatabaseUrl }, async t => {
+  for (const direct of [true, false]) {
+    const f = await postgresProduction(t, { graph: subsetGraph(), scope: 'shot' });
+    assert.equal((await f.produce()).status, 202);
+    const [shot] = f.tickets;
+    const released: string[] = [];
+    const removed: string[] = [];
+    f.bus.release = async (_ws, job) => released.push(job);
+    f.bus.queue = { remove: async (id: string) => removed.push(id) } as unknown as Transport['queue'];
+    const submit = t.mock.fn(async () => direct
+      ? Response.json({ error: 'request_state_unknown', task_id: 'vwt_original' }, { status: 409 })
+      : Response.json({ status: 'queued', task_id: 'vwt_original' }, { status: 202 }));
+    const inspect = t.mock.fn(async () => Response.json({
+      task_id: 'vwt_original', status: 'running', phase: 'needs_reconciliation',
+    }));
+    const api = {
+      membership: async () => ({ ...f.request, appUserId: 'app', role: 'editor', writable: true }),
+      submit, inspect,
+    } as unknown as Amr;
+    const services = { bus: f.bus } as Parameters<typeof dispatchVideoOrder>[2];
+    const ticket = { workspaceId: 'ws', jobId: shot };
+    const before = await f.ledger();
+    await dispatchVideoOrder(f.pool, api, services, ticket);
+    await f.pool.query('UPDATE tv_video_orders SET inspect_at = now()');
+    assert.equal(await inspectDue(f.pool, api, services), direct ? 0 : 1);
+    await dispatchVideoOrder(f.pool, api, services, ticket);
+    assert.equal(await inspectDue(f.pool, api, services), 0);
+    const jobs = (await f.pool.query(jobDiagnosticView + ' ORDER BY j.node_id', ['ws'])).rows.map(jobResponse);
+    assert.deepEqual(jobs.map(job => [job.nodeId, job.status]), [['edit', 'skipped_upstream_failed'], ['shot', 'failed']]);
+    assert.equal(jobs[1].upstreamTaskId, 'vwt_original');
+    assert.equal(jobs[1].upstreamStatus, 'needs_reconciliation');
+    assert.equal(jobs[1].errorCode, 'UPSTREAM_REQUEST_STATE_UNKNOWN');
+    const { rows: [canvas] } = await f.pool.query('SELECT graph FROM tv_canvases');
+    assert.equal(canvas.graph.nodes[0].data.errorCode, jobs[1].errorCode);
+    assert.equal((await f.pool.query('SELECT status FROM tv_dag_runs')).rows[0].status, 'failed');
+    assert.equal(submit.mock.callCount(), 1);
+    assert.equal(inspect.mock.callCount(), direct ? 0 : 1);
+    assert.deepEqual(released, [shot]);
+    assert.equal(removed.length, 1);
+    assert.deepEqual(f.tickets, [shot]);
+    assert.deepEqual(await f.ledger(), before);
+  }
+});
+
+it('commits the paid take and asset in PostgreSQL after video cancellation is refused', { skip: !testDatabaseUrl }, async t => {
+  for (const outcome of ['not_found', 'not_cancellable'] as const) {
+    const f = await postgresProduction(t);
+    assert.equal((await f.produce()).status, 202);
+    const [job] = f.tickets;
+    await f.dispatch(job);
+    await f.pool.query("UPDATE tv_jobs SET status = 'cancelling'");
+    await f.pool.query("UPDATE tv_video_orders SET status = 'cancelling', inspect_at = now()");
+    const sha = 'c'.repeat(64);
+    const cancel = t.mock.fn(async () => outcome);
+    const api = { inspect: async () => Response.json({ task_id: 'paid-task', status: 'succeeded' }) } as unknown as Amr;
+    const services = { bus: f.bus, media: { cancel, save: async () => ({ sha, size: 123 }) } };
+    assert.equal(await inspectDue(f.pool, api, services), 1);
+    assert.equal(await inspectDue(f.pool, api, services), 0);
+    assert.equal(cancel.mock.callCount(), 1);
+    assert.equal(f.submit.mock.callCount(), 1);
+    const { rows } = await f.pool.query(`SELECT j.status, o.status AS order_status, a.blob_sha256
+      FROM tv_jobs j JOIN tv_video_orders o USING (workspace_id, job_id)
+      JOIN tv_project_assets a ON a.workspace_id=j.workspace_id AND a.asset_id=j.job_id`);
+    assert.deepEqual(rows, [{ status: 'succeeded', order_status: 'succeeded', blob_sha256: sha }]);
+    const { rows: [canvas] } = await f.pool.query('SELECT graph FROM tv_canvases');
+    assert.deepEqual(canvas.graph.nodes[0].data.takes.map((take: { id: string }) => take.id), [job]);
+  }
+});
+
 it('adds only the newly ready editor to a paid PostgreSQL subset on replay', { skip: !testDatabaseUrl }, async t => {
   const f = await postgresProduction(t, { graph: subsetGraph(), scope: 'shot' });
   assert.equal((await f.produce()).status, 202);
@@ -3796,6 +3945,32 @@ it('returns a retryable error while the winning PostgreSQL producer fails to pub
     assert.deepEqual(await f.ledger(), before);
   });
 
+it('serializes batchCount=2 image completions and safely replays a worker after an acknowledgement loss',
+  { skip: !testDatabaseUrl }, async t => {
+    const f = await postgresProduction(t, { graph: {
+      nodes: [{ id: 'shot', type: 'image', data: { batchCount: 2 } }], edges: [],
+    } });
+    await f.pool.query(`INSERT INTO tv_dag_runs (workspace_id, project_id, canvas_id, run_id, revision)
+      VALUES ('ws', 'project', 'canvas', 'batch', 1)`);
+    await f.pool.query(`INSERT INTO tv_jobs (workspace_id, job_id, run_id, node_id, amr_workspace_member_id, amr_workspace_role)
+      VALUES ('ws', 'first', 'batch', 'shot', 'member', 'editor'), ('ws', 'second', 'batch', 'shot', 'member', 'editor')`);
+    async function complete(job: string, seq: string) {
+      const client = await f.pool.connect();
+      try {
+        await writeTake(client, 'ws', job, seq, undefined, 'image');
+      } finally {
+        client.release();
+      }
+    }
+    await Promise.all([complete('first', '1'), complete('second', '2')]);
+    await complete('first', '1');
+    const { rows: [canvas] } = await f.pool.query('SELECT graph FROM tv_canvases');
+    const data = canvas.graph.nodes[0].data;
+    assert.deepEqual(data.takeHistory.map((take: { id: string }) => take.id).sort(), ['first', 'second']);
+    assert.deepEqual(data.takes, data.takeHistory);
+    assert.equal(data.outputAssets[0].id, 'second');
+  });
+
 it('replays a PostgreSQL subset after a sibling worker writes its completed take',
   { skip: !testDatabaseUrl }, async t => {
     const f = await postgresProduction(t, { graph: subsetGraph(1, false), scope: 'shot' });
@@ -3907,3 +4082,208 @@ it('keeps the confirmed duration and reservation when a repaired produce retake 
     assert.equal(row.data.errorMessage, row.error_message);
     assert.equal(row.data.durationSec, 5);
   });
+
+it('clears both timeout destinations when disabling a countdown', () => {
+  const previous = createBlankStory({ projectId: 'p' }).nodes[0];
+  previous.choiceTrigger = { mode: 'at_time', triggerAtMs: 10, countdownMs: 500, timeoutChoiceId: 'old', timeoutTargetNodeId: 'gone' };
+  for (const patch of [{ countdownSec: 0 }, { choiceTrigger: { countdownMs: null } }]) {
+    assert.deepEqual(normalizeNodeSettings(patch, [], previous).choiceTrigger, { mode: 'at_time', triggerAtMs: 10 });
+  }
+});
+
+it('preserves both characters and reserves future explicit ids when a cast id repeats', () => {
+  const cast = [
+    { id: 'lead', name: 'Ada', description: 'Pilot', referenceAssetPath: 'a.png' },
+    { id: 'lead', name: 'Ben', description: 'Chef', referenceAssetPath: 'b.png' },
+    { id: 'char-1', name: 'Cam' },
+  ];
+  const warnings: string[] = [];
+  const normalized = normalizeStorySettings({ cast }, undefined, warnings).cast!;
+  assert.deepEqual(normalized.map(m => m.id), ['lead', 'char-2', 'char-1']);
+  assert.deepEqual(normalized.map(({ name, description, referenceAssetPath }) => [name, description, referenceAssetPath]),
+    cast.map(m => [m.name, m.description, m.referenceAssetPath]));
+  assert.match(warnings.join(' '), /duplicate.*lead.*char-2/i);
+  assert.deepEqual(normalizeNodeSettings({ characters: ['lead', 'Ben'] }, normalized).characterIds, ['lead', 'char-2']);
+  assert.deepEqual(normalizeStorySettings({ cast }, { ...createBlankStory({ projectId: 'p' }), cast: normalized }, []).cast, normalized);
+});
+
+it('OPEND-9236: GET /models returns live model capability hints and fails open when no catalog loader is wired', async () => {
+  const token = 'svc-models-test';
+  const mockPool = { query: async () => ({ rows: [] }) } as unknown as Pool;
+  const appWithCatalog = internalSuperAgentRoutes(mockPool, token, {
+    listCloudModels: async () => [
+      {
+        id: 'gemini-3.8-flash',
+        name: 'Gemini',
+        displayName: 'Gemini',
+        providerId: 'opendesign-account',
+        providerKind: 'opendesign-account',
+        modality: 'text',
+        categories: ['LLM'],
+        description: '',
+        supportedModes: ['chat'],
+        source: 'live',
+      },
+      {
+        id: 'opendesign:seedance-2.0',
+        name: 'Seedance 2.0',
+        displayName: 'Seedance 2.0',
+        providerId: 'opendesign-account',
+        providerKind: 'opendesign-account',
+        modality: 'video',
+        categories: ['VIDEO'],
+        description: '',
+        supportedModes: ['text-to-video', 'image-to-video', 'first-last-frame', 'reference-to-video'],
+        capabilities: { maxInputImages: 9, durations: [5, 10] },
+        source: 'live',
+      },
+      {
+        id: 'opendesign:t2v-only',
+        name: 'T2V Only',
+        displayName: 'T2V Only',
+        providerId: 'opendesign-account',
+        providerKind: 'opendesign-account',
+        modality: 'video',
+        categories: ['VIDEO'],
+        description: '',
+        supportedModes: ['text-to-video'],
+        capabilities: { maxInputImages: 0 },
+        source: 'live',
+      },
+      {
+        id: 'opendesign:img-t2i-only',
+        name: 'Image T2I',
+        displayName: 'Image T2I',
+        providerId: 'opendesign-account',
+        providerKind: 'opendesign-account',
+        modality: 'image',
+        categories: ['IMAGE'],
+        description: '',
+        supportedModes: ['text-to-image'],
+        capabilities: { edits: false, maxInputImages: 0 },
+        source: 'live',
+      },
+    ],
+  });
+
+  const res = await appWithCatalog.request('/models?workspaceId=ws_test_1', {
+    headers: { [INTERNAL_SERVICE_TOKEN_HEADER]: token },
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json() as { models: Array<Record<string, unknown>> };
+  assert.equal(body.models.length, 3, 'text models must be excluded from media capability hints');
+  assert.deepEqual(body.models[0], {
+    id: 'opendesign:seedance-2.0',
+    modality: 'video',
+    supportedModes: ['text-to-video', 'image-to-video', 'first-last-frame', 'reference-to-video'],
+    maxInputImages: 9,
+    supportedDurations: [5, 10],
+    supportsFirstLastFrame: true,
+  });
+  assert.deepEqual(body.models[1], {
+    id: 'opendesign:t2v-only',
+    modality: 'video',
+    supportedModes: ['text-to-video'],
+    maxInputImages: 0,
+    supportsFirstLastFrame: false,
+  });
+  assert.deepEqual(body.models[2], {
+    id: 'opendesign:img-t2i-only',
+    modality: 'image',
+    supportedModes: ['text-to-image'],
+    maxInputImages: 0,
+    supportsImageReference: false,
+  });
+
+  const appNoCatalog = internalSuperAgentRoutes(mockPool, token);
+  const emptyRes = await appNoCatalog.request('/models?workspaceId=ws_test_1', {
+    headers: { [INTERNAL_SERVICE_TOKEN_HEADER]: token },
+  });
+  assert.equal(emptyRes.status, 200);
+  assert.deepEqual(await emptyRes.json(), { models: [] });
+});
+
+it('SHD-1074: returns non-retryable 403 UNAVAILABLE_CLOUD_MODEL on empty workspace catalog for canvas_author and quotes/preview instead of misleading INVALID_BATCH hints', async () => {
+  const token = 'test-internal-service-token-shd-1074';
+  const unpricedGraph = {
+    nodes: [
+      { id: 'img-1', type: 'image', data: { label: 'Shot 1', prompt: 'Dawn skyline' } },
+      { id: 'vid-1', type: 'video', data: { label: 'Motion 1', prompt: 'Slow pan' } },
+    ],
+    edges: [{ id: 'e1', source: 'img-1', target: 'vid-1' }],
+  };
+  const seenActors: Array<{ role: string; appUserId?: string }> = [];
+  const fakeQuery = async (sql: string) => {
+    if (sql.includes('SELECT p.owner_member_id, p.visibility FROM tv_projects')) {
+      return { rows: [{ owner_member_id: 'm-1', visibility: 'team' }], rowCount: 1 };
+    }
+    if (sql.includes('FROM tv_canvases')) {
+      return { rows: [{ canvas_id: 'c1', graph: unpricedGraph, graph_text: JSON.stringify(unpricedGraph), node_positions: {}, revision: '1' }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 0 };
+  };
+  const mockDb = {
+    query: fakeQuery,
+    async connect() { return { query: fakeQuery, release() {} }; },
+  } as unknown as Pool;
+  const textOnly = [{
+    id: 'gemini-3.8-flash', name: 'Gemini', displayName: 'Gemini',
+    providerId: 'opendesign-account' as const, providerKind: 'opendesign-account' as const,
+    modality: 'text' as const, categories: ['LLM'], description: '', supportedModes: ['chat'], source: 'live' as const,
+  }];
+  const app = internalSuperAgentRoutes(mockDb, token, {
+    listCloudModels: async (actor) => {
+      seenActors.push({ role: actor.role, appUserId: actor.appUserId });
+      return textOnly;
+    },
+  });
+  const headers = {
+    [INTERNAL_SERVICE_TOKEN_HEADER]: token,
+    'content-type': 'application/json',
+    'x-od-member-role': 'owner',
+    'x-od-app-user-id': 'app-user-1074',
+  };
+
+  // 1. Quote preview on unpriced nodes when workspace has no image/video models returns 403 UNAVAILABLE_CLOUD_MODEL (not INVALID_BATCH suggesting nano-banana-3/happywan)
+  const previewRes = await app.request('/projects/p1/quotes/preview', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'ws-1', memberId: 'm-1', projectId: 'p1', canvasId: 'c1', expectedRevision: '1', batchId: 'b-1' }),
+  });
+  assert.equal(previewRes.status, 403);
+  const previewBody = (await previewRes.json()) as { error?: string; retryable?: boolean; unavailableModalities?: string[]; message?: string };
+  assert.equal(previewBody.error, 'UNAVAILABLE_CLOUD_MODEL');
+  assert.equal(previewBody.retryable, false);
+  assert.deepEqual(previewBody.unavailableModalities, ['image', 'video']);
+  assert.doesNotMatch(previewBody.message ?? '', /nano-banana-3|happywan/);
+
+  // 2. canvas_author with model="nano-banana-3" against empty-media catalog returns 403 UNAVAILABLE_CLOUD_MODEL with retryable=false
+  const authorRes = await app.request('/projects/p1/canvas/author', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      requestId: 'req-1074', workspaceId: 'ws-1', memberId: 'm-1', projectId: 'p1', canvasId: 'c1', expectedRevision: '1',
+      graph: { nodes: [{ id: 'img-1', type: 'image', data: { label: 'Shot', prompt: 'Dawn', model: 'nano-banana-3' } }], edges: [] },
+    }),
+  });
+  assert.equal(authorRes.status, 403);
+  const authorBody = (await authorRes.json()) as { error?: string; retryable?: boolean; unavailableModalities?: string[] };
+  assert.equal(authorBody.error, 'UNAVAILABLE_CLOUD_MODEL');
+  assert.equal(authorBody.retryable, false);
+  assert.deepEqual(authorBody.unavailableModalities, ['image']);
+  assert.deepEqual(seenActors[0], { role: 'owner', appUserId: 'app-user-1074' });
+
+  // 3. Static bound media anchor without data.model stays 400 INVALID_BATCH even on empty-media catalog
+  unpricedGraph.nodes.push({
+    id: 'static-anchor',
+    type: 'image',
+    data: { label: 'Uploaded Ref', prompt: '', outputAssets: [{ id: 'asset-1', kind: 'image' }] } as unknown as { label: string; prompt: string },
+  });
+  const staticRes = await app.request('/projects/p1/quotes/preview', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'ws-1', memberId: 'm-1', projectId: 'p1', canvasId: 'c1', expectedRevision: '1', batchId: 'b-static', nodeId: 'static-anchor' }),
+  });
+  assert.equal(staticRes.status, 400);
+  assert.equal(((await staticRes.json()) as { error?: string }).error, 'INVALID_BATCH');
+});

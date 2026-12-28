@@ -27,12 +27,12 @@ import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Dropdown, DropdownContent, DropdownItem, DropdownSeparator, DropdownTrigger } from 'open-design-ui/dropdown';
-import { IconButton } from 'open-design-ui/icon-button';
+import { Input } from 'open-design-ui/input';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { projectCanvasTaskState } from '../../store/taskQueueEngine';
-import { canOpenExport, confirmCanvasLeave, isCloudWorkspaceReadOnly, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
+import { canOpenExport, confirmCanvasLeave, isCloudWorkspaceReadOnly, retryCanvasSave, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
@@ -82,7 +82,6 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
   const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
   const saveStatus = useCanvasSaveStatus();
-  const flushCanvasSaves = useAppStore(s => s.canvasSaves.flushAll);
   const projectSync = useAppStore((s) => s.syncState);
   const syncState = saveStatus === 'synced' ? projectSync : saveStatus;
   const { chrome: copy, isZh } = getInteractiveStudioCopy(locale);
@@ -258,7 +257,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
       <LazyStyle id="canvas-subbar" css={canvasSubbarCss} />
       <div className="otv-row2-left">
         {paneEmbed && (
-          <IconButton
+          <Button
             type="button"
             variant="ghost"
             size="sm"
@@ -317,7 +316,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
               }}
               options={projects.map((p) => ({ value: p.id, label: p.name }))}
             />
-            <IconButton
+            <Button
               type="button"
               variant="ghost"
               size="xs"
@@ -455,7 +454,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
                             </span>
                             <span className="otv-canvas-switcher-count">{displayNodeCount}</span>
                           </Button>
-                          <IconButton
+                          <Button
                             type="button"
                             variant="ghost"
                             size="xs"
@@ -469,7 +468,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
                             }}
                           />
                           {canvases.length > 1 && (
-                            <IconButton
+                            <Button
                               type="button"
                               variant="ghost"
                               size="xs"
@@ -525,7 +524,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
           </Button>
         )}
 
-        <IconButton
+        <Button
           type="button"
           variant="ghost"
           size="sm"
@@ -541,7 +540,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
           data-testid="undo-btn"
         />
 
-        <IconButton
+        <Button
           type="button"
           variant="ghost"
           size="sm"
@@ -565,7 +564,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             data-testid="retry-canvas-save"
             onClick={() => {
               trackUiClick('canvas_header', 'retry_sync', { work_id: project.id });
-              void flushCanvasSaves();
+              void retryCanvasSave();
             }}
           >
             {copy.saveFailed} · {copy.retry}
@@ -715,8 +714,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             }}
           >
             <PopoverTitle style={{ fontSize: 'var(--od-text-sm)' }}>{t.workspace.saveTemplate}</PopoverTitle>
-            <input
-              className="otv-input"
+            <Input
               value={templateName}
               disabled={savingTemplate}
               onChange={(e) => {
@@ -725,8 +723,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
               }}
               placeholder={copy.templateName}
             />
-            <input
-              className="otv-input"
+            <Input
               value={templateDesc}
               disabled={savingTemplate}
               onChange={(e) => setTemplateDesc(e.target.value)}
@@ -859,7 +856,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
         >
           <DropdownTrigger
             render={
-              <IconButton
+              <Button
                 ref={moreBtnRef}
                 type="button"
                 variant="ghost"

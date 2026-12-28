@@ -37,7 +37,7 @@ function makeConfig(overrides: Record<string, string | undefined> = {}): AppConf
   });
 }
 
-async function createOidcHarness(options: { motionLane?: boolean; failTokenExchange?: boolean; configOverrides?: Record<string, string | undefined> } = {}) {
+async function createOidcHarness(options: { gateway?: Record<string, string>; motionLane?: boolean; failTokenExchange?: boolean; configOverrides?: Record<string, string | undefined> } = {}) {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const publicJwk = await exportJWK(publicKey);
   const kid = 'popup-test-kid-1';
@@ -95,7 +95,7 @@ async function createOidcHarness(options: { motionLane?: boolean; failTokenExcha
   app.route('/', createAuthRoutes({ config, store, cache, oidc, motionLane: options.motionLane }));
 
   async function authorizeLogin(path: string, run?: (res: Response) => Promise<string>, cookie?: string) {
-    const res = await app.request(path, cookie ? { headers: { Cookie: cookie } } : {});
+    const res = await app.request(path, { headers: { ...options.gateway, ...(cookie && { Cookie: cookie }) } });
     assert.equal(res.status, run ? 200 : 302);
     const location = run ? await run(res) : res.headers.get('location')!;
     const authorize = new URL(location);
@@ -285,6 +285,56 @@ describe('Same-origin account switch handoff', () => {
 });
 
 describe('Popup OIDC Login & Callback Flow', () => {
+  it('binds a Studio return to the same tab and verified transaction without exposing the owner or accepting replay', async () => {
+    const { app, startLogin } = await createOidcHarness({ gateway: { 'sec-fetch-site': 'same-origin' } });
+    const id = crypto.randomUUID();
+    const storage = new Map<string, string>([['om:studio-login-start', id]]);
+    const run = async (response: Response) => {
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      const html = await response.text();
+      const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1];
+      let next = '';
+      const sessionStorage = {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+        removeItem: (key: string) => storage.delete(key),
+      };
+      runInNewContext(script, { window: { sessionStorage, location: { hash: '#' + id, replace(url: string) { next = url; } } } });
+      assert.ok(!next.includes(id));
+      return next;
+    };
+    await startLogin('/auth/login?surface=cloud_web&hook_id=header_signin&returnTo=/agent');
+    const start = () => startLogin('/auth/login?surface=cloud_web&hook_id=onboarding_signin&returnTo=/agent', run);
+    const { state, txCookie, authorize } = await start();
+    assert.ok(!authorize.href.includes(id));
+    const finish = () => app.request('/auth/callback?code=ok&state=' + state, { headers: { Cookie: 'om_oidc_tx=' + txCookie } });
+    const other = new Map(storage);
+    storage.clear();
+    const response = await finish();
+    assert.equal(await run(response.clone()), '/agent');
+    assert.equal(storage.size, 0);
+    storage.set('om:studio-login-transaction', JSON.stringify({ id, transaction: 'different' }));
+    assert.equal(await run(response.clone()), '/agent');
+    assert.equal(storage.size, 0);
+    for (const [name, value] of other) storage.set(name, value);
+    assert.equal(await run(response.clone()), '/agent');
+    const receipt = JSON.parse(storage.get('om:studio-login-success')!);
+    assert.equal(receipt.id, id);
+    assert.match(receipt.owner, /^[a-f0-9]{64}$/);
+    assert.ok(!JSON.stringify(receipt).includes(state));
+    assert.deepEqual(Object.keys(receipt).sort(), ['id', 'owner', 'transaction']);
+    storage.clear();
+    await run(response);
+    assert.equal(storage.size, 0);
+    assert.doesNotMatch(await (await finish()).text(), /om:studio-login-success/);
+    storage.set('om:studio-login-start', id);
+    const cancelled = await startLogin('/auth/login?surface=cloud_web&tracking=off&returnTo=/agent', run);
+    const denied = await app.request('/auth/callback?error=access_denied&state=' + cancelled.state, {
+      headers: { Cookie: 'om_oidc_tx=' + cancelled.txCookie },
+    });
+    assert.doesNotMatch(await denied.text(), /om:studio-login-success/);
+  });
+
   it('preserves the same-origin subscription handoff after fresh full-page sign-in', async () => {
     const { app, startLogin } = await createOidcHarness();
     const returnTo = '/auth/upgrade-handoff?targetPath=%2Fdashboard&requireAuth=1&od_entry_source=header_pricing&prompt=login';
@@ -861,4 +911,118 @@ describe('Hosted OIDC failure responses stay as users saw them before diagnostic
       assert.equal(await res.text(), 'Internal Server Error');
     }
   });
+});
+
+
+it('keeps the hosted window sessionless and only lets the same account complete one bound silent exchange', async () => {
+  const site = 'https://studio.example.test';
+  const gateway = { host: 'gateway.example.test', 'x-od-public-origin': site };
+  const harness = await createOidcHarness({ gateway, configOverrides: {
+    APP_MERGED_SITE_ORIGIN: site, APP_MERGED_SITE_GATEWAY_HOST: gateway.host, APP_MERGED_SITE_PASSTHROUGH: 'true',
+    STUDIO_CSP_ENFORCE_ORIGIN: site, STUDIO_HOSTED_POPUP_ORIGIN: site, TRUST_PROXY_HOPS: '1',
+    PREVIEW_PUBLIC_ORIGIN: 'https://preview.example.test', OPENDESIGN_API_URL: 'https://idp.example.test',
+  } });
+  const { app, authorizeLogin, selectSubject } = harness;
+  const resolveAccount = async (response: Response) => {
+    const source = /<script nonce="([^"]+)">([\s\S]*?)<\/script>/.exec(await response.text());
+    assert.ok(source);
+    assert.ok(response.headers.get('content-security-policy')?.includes(`script-src 'nonce-${source[1]}'`));
+    const events: string[] = [];
+    await runInNewContext(source[2], {
+      AbortSignal,
+      fetch: async (url: string, options: RequestInit) => {
+        assert.equal(options.credentials, 'include');
+        events.push(url);
+        return Response.json({ current: { appUserId: 'profile' } });
+      },
+      window: { location: { replace(url: string) { events.push(url); } } },
+    });
+    assert.equal(events.length, 2);
+    assert.equal(events[0], 'https://idp.example.test/api/auth/account/resolve');
+    return events[1];
+  };
+  const complete = async (state: string, cookie: string) => app.request('/auth/callback?code=fixture&state=' + encodeURIComponent(state), {
+    headers: { ...gateway, cookie },
+  });
+  const cookiePair = (res: Response, prefix: string) => {
+    const pair = res.headers.getSetCookie().find(value => value.startsWith(prefix))?.split(';')[0];
+    assert.ok(pair);
+    return pair;
+  };
+  const probe = async (id: string, cookie: string, merged = true) => {
+    const response = await app.request('/auth/session', { headers: { ...(merged && gateway), cookie, 'x-studio-popup-id': id } });
+    return response.json() as Promise<{ authenticated: boolean; popupReady?: boolean }>;
+  };
+  for (const [error, status] of [['login_required', 'error'], ['access_denied', 'cancelled']] as const) {
+    const popup = await authorizeLogin('/auth/login?popup=1&prompt=none&popup_id=studio_cancel', resolveAccount);
+    const response = await app.request('/auth/callback?error=' + error + '&state=' + encodeURIComponent(popup.state), {
+      headers: { ...gateway, cookie: cookiePair(popup.res, 'om_oidc_tx=') },
+    });
+    assert.ok((await response.text()).includes('status: "' + status + '"'));
+    assert.equal(harness.store.sessions.size, 0);
+  }
+  for (const scenario of ['match', 'switched', 'signed-out']) {
+    const id = 'studio_' + scenario;
+    selectSubject('first');
+    const interactive = await authorizeLogin('/auth/login?popup=1&prompt=none&popup_id=' + id, resolveAccount);
+    const intent = cookiePair(interactive.res, 'om_oidc_intent=');
+    assert.equal(interactive.authorize.searchParams.get('redirect_uri'), site + '/studio/auth/callback');
+    const response = await complete(interactive.state, intent + '; ' + cookiePair(interactive.res, 'om_oidc_tx='));
+    assert.equal(response.status, 200);
+    assert.equal(harness.store.sessions.size, 0);
+    assert.equal((await probe(id, intent)).popupReady, true);
+    assert.equal((await probe(id, '')).popupReady, false);
+    assert.equal((await probe(id + 'other', intent)).popupReady, false);
+    assert.equal((await probe(id, intent, false)).popupReady, undefined);
+    const exchange = async () => {
+      const returnTo = '/auth/silent-complete?popup_id=' + id;
+      const silent = await authorizeLogin('/auth/login?prompt=none&returnTo=' + encodeURIComponent(returnTo), undefined, intent);
+      if (scenario === 'switched') selectSubject('other');
+      const binding = scenario === 'signed-out' ? 'om_oidc_intent=changed' : intent;
+      return complete(silent.state, binding + '; ' + cookiePair(silent.res, 'om_oidc_silent_'));
+    };
+    const result = await exchange();
+    if (scenario === 'match') {
+      assert.equal(result.headers.get('location'), '/auth/silent-complete?popup_id=' + id);
+      const session = cookiePair(result, 'om_sso_session_');
+      assert.equal((await probe(id, intent + '; ' + session)).authenticated, true);
+      assert.match((await exchange()).headers.get('location') ?? '', /od_sso=miss/);
+      harness.store.sessions.clear();
+    } else {
+      assert.match(result.headers.get('location') ?? '', /od_sso=miss/);
+      assert.equal(harness.store.sessions.size, 0);
+    }
+  }
+});
+
+it('closes a confirmed Studio popup without creating a session or reporting a failure on a disabled instance', async t => {
+  const failures: string[] = [];
+  t.mock.method(process.stderr, 'write', (line: string) => {
+    if (line.includes('oidc_client_failure')) failures.push(JSON.parse(line).reason);
+    return true;
+  });
+  const site = 'https://studio.example.test';
+  const gateway = { host: 'gateway.example.test', 'x-od-public-origin': site };
+  const { app, store, startLogin } = await createOidcHarness({ gateway, configOverrides: {
+    APP_MERGED_SITE_ORIGIN: site, APP_MERGED_SITE_GATEWAY_HOST: gateway.host, APP_MERGED_SITE_PASSTHROUGH: 'true',
+    TRUST_PROXY_HOPS: '1',
+  } });
+  const { state, txCookie } = await startLogin('/auth/login?popup=1&prompt=none&popup_id=studio_pending');
+  const result = await app.request('/auth/callback?code=fixture&state=' + encodeURIComponent(state), {
+    headers: { ...gateway, cookie: 'om_oidc_tx=' + txCookie },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(store.users.size, 0);
+  assert.equal(store.sessions.size, 0);
+  assert.equal(extractCookieValue(result.headers.getSetCookie(), SESSION_COOKIE_NAME), null);
+  const html = await result.text();
+  assert.match(html, /status: "error"/);
+  assert.match(html, /window\.close\(\)/);
+  assert.doesNotMatch(html, /status: "success"/);
+  assert.deepEqual(failures, []);
+  const next = await startLogin('/auth/login?popup=1&prompt=none&popup_id=studio_pending');
+  await app.request('/auth/callback?code=fixture&state=' + next.state, {
+    headers: { ...gateway, cookie: 'om_oidc_tx=wrong' },
+  });
+  assert.deepEqual(failures, ['binding_failed']);
 });

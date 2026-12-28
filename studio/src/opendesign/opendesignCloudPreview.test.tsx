@@ -99,6 +99,23 @@ describe('OPEND-7955 static scriptless preview visibility', () => {
     expect(styleIdx).toBeLessThan(srcDoc.lastIndexOf('</body>'));
   });
 
+  it('neutralizes executable script tags in static srcdoc previews without shifting DOM positions or touching data scripts', () => {
+    const sourceHtml = [
+      '<html><head>',
+      '<script type="application/json" id="seed">{"a":1}</script>',
+      '<script type="module" src="./app.js"></script>',
+      '</head><body>',
+      '<script>window.__ran = true;</script>',
+      '<main class="reveal">Hi</main>',
+      '</body></html>',
+    ].join('');
+    const srcDoc = buildStaticPreviewSrcDoc(sourceHtml, policy);
+    expect(srcDoc).toContain('<script type="application/json" id="seed">{"a":1}</script>');
+    expect(srcDoc).toContain('<script type="text/plain" data-od-static-script="1">window.__ran = true;</script>');
+    expect(srcDoc).not.toContain('src="./app.js"');
+    expect(srcDoc).toContain('<script type="text/plain" data-od-static-script="1"></script>');
+  });
+
   it('marks the injected static preview style element as non-visual-editable', () => {
     const styleEl = document.createElement('style');
     styleEl.setAttribute(STATIC_PREVIEW_STYLE_ATTR, '1');
@@ -1193,8 +1210,10 @@ describe('OPEND-7990 single authoritative CSP and mutually exclusive interactive
     await act(async () => { staticIframe!.dispatchEvent(new Event('load')); });
     const pin = container.querySelector<HTMLElement>('[data-testid="cloud-canvas-pin-note-1"]')!;
     expect(pin.getAttribute('aria-label')).toContain('Alex');
+    expect(pin.querySelector('[data-avatar-kind="silk-mesh"]')).not.toBeNull();
     expect(pin.textContent).toBe('A');
     const card = container.querySelector<HTMLElement>('[data-testid="cloud-comment-card-note-1"]')!;
+    expect(card.querySelector('[data-avatar-kind="silk-mesh"]')).not.toBeNull();
     expect(card.querySelector('[data-slot="avatar-fallback"]')?.textContent).toBe('A');
     expect(card.textContent).not.toContain('原元素已删除或变更');
     expect(card.textContent).not.toContain('基于旧版');
@@ -1204,6 +1223,7 @@ describe('OPEND-7990 single authoritative CSP and mutually exclusive interactive
     await flushUi();
     let detail = container.querySelector('[data-testid="cloud-canvas-comment"]')!;
     expect(detail.textContent).toContain('Make this button wider');
+    expect(detail.querySelector('[data-avatar-kind="silk-mesh"]')).not.toBeNull();
     expect(detail.querySelector('[data-slot="avatar-fallback"]')?.textContent).toBe('A');
     const sidebar = card.closest('aside')!;
     const collapse = sidebar.querySelector<HTMLButtonElement>('button[aria-label="收起评论区"]')!;
@@ -1663,7 +1683,7 @@ describe('OPEND-8428 Slide Deck paginated comments and OPEND-8441 preview tab re
     const srcDoc = buildInteractivePreviewSrcDoc(html, "default-src 'none'; script-src 'unsafe-inline'", { reportSlides: true });
     expect(srcDoc).toContain("addEventListener('scroll', schedule, true)");
     expect(srcDoc).toContain("addEventListener('click', scheduleInteraction, true)");
-    expect(srcDoc).toContain("addEventListener('keydown', scheduleInteraction, true)");
+    expect(srcDoc).toContain("addEventListener('keydown', captureKeyStart, true)");
     expect(srcDoc).toContain("css.display === 'none'");
   });
 
@@ -2116,5 +2136,447 @@ describe('ODC-182 preview screenshot, zoom, viewport presets, and read-only enfo
     expect(regionBtn.disabled).toBe(false);
     expect(penBtn.disabled).toBe(true);
     expect(penBtn.getAttribute('aria-label')).toContain('只读');
+  });
+});
+
+describe('ODC-66 / ODC-174 Deck fit-zoom sizing and interactive slide navigation', () => {
+  const pitchDeckHtml = [
+    '<!doctype html><html><head><style>',
+    'html, body { margin: 0; padding: 0; }',
+    '.slide { width: 100%; aspect-ratio: 16 / 9; }',
+    '</style></head><body>',
+    '<main class="deck">',
+    '  <section class="slide"><h1>Slide 1</h1></section>',
+    '  <section class="slide"><h1>Slide 2</h1></section>',
+    '  <section class="slide"><h1>Slide 3</h1></section>',
+    '</main>',
+    '</body></html>',
+  ].join('\n');
+
+  function stubDeckFetch(projectId: string) {
+    const caps = {
+      canWrite: true, canComment: true, canFork: true, canRestoreVersion: true,
+      canExport: true, canPublish: true, canStopShare: true, canManageProject: true,
+    };
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, 'http://localhost');
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && url.pathname === `/api/design/projects/${projectId}`) {
+        return new Response(JSON.stringify({
+          projectId, workspaceId: 'ws_1', ownerMemberId: 'mem_1', visibility: 'private', projectMode: 'editable',
+          isOwner: true, title: 'Pitch Deck', description: '', templateId: 'deck-pitch', entryPath: 'index.html',
+          headRevision: '1', currentVersionId: 'ver_1', createdAt: '2026-12-25T00:00:00Z', updatedAt: '2026-12-25T00:00:00Z',
+          capabilities: caps,
+          filesManifest: ['index.html', 'second.html'].map(path => ({
+            path, sizeBytes: pitchDeckHtml.length, blobSha256: 'a'.repeat(64), contentType: 'text/html',
+          })),
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (method === 'GET' && url.pathname === `/api/design/projects/${projectId}/state`) {
+        return new Response(JSON.stringify({
+          projectId, headRevision: '1', currentVersionId: 'ver_1', updatedAt: '2026-12-25T00:00:00Z',
+          capabilities: caps, activeViewers: [], versionCount: 1, openCommentCount: 0,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (method === 'GET' && url.pathname === `/api/design/projects/${projectId}/comments`) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (method === 'GET' && url.pathname === `/api/design/projects/${projectId}/file`) {
+        return new Response(pitchDeckHtml, { status: 200, headers: { 'Content-Type': 'text/html' } });
+      }
+      if (method === 'POST' && url.pathname === `/api/design/projects/${projectId}/preview-token`) {
+        return new Response(JSON.stringify({ code: 'PREVIEW_UNAVAILABLE' }), { status: 503 });
+      }
+      return new Response('{}', { status: 404 });
+    }));
+  }
+
+  async function mountPitchDeck(projectId: string) {
+    stubDeckFetch(projectId);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    activeRoots.push({ root, container });
+
+    const context = {
+      workspaceId: 'ws_1', workspaceName: 'Personal', workspaceType: 'personal' as const,
+      workspaceMemberId: 'mem_1', role: 'owner' as const, memberStatus: 'active' as const,
+      lifecycleState: 'active' as const, effectiveWriteAccess: 'writable' as const,
+      permissions: { canShareProjects: true, canWriteSyncedFiles: true },
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="zh-CN">
+          <OpenDesignLocaleProvider locale="zh-CN">
+            <OpenDesignToolbarProvider>
+              <OpenDesignRouterProvider route={{ kind: 'project', projectId, fileName: 'index.html' }} onNavigate={() => {}}>
+                <CloudWorkspace
+                  context={context}
+                  workspaceMemberId="mem_1"
+                  pilotEnabled={false}
+                  select={async () => {}}
+                  logout={async () => {}}
+                  refreshSession={async () => {}}
+                />
+              </OpenDesignRouterProvider>
+            </OpenDesignToolbarProvider>
+          </OpenDesignLocaleProvider>
+        </I18nProvider>,
+      );
+    });
+    await flushUi();
+    await flushUi();
+    await flushUi();
+    return container;
+  }
+
+  it('supports labeled previous and next controls and arrow keys within slide bounds', async () => {
+    const container = await mountPitchDeck('proj_odc66_nav');
+    expect(container.querySelector('[data-testid="cloud-interactive-slide-nav"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="cloud-slide-counter"]')?.textContent?.trim()).toBe('1 / 3');
+
+    const iframe = container.querySelector<HTMLIFrameElement>('iframe[data-preview-mode="interactive"]')!;
+    expect(iframe).not.toBeNull();
+    const posted: unknown[] = [];
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: (msg: unknown) => { posted.push(msg); } },
+    });
+
+    const prevBtn = container.querySelector<HTMLButtonElement>('[data-testid="cloud-slide-prev"]')!;
+    const nextBtn = container.querySelector<HTMLButtonElement>('[data-testid="cloud-slide-next"]')!;
+    expect(prevBtn.getAttribute('aria-label')).toBe('上一页');
+    expect(nextBtn.getAttribute('aria-label')).toBe('下一页');
+    expect(prevBtn.disabled).toBe(true);
+    expect(nextBtn.disabled).toBe(false);
+    await act(async () => { prevBtn.click(); });
+    expect(posted).toEqual([]);
+
+    // Clicking Next advances to 2 / 3 and posts a bounded command to the interactive iframe.
+    await act(async () => { nextBtn.click(); });
+    await flushUi();
+    expect(container.querySelector('[data-testid="cloud-slide-counter"]')?.textContent?.trim()).toBe('2 / 3');
+    expect(posted).toContainEqual({ type: 'od:preview-step-slide', index: 1, delta: 1 });
+
+    expect(prevBtn.disabled).toBe(false);
+    expect(nextBtn.disabled).toBe(false);
+    posted.length = 0;
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    await flushUi();
+    expect(container.querySelector('[data-testid="cloud-slide-counter"]')?.textContent?.trim()).toBe('3 / 3');
+    expect(nextBtn.disabled).toBe(true);
+    expect(prevBtn.disabled).toBe(false);
+    await act(async () => { nextBtn.click(); });
+    expect(posted).toEqual([{ type: 'od:preview-step-slide', index: 2, delta: 1 }]);
+
+    posted.length = 0;
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    });
+    await flushUi();
+    expect(container.querySelector('[data-testid="cloud-slide-counter"]')?.textContent?.trim()).toBe('2 / 3');
+    expect(posted).toEqual([{ type: 'od:preview-step-slide', index: 1, delta: -1 }]);
+
+    await act(async () => { prevBtn.click(); });
+    expect(prevBtn.disabled).toBe(true);
+    expect(nextBtn.disabled).toBe(false);
+    expect(container.querySelector('[data-testid="cloud-slide-counter"]')?.textContent?.trim()).toBe('1 / 3');
+  });
+
+  it('leaves PageUp and PageDown to the chat history outside the preview editor', async () => {
+    const container = await mountPitchDeck('proj_deck_chat');
+    const chat = document.createElement('div');
+    chat.tabIndex = 0;
+    container.appendChild(chat);
+    const page = async (target: EventTarget, key: string, handled: boolean) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      await act(async () => { target.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(handled);
+    };
+    const stage = container.querySelector<HTMLElement>('[data-testid="cloud-preview-stage"]')!;
+    await page(stage, 'PageDown', true);
+    chat.focus();
+    await page(chat, 'PageDown', false);
+    await page(chat, 'PageUp', false);
+    await page(window, 'PageUp', false);
+    chat.blur();
+    chat.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    await page(document.body, 'PageDown', false);
+    expect(container.querySelector('[data-testid="cloud-slide-counter"]')?.textContent).toBe('2 / 3');
+    stage.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    await page(document.body, 'PageUp', true);
+    expect(container.querySelector('[data-testid="cloud-slide-counter"]')?.textContent).toBe('1 / 3');
+  });
+
+  it('starts a different deck in the same project on its own first page', async () => {
+    const container = await mountPitchDeck('proj_deck_switch');
+    const counter = () => container.querySelector('[data-testid="cloud-slide-counter"]')?.textContent;
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="cloud-slide-next"]')!.click(); });
+    expect(counter()).toBe('2 / 3');
+    await act(async () => { container.querySelector<HTMLButtonElement>('aside nav button[title="second.html"]')!.click(); });
+    await flushUi();
+    expect(counter()).toBe('1 / 3');
+  });
+
+  it('restores the current slide after toolbar refresh and returning from comments or visual editing', async () => {
+    const previousUrl = location.href;
+    history.replaceState(null, '', '?embedded=1');
+    try {
+      const container = await mountPitchDeck('proj_deck_restore');
+      const frame = () => container.querySelector<HTMLIFrameElement>('iframe[data-preview-mode="interactive"]')!;
+      const counter = () => container.querySelector('[data-testid="cloud-slide-counter"]')?.textContent;
+      const report = async (index: number) => {
+        await act(async () => {
+          window.dispatchEvent(new MessageEvent('message', {
+            source: frame().contentWindow, origin: 'null', data: { type: 'od:preview-slide', index },
+          }));
+        });
+      };
+      const click = async (selector: string) => {
+        await act(async () => { container.querySelector<HTMLButtonElement>(selector)!.click(); });
+        await flushUi();
+      };
+      await report(2);
+      for (const selector of ['button[aria-label="刷新"]', 'button[aria-label*="评论"]', '[data-testid="cloud-visual-edit-toggle"]']) {
+        const original = frame();
+        await click(selector);
+        if (selector !== 'button[aria-label="刷新"]') {
+          expect(container.querySelector('iframe[data-preview-mode="static"]')).not.toBeNull();
+          await click(selector);
+        }
+        expect(frame()).not.toBe(original);
+        expect(counter()).toBe('3 / 3');
+        const post = vi.spyOn(frame().contentWindow!, 'postMessage');
+        await report(0);
+        await act(async () => { frame().dispatchEvent(new Event('load')); });
+        expect(post).toHaveBeenCalledWith({ type: 'od:preview-step-slide', index: 2, delta: 0 }, '*');
+        await report(0);
+        expect(counter()).toBe('3 / 3');
+        await report(2);
+        post.mockRestore();
+      }
+      await report(0);
+      expect(counter()).toBe('1 / 3');
+    } finally {
+      history.replaceState(null, '', previousUrl);
+    }
+  });
+
+  it('leaves editing, modified arrows and IME composition to the focused control', async () => {
+    const container = await mountPitchDeck('proj_odc66_edit');
+    const next = container.querySelector<HTMLButtonElement>('[data-testid="cloud-slide-next"]')!;
+    await act(async () => { next.click(); });
+    const fields = document.createElement('div');
+    fields.innerHTML = '<input><textarea></textarea><select></select><div contenteditable="true"><span>Text</span></div>';
+    container.querySelector('[data-testid="cloud-preview-stage"]')!.appendChild(fields);
+    const press = (target: EventTarget, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    };
+    await act(async () => {
+      for (const field of fields.querySelectorAll<HTMLElement>('input, textarea, select, [contenteditable], span')) {
+        field.focus();
+        press(field);
+        press(field, { key: 'ArrowLeft' });
+      }
+      fields.remove();
+      for (const init of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+        press(window, init);
+      }
+    });
+    expect(container.querySelector('[data-testid="cloud-slide-counter"]')?.textContent?.trim()).toBe('2 / 3');
+  });
+
+  it('fits the entire 16:9 desktop deck as the split pane or speaker notes resize', async () => {
+    let mockSurfaceW = 620;
+    let mockSurfaceH = 695;
+    let mockNotesH = 175;
+    const resizeCallbacks = new Map<Element, ResizeObserverCallback>();
+    vi.stubGlobal('ResizeObserver', class FakeResizeObserver {
+      private cb: (entries: ResizeObserverEntry[], observer: ResizeObserver) => void;
+      constructor(cb: (entries: ResizeObserverEntry[], observer: ResizeObserver) => void) { this.cb = cb; }
+      observe(target: Element) { resizeCallbacks.set(target, this.cb); }
+      disconnect() {}
+    });
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('data-testid') === 'cloud-speaker-notes-panel') {
+        return { width: mockSurfaceW, height: mockNotesH, top: 0, left: 0, right: mockSurfaceW, bottom: mockNotesH, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.querySelector?.('[data-testid="cloud-preview-stage"]')) {
+        return { width: mockSurfaceW, height: mockSurfaceH, top: 0, left: 0, right: mockSurfaceW, bottom: mockSurfaceH, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      return { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    });
+
+    try {
+      const container = await mountPitchDeck('proj_odc66_fit');
+      const zoomBtn = container.querySelector<HTMLButtonElement>('[data-testid="cloud-preview-zoom"]')!;
+      await act(async () => { zoomBtn.click(); });
+      await flushUi();
+      await act(async () => { document.querySelector<HTMLElement>('[data-testid="cloud-zoom-fit"]')!.click(); });
+      await flushUi();
+      const stage = container.querySelector<HTMLElement>('[data-testid="cloud-preview-stage"]')!;
+      const notes = container.querySelector<HTMLElement>('[data-testid="cloud-speaker-notes-panel"]')!;
+      const resize = async (target: Element) => {
+        await act(async () => { resizeCallbacks.get(target)!([], {} as ResizeObserver); });
+      };
+      const expectFit = (scale: number) => {
+        expect(stage.getAttribute('data-zoom')).toBe('fit');
+        expect(stage.getAttribute('data-zoomed')).toBe('true');
+        expect(stage.style.width).toBe('1280px');
+        expect(stage.style.height).toBe('720px');
+        expect(Number(stage.style.getPropertyValue('--stage-scale'))).toBeCloseTo(scale, 8);
+        expect(stage.style.transform).toBe(`scale(${scale})`);
+        expect(stage.style.marginRight).toBe(`${Math.round(1280 * scale) - 1280}px`);
+        expect(stage.style.marginBottom).toBe(`${Math.round(720 * scale) - 720 + 12}px`);
+      };
+      expectFit(596 / 1280);
+      mockSurfaceH = 0;
+      await resize(stage.parentElement!);
+      expectFit(596 / 1280);
+      mockSurfaceH = 475;
+      await resize(stage.parentElement!);
+      expectFit(276 / 720);
+      // Notes can resize without changing the surface. Fit may need less than 20%.
+      mockNotesH = 320;
+      await resize(notes);
+      expectFit(131 / 720);
+      mockSurfaceW = 200;
+      await resize(stage.parentElement!);
+      expectFit(176 / 1280);
+      // A wide, tall pane still frames a 16:9 slide at 1:1.
+      mockSurfaceW = 1500;
+      mockSurfaceH = 1200;
+      await resize(stage.parentElement!);
+      expectFit(1);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  function mountSlideReporter() {
+    const srcDoc = buildInteractivePreviewSrcDoc(
+      pitchDeckHtml,
+      "default-src 'none'; script-src 'unsafe-inline'",
+      { reportSlides: true },
+    );
+    const scriptMatch = srcDoc.match(/<script data-od-preview-slides>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).toBeTruthy();
+
+    const doc = document.implementation.createHTMLDocument('pitch');
+    doc.body.innerHTML = '<main class="deck"><section class="slide">S1</section><section class="slide">S2</section><section class="slide">S3</section><section class="slide">S4</section></main>';
+    const slides = Array.from(doc.querySelectorAll<HTMLElement>('.slide'));
+    let scrollY = 0;
+    const scrollTo = vi.fn((opts: ScrollToOptions | number, y?: number) => {
+      if (typeof opts === 'number') scrollY = y ?? 0;
+      else if (typeof opts?.top === 'number') scrollY = opts.top;
+    });
+    slides.forEach((slide, idx) => {
+      slide.getBoundingClientRect = () => ({
+        x: 0, left: 0, right: 1280, width: 1280, height: 720,
+        y: idx * 720 - scrollY, top: idx * 720 - scrollY, bottom: (idx + 1) * 720 - scrollY,
+        toJSON: () => ({}),
+      });
+    });
+
+    const listeners = new Map<string, Array<(ev: unknown) => void>>();
+    const parentMessages: unknown[] = [];
+    const fakeParent = { postMessage: (msg: unknown) => parentMessages.push(msg) };
+    const fakeWin = {
+      document: doc,
+      parent: fakeParent,
+      innerWidth: 1280,
+      innerHeight: 720,
+      get scrollX() { return 0; },
+      get scrollY() { return scrollY; },
+      scrollTo,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'relative', overflow: 'visible', overflowX: 'visible', overflowY: 'visible', transform: 'none' }),
+      requestAnimationFrame: (cb: () => void) => { cb(); return 1; },
+      setTimeout,
+      clearTimeout,
+      matchMedia: () => ({ matches: true }),
+      MutationObserver: class { observe() {} },
+      IntersectionObserver: class { observe() {} },
+      KeyboardEvent,
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+    };
+
+    const runner = new Function(
+      'window', 'document', 'parent', 'innerWidth', 'innerHeight', 'scrollX', 'scrollY', 'scrollTo',
+      'getComputedStyle', 'requestAnimationFrame', 'setTimeout', 'clearTimeout', 'MutationObserver', 'IntersectionObserver', 'KeyboardEvent', 'addEventListener',
+      scriptMatch![1]!,
+    );
+    runner(
+      fakeWin, doc, fakeParent, 1280, 720, 0, 0, scrollTo,
+      fakeWin.getComputedStyle, fakeWin.requestAnimationFrame, setTimeout, clearTimeout,
+      fakeWin.MutationObserver, fakeWin.IntersectionObserver, KeyboardEvent, fakeWin.addEventListener,
+    );
+
+    expect(parentMessages).toContainEqual({ type: 'od:preview-slide', index: 0 });
+    parentMessages.length = 0;
+
+    const press = (key: string, onDocumentKey?: () => void) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      const [capture, bubble] = listeners.get('keydown')!;
+      capture(event);
+      onDocumentKey?.();
+      bubble(event);
+    };
+    return { listeners, fakeParent, parentMessages, press, scrollTo, getScrollY: () => scrollY };
+  }
+
+  it('accumulates three synchronous iframe key presses in either direction and respects native navigation', () => {
+    vi.useFakeTimers();
+    try {
+      const { press, getScrollY, parentMessages, scrollTo } = mountSlideReporter();
+      for (const [key, index] of [['ArrowRight', 3], ['ArrowLeft', 0]] as const) {
+        for (let i = 0; i < 3; i++) press(key);
+        vi.advanceTimersByTime(40);
+        expect(getScrollY()).toBe(index * 720);
+        expect(parentMessages.at(-1)).toEqual({ type: 'od:preview-slide', index });
+      }
+      // The author script moves the slide before the fallback runs.
+      scrollTo.mockClear();
+      press('ArrowRight', () => scrollTo({ top: 720 }));
+      vi.advanceTimersByTime(40);
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+      expect(parentMessages.at(-1)).toEqual({ type: 'od:preview-slide', index: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles host commands and in-iframe ArrowRight fallback for scroll-only decks', async () => {
+    const { listeners, fakeParent, parentMessages, getScrollY } = mountSlideReporter();
+    // 1. Host sends od:preview-step-slide -> scrolls to slide 2 (top = 720) and reports index 1.
+    for (const fn of listeners.get('message') ?? []) {
+      fn({ source: fakeParent, data: { type: 'od:preview-step-slide', index: 1, delta: 1 } });
+    }
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(getScrollY()).toBe(720);
+    expect(parentMessages).toContainEqual({ type: 'od:preview-slide', index: 1 });
+
+    for (const init of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+      const event = new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true, ...init });
+      for (const fn of listeners.get('keydown') ?? []) fn(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+
+    // 2. Direct in-iframe ArrowRight on scroll-only deck advances to slide 3 (top = 1440).
+    parentMessages.length = 0;
+    const keyEv = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+    for (const fn of listeners.get('keydown') ?? []) fn(keyEv);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(getScrollY()).toBe(1440);
+    expect(parentMessages).toContainEqual({ type: 'od:preview-slide', index: 2 });
   });
 });

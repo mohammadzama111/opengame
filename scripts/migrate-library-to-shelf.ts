@@ -29,8 +29,10 @@ import { parseConfig } from '../src/infra/config.ts';
 import { createLogger } from '../src/infra/logger.ts';
 import { StorageService, workspaceBlobKey } from '../src/infra/storage.ts';
 import {
+  isShelfFileBytesLimit,
   moveVersionToShelf,
   readLibraryBuffer,
+  SHELF_MAX_FILE_BYTES,
   ShelfLibraryFileStore,
   versionLocation,
   type LibraryFileStore,
@@ -102,9 +104,23 @@ export async function migrateLibraryFiles(deps: MigrationDeps, options: LibraryM
         }
         const s3Key = workspaceBlobKey(row.workspaceId, row.sha256);
         if (!options.reverse) {
-          const moved = await moveVersionToShelf({ db, storage, library }, row);
-          if (moved.status === 'moved') result.moved += 1;
-          else result.skipped += 1;
+          if (Number(row.sizeBytes) > SHELF_MAX_FILE_BYTES) {
+            log('Skipping oversized S3-backed version exceeding Shelf per-file cap', { versionId: row.id, bytes: Number(row.sizeBytes) });
+            result.skipped += 1;
+            continue;
+          }
+          try {
+            const moved = await moveVersionToShelf({ db, storage, library }, row);
+            if (moved.status === 'moved') result.moved += 1;
+            else result.skipped += 1;
+          } catch (moveError) {
+            if (isShelfFileBytesLimit(moveError)) {
+              log('Skipping version rejected by Shelf per-file cap', { versionId: row.id, bytes: Number(row.sizeBytes) });
+              result.skipped += 1;
+              continue;
+            }
+            throw moveError;
+          }
         } else {
           const location = versionLocation(row);
           if (!location) {

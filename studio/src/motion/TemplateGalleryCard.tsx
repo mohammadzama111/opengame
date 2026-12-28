@@ -5,6 +5,7 @@ import { useI18n } from '../i18n/I18n';
 import { Skeleton } from '../components/ui/Skeleton';
 import { CoverPlaceholder } from '../components/ui/CoverPlaceholder';
 import { BrandArtworkImage } from './BrandArtworkImage';
+import { UserAvatar } from './UserAvatar';
 import { templateAspect } from './templateDiscovery';
 import figmaLogo from './template-brands/figma.png';
 import lovableLogo from './template-brands/lovable.svg';
@@ -31,7 +32,7 @@ export function TemplateIdentity({ template, brand = false, favicon = false }: {
   const url = candidates.find((candidate): candidate is string => Boolean(candidate) && !failedUrls.includes(candidate as string));
   const loadingFavicon = Boolean(favicon && url && loadedUrl !== url);
   return <span className="om-gallery-avatar" data-favicon={favicon || undefined} data-loading={loadingFavicon || undefined} aria-hidden="true">
-    {loadingFavicon ? <Skeleton className="om-gallery-avatar-skeleton" /> : (!favicon || !url) ? name.slice(0, 1).toUpperCase() : null}
+    {loadingFavicon ? <Skeleton className="om-gallery-avatar-skeleton" /> : !url ? <UserAvatar seed={name} className="om-gallery-avatar-orb" aria-hidden="true" /> : null}
     {url && (favicon ? <BrandArtworkImage src={url} channel="favicon" alt="" style={{ opacity: loadedUrl === url ? 1 : 0 }}
         onLoad={() => setLoadedUrl(url)} onError={() => setFailedUrls(previous => [...previous, url])} />
       : <img src={url} alt="" loading="lazy" onError={() => setFailedUrls(previous => [...previous, url])} />)}
@@ -118,7 +119,7 @@ export const TemplateGalleryCard = memo(function TemplateGalleryCard({
       onMouseEnter={prioritize} onMouseLeave={clearPriority} onFocus={prioritize} onBlur={clearPriority}
       aria-label={t(resourceKind === 'brand-kit' ? 'Preview Brand Kit {title}' : 'Preview template {title}', { title: template.title })}>
       <TemplatePoster key={template.posterUrl} template={template} coverUrl={coverUrl} brandedFallback={brandedFallback} />
-      {template.previewUrl && active !== undefined && <video ref={video} muted playsInline loop preload="none" aria-hidden="true" onPlaying={() => setPlaying(true)} onError={() => { setFailed(true); setPlaying(false); }} style={{ opacity: active && playing ? 1 : 0 }} />}
+      {template.previewUrl && active && !failed && <video ref={video} muted playsInline loop preload="none" aria-hidden="true" onPlaying={() => setPlaying(true)} onError={() => { setFailed(true); setPlaying(false); }} style={{ opacity: playing ? 1 : 0 }} />}
       {animatedPreview && active && animate && <iframe className="om-gallery-animation" src={animatedPreview} loading="lazy" sandbox="allow-scripts" title={template.title} tabIndex={-1} aria-hidden="true" />}
       <span className="om-gallery-card-shade" />
       <span className="om-gallery-card-top">{resourceKind === 'brand-kit' && <span>{t('Brand Kit')}</span>}{resourceKind === 'template' && <span>{t(isEditableTemplate(template) ? 'Ready to edit' : template.styles?.[0] || 'Motion design')}</span>}{showCoverDuration && template.duration != null && <span>{t('{value}s', { value: Number(template.duration.toFixed(1)) })}</span>}</span>

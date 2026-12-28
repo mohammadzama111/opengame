@@ -1,5 +1,6 @@
 import { ExploreYearEndArcadeHero } from './ExploreYearEndArcadeHero';
 // @vitest-environment happy-dom
+import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -68,6 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setCloudFeatureOverridesForTest(null);
   act(() => root.unmount());
   container.remove();
   window.history.replaceState(null, '', '/explore');
@@ -83,9 +85,10 @@ function renderExplore(
   onModelHub = vi.fn(),
   onBuildGameInSuperAgent = vi.fn(),
   onOpenGameStudio = vi.fn(),
+  medium: 'video' | null = null,
 ) {
   function ExploreTestPage() {
-    const filters = { community: null, medium: null };
+    const filters = { community: null, medium };
     const campaign = useExploreCampaign(filters);
     return <I18nProvider initialLocale="zh-CN">
       <WorkspaceChromeContext.Provider value={chrome}>
@@ -124,6 +127,12 @@ async function waitForHome() {
   expect(container.querySelector('.om-home-landing')).not.toBeNull();
 }
 const heroRow = () => container.querySelector<HTMLElement>('.om-home-row-hero');
+
+it.each([false, true])('gates the video collection for TV in Explore (enabled: %s)', enabled => {
+  setCloudFeatureOverridesForTest({ opentvCloud: enabled });
+  renderExplore(undefined, undefined, undefined, 'video');
+  expect(Boolean(container.querySelector('.om-studio-collection[data-studio="tv"]'))).toBe(enabled);
+});
 
 it('keeps Explore navigation usable while a recommendation shelf retries in Chinese', async () => {
   const shelf = vi.spyOn(await import('./MotionTemplateShelf'), 'MotionTemplateShelf');
@@ -709,4 +718,41 @@ it('restores focus to hero prompt when non-input floating dock controls own focu
   } finally {
     matchMediaSpy.mockRestore();
   }
+});
+
+it('renders the Skills shelf below Templates on Explore Home and emits 2.0 tracking on card, submit, and view-all clicks', async () => {
+  await renderExplore();
+  const headings = [...container.querySelectorAll('h2')].map(node => node.textContent?.trim());
+  const skillsHeading = [...container.querySelectorAll('h2')].find(node => node.textContent?.trim() === 'Skills');
+  expect(skillsHeading, `expected Skills heading in ${JSON.stringify(headings)}`).toBeTruthy();
+  const skillsSection = skillsHeading!.closest('section')!;
+  expect(skillsSection).toBeTruthy();
+
+  vi.mocked(trackV2ElementClicked).mockClear();
+  const firstCard = skillsSection.querySelector<HTMLButtonElement>('button[data-skill-id]');
+  expect(firstCard).toBeTruthy();
+  act(() => { firstCard!.click(); });
+  expect(trackV2ElementClicked).toHaveBeenCalledWith(
+    expect.objectContaining({ page: 'explore', area: 'explore_feed', element: 'open_detail', position: 1 }),
+    { studio: 'motion', workType: 'motion' },
+  );
+
+  const submitLink = skillsSection.querySelector<HTMLAnchorElement>('a[href*="CONTRIBUTING.md"]');
+  expect(submitLink).toBeTruthy();
+  submitLink!.addEventListener('click', event => event.preventDefault(), { once: true });
+  act(() => { submitLink!.click(); });
+  expect(trackV2ElementClicked).toHaveBeenCalledWith(
+    expect.objectContaining({ page: 'explore', area: 'explore_feed', element: 'open_external', option_value: 'submit_skill', nav_target: 'external' }),
+    { studio: 'motion', workType: 'motion' },
+  );
+
+  const viewAll = [...skillsSection.querySelectorAll<HTMLButtonElement>('button')]
+    .find(btn => btn.textContent?.includes('查看全部') || btn.textContent?.includes('View all'));
+  expect(viewAll).toBeTruthy();
+  act(() => { viewAll!.click(); });
+  expect(trackV2ElementClicked).toHaveBeenCalledWith(
+    expect.objectContaining({ page: 'explore', area: 'explore_feed', element: 'view_all', option_value: 'skills' }),
+    { studio: 'motion', workType: 'motion' },
+  );
+  expect(chrome.openSkills).toHaveBeenCalled();
 });

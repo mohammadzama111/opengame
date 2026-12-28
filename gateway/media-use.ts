@@ -13,7 +13,8 @@ import { pickMediaAttributionFields, resolveMediaStudioContext, type MediaStudio
 import { gatewayFor, type CodexCircuitState, type ModelGateway } from './service.ts';
 import { readWorkspacePaidGenerationPolicy } from './settings-storage.ts';
 import { getWorkflow } from '../shared/workflow.ts';
-import { compactModelParameterSummary } from '../shared/generation-options.ts';
+import { imageToolReferenceRanges } from '../shared/capability-registry.ts';
+import { compactModelParameterSummary, imageToolModel } from '../shared/generation-options.ts';
 
 export { resolveMediaStudioContext };
 
@@ -588,10 +589,15 @@ function trimDiscoveryText(value: unknown, maxChars = DISCOVERY_DESCRIPTION_MAX_
  * host output truncation limits (<3K tokens) while retaining every actionable routing and parameter field.
  */
 export function compactModelForDiscovery(model: any): Record<string, unknown> {
+  return compactModelForOperation(model, false);
+}
+
+function compactModelForOperation(model: any, hasInputImage: boolean): Record<string, unknown> {
   if (!model || typeof model !== 'object') return {};
+  model = imageToolModel(model);
   const description = trimDiscoveryText(model.description);
   const paramSummary = compactModelParameterSummary(model, {
-    hasInputImage: false,
+    hasInputImage,
     includeEditDiff: true,
     maxChoices: DISCOVERY_CHOICES_CAP,
   });
@@ -621,6 +627,7 @@ export function compactModelForDiscovery(model: any): Record<string, unknown> {
     ...(model.recommendedCapabilities?.length ? { recommendedCapabilities: model.recommendedCapabilities } : {}),
     ...(model.supportsImageReference !== undefined ? { supportsImageReference: model.supportsImageReference } : {}),
     ...(model.maxInputImages !== undefined ? { maxInputImages: model.maxInputImages } : {}),
+    ...(model.modality === 'image' ? { reference_images: imageToolReferenceRanges(model) } : {}),
     ...(model.limits ? { limits: model.limits } : {}),
     ...(model.defaults && Object.keys(model.defaults).length ? { defaults: model.defaults } : {}),
     ...(compactGenerationOptions ? { generationOptions: compactGenerationOptions } : {}),
@@ -716,9 +723,9 @@ export async function mediaUse(
       && (p.id !== 'codex' || args.provider === 'codex' || autoCodexAllowed),
     );
     const effectiveLimit = args.limit ?? (channel === 'mcp' ? MCP_DEFAULT_MODEL_PAGE_LIMIT : undefined);
-    const rawPages = await Promise.all(providers.map(provider => gateway.listModels({ provider: provider.id, modality: args.modality, refresh: args.refresh, query: args.query, offset: args.offset, limit: effectiveLimit })));
+    const rawPages = await Promise.all(providers.map(provider => gateway.listModels({ model: args.model, provider: provider.id, modality: args.modality, refresh: args.refresh, query: args.query, offset: args.offset, limit: effectiveLimit })));
     const pages = channel === 'mcp'
-      ? rawPages.map(page => ({ ...page, models: page.models.map(compactModelForDiscovery) }))
+      ? rawPages.map(page => ({ ...page, models: page.models.map(model => compactModelForOperation(model, args.referenceCount > 0)) }))
       : rawPages;
     const requestedOffset = typeof args.offset === 'number' && Number.isInteger(args.offset) && args.offset >= 0 ? args.offset : 0;
     const response: Record<string, unknown> & { providers: string[]; catalogs: any[]; setupRequired: boolean } = {
@@ -737,15 +744,11 @@ export async function mediaUse(
         largest.nextOffset = largest.hasMore ? requestedOffset + largest.models.length : null;
       }
       if (Buffer.byteLength(JSON.stringify(response), 'utf8') > MCP_MAX_DISCOVERY_BYTES) {
-        // Pathological single oversized model: shed optional detail (constraints -> generationOptions -> limits -> recommendedCapabilities -> defaults -> description)
+        // Pathological single oversized model: shed optional detail (generationOptions -> limits -> recommendedCapabilities -> defaults -> description)
         // and exit immediately as soon as the serialized response fits under the MCP byte cap.
         shedOversized: for (const cat of response.catalogs as any[]) {
           for (const m of (cat.models ?? []) as any[]) {
             if (m?.generationOptions) {
-              delete m.generationOptions.resolutionGroups;
-              delete m.generationOptions.editResolutionGroups;
-              delete m.generationOptions.editFields;
-              if (Buffer.byteLength(JSON.stringify(response), 'utf8') <= MCP_MAX_DISCOVERY_BYTES) break shedOversized;
               delete m.generationOptions;
               if (Buffer.byteLength(JSON.stringify(response), 'utf8') <= MCP_MAX_DISCOVERY_BYTES) break shedOversized;
             }

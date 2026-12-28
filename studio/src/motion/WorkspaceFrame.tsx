@@ -1,11 +1,17 @@
 import { WorkspaceSidebar } from './WorkspaceSidebar';
-import { useStudioDraftBoundary } from './useStudioDraftBoundary';
+import { captureReturnFocusTarget, focusReturnTarget, type ReturnFocusTarget } from './exploreViewState';
+import { RouteLoadingFallback } from '../router/RouteViewportSettings';
+import { beginGuestAction, verifyGuestLoginReturn } from './guestAction';
+import { useGuestLoginReturn, useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { preloadWorkspaceSurface } from './workspacePreload';
 import { motionLaneEnabled } from '../utils/motionLane';
 import { useNb3GiftJobRefresh } from './nb3GiftRefresh';
 import { queueSuperAgentHandoff } from './superAgentHandoff';
 import { type SuperAgentHandoffPayload } from '../../../shared/capability-hub';
+import { parseTvStudioWorkspaceSubPath } from '../../../shared/tv-studio-host';
 import { AuthRecoveryNotice } from './authRecovery';
+import { hostedPopupApi } from '../utils/hostedPopup';
+import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch, subscribePrivateStorageInvalidation } from './swrCache';
 import { clearAuthPendingDraft, currentReturnToPath, hasPreservedUnsavedDraft, isHomeBriefDraftAction, matchesAuthReturnPath, readAuthPendingDraft, saveAuthPendingDraft, type AuthPendingDraft } from './authRecoveryStore';
 import { navigateToHostedLogin } from './accountLogin';
 import { buildLoginUrl, useAccountSummary } from './AccountSettings';
@@ -15,7 +21,7 @@ import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { parseProjectIdFromHash } from '../utils/projectRouting';
 import type { WorkspaceRoute } from './workspaceRouting';
 import isMobile from 'ismobilejs';
-import { IconButton } from 'open-design-ui/icon-button';
+import { Button } from 'open-design-ui/button';
 import type { SkillCategory } from './skillCategories';
 import { useProjectArchives } from './ProjectArchives';
 import type { GalleryTemplate } from '../../../shared/catalog';
@@ -120,14 +126,8 @@ type WorkspaceFrameProps = {
 
 export function WorkspaceFrame(props: WorkspaceFrameProps) {
   const inRouter = useInRouterContext();
-  if (!inRouter) {
-    return (
-      <StudioRouterProvider>
-        <WorkspaceFrameInner {...props} />
-      </StudioRouterProvider>
-    );
-  }
-  return <WorkspaceFrameInner {...props} />;
+  const frame = <WorkspaceFrameInner {...props} />;
+  return inRouter ? frame : <StudioRouterProvider>{frame}</StudioRouterProvider>;
 }
 
 function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blocked = false, message = '', saveState = '', onLibraryClose, onNavigate, onInvalidProject }: WorkspaceFrameProps) {
@@ -136,10 +136,11 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const localAgentsEnabled = useCloudFeatureEnabled('localAgents');
   const modelProvidersEnabled = useCloudFeatureEnabled('modelProviders');
   const gameStudioEnabled = useCloudFeatureEnabled('gameStudio');
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
   const workflowsEnabled = useCloudFeatureEnabled('workflows');
   const openAdsEnabled = useCloudFeatureEnabled('openAds');
   const designStudioEnabled = useCloudFeatureEnabled('designStudio');
-  const opendesignCloudEnabled = cloudDiskless && useCloudFeatureEnabled('opendesignCloud');
+  const opendesignCloudEnabled = cloudDiskless && isCloudFeatureEnabled('opendesignCloud', cloudDiskless);
   const brandKitEnabled = useCloudFeatureEnabled('brandKit');
   const soundEffectsEnabled = useCloudFeatureEnabled('soundEffects');
   const routerLocation = useLocation();
@@ -323,14 +324,12 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   // A later visit through history or a pasted link has no control behind it.
   useEffect(() => { if (settings !== 'mcp') connectionEntry.current = 'direct_link'; }, [settings]);
   const libraryTrigger = useRef<HTMLElement | null>(null);
-  const skillsTrigger = useRef<HTMLElement | null>(null);
-  const skillsReturnFocus = useRef<HTMLElement | null>(null);
+  const skillsTrigger = useRef<ReturnFocusTarget | null>(null);
+  const skillsReturnFocus = useRef<ReturnFocusTarget | null>(null);
   useEffect(() => {
     if (skillsOpen) return;
-    const trigger = skillsReturnFocus.current;
-    skillsReturnFocus.current = null;
-    skillsTrigger.current = null;
-    if (page.explore && !page.templates) trigger?.focus({ preventScroll: true });
+    const target = skillsReturnFocus.current; skillsReturnFocus.current = null; skillsTrigger.current = null;
+    if (page.explore && !page.templates) focusReturnTarget(target);
   }, [skillsOpen, page.explore, page.templates]);
   const cardPreview = useRef<{ template: GalleryTemplate; locale: string } | null>(null);
   const closeStandalonePreview = () => {
@@ -438,7 +437,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const openAssets = useCallback(() => { navigatePage({ assets: true, assetId: null, assetVersion: null, templates: false }); }, [navigatePage]);
   const openAsset = useCallback((assetId: string, assetVersion: string | null) => { navigatePage({ assets: true, assetId, assetVersion, templates: false }); }, [navigatePage]);
   const openSkills = useCallback((skillCategory: SkillCategory | null = null, trigger?: HTMLElement) => {
-    skillsTrigger.current = trigger ?? null;
+    skillsTrigger.current = captureReturnFocusTarget(trigger);
     navigatePage({ skills: true, skill: null, skillCategory, templates: false });
   }, [navigatePage]);
   const openSettings = useCallback((section: SettingsSection, entry?: McpEntry) => {
@@ -511,7 +510,11 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     return () => window.removeEventListener(MAGI2_MODAL_OPEN_EVENT, update);
   }, []);
   const [sourceUpdateAnchor, setSourceUpdateAnchor] = useState<HTMLElement | null>(null);
-  const { account: hostedAccount, refresh: refreshHostedAccount } = useAccountSummary({ eager: false });
+  const checkingLogin = useGuestLoginReturn();
+  const { account: hostedAccount, error: accountError, refresh: refreshHostedAccount } = useAccountSummary({ eager: checkingLogin });
+  useEffect(() => {
+    if (checkingLogin && (hostedAccount || accountError)) void verifyGuestLoginReturn(accountError ? null : hostedAccount);
+  }, [checkingLogin, hostedAccount, accountError]);
   useNb3GiftJobRefresh(cloudWeb && hostedAccount?.state === 'signed-in', refreshHostedAccount);
   const guestMode = cloudWeb && Boolean(workspace.authRequired);
   useEffect(() => {
@@ -530,38 +533,55 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       // Ignore history API restrictions in embedded frames.
     }
   }, [guestMode, onInvalidProject, page.explore, page.motion, page.settings, page.assets, page.studio]);
+  const [opening, setOpening] = useState<{ draft: AuthPendingDraft; epoch: number } | null>(null);
+  useEffect(() => subscribePrivateStorageInvalidation(() => setOpening(null)), []);
+  useEffect(() => {
+    if (opening && !matchesAuthReturnPath(opening.draft.returnTo)) setOpening(null);
+  }, [opening, routerLocation.pathname, routerLocation.search, routerLocation.hash]);
   const startGuestSignIn = useCallback((intent: GuestSignInIntent) => {
     const returnTo = currentReturnToPath();
-    const draftOnly = isHomeBriefDraftAction(intent.action);
-    // Opening existing work is not generation; only creation actions report `studio_generate`.
+    const isHomeBrief = isHomeBriefDraftAction(intent.action);
     const hookId: EntitlementHookId = intent.hookId
       ?? (intent.action === 'use_template' ? 'template_use' : intent.action === 'open_editor' ? 'other_hook' : 'studio_generate');
-    const persistDraft = () => saveAuthPendingDraft({
+    const pendingRedirectDraft = {
       action: intent.action,
-      templateId: intent.templateId,
-      instruction: intent.instruction,
-      idempotencyKey: intent.idempotencyKey,
-      returnTo,
-      autoResume: !draftOnly,
-    });
+      ...(intent.templateId ? { templateId: intent.templateId } : {}),
+      ...(intent.instruction ? { instruction: intent.instruction } : {}),
+    };
+    const persistDraft = () => saveAuthPendingDraft({ ...pendingRedirectDraft, idempotencyKey: intent.idempotencyKey, returnTo, autoResume: true });
     if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-      // Home Send only saves the draft when the user actually starts sign-in.
-      // Returning from the login page must not start a billable generation.
-      if (!draftOnly) persistDraft();
+      const manual = hostedPopupApi && (intent.action === 'open_editor' || intent.action === 'use_template');
+      const offerOpening = async () => {
+        if (!matchesAuthReturnPath(returnTo)) return;
+        const epoch = getPrivateStorageEpoch();
+        const parent = new URL(returnTo, location.origin);
+        if (parent.searchParams.has('template')) {
+          parent.searchParams.delete('template');
+          await navigateWorkspaceHistory(parent, true);
+        }
+        const target = parent.pathname + parent.search + parent.hash;
+        if (!isCurrentPrivateStorageEpoch(epoch) || !matchesAuthReturnPath(target)) return;
+        setOpening({ epoch, draft: { action: intent.action, templateId: intent.templateId, returnTo: target, idempotencyKey: intent.idempotencyKey ?? crypto.randomUUID(), savedAt: Date.now() } });
+      };
+      const saved = !manual ? persistDraft() : null;
+      const resolvedEntryId = intent.entryId ?? (isHomeBrief ? saved?.idempotencyKey : undefined);
       openEntitlementModal({
-        mode: 'guest',
-        hookId,
-        returnTo,
-        ...(draftOnly ? { onBeforeAuthRedirect: persistDraft } : {}),
+        mode: 'guest', hookId, returnTo,
+        ...(resolvedEntryId ? { entryId: resolvedEntryId } : {}),
+        ...(intent.signInClickTracked ? { signInClickTracked: true } : {}),
+        ...(isHomeBrief ? { pendingRedirectDraft, onBeforeAuthRedirect: persistDraft } : {}),
+        ...(intent.onAuthSuccess ? { onAuthSuccess: intent.onAuthSuccess } : {}),
+        ...(manual ? { onOfferContinue: offerOpening } : {}),
       });
       return;
     }
-    persistDraft();
-    const loginUrl = buildLoginUrl(returnTo, reportSignInClick(hookId, 'entitlement_gate'));
+    const saved = persistDraft();
+    const attribution = intent.signInClickTracked && intent.entryId ? { hookId, entryId: intent.entryId } : reportSignInClick(hookId, 'entitlement_gate');
+    if (saved.action === 'create_brief') beginGuestAction(saved.idempotencyKey, attribution.entryId);
+    const loginUrl = buildLoginUrl(returnTo, attribution);
     void navigateToHostedLogin(loginUrl, { returnTo, hookId, action: intent.action });
   }, [cloudWeb]);
   const resumePendingDraft = useCallback(async (draft: AuthPendingDraft): Promise<boolean> => {
-    // Home drafts are restored by the original composer, never replayed.
     if (isHomeBriefDraftAction(draft.action)) return false;
     if (draft.action === 'game_reaction' || draft.action === 'game_favorite') {
       const GAME_INTERACTION_RESUME_TTL_MS = 5 * 60_000;
@@ -642,6 +662,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   useEffect(() => {
     const pending = readAuthPendingDraft();
     if (!pending?.autoResume) return;
+    if (isHomeBriefDraftAction(pending.action) || pending.action === 'remix_game') return;
     const isGameDraft = pending.action === 'game_reaction' || pending.action === 'game_favorite';
     const hostedSignedOut =
       hostedAccount?.state === 'signed-out' || hostedAccount?.state === 'reauth-required';
@@ -813,6 +834,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   ), [navigatePage]);
   const openAccountSettings = useCallback(() => openSettings('account'), [openSettings]);
   const openSubscriptionSettings = useCallback(() => openSettings('subscription'), [openSettings]);
+  const openFreeImageStudio = useCallback((modelId?: string | null) => navigatePage({ studio: mediaEditorDestination('text-to-image', modelId ? `opendesign:${modelId}` : null), skill: null, studioTab: null, communityHub: null, settings: null, assets: false, skills: false, templates: false, ...lastExplore.current }, false, 'from-page'), [navigatePage]);
   const effectiveSaveState = editorState?.saveState || saveState;
   const chromeAssetsOpen = assetsOpen && !settings && !templatesPage;
   const chromeSkillsOpen = skillsOpen && !settings;
@@ -838,11 +860,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     openConnections,
     openModelSettings,
     openProviderSettings,
-    openAccountSettings,
-    openSubscriptionSettings,
-    openHome,
-    openAssets,
-    openAsset,
+    openAccountSettings, openSubscriptionSettings, openFreeImageStudio,
+    openHome, openAssets, openAsset,
     openInSuperAgent,
     openSuperAgentChat,
     preloadSurface: preloadWorkspaceSurface,
@@ -866,11 +885,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     openConnections,
     openModelSettings,
     openProviderSettings,
-    openAccountSettings,
-    openSubscriptionSettings,
-    openHome,
-    openAssets,
-    openAsset,
+    openAccountSettings, openSubscriptionSettings, openFreeImageStudio,
+    openHome, openAssets, openAsset,
     openInSuperAgent,
     openSuperAgentChat,
     chromeAssetsOpen,
@@ -883,13 +899,14 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     chromeSettingsOpen,
   ]);
   const openSkill = (skill: string, mode?: 'sidebar-search') => {
-    const specialty = creativeStudios.find((entry): entry is TechniqueStudio => entry.surface === 'techniques' && (openAdsEnabled || entry.id !== 'ads') && (gameStudioEnabled || entry.id !== 'game') && entry.techniques.some(id => id === skill));
+    const specialty = creativeStudios.find((entry): entry is TechniqueStudio => entry.surface === 'techniques' && (openAdsEnabled || entry.id !== 'ads') && (gameStudioEnabled || entry.id !== 'game') && (opentvCloudEnabled || entry.id !== 'tv') && entry.techniques.some(id => id === skill));
     navigatePage({ ...(specialty ? { specialty } : { skills: true }), skill, templates: false, ...lastExplore.current }, false, mode);
   };
   const selectAssetRoute = useCallback((assetId: string | null, assetVersion: string | null) => {
     if (readWorkspacePage(location.search, location.hash, location.pathname).assets) navigatePage({ assetId, assetVersion });
   }, [navigatePage]);
   const openStudio = (studio: StudioDestination | null, seed?: string | AssetDraft, mode?: 'from-page' | 'sidebar-search') => {
+    if (studio?.studio.id === 'tv' && !opentvCloudEnabled) return;
     // A brief started from a technique studio keeps its Skill so its draft stays separate from other studios' briefs.
     const skill = typeof seed === 'object' && (studio?.studio.surface === 'techniques' || (studio?.landing && page.specialty)) ? page.skill : null;
     if (studio && seed) {
@@ -908,7 +925,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   };
   const openStudioFromPage = (studio: StudioDestination, seed?: string | AssetDraft) => openStudio(studio, seed, 'from-page');
   const chooseStudio = (entry: CreativeStudio, kind?: Modality, mode?: 'from-page' | 'sidebar-search') => {
-    if ((entry.id === 'ads' && !openAdsEnabled) || (entry.id === 'game' && !gameStudioEnabled)) return;
+    if ((entry.id === 'tv' && !opentvCloudEnabled) || (entry.id === 'ads' && !openAdsEnabled) || (entry.id === 'game' && !gameStudioEnabled)) return;
     if (entry.surface === 'techniques') navigatePage({ specialty: entry, skill: null, templates: false, ...lastExplore.current, ...(entry.id === 'game' ? { selectedAgentMode: 'game' } : {}) }, false, mode);
     // Motion Studio opens Super Agent in its motion mode directly (scenes + composer on top, templates below).
     else if (entry.surface === 'editor') navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'motion', selectedAgentMode: 'motion', settings: null, templates: false }, false, mode);
@@ -1205,7 +1222,11 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const navStandaloneMcp = navPage.settings === 'mcp' && !navPage.mcpInSettings;
   const navSettings = navTemplatesPage || navStandaloneMcp ? null : navPage.settings;
   const navSuperAgentActive = navPage.superAgent && !navSettings && !navTemplatesPage;
-  const helpInSidebar = navPage.workflowApps || (narrow && navSuperAgentActive && (!navPage.superAgentMode || Boolean(navPage.superAgentChat)));
+  // The embedded TV hub owns the bottom-right Help button. Project canvases open in Agent.
+  const tvHubActive = opentvCloudEnabled && navPage.specialty?.id === 'tv'
+    && !navPage.skills && !navPage.settings && !navTemplatesPage && !parseTvStudioWorkspaceSubPath(navPage.tvPath);
+  const helpInSidebar = navPage.workflowApps || tvHubActive
+    || (narrow && (navSuperAgentActive || (!navSettings && !navTemplatesPage && navPage.specialty?.id === 'game')));
   const navCurrentPage = navTemplatesPage || navPage.explore || ((Boolean(navPage.modelHub) || Boolean(navPage.modelOverview)) && !navSettings) || (navPage.skills && !navSettings) ? 'explore' : navStandaloneMcp ? 'mcp' : (navPage.plugins && !navSettings) ? 'plugins' : navSuperAgentActive ? 'agent' : null;
   const navEditorRoute = !navStandaloneMcp && !navSettings && !isWorkspacePageOpen(navPage, navTemplatesPage);
   const navEditorActive = navEditorRoute && !navConnectionsOpen;
@@ -1411,7 +1432,6 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     <StudioConnectionToast reconnecting={reconnecting} />
     {isDesktopApp() && <Suspense fallback={null}><LazyDesktopUpdatePrompt /></Suspense>}
     {archives.manager}
-    <Dialog.Root open={showProjectNavigation && sidebarOpen && narrow && editorActive && !mobileEditorGate} onOpenChange={setSidebarOpen}>
     <div ref={applicationRef} className="om-application" data-embedded={presentation.embedded} data-host-chrome={hostChrome} data-has-bf-banner={bfBannerVisible || undefined} data-navigation-collapsed={navigationCollapsed}>
       <div
         className="om-app-shell"
@@ -1443,7 +1463,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
                 showFooterAccount={editorRoute}
                 visible={appSidebarOpen}
                 onCollapse={() => updateAppSidebarOpen(false)}
-                loginBonus={cloudWeb && !hostChrome && !presentation.embedded && !narrow && appSidebarOpen ? <SidebarLoginBonusCard page={navTrackingPage} guest={hostedAccount?.state === 'signed-out'} oneTapSettled={oneTapSettled && !campaignModalOpen} /> : undefined}
+                loginBonus={cloudWeb && !hostChrome && !presentation.embedded && !narrow && appSidebarOpen ? <SidebarLoginBonusCard page={navTrackingPage} guest={hostedAccount?.state === 'signed-out'} oneTapSettled={oneTapSettled && !campaignModalOpen} suppressed={campaignModalOpen} onActivateFreeImage={openFreeImageStudio} /> : undefined}
               />
             </div>
           )}
@@ -1470,6 +1490,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
             {cloudWeb && <AuthRecoveryNotice
               signedIn={!guestMode && Boolean(workspace.status)}
               onRetry={workspace.retryConnection}
+              opening={opening && (opening.draft.action !== 'open_editor' || workspace.catalogLoaded) ? opening : null}
+              onDismissOpening={() => setOpening(null)}
               onResumePendingDraft={resumePendingDraft}
             />}
             <div className="om-app-stage-body">
@@ -1490,15 +1512,17 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
               )}
               <div className="motion-workspace">
                 {cloudWeb && !hostChrome && !presentation.embedded && !navPage.workflowApps && (!dockWorkspaceRail || !appSidebarOpen || narrow) && <div className="om-app-floating-login-bonus">
-                  <SidebarLoginBonusCard page={navTrackingPage} guest={hostedAccount?.state === 'signed-out'} oneTapSettled={oneTapSettled && !campaignModalOpen} />
+                  <SidebarLoginBonusCard page={navTrackingPage} guest={hostedAccount?.state === 'signed-out'} oneTapSettled={oneTapSettled && !campaignModalOpen} suppressed={campaignModalOpen} onActivateFreeImage={openFreeImageStudio} />
                 </div>}
       {isRoutePending && <div className="motion-route-progress" role="progressbar" aria-hidden="true" />}
-      <Dialog.Portal>
-        <Dialog.Backdrop className="hf-overlay-backdrop motion-sidebar-backdrop" />
-        <Dialog.Popup id="om-project-navigation" className="motion-sidebar-drawer" aria-label={t('Project list')} onKeyDown={event => event.stopPropagation()}>
-          <WorkspaceSidebar archives={archives} currentId={projectId} close={() => setSidebarOpen(false)} query={projectQuery} setQuery={setProjectQuery} openSettings={openSettings} openTemplates={openMotionTemplates} />
-        </Dialog.Popup>
-      </Dialog.Portal>
+      <Dialog.Root open={showProjectNavigation && sidebarOpen && narrow && editorActive && !mobileEditorGate} onOpenChange={setSidebarOpen}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="hf-overlay-backdrop motion-sidebar-backdrop" />
+          <Dialog.Popup id="om-project-navigation" className="motion-sidebar-drawer" aria-label={t('Project list')} onKeyDown={event => event.stopPropagation()}>
+            <WorkspaceSidebar archives={archives} currentId={projectId} close={() => setSidebarOpen(false)} query={projectQuery} setQuery={setProjectQuery} openSettings={openSettings} openTemplates={openMotionTemplates} />
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
       {showProjectNavigation && !narrow && editorRoute && <div id="om-project-navigation" className="om-project-navigation om-collapsible" data-collapsed={!sidebarOpen || navigationCollapsed} aria-hidden={!sidebarOpen || navigationCollapsed} inert={!sidebarOpen || navigationCollapsed}>
         <WorkspaceSidebar archives={archives} currentId={projectId} close={() => setSidebarOpen(false)} query={projectQuery} setQuery={setProjectQuery} openSettings={openSettings} openTemplates={openMotionTemplates} />
       </div>}
@@ -1509,7 +1533,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
               <RiInformationLine size={16} />
               <span title={t(notice)}>{t(notice)}</span>
             </div>
-            <IconButton type="button" variant="ghost" size="xs" className="size-ctl-sm" aria-label={t('Dismiss notice')}
+            <Button type="button" variant="ghost" size="xs" className="size-ctl-sm" aria-label={t('Dismiss notice')}
               onClick={dismissNotice} icon={<RiCloseLine size={14} />} />
           </div>
         ) : <ErrorNotice key={noticeKey} message={notice} onDismiss={dismissNotice} />)}
@@ -1533,7 +1557,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         </div>
       ) : null}>
       <MediaTabsHost.Provider value={mediaTabsHost}>
-      <RouteViewport
+      {checkingLogin ? <RouteLoadingFallback /> : <RouteViewport
         page={page}
         projectId={projectId}
         source={source}
@@ -1578,7 +1602,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         returnToExplore={returnToExplore}
         returnToSuperAgent={returnToSuperAgent}
         selectAssetRoute={selectAssetRoute}
-      />
+      />}
       </MediaTabsHost.Provider>
       </SessionActionsContext.Provider>
       <OverlayLayer {...overlaySharedProps} placement="in-workspace" />
@@ -1595,7 +1619,6 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         </div>
       </div>
     </div>
-    </Dialog.Root>
     <OverlayLayer {...overlaySharedProps} placement="portal" />
     {!editorRoute && !hostChrome && !helpInSidebar && <HelpMenu />}
     {cloudWeb && <EntitlementModalHost />}
@@ -1618,5 +1641,5 @@ export function WorkspaceMenuButton() {
   const visible = sidebarOpen && !navigationCollapsed;
   // Collapsing the docked navigation is a toggle, not a dismiss, so the icon-only
   // control keeps its tooltip in both states like the app-sidebar toggle.
-  return <Tooltip label={t(visible ? 'Collapse project list' : 'Open project list')} wrap><IconButton variant="plain" className="motion-icon-button motion-workspace-menu" onClick={event => { if (!visible) trackStudioClick('header', 'open_project_drawer', workspace.status?.projectId, clickMethod(event)); toggleSidebar(); }} aria-expanded={visible} aria-label={t(visible ? 'Collapse project list' : 'Open project list')} icon={<RiSideBarLine size={16} className="motion-icon" />} /></Tooltip>;
+  return <Tooltip label={t(visible ? 'Collapse project list' : 'Open project list')} wrap><Button variant="plain" className="motion-icon-button motion-workspace-menu" onClick={event => { if (!visible) trackStudioClick('header', 'open_project_drawer', workspace.status?.projectId, clickMethod(event)); toggleSidebar(); }} aria-expanded={visible} aria-label={t(visible ? 'Collapse project list' : 'Open project list')}><RiSideBarLine size={16} className="motion-icon" /></Button></Tooltip>;
 }

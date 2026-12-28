@@ -6,6 +6,7 @@ import type {
   TvCanvasGraphDocument,
   TvInternalInteractiveStoryGraph,
 } from '../../packages/opentv-contracts/index.ts';
+import { createPlaySession, parseScriptToStory, stepPlaySession } from '../../packages/opentv-shared/interactive-engine.ts';
 import { runTvCanvasAudit, runTvInteractiveAudit } from '../../src/mcp/pilot-tv-verifiers.ts';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -656,6 +657,82 @@ describe('TV Studio Deterministic Read-Only Verifiers', () => {
     assert.equal(cleanMultiGenre.stats.warningCount, 0, JSON.stringify(cleanMultiGenre.issues));
   });
 
+  it('OPEND-9236: supports dual-track Ref2V graphs, catches unwired zero-keyframe Ref2V actors, enforces maxInputImages/durations, and advises on voice-language mismatch', () => {
+    // 1. Dual-track canvas: character anchor feeds Ref2V sequence directly + characterless auxiliary establishing keyframe -> passes with 0 blocking errors
+    const dualTrackReport = runTvCanvasAudit({
+      aspectRatio: '9:16',
+      nodes: [
+        { id: 'char-lead', type: 'image', data: { label: 'Lead Portrait', role: 'character', aspectRatio: '9:16', prompt: 'Clean portrait', model: 'nano-banana-3' } },
+        { id: 'scene-hall', type: 'image', data: { label: 'Palace Hall', role: 'scene', aspectRatio: '9:16', prompt: 'Empty hall', model: 'nano-banana-3' } },
+        { id: 'kf-est', type: 'image', data: { label: 'Establishing KF', mode: 'image-to-image', aspectRatio: '9:16', prompt: 'Empty hall wide', model: 'nano-banana-3' } },
+        { id: 'vid-est', type: 'video', data: { label: 'Establishing Shot', mode: 'image-to-video', aspectRatio: '9:16', durationSec: 4, generateAudio: false, prompt: 'Slow push-in', model: 'seedance-2.0' } },
+        { id: 'vid-seq1', type: 'video', data: { label: 'Dialogue Seq 1', mode: 'reference-to-video', aspectRatio: '9:16', durationSec: 8, generateAudio: true, prompt: 'Continuous confrontation', model: 'seedance-2.0' } },
+        { id: 'ed-1', type: 'editor', data: { label: 'Ep 1', aspectRatio: '9:16' } },
+      ],
+      edges: [
+        { id: 'e1', source: 'scene-hall', target: 'kf-est', targetHandle: 'ref_image' },
+        { id: 'e2', source: 'kf-est', target: 'vid-est', targetHandle: 'first_frame' },
+        { id: 'e3', source: 'char-lead', target: 'vid-seq1', targetHandle: 'ref_image' },
+        { id: 'e4', source: 'scene-hall', target: 'vid-seq1', targetHandle: 'ref_image' },
+        { id: 'e5', source: 'vid-est', target: 'ed-1' },
+        { id: 'e6', source: 'vid-seq1', target: 'ed-1' },
+      ],
+    });
+    assert.equal(dualTrackReport.passed, true, JSON.stringify(dualTrackReport.issues));
+    assert.equal(dualTrackReport.issues.filter(i => i.code === 'unlinked_character_reference').length, 0);
+    assert.equal(dualTrackReport.issues.filter(i => i.code === 'keyframe_missing_character_ref').length, 1);
+
+    // 2. Zero-keyframe Ref2V canvas with unwired character anchor -> caught as blocking unlinked_character_reference
+    const unwiredRef2vReport = runTvCanvasAudit({
+      aspectRatio: '9:16',
+      nodes: [
+        { id: 'char-lead', type: 'image', data: { label: 'Lead Portrait', role: 'character', aspectRatio: '9:16', prompt: 'Clean portrait', model: 'nano-banana-3' } },
+        { id: 'scene-hall', type: 'image', data: { label: 'Palace Hall', role: 'scene', aspectRatio: '9:16', prompt: 'Empty hall', model: 'nano-banana-3' } },
+        { id: 'vid-seq1', type: 'video', data: { label: 'Dialogue Seq 1', mode: 'reference-to-video', aspectRatio: '9:16', durationSec: 8, generateAudio: true, prompt: 'Speak', model: 'seedance-2.0' } },
+      ],
+      edges: [
+        { id: 'e1', source: 'scene-hall', target: 'vid-seq1', targetHandle: 'ref_image' },
+      ],
+    });
+    assert.equal(unwiredRef2vReport.passed, false);
+    assert.equal(unwiredRef2vReport.issues.some(i => i.code === 'unlinked_character_reference' && i.nodeId === 'char-lead'), true);
+
+    // 3. Capacity & duration checks when live model capability hints are supplied + voice-language mismatch advisory
+    const capReport = runTvCanvasAudit(
+      {
+        aspectRatio: '9:16',
+        nodes: [
+          { id: 'c1', type: 'image', data: { role: 'character', aspectRatio: '9:16', prompt: 'A', model: 'img-m' } },
+          { id: 'c2', type: 'image', data: { role: 'character', aspectRatio: '9:16', prompt: 'B', model: 'img-m' } },
+          { id: 's1', type: 'image', data: { role: 'scene', aspectRatio: '9:16', prompt: 'Hall', model: 'img-m' } },
+          { id: 'v1', type: 'video', data: { mode: 'reference-to-video', aspectRatio: '9:16', durationSec: 12, generateAudio: true, prompt: 'Talk', model: 'vid-cap-2' } },
+          { id: 'vo-bad-zh', type: 'audio', data: { audioTrackKind: 'voiceover', voiceId: 'en_male_tim_uranus_bigtts', dialogueText: '这一局，我们赢定了。', model: 'tts-v2' } },
+          { id: 'vo-bad-en', type: 'audio', data: { audioTrackKind: 'voiceover', voiceId: 'zh_female_vv_uranus_bigtts', dialogueText: 'The train leaves at midnight.', model: 'tts-v2' } },
+          { id: 'vo-good-zh', type: 'audio', data: { audioTrackKind: 'voiceover', voiceId: 'zh_male_m191_uranus_bigtts', dialogueText: '天亮前撤离。', model: 'tts-v2' } },
+          { id: 'vo-good-en', type: 'audio', data: { audioTrackKind: 'voiceover', language: 'en-US', voiceId: 'en_male_tim_uranus_bigtts', dialogueText: 'Move before dawn.', model: 'tts-v2' } },
+        ],
+        edges: [
+          { id: 'e1', source: 'c1', target: 'v1', targetHandle: 'ref_image' },
+          { id: 'e2', source: 'c2', target: 'v1', targetHandle: 'ref_image' },
+          { id: 'e3', source: 's1', target: 'v1', targetHandle: 'ref_image' },
+        ],
+      },
+      {
+        knownModels: [
+          { id: 'vid-cap-2', modality: 'video', supportedModes: ['text-to-video', 'image-to-video', 'reference-to-video'], maxInputImages: 2, supportedDurations: [5, 10] },
+        ],
+      },
+    );
+    assert.equal(capReport.passed, false);
+    assert.equal(capReport.issues.some(i => i.code === 'input_images_exceeded' && i.nodeId === 'v1'), true);
+    assert.equal(capReport.issues.some(i => i.code === 'unsupported_shot_duration' && i.nodeId === 'v1'), true);
+    const mismatchNodes = capReport.issues
+      .filter(i => i.code === 'voiceover_voice_language_mismatch' && i.severity === 'warning')
+      .map(i => i.nodeId)
+      .sort();
+    assert.deepEqual(mismatchNodes, ['vo-bad-en', 'vo-bad-zh']);
+  });
+
   it('interactive_audit passes a clean branching story with multiple reachable endings', () => {
     const cleanStory: TvInternalInteractiveStoryGraph = {
       id: 'story-clean',
@@ -683,14 +760,15 @@ describe('TV Studio Deterministic Read-Only Verifiers', () => {
     assert.equal(report.stats.errorCount, 0);
     assert.deepEqual([...report.reachableEndingIds].sort(), ['end-good', 'end-secret']);
 
-    // Converge role + timeoutTargetNodeId (direct and choiceTrigger) are recognized transitions (no false dead_end_branch)
+    // Only an enabled choice timer can reach the convergence scene.
     const convergeTimeoutStory: TvInternalInteractiveStoryGraph = {
       id: 'story-timeout',
       projectId: 'tv-1',
       startNodeId: 's-start',
       nodes: [
-        { id: 's-start', role: 'start', choiceTrigger: { mode: 'at_end', timeoutTargetNodeId: 's-conv' }, choices: [] },
-        { id: 's-conv', role: 'converge', timeoutTargetNodeId: 's-end' },
+        { id: 's-start', role: 'start', choiceTrigger: { mode: 'at_end', countdownMs: 5000, timeoutTargetNodeId: 's-conv' },
+          choices: [{ id: 'skip', targetNodeId: 's-end' }] },
+        { id: 's-conv', role: 'converge', nextNodeId: 's-end' },
         { id: 's-end', role: 'ending', ending: { id: 'e-t', title: 'Timeout Ending', kind: 'neutral' } },
       ],
     };
@@ -931,3 +1009,108 @@ describe('TV Studio Deterministic Read-Only Verifiers', () => {
     );
   });
 });
+
+it('blocks unknown cast and invalid or missing timeout destinations', () => {
+  const story: TvInternalInteractiveStoryGraph = {
+    id: 'test', projectId: 'p', startNodeId: 'branch', cast: [{ id: 'lead', name: 'Lead' }],
+    nodes: [
+      { id: 'branch', characterIds: ['lead', 'ghost'], choices: [{ id: 'go', targetNodeId: 'end' }],
+        choiceTrigger: { countdownMs: 5000, timeoutChoiceId: 'stale' } },
+      { id: 'end', role: 'ending', choiceTrigger: { countdownMs: 1000 } },
+    ],
+  };
+  assert.deepEqual(runTvInteractiveAudit(story).issues.filter(i => i.severity === 'error').map(i => i.code).sort(),
+    ['invalid_character_ref', 'invalid_timeout_choice', 'missing_timeout_target']);
+  story.nodes[0].characterIds = ['lead'];
+  story.nodes[0].choiceTrigger!.timeoutChoiceId = 'go';
+  delete story.nodes[1].choiceTrigger;
+  assert.equal(runTvInteractiveAudit(story).passed, true);
+});
+
+function timedStory() {
+  const story = parseScriptToStory({
+    projectId: 'p', title: 'Test', scriptText: '## Start\n- Go → Left\n- Wait → Right\n## Left\n## Right',
+  });
+  const branch = story.nodes[0];
+  const [go, wait] = branch.choices;
+  branch.choiceTrigger = { mode: 'at_end' as const, countdownMs: 5000, timeoutChoiceId: go.id };
+  const audit = () => runTvInteractiveAudit(story as TvInternalInteractiveStoryGraph);
+  const timeout = () => {
+    const started = createPlaySession(story, { autoStart: true });
+    const ready = stepPlaySession(story, started, { type: 'clip_end' }).state;
+    return stepPlaySession(story, ready, { type: 'timeout' });
+  };
+  return { story, branch, go, wait, audit, timeout };
+}
+
+it('ignores stale destinations on disabled timers', () => {
+  const { branch, audit } = timedStory();
+  for (const countdownMs of [undefined, 0, -1]) {
+    branch.choiceTrigger = { mode: 'at_end', countdownMs, timeoutChoiceId: 'deleted', timeoutTargetNodeId: 'gone' };
+    assert.equal(audit().passed, true, JSON.stringify(audit().issues));
+  }
+});
+
+it('requires a reachable fallback when a conditional timeout choice can be locked', () => {
+  const { branch, go, wait, audit, timeout } = timedStory();
+  go.condition = { mode: 'all', clauses: [{ variableId: 'key', op: 'eq', value: true }] };
+  assert.equal(timeout().changed, false);
+  assert.equal(audit().passed, false);
+  branch.choiceTrigger!.timeoutTargetNodeId = 'gone';
+  assert.equal(audit().passed, false);
+  branch.choiceTrigger!.timeoutTargetNodeId = wait.targetNodeId;
+  assert.equal(audit().passed, true, JSON.stringify(audit().issues));
+  assert.equal(timeout().state.currentNodeId, wait.targetNodeId);
+});
+
+it('rejects timers without a visible choice because the player never enters the decision state', () => {
+  const { branch, go, wait, audit, timeout } = timedStory();
+  branch.choiceTrigger = { mode: 'at_end', countdownMs: 1000, timeoutTargetNodeId: wait.targetNodeId };
+  branch.nextNodeId = null;
+  branch.choices = [];
+  assert.equal(timeout().state.currentNodeId, branch.id);
+  assert.ok(audit().issues.some(i => i.code === 'countdown_without_choices' && i.severity === 'error'));
+  go.condition = { mode: 'all', clauses: [{ variableId: 'key', op: 'eq', value: true }] };
+  go.lockedMode = 'hidden';
+  branch.choices = [go];
+  assert.ok(audit().issues.some(i => i.code === 'countdown_without_choices'));
+});
+
+it('blocks duplicate cast ids even for stories written outside normalization', () => {
+  const { story, audit } = timedStory();
+  story.cast = [{ id: 'lead', name: 'Ada' }, { id: 'lead', name: 'Ben' }];
+  assert.ok(audit().issues.some(issue => issue.code === 'duplicate_cast_id' && issue.severity === 'error'));
+});
+
+for (const field of ['targetNodeId', 'timeoutTargetNodeId', 'timeoutChoiceId', 'characterIds', 'startNodeId', 'choiceId', 'castId', 'nodeId'] as const) {
+  it(`rejects unnormalized ${field} before playback`, () => {
+    const story: TvInternalInteractiveStoryGraph = {
+      id: 'test', projectId: 'p', startNodeId: 'a', cast: [{ id: 'hero', name: 'Hero' }],
+      nodes: [
+        { id: 'a', characterIds: ['hero'], choices: [{ id: 'c1', targetNodeId: 'b' }],
+          choiceTrigger: { countdownMs: 1000, timeoutChoiceId: 'c1', timeoutTargetNodeId: 'b' } },
+        { id: 'b', role: 'ending' },
+      ],
+    };
+    const scene = story.nodes[0];
+    const choice = scene.choices![0];
+    assert.equal(runTvInteractiveAudit(story).passed, true);
+    switch (field) {
+      case 'targetNodeId': choice.targetNodeId = ' b '; break;
+      case 'timeoutTargetNodeId': scene.choiceTrigger!.timeoutTargetNodeId = ' b '; break;
+      case 'timeoutChoiceId': scene.choiceTrigger!.timeoutChoiceId = ' c1 '; break;
+      case 'characterIds': scene.characterIds = [' hero ']; break;
+      case 'startNodeId': story.startNodeId = ' a '; break;
+      case 'choiceId': choice.id = scene.choiceTrigger!.timeoutChoiceId = ' c1 '; break;
+      case 'castId': scene.characterIds = [story.cast![0].id = ' hero ']; break;
+      case 'nodeId': scene.id = story.startNodeId = ' a '; break;
+    }
+    const report = runTvInteractiveAudit(story);
+    assert.equal(report.passed, false);
+    assert.ok(report.issues.some(issue => issue.severity === 'error'));
+    if (field === 'timeoutTargetNodeId' || field === 'timeoutChoiceId') {
+      scene.choiceTrigger!.countdownMs = 0;
+      assert.ok(runTvInteractiveAudit(story).issues.some(issue => issue.severity === 'error'));
+    }
+  });
+}

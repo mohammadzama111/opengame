@@ -609,6 +609,8 @@ test('ModelGateway enforces single-use download reset, labels saving timeouts ac
 }));
 
 test('ModelGateway keeps timed-out Cloud and account jobs with live remoteId resumable without resubmitting', t => fixture(async store => {
+  // Trigger the real gateway abort callback only after the remote task is observable.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   let submitPosts = 0;
   let pollGets = 0;
   let remoteReady = false;
@@ -633,6 +635,7 @@ test('ModelGateway keeps timed-out Cloud and account jobs with live remoteId res
       if (target.pathname.endsWith('/tasks/cloud-live-timeout-1')) {
         pollGets += 1;
         if (!remoteReady) {
+          t.mock.timers.tick(140);
           return Response.json({ status: 'running' });
         }
         return Response.json({
@@ -704,14 +707,9 @@ test('ModelGateway keeps timed-out Cloud and account jobs with live remoteId res
     if (!job.remoteId) {
       accountSubmitCalls += 1;
       await progress('submitted', 'acct-live-timeout-1');
-      await new Promise<void>((_, reject) => {
-        const onAbort = () => reject(signal.reason ?? new Error('aborted'));
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-      });
+      t.mock.timers.tick(120);
+      signal.throwIfAborted();
+      assert.fail('The account deadline should abort the submitted request');
     }
     accountResumeCalls += 1;
     assert.equal(job.remoteId, 'acct-live-timeout-1');
@@ -1685,3 +1683,112 @@ test('Single-owner prompt slimming removes cross-layer contradictions and keeps 
   assert.match(mediaSkill, /wait_all/);
   assert.match(mediaSkill, /paidGenerationPolicy/);
 });
+
+test('Flare model discovery and capability dry runs agree on quality, published pairs and reference ranges', t => fixture(async store => {
+  const gateway = gatewayFor(store);
+  t.after(() => gateway.close());
+  gateway.options.detect = async () => [];
+  t.mock.method(gateway.account, 'summary', async () => ({ state: 'signed-in', plan: 'plus', billingUnavailable: false }));
+  const model: Model = {
+    id: 'account:gpt-image-2.6-flare', provider: 'account', modelId: 'gpt-image-2.6-flare',
+    label: 'Flare', modality: 'image', mode: 'text-to-image', source: 'live',
+    supportsImageReference: true, maxInputImages: 3, defaults: { quality: 'high' },
+    nativeOptions: {
+      quality: { values: ['high', 'low', 'medium'], default: 'high' },
+      profiles: {
+        generations: { profiles: [{ aspect_ratio: '1:1', resolution: '1K' }, { aspect_ratio: '16:9', resolution: '2K' }] },
+        edits: { profiles: [{ aspect_ratio: '1:1', resolution: '2K' }, { aspect_ratio: '3:2', resolution: '1K' }] },
+      },
+    },
+  };
+  t.mock.method(gateway.account, 'mediaModels', async () => [{ ...model, id: 'account:other', modelId: 'other' }, model]);
+  const api = makePhase1(store);
+  const run = (capabilityId: string, count: number, parameters: Record<string, unknown>) =>
+    dispatchKernelTool(api, 'opendesign_capability_run', {
+      capabilityId, model: model.id, prompt: 'A mug', dryRun: true, parameters,
+      references: Array.from({ length: count }, () => ({ assetId: crypto.randomUUID(), versionId: crypto.randomUUID() })),
+    });
+  for (const referenceCount of [0, 1]) {
+    const response = await dispatchKernelTool(api, 'opendesign_discover', {
+      target: 'models', action: 'describe', model: model.id, referenceCount,
+    }) as any;
+    const entries = response.catalogs.flatMap((catalog: any) => catalog.models);
+    assert.deepEqual(entries.map((entry: any) => entry.id), [model.id]);
+    const entry = entries[0];
+    assert.deepEqual(entry.reference_images['text-to-image'], { min: 0, max: 0 });
+    assert.deepEqual(entry.reference_images['shot-image'], { min: 0, max: 0 });
+    assert.deepEqual(entry.reference_images['image-edit'], { min: 1, max: 3 });
+    assert.deepEqual(entry.reference_images['image-blend'], { min: 2, max: 3 });
+    const options = entry.generationOptions;
+    assert.equal(options.operation, referenceCount ? 'edit' : 'generate');
+    const qualities = options.fields.find((field: any) => field.key === 'quality').choices;
+    assert.deepEqual(qualities, ['low', 'medium']);
+    assert.doesNotMatch(JSON.stringify(entry), /"high"/);
+    const capability = referenceCount ? 'image-edit' : 'text-to-image';
+    assert.equal(options.resolutionGroups.length, 2);
+    for (const group of options.resolutionGroups) {
+      for (const aspect_ratio of group.aspectRatios) for (const resolution of group.resolutions) {
+        for (const quality of qualities) {
+          const result = await run(capability, referenceCount, { quality, output: { aspect_ratio, resolution } }) as any;
+          assert.equal(result.dryRun, true);
+        }
+      }
+    }
+    await assert.rejects(run(capability, referenceCount, { quality: 'high' }), /quality.*allowed: low, medium/);
+    await assert.rejects(run(capability, referenceCount, { output: { aspect_ratio: '1:1', resolution: '4K' } }),
+      referenceCount ? /available: 1:1\/2K/ : /available: 1:1\/1K/);
+  }
+  for (const capability of ['text-to-image', 'shot-image']) {
+    await assert.rejects(run(capability, 1, {}), /image-edit.*omit/);
+  }
+  await assert.rejects(run('text-to-image', 2, {}), /image-edit/);
+  await assert.rejects(run('image-edit', 4, {}), /at most 3/);
+  assert.equal((await run('image-edit', 3, {}) as any).dryRun, true);
+  assert.equal(model.defaults?.quality, 'high');
+}));
+
+test('Raw Flare MCP submissions enforce dry-run quality choices before queuing and preserve Studio defaults', t => fixture(async store => {
+  const gateway = gatewayFor(store);
+  t.after(() => gateway.close());
+  gateway.options.detect = async () => [];
+  const model: Model = {
+    id: 'account:gpt-image-2.6-flare', provider: 'account', modelId: 'gpt-image-2.6-flare',
+    label: 'Flare', modality: 'image', mode: 'text-to-image', source: 'live',
+    defaults: { quality: 'high' },
+    nativeOptions: { quality: { values: ['high', 'low', 'medium'], default: 'high' } },
+  };
+  t.mock.method(gateway.account, 'summary', async () => ({ state: 'signed-in', plan: 'plus', billingUnavailable: false }));
+  t.mock.method(gateway.account, 'readLocalSessionState', async () => ({ signedIn: true, identity: 'test-account' }));
+  t.mock.method(gateway.account, 'mediaModels', async () => [model]);
+  const api = makePhase1(store);
+  const raw = { model: model.id, modality: 'image', prompt: 'A mug' } as const;
+  for (const flags of [{ dryRun: true }, { dryRun: false }, {}]) {
+    await assert.rejects(dispatchKernelTool(api, 'opendesign_capability_run', {
+      ...raw, ...flags, requestId: crypto.randomUUID(), parameters: { quality: 'high' },
+    }), { code: 'OPTIONS_INVALID', message: /quality.*allowed: low, medium/ });
+  }
+  const surfaces = ['mcp_assets_use', 'mcp_media_use'] as const;
+  for (const entrySurface of surfaces) {
+    await assert.rejects(gateway.submit({
+      ...raw, parameters: { quality: 'high' },
+    }, undefined, { entrySurface }), { code: 'OPTIONS_INVALID', message: /quality.*allowed: low, medium/ });
+  }
+  assert.deepEqual(await gateway.listJobs(), []);
+  await dispatchKernelTool(api, 'opendesign_capability_run', { ...raw, requestId: crypto.randomUUID() });
+  const [job] = await gateway.listJobs();
+  assert.equal(job.state, 'queued');
+  assert.equal(job.model.defaults?.quality, undefined);
+  assert.equal(job.parameters.quality, undefined);
+  for (const entrySurface of surfaces) {
+    const submitted = await gateway.submit(raw, undefined, { entrySurface });
+    assert.equal(submitted.model.defaults?.quality, undefined);
+    assert.equal(submitted.parameters.quality, undefined);
+  }
+  await dispatchKernelTool(api, 'opendesign_capability_run', {
+    ...raw, requestId: crypto.randomUUID(), parameters: { quality: 'medium' },
+  });
+  await capabilityRun(store, { ...raw, requestId: crypto.randomUUID() }, undefined, 'gui');
+  const jobs = await gateway.listJobs();
+  assert.ok(jobs.some(item => item.entrySurface === 'mcp_capability_run' && item.parameters.quality === 'medium'));
+  assert.equal(jobs.find(item => item.entrySurface === 'studio')?.model.defaults?.quality, 'high');
+}));

@@ -279,6 +279,27 @@ it('keeps the modal open for an invalid code, supports registration and displays
   expect(onCompleted).toHaveBeenCalledTimes(1);
 });
 
+it.each(['Escape', 'Close'])('closes the native dialog before unmount on %s', async action => {
+  const opener = document.createElement('button');
+  document.body.append(opener);
+  opener.focus();
+  const onClose = vi.fn(() => {
+    expect(host.querySelector('dialog')?.open).toBe(false);
+    opener.blur();
+  });
+  await render({ onClose });
+  const dialog = host.querySelector('dialog')!;
+  expect(dialog.open).toBe(true);
+  await act(async () => {
+    if (action === 'Escape') dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+    else host.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
+  });
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(dialog.open).toBe(false);
+  expect(document.activeElement).toBe(opener);
+  opener.remove();
+});
+
 it('cancels an uncommitted attempt on close without confirming a session', async () => {
   const onClose = vi.fn();
   await render({ onClose });
@@ -498,5 +519,107 @@ it('keeps the static collage and usable form if the showcase decode times out', 
     expect(host.querySelector('input[type="email"]')).toBeTruthy();
   } finally {
     decode.mockRestore();
+  }
+});
+
+async function keyboardFixture(touch = true) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0 });
+  vi.stubGlobal('visualViewport', viewport);
+  vi.stubGlobal('innerWidth', 390);
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: touch && query === '(pointer: coarse)', addEventListener() {}, removeEventListener() {},
+  }));
+  await render();
+  const dialog = host.querySelector('dialog')!;
+  const field = dialog.querySelector('input')!;
+  const submit = dialog.querySelector('button[type="submit"]')!;
+  Object.defineProperty(dialog, 'scrollHeight', { value: 950, configurable: true });
+  vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue(new DOMRect(16, 16, 358, 700));
+  vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(33, 449, 320, 44));
+  vi.spyOn(submit, 'getBoundingClientRect').mockReturnValue(new DOMRect(33, 598, 320, 44));
+  field.focus();
+  function resize(height: number) {
+    viewport.height = height;
+    viewport.dispatchEvent(new Event('resize'));
+  }
+  return { dialog, field, viewport, resize };
+}
+
+it('reveals the obscured field and submit action on a touch viewport shrink only', async () => {
+  const { dialog, field, viewport, resize } = await keyboardFixture();
+  const removed = vi.spyOn(viewport, 'removeEventListener');
+  resize(510); // The action is hidden, but the user can still see the field.
+  expect(dialog.scrollTop).toBe(0);
+  resize(454);
+  expect(dialog.scrollTop).toBe(188);
+  expect(document.activeElement).toBe(field);
+  resize(500);
+  expect(dialog.scrollTop).toBe(188);
+  await render({ open: false });
+  expect(removed).toHaveBeenCalledWith('resize', expect.any(Function));
+});
+
+it('respects the panned viewport and prioritizes the field when both controls cannot fit', async () => {
+  const { dialog, viewport, resize } = await keyboardFixture();
+  viewport.offsetTop = 100;
+  resize(150);
+  expect(dialog.scrollTop).toBe(243);
+});
+
+it('leaves a narrow desktop window alone on resize', async () => {
+  const { dialog, resize } = await keyboardFixture(false);
+  resize(454);
+  expect(dialog.scrollTop).toBe(0);
+});
+
+it('asks the browser to pan when only the visual viewport shrinks and the dialog has no scroll range', async () => {
+  const { dialog, field, resize } = await keyboardFixture();
+  Object.defineProperty(dialog, 'scrollHeight', { value: dialog.clientHeight });
+  const reveal = vi.spyOn(field, 'scrollIntoView');
+  resize(454);
+  expect(reveal).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(field);
+});
+
+it('preserves GUEST_STUDIO_AUTOSUBMIT_KEY and runs onAuthSuccess once for explicit studio_generate sign-in', async () => {
+  const onCompleted = vi.fn();
+  const onAuthSuccess = vi.fn();
+  armGuestStudioAutoSubmit('image/fixture', 'opendesign:gpt-image-2.6-flare');
+  await render({ hookId: 'studio_generate', onCompleted, onAuthSuccess });
+  expect(hasPendingGuestStudioAutoSubmit('image/fixture', Date.now(), 'opendesign:gpt-image-2.6-flare')).toBe(true);
+  await fill('email', 'fixture@example.test');
+  await submit();
+  await fill('password', 'fixture-password');
+  await submit();
+  expect(confirmed).toHaveBeenCalledTimes(1);
+  expect(onAuthSuccess).toHaveBeenCalledTimes(1);
+  expect(onCompleted).toHaveBeenCalledTimes(1);
+  expect(hasPendingGuestStudioAutoSubmit('image/fixture', Date.now(), 'opendesign:gpt-image-2.6-flare')).toBe(true);
+});
+
+it('preserves remix_game autoResume on hosted redirect fallback and invokes onAuthSuccess on in-place sign-in', async () => {
+  const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+  const onAuthSuccess = vi.fn();
+  try {
+    await render({
+      hookId: 'template_use',
+      pendingRedirectDraft: { action: 'remix_game', gameId: 'game-remix-1' },
+      onAuthSuccess,
+      returnTo: '/studios/game',
+    });
+    await act(async () => {
+      [...host.querySelectorAll('button')].find(button => button.textContent?.includes('GitHub'))!.click();
+    });
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(readAuthPendingDraft()).toMatchObject({
+      action: 'remix_game',
+      gameId: 'game-remix-1',
+      returnTo: '/studios/game',
+      autoResume: true,
+    });
+    expect(onAuthSuccess).not.toHaveBeenCalled();
+  } finally {
+    assign.mockRestore();
   }
 });

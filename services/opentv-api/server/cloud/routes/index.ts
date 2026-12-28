@@ -1,3 +1,4 @@
+import type { CloudShutdownRegistry } from '../shutdown.ts';
 import { publicSite } from '../public-site.ts';
 import { production } from './adapt/production.ts';
 import { directorAvailable } from './adapt/worker.ts';
@@ -12,6 +13,7 @@ import { OPENTV_INTERNAL_PREFIX, OPENTV_PREVIEW_PREFIX } from '../../../../../pa
 import { standaloneApiPrefix } from '../../../../../packages/opentv-shared/api-prefix.ts';
 import { cloudPrefix } from '../../../../../packages/opentv-shared/cloud-contracts.ts';
 import { cloudFeatures } from '../../../../../packages/opentv-shared/cloud-features.ts';
+import { getLocalizedInteractiveTemplates } from '../../../../../packages/opentv-shared/interactive-templates.ts';
 import { guardApiRequests } from '../../request-guard.ts';
 import { Denied } from '../pilot/access.ts';
 import type { Amr } from '../auth/amr.ts';
@@ -32,6 +34,7 @@ import { createCachedCatalogLoader } from '../pilot/catalog-guard.ts';
 import type { Storage } from '../storage/index.ts';
 import { publishJobSnapshots, transport, type Transport } from '../workers/gen/queue.ts';
 import { projects } from './projects/index.ts';
+import { publicTemplates } from './projects/templates.ts';
 import { createOpenTvPresenceStore } from '../collab/presence.ts';
 import { assets } from './assets/index.ts';
 import { classifyCloudRouteError, handleCloudRouteError } from './error-handler.ts';
@@ -69,6 +72,7 @@ export function cloudApp(
   monitor?: CloudMonitor,
   upstreamFetch?: typeof fetch,
   shutdownSignal?: AbortSignal,
+  registry?: CloudShutdownRegistry,
 ) {
   const app = new Hono<CloudEnv>();
   const activeMonitor =
@@ -196,11 +200,12 @@ export function cloudApp(
   };
 
   const hasAdaptDirector = directorAvailable(env);
-  const adaptRoutes = adapt(db, undefined, production(db, amr, env), hasAdaptDirector,
-    'uploads', async ticket => {
-      const bus = getGenBus();
-      if (bus) await publishJobSnapshots(db, bus.client, ticket.workspaceId, [ticket.jobId]);
-    });
+  const recovery = { env, publish: async ({ workspaceId, jobId }: { workspaceId: string; jobId: string }) => {
+    const bus = getGenBus();
+    if (bus) await publishJobSnapshots(db, bus.client, workspaceId, [jobId]);
+  } };
+  const adaptRoutes = adapt(db, undefined, production(db, amr, env, undefined, registry), hasAdaptDirector,
+    'uploads', recovery.publish, registry, { env });
 
   // Contract ②: Internal SuperAgent -> opentv-api routes (isolated from browser CSRF/session middleware).
   if (env.OPENTV_SUPERAGENT_SERVICE_TOKEN) {
@@ -213,7 +218,7 @@ export function cloudApp(
             workspaceId: actor.workspaceId,
             memberId: actor.memberId,
             role: actor.role,
-            appUserId: actor.memberId,
+            appUserId: actor.appUserId ?? '',
             writable: true,
           }),
         )
@@ -225,9 +230,10 @@ export function cloudApp(
     app.route(
       OPENTV_INTERNAL_PREFIX,
       internalSuperAgentRoutes(db, env.OPENTV_SUPERAGENT_SERVICE_TOKEN, {
+        registry,
         quoteSecret: env.SESSION_SECRET,
         adaptation: {
-          routes: adaptRoutes, directorAvailable: hasAdaptDirector,
+          routes: adaptRoutes, recovery, directorAvailable: hasAdaptDirector,
           membership: (auth, workspace) => amr.membership(auth, workspace),
         },
         storage,
@@ -248,7 +254,7 @@ export function cloudApp(
                     workspaceId: actor.workspaceId,
                     memberId: actor.memberId,
                     role: actor.role,
-                    appUserId: actor.memberId,
+                    appUserId: actor.appUserId ?? '',
                     writable: true,
                   },
                   {
@@ -290,6 +296,15 @@ export function cloudApp(
       return c.notFound();
     }
   });
+  app.get(cloudPrefix + '/public/features', c => {
+    c.header('Cache-Control', 'public, max-age=60');
+    return c.json(cloudFeatures);
+  });
+  app.get(cloudPrefix + '/interactive/templates', c => {
+    c.header('Cache-Control', 'public, max-age=60');
+    return c.json({ templates: getLocalizedInteractiveTemplates(c.req.query('locale')) });
+  });
+  app.route(cloudPrefix + '/public/templates', publicTemplates(db, tracedFetch));
   app.use(cloudPrefix + '/*', requireWorkspace(db, amr, resolvers));
   app.get(cloudPrefix + '/features', c => c.json(cloudFeatures));
   app.get(cloudPrefix + '/pilot/status', c =>
@@ -305,9 +320,7 @@ export function cloudApp(
     try {
       sharedGenBus = transport(env, 'bull', () => activeMonitor.exportContext());
       const opened = sharedGenBus;
-      process.once('SIGTERM', () => {
-        void opened.close();
-      });
+      registry?.register('resources', () => opened.close());
       return sharedGenBus;
     } catch {
       return null;
@@ -359,11 +372,11 @@ export function cloudApp(
   });
 
   const presence = createOpenTvPresenceStore(env);
-  process.once('SIGTERM', () => presence.close());
-  app.route(cloudPrefix + '/projects/:project/interactive', projectInteractive(db, previewUrl.origin, cloudMedia));
-  app.route(cloudPrefix + '/projects', projects(db, tracedFetch, cloudMedia, { storage, env, amr, presence }));
-  app.route(cloudPrefix + '/assets', assets(db, storage));
-  app.route(cloudPrefix + '/generation', generation(db, undefined, { media: cloudMedia, shutdownSignal }));
+  registry?.register('resources', () => presence.close());
+  app.route(cloudPrefix + '/projects/:project/interactive', projectInteractive(db, previewUrl.origin, cloudMedia, registry));
+  app.route(cloudPrefix + '/projects', projects(db, tracedFetch, cloudMedia, { storage, env, amr, presence, registry }));
+  app.route(cloudPrefix + '/assets', assets(db, storage, { env }));
+  app.route(cloudPrefix + '/generation', generation(db, undefined, { media: cloudMedia, shutdownSignal, registry, recovery }));
   app.route(cloudPrefix + '/materials', materials(db));
   app.route(cloudPrefix + '/adapt', adaptRoutes);
   app.route(cloudPrefix + '/remake', adaptRoutes);
@@ -371,8 +384,8 @@ export function cloudApp(
   app.route(cloudPrefix + '/templates', customTemplates(db));
   app.route(cloudPrefix + '/prompt', promptRoutes(amr, env));
   app.route(cloudPrefix + '/quotes', quoteStatus(db));
-  app.route(cloudPrefix + '/interactive', interactive(db, previewUrl.origin, cloudMedia));
+  app.route(cloudPrefix + '/interactive', interactive(db, previewUrl.origin, cloudMedia, registry));
   app.route(cloudPrefix, mcp(db, env, activeMonitor, tracedFetch));
-  app.route(cloudPrefix, pilot(db, amr, env, getGenBus, activeMonitor, tracedFetch));
+  app.route(cloudPrefix, pilot(db, amr, env, getGenBus, activeMonitor, tracedFetch, cloudMedia));
   return app;
 }

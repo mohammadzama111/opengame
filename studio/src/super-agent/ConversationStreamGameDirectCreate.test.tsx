@@ -11,6 +11,7 @@ import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { NearScreenIntersectionObserver } from '../hooks/intersectionObserverTestUtils';
 import { I18nProvider } from '../i18n/I18n';
 import { bundledCommunityItems } from '../motion/game/gameCommunityFeedData';
+import * as trackingV2 from '../motion/trackingV2';
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { ConversationStream } from './ConversationStream';
@@ -69,6 +70,7 @@ function renderStream(
   sidebarOpen = false,
   mode: 'game' | 'motion' | null = 'game',
   handoff: ReturnType<typeof createComposerHandoff> | null = null,
+  initialLocale: 'en' | 'zh-CN' | 'ja' = 'en',
 ): Harness {
   const sends: SendPayload[] = [];
   const attachmentChanges: SuperAgentResourceAttachment[][] = [];
@@ -80,7 +82,7 @@ function renderStream(
   };
   act(() => {
     const stream = (
-      <I18nProvider initialLocale="en">
+      <I18nProvider initialLocale={initialLocale}>
         <ConversationStream
           active
           chat={null}
@@ -253,7 +255,7 @@ it('uses the composer model picker on the Game Studio landing and keeps a way to
   expect(actions[0]).toBe(picker);
   expect(actions[1].classList.contains('om-sa-settings-trigger')).toBe(true);
   expect(container!.querySelector('.om-sa-composer-tools .om-sa-model-trigger')).toBeNull();
-  expect(container!.querySelector('.om-sa-composer-top-bar')).toBeTruthy();
+  expect(container!.querySelector('.om-sa-game-footer-controls')).toBeTruthy();
 
   renderStream();
   await flush();
@@ -298,7 +300,7 @@ it('stages a leaderboard Remix pick as a reference template with an editable pro
   await flush();
 });
 
-it.each(['leaderboard', 'featured card'])('replaces an untouched Motion example on a game %s and sends only the game request', async entry => {
+it('replaces an untouched Motion example on a game leaderboard remix and sends only the game request', async () => {
   renderStream([], false, 'motion');
   await flush();
   await act(async () => container!.querySelectorAll<HTMLButtonElement>('.om-sa-motion-tab')[1].click());
@@ -313,20 +315,11 @@ it.each(['leaderboard', 'featured card'])('replaces an untouched Motion example 
   const harness = renderStream();
   await flush();
   expect(body()).toBe(example);
-  if (entry === 'leaderboard') {
-    await openShowcaseTab('leaderboards');
-    await act(async () => { boardAction('market_trends')!.click(); });
-  } else {
-    const card = [...container!.querySelectorAll<HTMLButtonElement>('.om-sa-prompt-starter-card')]
-      .find(button => button.textContent?.includes('Apex Drift 3D'))!;
-    await act(async () => card.click());
-  }
+  await openShowcaseTab('leaderboards');
+  await act(async () => { boardAction('market_trends')!.click(); });
   await flush();
   const remixPrompt = body();
-  expect(remixPrompt).toMatch(entry === 'leaderboard' ? /^Make a game based on .+\.$/ : /midnight neon highway/);
-  if (entry === 'featured card') {
-    expect(container!.querySelector('.om-sa-game-remix-chip')?.textContent).toContain('Apex Drift 3D');
-  }
+  expect(remixPrompt).toMatch(/^Make a game based on .+\.$/);
   expect(container!.querySelectorAll('.om-sa-game-remix-chip')).toHaveLength(1);
   expect(harness.sends).toHaveLength(0);
   await act(async () => { container!.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.click(); });
@@ -385,23 +378,44 @@ it('auto-sends a leaderboard Create-original pick exactly once while clearing pr
   await flush();
 });
 
-it('places random inspiration after the Game Studio examples and fills the draft without sending', async () => {
+it('uses an inline Tab-to-fill prompt on Game Studio landing without bottom starter pills and fills the draft without sending', async () => {
   const harness = renderStream();
   await flush();
-  const row = container!.querySelector('.om-sa-prompt-starters')!;
-  const inspiration = row.querySelector<HTMLButtonElement>('.om-sa-inspire-btn')!;
-  expect(row.lastElementChild).toBe(inspiration);
-  expect(inspiration.previousElementSibling?.classList.contains('om-sa-prompt-starter-card')).toBe(true);
-  expect(container!.querySelectorAll('.om-sa-inspire-btn')).toHaveLength(1);
-  expect(container!.querySelector('.om-sa-composer-tools .om-sa-inspire-btn')).toBeNull();
-  const editor = container!.querySelector('.om-sa-composer-editor')!;
-  await act(async () => inspiration.click());
-  const first = editor.textContent;
-  expect(first?.trim()).toBeTruthy();
-  await act(async () => inspiration.click());
+  expect(container!.querySelector('.om-sa-prompt-starters, .om-sa-inspire-btn')).toBeNull();
+  const editor = container!.querySelector<HTMLElement>('.om-sa-composer-editor')!;
+  expect(editor.textContent).toBe('');
+  await act(async () => {
+    editor.focus();
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  });
   expect(editor.textContent?.trim()).toBeTruthy();
-  expect(editor.textContent).not.toBe(first);
   expect(harness.sends).toHaveLength(0);
+});
+
+it('emits valid OpenDesign 2.0 starter_prompt attribution on Design Studio Tab-to-fill', async () => {
+  const clickSpy = vi.spyOn(trackingV2, 'trackV2ElementClicked');
+  try {
+    renderStream([], false, 'design');
+    await flush();
+    const editor = container!.querySelector<HTMLElement>('.om-sa-composer-editor')!;
+    expect(editor.textContent).toBe('');
+    await act(async () => {
+      editor.focus();
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    });
+    expect(editor.textContent?.trim()).toBeTruthy();
+    expect(clickSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        area: 'composer',
+        element: 'starter_prompt',
+        option_value: 'design_image',
+        position: 2,
+      }),
+      expect.any(Object),
+    );
+  } finally {
+    clickSpy.mockRestore();
+  }
 });
 
 it('places random inspiration after Motion cards and replaces the selected suggestion without sending', async () => {
@@ -425,4 +439,62 @@ it('places random inspiration after Motion cards and replaces the selected sugge
   expect(editor.textContent?.trim()).toBeTruthy();
   expect(row.querySelector('[data-active="true"]')).toBeNull();
   expect(harness.sends).toHaveLength(0);
+});
+
+it('auto-composes Game Studio option sends in Chinese UI without English leaks while keeping explicit user input verbatim', async () => {
+  const zhOptionHandoff = await coldDraft('');
+  const zhHarness = renderStream([], false, 'game', zhOptionHandoff, 'zh-CN');
+  await flush();
+
+  const racingGenreBtn = container!.querySelector<HTMLButtonElement>('.om-sa-game-genre-card[data-genre="racing"]');
+  expect(racingGenreBtn).toBeTruthy();
+  await act(async () => { racingGenreBtn!.click(); });
+  await flush();
+
+  // Picking a genre card in Chinese UI shows a localized Chinese placeholder (no English leak) without overwriting the editor.
+  const editor = container!.querySelector('.om-sa-composer-editor');
+  const placeholder = container!.querySelector('.om-sa-composer-placeholder')?.textContent ?? editor?.getAttribute('data-placeholder') ?? '';
+  expect(editor?.textContent).toBe('');
+  expect(placeholder).toMatch(/[\u3400-\u9fff]/u);
+  expect(placeholder).not.toMatch(/\bRacing\b/i);
+
+  // Sending with an empty editor while keeping the genre chip selected still auto-composes a Chinese prompt on Send.
+  await act(async () => {
+    zhOptionHandoff.editor![0].update(() => {
+      $getRoot().clear().append($createParagraphNode());
+    });
+  });
+  await flush();
+
+  const sendBtn = container!.querySelector<HTMLButtonElement>('.om-sa-send-btn');
+  expect(sendBtn?.disabled).toBe(false);
+  await act(async () => { sendBtn!.click(); });
+  await flush();
+
+  expect(zhHarness.sends).toHaveLength(1);
+  expect(zhHarness.sends[0].text).toContain('帮我制作一款');
+  expect(zhHarness.sends[0].text).toContain('竞速');
+  expect(zhHarness.sends[0].text).not.toMatch(/\bRacing\b/i);
+  await act(async () => { zhHarness.releaseSend(); });
+  await flush();
+
+  // Explicit English raw input in a Chinese UI session must be sent verbatim unchanged.
+  const englishRawPrompt = 'Build a retro pixel racing game in English';
+  const zhColdHandoff = await coldDraft(englishRawPrompt);
+  zhColdHandoff.submit = englishRawPrompt;
+  const zhRawHarness = renderStream([], false, 'game', zhColdHandoff, 'zh-CN');
+  await flush();
+  expect(zhRawHarness.sends.map(send => send.text)).toEqual([englishRawPrompt]);
+  await act(async () => { zhRawHarness.releaseSend(); });
+  await flush();
+
+  // Explicit Chinese raw input in an English UI session must also be sent verbatim unchanged.
+  const chineseRawPrompt = '帮我做一个复古像素赛车小游戏';
+  const enColdHandoff = await coldDraft(chineseRawPrompt);
+  enColdHandoff.submit = chineseRawPrompt;
+  const enRawHarness = renderStream([], false, 'game', enColdHandoff, 'en');
+  await flush();
+  expect(enRawHarness.sends.map(send => send.text)).toEqual([chineseRawPrompt]);
+  await act(async () => { enRawHarness.releaseSend(); });
+  await flush();
 });

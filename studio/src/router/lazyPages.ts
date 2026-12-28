@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import { ensureActiveLocaleNamespaces, type I18nNamespace } from '../i18n/messages';
 import { readWorkspacePage } from '../motion/workspacePageRouting';
+import { isPricingRedirectPath } from '../../../shared/spa-routes';
 import { lazyWithChunkReload } from '../utils/chunkReload';
 import { cachedPageImport, loadExplorePage, loadSuperAgentPage } from './pageImports';
 import { resolveActiveWorkspaceRoute } from './routeRegistry';
@@ -49,7 +50,7 @@ export const LAZY_PAGE_I18N_MANIFEST: Record<typeof LAZY_PAGE_MODULE_PATHS[numbe
   'opendesign/OpenDesignStudioSurface.tsx': ['design', 'super-agent'],
   'scenario/ScenarioHub.tsx': ['scenario'],
   'scenario/ScenarioWorkspace.tsx': ['scenario', 'assets'],
-  'apps/WorkflowAppPage.tsx': ['assets', 'super-agent'],
+  'apps/WorkflowAppPage.tsx': ['assets'],
   'motion/game/GameStudio.tsx': ['game', 'super-agent'],
   'motion/TvStudioPage.tsx': [],
   'motion/AssetsPage.tsx': ['assets', 'game', 'super-agent'],
@@ -141,7 +142,7 @@ export function preloadWorkspacePage(key: LazyPageKey): void {
  */
 export function resolveInitialRoutePreloadKey(pathname: string, search: string, hash = ''): LazyPageKey | null {
   const query = new URLSearchParams(search);
-  if (query.get('hostChrome') === '1') return null;
+  if (query.get('hostChrome') === '1' || isPricingRedirectPath(pathname)) return null;
   const page = readWorkspacePage(search, hash, pathname);
   const route = resolveActiveWorkspaceRoute(page, {
     templatesPage: page.templates,
@@ -187,6 +188,7 @@ export const EDITOR_I18N_NAMESPACES: readonly I18nNamespace[] = ['editor', 'sett
  * namespace chunks instead of every feature dictionary across Studio.
  */
 export function resolveInitialI18nNamespaces(pathname: string, search: string, hash = ''): readonly I18nNamespace[] {
+  if (isPricingRedirectPath(pathname)) return [];
   const key = resolveInitialRoutePreloadKey(pathname, search, hash);
   if (key) return pageI18nNamespaces.get(key) ?? [];
   const page = readWorkspacePage(search, hash, pathname);

@@ -12,6 +12,7 @@ import { markStudioWriteToken, resetStudioWriteTokens, studioFileContentVersion 
 import { markSelfWrite, resetSelfWriteRegistry } from "./sdkSelfWriteRegistry";
 import { subscribeProjectActivity } from "../motion/workspaceRefresh";
 import { useStudioExternalFileChanges } from "./useStudioExternalFileChanges";
+import * as storage from "../utils/externalConflictStorage";
 import * as peer from "../player/peerTimingPreview";
 import * as remote from "./remoteFileReads";
 import { trackStudioPendingEdit } from "../utils/studioPendingEdits";
@@ -97,6 +98,46 @@ describe("external file change coordinator", () => {
     vi.unstubAllGlobals();
   });
 
+  it("marks only the draft whose recovery write completed and resolves the original path", async () => {
+    const projectId = "project-a", path = "index.html";
+    const write = Promise.withResolvers<void>();
+    const persist = vi.spyOn(storage, "persistExternalConflictSnapshot").mockReturnValue(write.promise);
+    const remove = vi.spyOn(storage, "deleteExternalConflictSnapshot").mockResolvedValue(undefined);
+    const original = { projectId, path, content: "my changes", recoverySaved: false };
+    let draft = original;
+    const options: Parameters<typeof useStudioExternalFileChanges>[0] = {
+      projectId, activeCompPath: path, masterCompPath: path, previewIframeRef: { current: null },
+      pendingTimelineEditPathRef: { current: new Set() }, reloadPreview: vi.fn(),
+      fileManager: {
+        editingFile: null, sourceConflictRef: { current: null }, flushPendingSourceSave: vi.fn(),
+        discardPendingSourceSave: vi.fn(), getPendingSourceCandidate: () => draft, overwriteExternalConflict: vi.fn(),
+        readProjectFile: vi.fn(), updateEditingFileContent: vi.fn(), refreshOpenSource: vi.fn(), refreshFileTree: vi.fn(),
+      },
+      previewPersistence: { drainPendingDomEditSaves: vi.fn(), resetDomEditSaveQueueBreaker: vi.fn() },
+    };
+    let coordinator!: ExternalFileChangeCoordinatorHandle;
+    function Probe() { coordinator = useStudioExternalFileChanges(options); return null; }
+    const root = createRoot(document.createElement("div"));
+    roots.push(root);
+    try {
+      await act(async () => root.render(<Probe />));
+      const conflict = new StudioFileConflictError({ filePath: path, currentContent: "remote",
+        attemptedContent: original.content, currentVersion: "v2", syncLatest: true });
+      await act(async () => { expect(options.fileManager.sourceConflictRef.current?.(conflict, projectId)).toBe(true); });
+      expect(persist).toHaveBeenCalledWith(projectId, conflict);
+      expect(original.recoverySaved).toBe(false);
+      draft = { ...original, path: "other.html" };
+      await act(async () => write.resolve());
+      expect(original.recoverySaved).toBe(true);
+      expect(draft.recoverySaved).toBe(false);
+      await act(async () => coordinator.useExternalFile());
+      expect(options.fileManager.discardPendingSourceSave).toHaveBeenCalledWith(path);
+    } finally {
+      persist.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
   it("presents independent revisions before the write drain and does not replay old events when file views resume", async () => {
     const project = "scoped-drain", edited = "input.html", path = "peer.html";
     const frame = document.body.appendChild(document.createElement("iframe"));
@@ -119,7 +160,7 @@ describe("external file change coordinator", () => {
       projectId: project, activeCompPath: "index.html", masterCompPath: "index.html", previewIframeRef: { current: frame },
       pendingTimelineEditPathRef: { current: new Set() }, reloadPreview,
       fileManager: { editingFile: null, flushPendingSourceSave: vi.fn(async () => ({status: "clean" as const})),
-        discardPendingSourceSave: vi.fn(), getPendingSourceCandidate: vi.fn(), overwriteExternalConflict: vi.fn(),
+        sourceConflictRef: { current: null }, discardPendingSourceSave: vi.fn(), getPendingSourceCandidate: vi.fn(), overwriteExternalConflict: vi.fn(),
         readProjectFile: vi.fn(), updateEditingFileContent: vi.fn(), refreshOpenSource, refreshFileTree: vi.fn() },
       previewPersistence: { drainPendingDomEditSaves: () => hold.promise.then(() => ({status: "clean" as const})), resetDomEditSaveQueueBreaker: vi.fn() },
     };

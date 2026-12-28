@@ -20,13 +20,13 @@ import RiSettings3Line from 'open-design-ui/icons/settings-3-line';
 import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiTranslate2 from 'open-design-ui/icons/translate-2';
+import RiUser3Line from 'open-design-ui/icons/user-3-line';
 import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import RiGitBranchLine from 'open-design-ui/icons/git-branch-line';
 import { Avatar } from 'open-design-ui/avatar';
 import { Button } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
 import { Divider } from 'open-design-ui/divider';
-import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { preloadHomeTab } from '../../router/lazyPages';
@@ -42,6 +42,7 @@ import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 import { CommunityChat } from '../common/CommunityChat';
 import { LazyBoundary } from '../common/RouteBoundary';
 import { LazyStyle } from '../common/LazyStyle';
+import { TvUserAvatar } from '../chrome/TvUserAvatar';
 import homeToastCss from '@/components/home/homeToastStyles';
 import homeMotionCss from '@/components/home/homeMotionStyles';
 
@@ -170,9 +171,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   );
   const scope = formatWorkspaceScope(accountStatus, isZh);
   const accountPlan = accountStatus?.signedIn ? sidebarPlanLabel(plan, isZh) : null;
-  const avatarInitial = accountStatus?.signedIn
-    ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
-    : 'L';
+  const avatarSeed =
+    accountStatus?.displayName ||
+    accountStatus?.email ||
+    accountStatus?.userId ||
+    'opendesign-user';
+  const avatarUrl =
+    (accountStatus as { avatarUrl?: string | null } | null)?.avatarUrl ?? null;
   const userLabel = accountStatus?.signedIn
     ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
     : standalone
@@ -313,7 +318,11 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                     className="otv-nav-item otv-sidebar-user"
                     data-testid="sidebar-user-btn"
                   >
-                    <Avatar className="otv-sidebar-avatar" size={28} variant="accent" fallback={avatarInitial} alt="" />
+                    {accountStatus?.signedIn ? (
+                      <TvUserAvatar className="otv-sidebar-avatar" size={28} tone="self" seed={avatarSeed} src={avatarUrl} alt="" />
+                    ) : (
+                      <Avatar className="otv-sidebar-avatar" size={28} variant="neutral" icon={<RiUser3Line size={15} />} alt="" />
+                    )}
                     <span className="otv-sidebar-identity">
                       <span className="otv-sidebar-name" title={userLabel}>
                         {accountStatus?.signedIn
@@ -563,18 +572,19 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
         </div>
       </main>
 
-      <IconButton
+      <Button
         type="button"
         variant="plain"
         className="otv-home-help-fab"
         title={t.app.help}
         aria-label={t.app.help}
-        icon={<RiQuestionLine size={16} aria-hidden="true" />}
         onClick={() => {
           trackUiClick('sidebar', 'open_help');
           openModal('help');
         }}
-      />
+      >
+        <RiQuestionLine size={16} aria-hidden="true" />
+      </Button>
     </div>
   );
 }

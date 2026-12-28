@@ -35,8 +35,9 @@ export interface UploadedReferenceRecord {
 
 export interface ParsedGenerationInput {
   requireSignupGrant?: boolean;
+  preserveVideoParameters?: true;
   modality: AssetModality;
-  mode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+  mode: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
   modelId: string;
   prompt: string;
   parameters: Record<string, unknown>;
@@ -99,6 +100,7 @@ export function parseMediaGenerationInput(raw: Record<string, unknown>): ParsedG
   const mode: ParsedGenerationInput['mode'] =
     modeRaw === 'text-to-image'
     || modeRaw === 'text-to-video'
+    || modeRaw === 'image-to-video'
     || modeRaw === 'text-to-audio'
     || modeRaw === 'text-to-speech'
       ? modeRaw
@@ -150,8 +152,14 @@ export function parseMediaGenerationInput(raw: Record<string, unknown>): ParsedG
       location: parseLocation(entry.location),
     }));
 
+  if (raw.requireSignupGrant === true && (references.length !== rawRefs.length
+    || (raw.references !== undefined && !Array.isArray(raw.references)))) {
+    throw new CloudError('INVALID_ARGUMENT', 'Invalid signup image reference in queued job.', { status: 400 });
+  }
+
   return {
     ...(raw.requireSignupGrant === true ? { requireSignupGrant: true } : {}),
+    ...(modalityRaw === 'video' && raw.preserveVideoParameters === true ? { preserveVideoParameters: true } : {}),
     modality: modalityRaw,
     mode,
     modelId,
@@ -657,7 +665,7 @@ export async function yieldCooperativeMediaPoll(params: {
   claimToken: string;
   remoteId: string;
   pollDeadline: number;
-  nextStage: 'generating' | 'reconnecting';
+  nextStage: 'generating' | 'reconnecting' | 'awaiting_confirmation';
   nextProgress: number;
   prevTransientErrors: number;
   nextTransientErrors: number;

@@ -3,6 +3,7 @@ import { createPublicBase, renderPublicBaseMeta, resetPublicBaseCache } from '..
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import type { TvStudioAuthRequiredMessage, TvStudioRouteMessage } from '../../../packages/opentv-contracts';
 import { TvStudioPage } from './TvStudioPage';
 import { recordAuthReturnExpectation } from './authRecoveryStore';
 
@@ -16,6 +17,16 @@ vi.mock('./authRecoveryStore', () => ({ recordAuthReturnExpectation: vi.fn() }))
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+function reportFrameMessage(
+  frame: HTMLIFrameElement,
+  data: TvStudioRouteMessage | (TvStudioAuthRequiredMessage & { hookId?: string }) | { type: 'opentv:host-ready' },
+  source = frame.contentWindow,
+  origin = window.location.origin,
+) {
+  const host = frame.ownerDocument.defaultView!;
+  host.dispatchEvent(new MessageEvent('message', { source, origin, data }));
+}
+
 it('keeps frame controls host-owned on load, history traversal, workspace switch and auth return', async () => {
   const container = document.createElement('div');
   const set = HTMLIFrameElement.prototype.setAttribute;
@@ -27,8 +38,8 @@ it('keeps frame controls host-owned on load, history traversal, workspace switch
   document.body.append(container);
   const root = createRoot(container);
   const change = vi.fn();
-  const render = (subPath: string) => act(async () => {
-    root.render(<TvStudioPage active subPath={subPath} onSubPathChange={change} />);
+  const render = (subPath: string, active = true) => act(async () => {
+    root.render(<TvStudioPage active={active} subPath={subPath} onSubPathChange={change} />);
   });
   const featured = '/featured?template=%E4%B8%AD%26%3F';
   const remake = '/remake?session=s&run=r';
@@ -48,19 +59,28 @@ it('keeps frame controls host-owned on load, history traversal, workspace switch
       expect(frame.dataset.src).toBe(initial.pathname + initial.search);
       expect(send).toHaveBeenLastCalledWith({ type: 'opentv:navigate', path }, window.location.origin);
     }
-    const report = (data: object, source = target, origin = window.location.origin) => {
-      window.dispatchEvent(new MessageEvent('message', { source, origin, data }));
-    };
-    report({ type: 'opentv:host-ready' });
+    reportFrameMessage(frame, { type: 'opentv:host-ready' });
     expect(send).toHaveBeenLastCalledWith(expect.objectContaining({
       type: 'opentv:host-sync', agentModels: [{ id: 'test/model', label: 'Model', provider: 'test' }],
       defaultAgentModelId: 'test/model', workspaceId: 'first', effectiveWriteAccess: 'read_only',
     }), window.location.origin);
-    const message = { type: 'opentv:route', path: featured + forged };
-    report(message, window);
-    report(message, target, 'https://example.test');
+    await render(remake, false);
+    const expectVisibility = (visible: boolean) => expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'opentv:host-sync', visible }), window.location.origin,
+    );
+    expectVisibility(false);
+    send.mockClear();
+    frame.dispatchEvent(new Event('load'));
+    expectVisibility(false);
+    send.mockClear();
+    await render(remake);
+    expectVisibility(true);
+    expect(container.querySelector('iframe')).toBe(frame);
+    const message: TvStudioRouteMessage = { type: 'opentv:route', path: featured + forged };
+    reportFrameMessage(frame, message, window);
+    reportFrameMessage(frame, message, target, 'https://example.test');
     expect(change).not.toHaveBeenCalled();
-    report(message);
+    reportFrameMessage(frame, message);
     expect(change).toHaveBeenCalledWith(featured);
     await render(featured);
     workspace.id = 'second';
@@ -77,7 +97,7 @@ it('keeps frame controls host-owned on load, history traversal, workspace switch
     document.head.insertAdjacentHTML('beforeend', renderPublicBaseMeta(base));
     resetPublicBaseCache();
     const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
-    report({ type: 'opentv:auth-required', returnPath: remake + forged });
+    reportFrameMessage(frame, { type: 'opentv:auth-required', returnPath: remake + forged });
     const login = new URL(String(assign.mock.calls[0][0]), window.location.origin);
     expect(login.pathname).toBe('/studio/_api/game/auth/login');
     expect(login.searchParams.get('returnTo')).toBe('/studios/tv' + remake);
@@ -95,9 +115,15 @@ it('keeps frame controls host-owned on load, history traversal, workspace switch
   }
 });
 
-it('renders a guest landing card without mounting the OpenTV iframe when signed out (OPEND-8957)', async () => {
+it('mounts the authentic OpenTV Home iframe in guest=1 mode when signed out and forwards auth-required actions', async () => {
   mockAccount = { state: 'signed-out' };
   const container = document.createElement('div');
+  const set = HTMLIFrameElement.prototype.setAttribute;
+  vi.spyOn(HTMLIFrameElement.prototype, 'setAttribute').mockImplementation(function (this: HTMLIFrameElement, key, value) {
+    set.call(this, key === 'src' ? 'data-src' : key, value);
+  });
+  const send = vi.fn();
+  vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockReturnValue({ postMessage: send } as unknown as Window);
   document.body.append(container);
   const root = createRoot(container);
   const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
@@ -105,15 +131,31 @@ it('renders a guest landing card without mounting the OpenTV iframe when signed 
     await act(async () => {
       root.render(<TvStudioPage active subPath="/featured" />);
     });
-    expect(container.querySelector('iframe')).toBeNull();
-    const guestMain = container.querySelector('main.om-tv-studio-guest');
-    expect(guestMain).not.toBeNull();
-    const signInBtn = guestMain!.querySelector('button')!;
-    expect(signInBtn.textContent).toContain('Sign in with OpenDesign');
-    await act(async () => signInBtn.click());
+    const frame = container.querySelector('iframe')!;
+    expect(frame).not.toBeNull();
+    const initial = new URL(frame.dataset.src!, window.location.origin);
+    expect(initial.pathname).toBe('/opentv-app/featured');
+    expect(initial.searchParams.get('guest')).toBe('1');
+    expect(initial.searchParams.get('embed')).toBe('studio');
+    expect(initial.searchParams.has('workspaceId')).toBe(false);
+
+    reportFrameMessage(frame, { type: 'opentv:host-ready' });
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: 'opentv:host-sync',
+      guest: true,
+    }), window.location.origin);
+
+    reportFrameMessage(frame, {
+      type: 'opentv:auth-required', returnPath: '/featured?template=tpl-short-drama-9x16', hookId: 'template_use',
+    });
     expect(assign).toHaveBeenCalledTimes(1);
     const loginUrl = new URL(String(assign.mock.calls[0][0]), window.location.origin);
-    expect(loginUrl.searchParams.get('returnTo')).toBe('/studios/tv/featured');
+    expect(loginUrl.searchParams.get('returnTo')).toBe('/studios/tv/featured?template=tpl-short-drama-9x16');
+    expect(recordAuthReturnExpectation).toHaveBeenLastCalledWith({
+      returnTo: '/studios/tv/featured?template=tpl-short-drama-9x16',
+      entryType: 'tv',
+      hookId: 'template_use',
+    });
   } finally {
     mockAccount = { activeWorkspace: workspace };
     await act(async () => root.unmount());

@@ -12,6 +12,7 @@ import {
   type TvCanvasGraphNode,
   type TvInternalInteractiveScene,
   type TvInternalInteractiveStoryGraph,
+  type TvInternalModelCapabilityHint,
 } from '../../packages/opentv-contracts/index.ts';
 
 export type TvAuditSeverity = 'error' | 'warning';
@@ -26,15 +27,7 @@ export interface TvAuditIssue {
   readonly choiceId?: string;
 }
 
-export interface TvModelCapabilityHint {
-  readonly id: string;
-  readonly modality?: 'image' | 'video' | 'audio' | '3d';
-  readonly audioSubKind?: 'tts' | 'music' | 'sfx';
-  readonly supportedModes?: readonly string[];
-  readonly supportsImageReference?: boolean;
-  readonly supportsFirstLastFrame?: boolean;
-  readonly supportsMultiRefWithFrames?: boolean;
-}
+export type TvModelCapabilityHint = TvInternalModelCapabilityHint;
 
 export interface TvCanvasAuditOptions {
   readonly targetAspectRatio?: string;
@@ -183,8 +176,17 @@ function normalizedModeOf(node: TvCanvasGraphNode): string {
   ).toLowerCase();
 }
 
+function lookupModelHint(
+  modelId: string,
+  hints: ReadonlyMap<string, TvModelCapabilityHint>,
+): TvModelCapabilityHint | undefined {
+  const exact = modelId.trim().toLowerCase();
+  if (!exact) return undefined;
+  return hints.get(exact) ?? hints.get(exact.replace(/^opendesign:/, ''));
+}
+
 function inferModelModality(modelId: string, hints: ReadonlyMap<string, TvModelCapabilityHint>): 'image' | 'video' | 'audio' | undefined {
-  const hint = hints.get(modelId.toLowerCase());
+  const hint = lookupModelHint(modelId, hints);
   if (hint?.modality && hint.modality !== '3d') return hint.modality;
   if (AUDIO_MODEL_RE.test(modelId)) return 'audio';
   if (VIDEO_MODEL_RE.test(modelId)) return 'video';
@@ -286,7 +288,13 @@ export function runTvCanvasAudit(
 
   const modelHints = new Map<string, TvModelCapabilityHint>();
   for (const hint of options.knownModels ?? []) {
-    modelHints.set(hint.id.toLowerCase(), hint);
+    const exactKey = hint.id.trim().toLowerCase();
+    if (!exactKey) continue;
+    modelHints.set(exactKey, hint);
+    const bareKey = exactKey.replace(/^opendesign:/, '');
+    if (bareKey && !modelHints.has(bareKey)) {
+      modelHints.set(bareKey, hint);
+    }
   }
 
   // 1. Index nodes, flag duplicate IDs, check empty canvas and canonical node types.
@@ -909,6 +917,30 @@ export function runTvCanvasAudit(
             fixHint: `Keep only speakable dialogue or narration in data.dialogueText/data.prompt on "${node.id}"; apply voice selection via structured voice fields only when live capability discovery exposes them.`,
           });
         }
+        // Provider-agnostic voice-ID language mismatch advisory check (no hardcoded provider allowlists).
+        const voiceIdMismatchForChinese =
+          hasHanInSpoken
+          && (
+            /^(?:en|english|ja|jp|ko|fr|es|de)[-_]/i.test(voiceIdLower)
+            || /[_-](?:en|ja|ko)$/i.test(voiceIdLower)
+            || (Boolean(declaredLang) && !/^zh(?:[-_]|$)/i.test(declaredLang))
+          );
+        const voiceIdMismatchForEnglish =
+          !hasHanInSpoken
+          && Boolean(spokenText)
+          && ENGLISH_MULTIWORD_PROSE_RE.test(spokenText)
+          && (/^zh[-_]/i.test(voiceIdLower) || /[_-]zh$/i.test(voiceIdLower));
+        if (voiceIdMismatchForChinese || voiceIdMismatchForEnglish) {
+          issues.push({
+            code: 'voiceover_voice_language_mismatch',
+            severity: 'warning',
+            nodeId: node.id,
+            message: voiceIdMismatchForChinese
+              ? `Voiceover/TTS node "${node.id}" pairs Chinese spoken text with non-Chinese voice/locale setting "${str(data.voiceId) || declaredLang}".`
+              : `Voiceover/TTS node "${node.id}" pairs English spoken text with Chinese voice "${str(data.voiceId)}".`,
+            fixHint: `Select a live voice matching the spoken language on "${node.id}", or prefer native audio-video generation for single-shot speech and inner monologue.`,
+          });
+        }
       }
     } else if (type === 'editor' || type === 'stitch') {
       const clipRefs = asArray(data.clipNodeIds).filter(id => typeof id === 'string' && nodeById.has(id));
@@ -926,7 +958,7 @@ export function runTvCanvasAudit(
     // 5c. Model / mode compatibility checks.
     const modelId = str(data.model);
     if (modelId && (type === 'image' || type === 'video' || type === 'audio')) {
-      const hint = modelHints.get(modelId.toLowerCase());
+      const hint = lookupModelHint(modelId, modelHints);
       const inferredModality = inferModelModality(modelId, modelHints);
       if (inferredModality && inferredModality !== type) {
         issues.push({
@@ -980,9 +1012,43 @@ export function runTvCanvasAudit(
           fixHint: `Switch to a first-last-frame capable video model or use image-to-video mode.`,
         });
       }
+      if (
+        (type === 'image' || type === 'video')
+        && typeof hint?.maxInputImages === 'number'
+        && hint.maxInputImages >= 0
+      ) {
+        const distinctVisualSources = new Set(incomingVisuals.map(item => item.sourceNode.id));
+        if (distinctVisualSources.size > hint.maxInputImages) {
+          issues.push({
+            code: 'input_images_exceeded',
+            severity: 'error',
+            nodeId: node.id,
+            message: `Node "${node.id}" connects ${distinctVisualSources.size} visual reference inputs, exceeding model "${modelId}" limit (${hint.maxInputImages}).`,
+            fixHint: `Reduce connected reference images on "${node.id}" to <= ${hint.maxInputImages} (prioritizing participating character anchors) or choose a higher-capacity model.`,
+          });
+        }
+      }
+      if (
+        type === 'video'
+        && Array.isArray(hint?.supportedDurations)
+        && hint.supportedDurations.length > 0
+        && data.durationSec !== undefined
+        && data.durationSec !== null
+      ) {
+        const parsedDur = Number(data.durationSec);
+        if (Number.isFinite(parsedDur) && parsedDur > 0 && !hint.supportedDurations.includes(Math.round(parsedDur))) {
+          issues.push({
+            code: 'unsupported_shot_duration',
+            severity: 'warning',
+            nodeId: node.id,
+            message: `Video node "${node.id}" durationSec (${Math.round(parsedDur)}s) is not in model "${modelId}" advertised durations (${hint.supportedDurations.join(', ')}s).`,
+            fixHint: `Align durationSec on "${node.id}" to a supported duration (${hint.supportedDurations.join(', ')}s) so quoting and execution match.`,
+          });
+        }
+      }
     }
 
-    const modelHintForVideo = modelId ? modelHints.get(modelId.toLowerCase()) : undefined;
+    const modelHintForVideo = modelId ? lookupModelHint(modelId, modelHints) : undefined;
     if (
       type === 'video'
       && (mode === 'image-to-video' || mode === 'i2v' || mode === 'first-last-frame' || mode === 'flf')
@@ -1107,10 +1173,33 @@ export function runTvCanvasAudit(
 
   if (castingNodes.length > 0) {
     const keyframeNodes = sharedKeyframeNodes;
+    const keyframeNodeIds = new Set(keyframeNodes.map(n => n.id));
+
+    const castingFeedsDownstreamVisual = (castNodeId: string): boolean => {
+      const visited = new Set<string>([castNodeId]);
+      const queue: string[] = [castNodeId];
+      while (queue.length > 0) {
+        const curId = queue.shift()!;
+        for (const { targetNode } of outgoingBySource.get(curId) ?? []) {
+          if (keyframeNodeIds.has(targetNode.id)) return true;
+          const targetType = nodeTypeOf(targetNode);
+          if (targetType === 'video') {
+            const vMode = normalizedModeOf(targetNode);
+            if (vMode === 'reference-to-video' || vMode === 'ref2v' || vMode === 'r2v') return true;
+          }
+          if (!visited.has(targetNode.id) && targetType === 'image') {
+            visited.add(targetNode.id);
+            queue.push(targetNode.id);
+          }
+        }
+      }
+      return false;
+    };
+
+    const orphanCastingNodes = castingNodes.filter(c => !castingFeedsDownstreamVisual(c.id));
+    const linkedCastingCount = castingNodes.length - orphanCastingNodes.length;
 
     if (keyframeNodes.length > 0) {
-      const keyframeNodeIds = new Set(keyframeNodes.map(n => n.id));
-
       const hasUpstreamCastingVisual = (startNodeId: string): boolean => {
         const visited = new Set<string>([startNodeId]);
         const queue: string[] = [startNodeId];
@@ -1121,27 +1210,6 @@ export function runTvCanvasAudit(
             if (!visited.has(sourceNode.id) && ['image', 'stage3d'].includes(nodeTypeOf(sourceNode))) {
               visited.add(sourceNode.id);
               queue.push(sourceNode.id);
-            }
-          }
-        }
-        return false;
-      };
-
-      const castingFeedsDownstreamVisual = (castNodeId: string): boolean => {
-        const visited = new Set<string>([castNodeId]);
-        const queue: string[] = [castNodeId];
-        while (queue.length > 0) {
-          const curId = queue.shift()!;
-          for (const { targetNode } of outgoingBySource.get(curId) ?? []) {
-            if (keyframeNodeIds.has(targetNode.id)) return true;
-            const targetType = nodeTypeOf(targetNode);
-            if (targetType === 'video') {
-              const vMode = normalizedModeOf(targetNode);
-              if (vMode === 'reference-to-video' || vMode === 'ref2v' || vMode === 'r2v') return true;
-            }
-            if (!visited.has(targetNode.id) && targetType === 'image') {
-              visited.add(targetNode.id);
-              queue.push(targetNode.id);
             }
           }
         }
@@ -1164,10 +1232,10 @@ export function runTvCanvasAudit(
         kf => !hasUpstreamCastingVisual(kf.id) && !hasUploadedImageRef(kf),
       );
       const linkedKeyframeCount = keyframeNodes.length - unlinkedKeyframes.length;
-      const orphanCastingNodes = castingNodes.filter(c => !castingFeedsDownstreamVisual(c.id));
       const castingIdList = castingNodes.map(c => `"${c.id}"`).join(', ');
 
-      if (linkedKeyframeCount === 0 && unlinkedKeyframes.length > 0) {
+      // Only escalate to blocking error when NO casting anchor feeds either keyframes or Ref2V videos.
+      if (linkedKeyframeCount === 0 && linkedCastingCount === 0 && unlinkedKeyframes.length > 0) {
         for (const kf of unlinkedKeyframes) {
           issues.push({
             code: 'unlinked_character_reference',
@@ -1196,6 +1264,24 @@ export function runTvCanvasAudit(
             nodeId: kf.id,
             message: `Shot keyframe "${kf.id}" has no incoming character turnaround reference edge; verify whether this shot is intentionally characterless.`,
             fixHint: `If a recurring character appears in "${kf.id}", connect their turnaround node via "ref_image" and set mode "image-to-image".`,
+          });
+        }
+      }
+    } else if (videoShotCount > 0 && linkedCastingCount === 0) {
+      // Zero-keyframe Ref2V canvas where NO character anchor is wired to any reference-to-video node.
+      const hasRef2vVideo = [...nodeById.values()].some(n => {
+        if (nodeTypeOf(n) !== 'video') return false;
+        const m = normalizedModeOf(n);
+        return m === 'reference-to-video' || m === 'ref2v' || m === 'r2v';
+      });
+      if (hasRef2vVideo) {
+        for (const castNode of orphanCastingNodes) {
+          issues.push({
+            code: 'unlinked_character_reference',
+            severity: 'error',
+            nodeId: castNode.id,
+            message: `Character anchor "${castNode.id}" is not wired to any downstream reference-to-video shot on this canvas.`,
+            fixHint: `Connect "${castNode.id}" to its participating reference-to-video node(s) via "ref_image" edges before quoting.`,
           });
         }
       }
@@ -1278,52 +1364,46 @@ function isEndingScene(scene: TvInternalInteractiveScene): boolean {
   return scene.role === 'ending' || Boolean(scene.ending);
 }
 
+function isCanonicalId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0 && id === id.trim();
+}
+
 function collectSceneTransitions(scene: TvInternalInteractiveScene): OutgoingTransition[] {
   const out: OutgoingTransition[] = [];
   if (Array.isArray(scene.choices)) {
     for (const choice of scene.choices) {
-      if (choice && typeof choice.targetNodeId === 'string' && choice.targetNodeId.trim()) {
-        out.push({ targetId: choice.targetNodeId.trim(), kind: 'choice', choiceId: choice.id });
-      } else if (choice) {
-        out.push({ targetId: '', kind: 'choice', choiceId: choice.id });
-      }
+      if (choice) out.push({ targetId: choice.targetNodeId ?? '', kind: 'choice', choiceId: choice.id });
     }
   }
-  if (typeof scene.nextNodeId === 'string' && scene.nextNodeId.trim()) {
-    out.push({ targetId: scene.nextNodeId.trim(), kind: 'next' });
+  if (typeof scene.nextNodeId === 'string' && scene.nextNodeId) {
+    out.push({ targetId: scene.nextNodeId, kind: 'next' });
   }
-  const directTimeoutTarget = typeof scene.timeoutTargetNodeId === 'string' ? scene.timeoutTargetNodeId.trim() : '';
-  if (directTimeoutTarget) {
-    out.push({ targetId: directTimeoutTarget, kind: 'timeout' });
-  }
-  const triggerTimeoutTarget = typeof scene.choiceTrigger?.timeoutTargetNodeId === 'string'
-    ? scene.choiceTrigger.timeoutTargetNodeId.trim()
-    : '';
-  if (triggerTimeoutTarget && triggerTimeoutTarget !== directTimeoutTarget) {
-    out.push({ targetId: triggerTimeoutTarget, kind: 'timeout', choiceId: scene.choiceTrigger?.timeoutChoiceId });
+  const timer = scene.choiceTrigger;
+  if ((timer?.countdownMs ?? 0) > 0 && timer?.timeoutTargetNodeId) {
+    out.push({ targetId: timer.timeoutTargetNodeId, kind: 'timeout', choiceId: timer.timeoutChoiceId });
   }
   if (Array.isArray(scene.events)) {
     for (const ev of scene.events) {
       if (!ev || typeof ev !== 'object') continue;
       for (const targetKey of ['targetNodeId', 'successTargetNodeId', 'failTargetNodeId'] as const) {
         const target = ev[targetKey];
-        if (typeof target === 'string' && target.trim()) {
-          out.push({ targetId: target.trim(), kind: 'event', choiceId: ev.id });
+        if (typeof target === 'string' && target) {
+          out.push({ targetId: target, kind: 'event', choiceId: ev.id });
         }
       }
-      if (typeof ev.hotspot?.targetNodeId === 'string' && ev.hotspot.targetNodeId.trim()) {
-        out.push({ targetId: ev.hotspot.targetNodeId.trim(), kind: 'event', choiceId: ev.id });
+      if (typeof ev.hotspot?.targetNodeId === 'string' && ev.hotspot.targetNodeId) {
+        out.push({ targetId: ev.hotspot.targetNodeId, kind: 'event', choiceId: ev.id });
       }
-      if (typeof ev.qte?.successTargetNodeId === 'string' && ev.qte.successTargetNodeId.trim()) {
-        out.push({ targetId: ev.qte.successTargetNodeId.trim(), kind: 'event', choiceId: ev.id });
+      if (typeof ev.qte?.successTargetNodeId === 'string' && ev.qte.successTargetNodeId) {
+        out.push({ targetId: ev.qte.successTargetNodeId, kind: 'event', choiceId: ev.id });
       }
-      if (typeof ev.qte?.failTargetNodeId === 'string' && ev.qte.failTargetNodeId.trim()) {
-        out.push({ targetId: ev.qte.failTargetNodeId.trim(), kind: 'event', choiceId: ev.id });
+      if (typeof ev.qte?.failTargetNodeId === 'string' && ev.qte.failTargetNodeId) {
+        out.push({ targetId: ev.qte.failTargetNodeId, kind: 'event', choiceId: ev.id });
       }
       if (Array.isArray(ev.branches)) {
         for (const branch of ev.branches) {
-          if (branch && typeof branch.targetNodeId === 'string' && branch.targetNodeId.trim()) {
-            out.push({ targetId: branch.targetNodeId.trim(), kind: 'event', choiceId: branch.id ?? ev.id });
+          if (branch && typeof branch.targetNodeId === 'string' && branch.targetNodeId) {
+            out.push({ targetId: branch.targetNodeId, kind: 'event', choiceId: branch.id ?? ev.id });
           }
         }
       }
@@ -1341,14 +1421,30 @@ export function runTvInteractiveAudit(story: TvInternalInteractiveStoryGraph): T
   const issues: TvAuditIssue[] = [];
   const scenes = Array.isArray(story?.nodes) ? story.nodes : [];
   const sceneById = new Map<string, TvInternalInteractiveScene>();
+  const castIds = new Set<string>();
+  for (const member of story?.cast ?? []) {
+    if (!isCanonicalId(member.id)) {
+      issues.push({
+        code: 'invalid_cast_id', severity: 'error', message: 'A character has an empty or untrimmed id.',
+        fixHint: 'Use a non-empty character id without surrounding whitespace.',
+      });
+      continue;
+    }
+    if (castIds.has(member.id)) issues.push({
+      code: 'duplicate_cast_id', severity: 'error',
+      message: `Multiple characters share the id "${member.id}".`,
+      fixHint: 'Give each character a unique id and update the affected scenes.',
+    });
+    castIds.add(member.id);
+  }
 
   // 1. Index scenes and flag duplicates.
   for (const scene of scenes) {
-    if (!scene || typeof scene.id !== 'string' || !scene.id.trim()) {
+    if (!scene || !isCanonicalId(scene.id)) {
       issues.push({
         code: 'invalid_scene_id',
         severity: 'error',
-        message: 'Interactive story contains a scene with a missing or empty id.',
+        message: 'Interactive story contains a scene with a missing, empty or untrimmed id.',
         fixHint: 'Assign every scene a unique non-empty id.',
       });
       continue;
@@ -1367,7 +1463,7 @@ export function runTvInteractiveAudit(story: TvInternalInteractiveStoryGraph): T
   }
 
   // 2. Check start scene.
-  const startId = str(story?.startNodeId);
+  const startId = story?.startNodeId;
   const hasValidStart = Boolean(startId && sceneById.has(startId));
   if (!hasValidStart) {
     issues.push({
@@ -1388,6 +1484,51 @@ export function runTvInteractiveAudit(story: TvInternalInteractiveStoryGraph): T
   for (const scene of sceneById.values()) {
     if (isEndingScene(scene)) {
       endingIds.push(scene.id);
+    }
+    for (const choice of scene.choices ?? []) {
+      if (!isCanonicalId(choice.id)) issues.push({
+        code: 'invalid_choice_id', severity: 'error', nodeId: scene.id,
+        message: 'A choice has an empty or untrimmed id.',
+        fixHint: 'Use a non-empty choice id without surrounding whitespace.',
+      });
+    }
+    const timer = scene.choiceTrigger;
+    if (timer && (timer.countdownMs ?? 0) > 0) {
+      const choice = timer.timeoutChoiceId && scene.choices?.find(item => item.id === timer.timeoutChoiceId);
+      // Only visible decisions start a countdown. A hidden, locked choice may never appear.
+      if (timer.timeoutChoiceId && !choice) {
+        issues.push({
+          code: 'invalid_timeout_choice', severity: 'error', nodeId: scene.id, choiceId: timer.timeoutChoiceId,
+          message: 'The timeout choice does not exist in this scene.',
+          fixHint: 'Select a timeoutChoiceId from this scene’s choices.',
+        });
+      } else if ((!choice || choice.condition) && !timer.timeoutTargetNodeId) {
+        issues.push({
+          code: 'missing_timeout_target', severity: 'error', nodeId: scene.id,
+          message: 'The countdown has no guaranteed destination.',
+          fixHint: 'Provide an unconditional timeout choice or set timeoutTargetNodeId as a fallback.',
+        });
+      } else if (!scene.choices?.some(item => !item.condition || item.lockedMode !== 'hidden')) {
+        issues.push({
+          code: 'countdown_without_choices', severity: 'error', nodeId: scene.id,
+          message: 'The countdown needs at least one visible choice.',
+          fixHint: 'Keep a choice visible even when locked, or disable the countdown and use nextNodeId.',
+        });
+      }
+    } else if ([timer?.timeoutChoiceId, timer?.timeoutTargetNodeId].some(id => id != null && id !== id.trim())) {
+      // Disabled destinations need not resolve, but stored IDs must still be canonical.
+      issues.push({
+        code: 'invalid_timeout_id', severity: 'error', nodeId: scene.id,
+        message: 'A disabled timer contains an untrimmed destination id.',
+        fixHint: 'Remove surrounding whitespace from timeoutChoiceId and timeoutTargetNodeId.',
+      });
+    }
+    for (const id of scene.characterIds ?? []) {
+      if (!castIds.has(id)) issues.push({
+        code: 'invalid_character_ref', severity: 'error', nodeId: scene.id,
+        message: `Character "${id}" is missing from the cast.`,
+        fixHint: 'Use a character ID from the story cast.',
+      });
     }
     const transitions = collectSceneTransitions(scene);
     const targets: string[] = [];

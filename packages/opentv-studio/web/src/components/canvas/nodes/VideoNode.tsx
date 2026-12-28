@@ -20,6 +20,7 @@ import {
   findCurrentModelForNode,
   resolveNodeModeSwitchPatch,
 } from '@/components/canvas/nodeModeSelection';
+import { getJobCloudMeta, isSettledTransferPendingJob } from '@/api/cloudJobs';
 import { pendingOrderNotice, videoOrders } from '@/i18n/video-orders';
 import {
   detectAspectRatioMismatch,
@@ -28,6 +29,8 @@ import {
 } from '@/components/canvas/canvasGuardrails';
 import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
+import { cloudVideoCheck } from '@/store/videoRecovery';
+import { nodeKey } from '@/store/cloudFailures';
 import { formatMediaTime } from '@/utils/mediaPlayback';
 import {
   formatShortModelName,
@@ -117,7 +120,7 @@ const VideoTransportHud: React.FC<VideoTransportHudProps> = ({
 export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const nodeData = data as CanvasNodeData;
   const locale = useAppStore((s) => s.locale);
-  const { canvasAudit } = useI18n();
+  const { canvasAudit, videoRecovery } = useI18n();
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvas = useAppStore((s) => s.getActiveCanvas());
   const projectAspectRatio = useAppStore((s) => s.getActiveProject()?.aspectRatio);
@@ -130,9 +133,25 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const pushToast = useAppStore((s) => s.pushToast);
   const isZh = locale === 'zh-CN';
 
-  const order = useAppStore(s => s.getActiveProject()?.videoOrders?.findLast(o =>
-    o.canvasId === s.activeCanvasId && o.nodeId === id && o.waitTimedOut &&
-    (o.status === 'pending' || o.status === 'succeeded')));
+  const failedJob = useAppStore(s => {
+    const latest = s.cloudOutcomes.get(nodeKey(s.activeProjectId, s.activeCanvasId, id));
+    const jobId = latest ? latest.id : nodeData.status === 'error' && nodeData.lastJobId;
+    return jobId ? s.jobs.find(j => j.projectId === s.activeProjectId && j.canvasId === s.activeCanvasId
+      && j.nodeId === id && j.id === jobId) : undefined;
+  });
+  const activeNodeJob = useAppStore(s => s.jobs.find(j =>
+    j.projectId === s.activeProjectId
+    && j.canvasId === s.activeCanvasId
+    && j.nodeId === id
+    && !j.finishedAt
+    && j.status === 'running'));
+  const activeNodeJobMeta = activeNodeJob ? getJobCloudMeta(activeNodeJob) : undefined;
+  const settledTransferPending = isSettledTransferPendingJob(activeNodeJob);
+  const localOrder = useAppStore(s => s.getActiveProject()?.videoOrders?.findLast(o =>
+    o.canvasId === s.activeCanvasId && o.nodeId === id &&
+    (!settledTransferPending || (o.jobId ?? o.id) === activeNodeJob?.id) &&
+    (o.status === 'succeeded' || ((o.waitTimedOut || settledTransferPending) && o.status === 'pending'))));
+  const order = settledTransferPending ? localOrder : cloudVideoCheck(failedJob) ?? localOrder;
   // An unconfirmed order for other settings: nothing was submitted for the current ones.
   const switchedOrder = useAppStore(s => {
     const project = s.getActiveProject();
@@ -323,6 +342,33 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   ];
   const activeVideoMode = nodeData.mode ? normalizeVideoMode(nodeData.mode) : '';
 
+  const checkBelowPreview = order?.status === 'failed' && !videoUrl;
+  const taskId = order?.taskId || activeNodeJobMeta?.upstreamTaskId;
+  const orderNotice = (settledTransferPending || (order && (order.status === 'failed' || order.status === 'succeeded' || nodeData.status !== 'running'))) && (
+    <div role="status" className="nodrag" data-testid={settledTransferPending ? 'video-settled-transfer-recovery' : undefined}
+      style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
+      <div>{settledTransferPending ? copy.settledTransferNotice
+        : order?.status === 'failed' ? videoRecovery.check(order.taskId)
+        : order?.status === 'pending' ? pendingOrderNotice(copy, order.waitTimedOut) : copy.ready}</div>
+      {order?.status !== 'failed' && taskId && <div className="otv-muted">{taskId}</div>}
+      {order?.supersededBy && <div className="otv-muted">{copy.superseded}</div>}
+      <Button type="button" size="sm" variant="secondary" disabled={checking}
+        data-testid="check-video-task"
+        onClick={async e => {
+          e.stopPropagation();
+          const targetId = order?.id ?? activeNodeJob?.id;
+          if (!targetId) return;
+          setChecking(true);
+          try {
+            if (order?.status === 'failed') await recoverVideoOrder(targetId);
+            else await recoverVideoOrder(targetId, activeCanvas?.id);
+          } finally { setChecking(false); }
+        }}>
+        {order?.status === 'failed' ? copy.checkOriginal : settledTransferPending || order?.status !== 'pending' ? copy.recover : copy.query}
+      </Button>
+    </div>
+  );
+
   return (
     <NodeFrame
       id={id}
@@ -362,22 +408,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             </Button>
           </div>
         </div>
-      ) : order && nodeData.status !== 'running' && (
-        <div role="status" className="nodrag" style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
-          <div>{order.status === 'pending' ? pendingOrderNotice(copy, order.waitTimedOut) : copy.ready}</div>
-          <div className="otv-muted">{order.taskId}</div>
-          {order.supersededBy && <div className="otv-muted">{copy.superseded}</div>}
-          <Button type="button" size="sm" variant="secondary" disabled={checking}
-            data-testid="check-video-task"
-            onClick={async e => {
-              e.stopPropagation();
-              setChecking(true);
-              try { await recoverVideoOrder(order.id); } finally { setChecking(false); }
-            }}>
-            {order.status === 'pending' ? copy.query : copy.recover}
-          </Button>
-        </div>
-      )}
+      ) : !checkBelowPreview && orderNotice}
       {videoUrl ? (
         <div
           className="otv-media-stage otv-video-stage"
@@ -449,6 +480,7 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           </div>
         </div>
       )}
+      {checkBelowPreview && orderNotice}
     </NodeFrame>
   );
 };

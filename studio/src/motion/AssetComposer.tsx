@@ -4,8 +4,7 @@ import { useComposerUploads } from './useComposerUploads';
 import './signupGrant.css';
 import { trackNb3GiftJob } from './nb3GiftRefresh';
 import { getPrivateSwrIdentity } from './swrCache';
-import { NB3_FLAGSHIP_MODEL, NB3_LITE_MODEL } from '../../../shared/signup-grant';
-import { signupGrantImageModel, signupImageParameters } from '../../../shared/signup-grant';
+import { NB3_FLAGSHIP_MODEL, NB3_LITE_MODEL, signupGrantImageModel, signupImageParameters } from '../../../shared/signup-grant';
 import { useCreationModels } from './useCreationModels';
 import { Button } from 'open-design-ui/button';
 import * as tracking from './pageTracking';
@@ -22,22 +21,20 @@ import { Skeleton } from '../components/ui/Skeleton';
 import { RemixIcon } from '../icons/RemixIcons';
 import { gatewayRequest, type Modality } from './gatewayClient';
 import { assetRequest } from './assetClient';
-import { IconButton } from 'open-design-ui/icon-button';
 import { AssetTaskHistory } from './AssetTaskHistory';
 import type { AssetChatSummary, AssetTaskMode } from './assetTasks';
 import { openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
 import {
-  armGuestStudioAutoSubmit,
   clearGuestStudioAutoSubmit,
   currentReturnToPath,
-  hasPendingGuestStudioAutoSubmit,
   savePersistedStudioDraft,
 } from './authRecoveryStore';
-import { startAccountLogin, startSignupGrantLogin } from './accountLogin';
+import { useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
+import { startSignupGrantLogin } from './accountLogin';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
-import { isDesktopApp } from '../utils/platformHost';
 import { useAccountSummary } from './AccountSettings';
-import { isResolutionLockedForComposer } from './ResolutionLockBadge';
+import { nanoBananaAvailabilityMessage } from './nanoBananaHubNotice';
+import { exceedsResolutionCap, imageResolutionCap, imageResolutionCapForModel } from '../../../shared/image-resolution-cap';
 import { AssetConversation } from './AssetConversation';
 import { AssetGenerationCard, creationKinds } from './AssetCreationVisuals';
 import { ConcurrencyQueueUpgradeBar } from './monetization/ConcurrencyQueueUpgradeBar';
@@ -62,19 +59,20 @@ import { FieldTextarea } from '../components/ui/FormField';
 import { Select } from '../components/ui/Select';
 import { SelectArrow } from '../components/ui/SelectArrow';
 import { attachableReferenceLimit } from './creationModels';
-import { isOpenDesignProvider, isUnifiedCloudGateway, modelFamilyLabel, needsUnifiedCloudMediaUpgrade, openDesignImageModelTier, providerDisplayName } from './imageMenuModels';
+import { isOpenDesignProvider, isUnifiedCloudGateway, modelFamilyLabel, needsUnifiedCloudMediaUpgrade, openDesignImageModelTier, providerDisplayName, scopedImageAccess } from './imageMenuModels';
 import { hubIdForModelSpec, isModelHubId, matchesModelHubText, modelHubLatestModel } from './modelHubMeta';
 import { registeredProvider } from '../../../shared/provider-registry';
 import { ProviderSetupNotice } from './ProviderSetupNotice';
 import { setPendingAttribution } from './entitlementAttribution';
-import { detectMonetizationGateFromError, handleMonetizationGateError, openBalanceGate, openResolutionGate } from './monetization/monetizationGateBus';
+import { detectMonetizationGateFromError, handleMonetizationGateError, openResolutionGate, requiredPlanForResolution } from './monetization/monetizationGateBus';
+import { openModelPickerPricing } from './ModelPickerMenu';
 import { newCampaignEntryId } from './campaignAttribution';
 import { saveUpgradeIntent } from './upgradeIntent';
 import { useV2RouteContext } from '../router/V2RouteContext';
 import { StudioFreeGateCard } from './monetization/StudioFreeGateCard';
 import { send } from './reporting';
 import { generationSource, reportSeedanceRequests, type RemixSource } from './seedanceTracking';
-import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './trackingV2';
+import { trackV2ElementClicked, trackV2ElementViewed, trackV2ElementViewedWithEntryId } from './trackingV2';
 import { normalizeHookId, sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import type { V2Page, V2PageScene } from '../../../tracking/v2/enums.ts';
 import { getStudioRandomInspirations, pickNextRandomInspiration } from '../super-agent/studioPromptStarters';
@@ -206,7 +204,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const prevModelSwitchRef = useRef<{ sceneId?: string; refCount: number; modelId?: string; modelLabel?: string; modelLimit: number } | undefined>(undefined);
   const selectedTask = history.tasks.find(task => task.key === history.selectedKey);
   const switching = busy || agentSending || selectingTask;
-  const { available, selected, choices, compatible, preferred, accountPrompt } = resolvedModels;
+  const { available, selected, choices, compatible, preferred, accountPrompt, grantOnly, grantLimit } = resolvedModels;
   const unifiedCloudOnly = isUnifiedCloudGateway(gateway?.status.providers);
   const cloudFeatureUnavailable = featureMode && unifiedCloudOnly && !available.length;
   const nb3Hub = draft.preferredModel === 'hub:nano-banana-3';
@@ -222,29 +220,20 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const grantState = nb3Provider?.signupGrantState === 'active' && Date.parse(nb3Provider.signupGrantExpiresAt ?? '') <= Date.now()
     ? 'expired' : nb3Provider?.signupGrantState;
   const giftDoesNotCoverLite = grantState === 'active' && nb3Provider?.signupGrantCoversLite === false;
-  const refreshGift = nb3Provider?.plan === 'free' && (grantState === 'none' || grantState === 'expired' || grantState === 'exhausted');
-  const nb3WithoutGiftStatus = Boolean(selected && (nb3Hub || nb3Model) && grantState === 'unknown');
+  const refreshGift = grantState === 'none' || grantState === 'expired' || grantState === 'exhausted';
+  const uncertainFunding = selected?.provider === 'opendesign' && selected.modality === 'image'
+    && (account?.billingUnavailable || nb3Provider?.mediaEntitlement === 'unknown'
+      || (grantState === 'unknown' && !(hasFreeWalletMediaAccess(nb3Provider) && scopedImageAccess(selected, gateway?.status.providers ?? []))));
   const nb3LiteCatalogUnavailable = nb3Blocked && grantState === 'unknown'
     && (modelId ?? preferred?.id) !== `opendesign:${NB3_FLAGSHIP_MODEL}`;
   const nb3GrantMessage = nb3Blocked && !nb3FlagshipLocked
-    ? nb3LiteCatalogUnavailable
-      ? 'Nano Banana 3 Lite is not currently available for this workspace.'
-      : nb3Provider?.plan === 'go' || (modelId ?? preferred?.id) === `opendesign:${NB3_FLAGSHIP_MODEL}`
-        ? 'Nano Banana 3 is not currently available for this workspace. Sync models and try again.'
-        : grantState === 'expired'
-          ? 'Your signup gift has expired.'
-          : grantState === 'exhausted' || grantState === 'none'
-            ? 'No active signup gift remains.'
-            : giftDoesNotCoverLite ? 'This signup gift does not cover Nano Banana 3 Lite.'
-            : 'Nano Banana 3 Lite is not currently available for this workspace. Sync models and try again.'
-    : undefined;
-  const nb3SingleImage = (hostedGuest && nb3Hub) || (nb3FreeContext && nb3Provider?.plan === 'free');
-  const {
-    currentGrantModel, hasGrantModel, imageGrantState, exhaustedGrant, openGrantPricing, openGrantTopUp, isLockedGrantParameter, showGrantWarning,
-  } = useComposerGrant({
-    grant, activeGrant, account, model: selected ?? preferred, available, gatewayReady: Boolean(gateway), locale, trackingPage, effectiveStudioId, onError,
+    ? nanoBananaAvailabilityMessage(grantState, nb3LiteCatalogUnavailable, giftDoesNotCoverLite) : undefined;
+  const nb3SingleImage = (hostedGuest && nb3Hub) || (nb3FreeContext && selected?.imageAccess !== 'catalog' && grantState === 'active');
+  const { currentGrantModel, hasGrantModel, imageGrantState, exhaustedGrant, openGrantPricing, openGrantTopUp, isLockedGrantParameter, showGrantWarning, trackFreeGenerateClick } = useComposerGrant({
+    grant, activeGrant, account, model: selected ?? preferred, referenceCount: draft.references.length, available, gatewayReady: Boolean(gateway), locale, trackingPage, effectiveStudioId, onError, selectedModelKey: selected?.id, v2Page, v2Scene,
+    freeGenerateVisible: active && !(isDock && dockCollapsed) && !hostedGuest && Boolean(selected) && !draft.references.length && !routeCtx.suppressed, v2Studio: v2StudioCtx.studio, v2WorkType: v2StudioCtx.workType,
   });
-  const showStudioBatch = !currentGrantModel && !nb3SingleImage && !draft.target && (isDock || isVideoSidebar);
+  const showStudioBatch = !grantOnly && !currentGrantModel && !nb3SingleImage && !draft.target && (isDock || isVideoSidebar);
   const cloudMediaLocked = !hasGrantModel && !nb3Blocked && !hasFreeWalletMediaAccess(nb3Provider) && (needsUnifiedCloudMediaUpgrade(gateway?.status.providers)
     || (unifiedCloudOnly && !available.length && nb3Provider?.mediaEntitlement === 'not-included'));
   const cloudUpgradeNeeded = cloudMediaLocked && !studio?.guestPreview && !hostedGuest && !exhaustedGrant;
@@ -264,14 +253,18 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       : !available.length && accountProvider?.available && accountProvider.mediaEntitlement === 'not-included',
   );
   const accountPlan = selected?.provider === 'account' ? preferredProvider?.plan?.trim().toLowerCase() : undefined;
-  const highResLockedForPlan = Boolean(
-    selected?.provider === 'account'
+  const imageCap = currentGrantModel || selected?.modality !== 'image' ? undefined
+    : selected.provider === 'account' ? imageResolutionCapForModel(accountProvider?.imageResolutionLimits, selected.modelId)
+    : cloudWeb && unifiedCloudOnly && selected.provider === 'opendesign' ? imageResolutionCap(account, selected.modelId) : undefined;
+  const videoHighResLocked = Boolean(
+    selected?.modality === 'video' && selected.provider === 'account'
       && (accountNotIncluded || (accountPlan && !['pro', 'max', 'ultra', 'team', 'enterprise'].includes(accountPlan))),
   );
-  const isLockedHighRes = (value: string) => isResolutionLockedForComposer(value, draft.modality, account, selected?.modelId ?? selected?.id, accountPlan, accountNotIncluded, highResLockedForPlan);
+  const isLockedHighRes = (value: string) => selected?.modality === 'image'
+    ? exceedsResolutionCap(value, imageCap) : videoHighResLocked && /^(2k|4k|8k|2160p|1440p)$/i.test(value.trim());
   const capabilityMaxReferences = scene?.id === 'text-to-video' ? undefined : activeCapability?.input.maxReferences;
   const referenceModel = selected ?? lockedPreview;
-  const referenceLimit = Math.min(referenceModel ? modelReferenceLimit(referenceModel) : 0, featureRule?.maxReferences ?? Infinity, capabilityMaxReferences ?? Infinity);
+  const referenceLimit = Math.min(grantLimit, referenceModel ? modelReferenceLimit(referenceModel) : 0, featureRule?.maxReferences ?? Infinity, capabilityMaxReferences ?? Infinity);
   const maximumReferences = selected ? referenceLimit : 0;
   const attachableReferences = scene ? attachableReferenceLimit(resolvedModels, scene, runtimeCapabilities) : maximumReferences;
   const showReferenceSection = Boolean(scene && (needsImage(scene) || ((scene.modality === 'image' || scene.modality === 'video' || Boolean(videoFeature)) && maximumReferences > 0)));
@@ -368,6 +361,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   };
   const capabilityBlocked = Boolean(activeCapability && (activeCapability.status !== 'live' || !activeCapability.channels.gui));
   const minimumReferences = Math.max(
+    currentGrantModel?.textToImage === false ? 1 : 0,
     activeCapability?.input.minReferences ?? 0,
     featureRule?.minReferences ?? (scene && needsImage(scene) ? 1 : 0),
   );
@@ -448,7 +442,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     if (exhaustedGrant) { openGrantPricing('quota_exhausted'); return; }
     if (!selected || accountNotIncluded || !promptReady || busy || uploadingReferences || invalidReferences || capabilityBlocked) return;
     // Recheck the absolute expiry at click time even when an idle tab hasn't rerendered.
-    if (nb3FreeContext && !isModelRunnableOnProvider(selected, gateway?.status.providers ?? [])) {
+    if ((nb3FreeContext || selected.imageAccess === 'grant') && !isModelRunnableOnProvider(selected, gateway?.status.providers ?? [])) {
       void refreshAccount(true).then(() => notifyProvidersChanged());
       return;
     }
@@ -464,13 +458,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       const outputRecord = parsed.output && typeof parsed.output === 'object' && !Array.isArray(parsed.output)
         ? parsed.output as { resolution?: unknown }
         : undefined;
-      const effectiveResolution = typeof parsed.resolution === 'string'
-        ? parsed.resolution
-        : typeof outputRecord?.resolution === 'string'
-          ? outputRecord.resolution
-          : undefined;
-      if (effectiveResolution && isLockedHighRes(effectiveResolution)) {
-        const resField = ((draft.references.length > 0 ? generationOptions(selected, true) : undefined) ?? selected.generationOptions)?.fields.find(field => field.key === 'resolution');
+      const effectiveResolution = [parsed.resolution, outputRecord?.resolution, selected.modality === 'image' ? parsed.size : undefined]
+        .find((value): value is string => typeof value === 'string' && isLockedHighRes(value));
+      if (effectiveResolution) {
+        const resField = ((draft.references.length > 0 ? generationOptions(selected, true) : undefined) ?? selected.generationOptions)?.fields.find(field => field.key === 'resolution' || field.key === 'size');
         const resLabel = formatResolutionLabel(resField?.choices?.find(choice => choice.value === effectiveResolution)?.label ?? effectiveResolution);
         openResolutionGate({ resolutionLabel: resLabel, pageName: trackingPage, studioId: effectiveStudioId, modality: draft.modality });
         return;
@@ -493,9 +484,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         throw new Error(t('One or more attached reference images are unavailable. Please re-attach and try again.'));
       }
       // Match MCP funding on the final request, including restored drafts and nested output resolution.
-      const coveredByGrant = currentGrantModel && !submittedReferences.length
-        && Boolean(signupImageParameters(currentGrantModel, submittedParameters, false));
-      if (currentGrantModel && !coveredByGrant) {
+      const coveredByGrant = !draft.target && (currentGrantModel
+        ? Boolean(signupImageParameters(currentGrantModel, submittedParameters, false, submittedReferences.length))
+        : grantOnly && !submittedReferences.length);
+      if ((grantOnly || currentGrantModel) && !coveredByGrant) {
         openGrantPricing('plan_locked');
         return;
       }
@@ -503,16 +495,19 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       validateGenerationOptions(selected, resolvedSubmitParams, submittedReferences.length > 0);
       assertOpenDesignMediaRequestParameters(selected, resolvedSubmitParams, prompt);
       const nativeCountField = ((draft.references.length > 0 ? generationOptions(selected, true) : undefined) ?? selected.generationOptions)?.fields.find(field => field.presentation === 'count');
-      const runCount = !currentGrantModel && !nb3SingleImage && !nativeCountField && !draft.target && (isDock || isVideoSidebar)
+      const runCount = showStudioBatch && !nativeCountField
         ? Math.max(1, Math.min(4, batchCount))
         : 1;
+      const submittedMode = draft.modality === 'video' && submittedReferences.length > 0 && selected.mode === 'text-to-video'
+        ? 'image-to-video'
+        : selected.mode;
       const baseRequest = {
         action: 'generate' as const,
         ...(coveredByGrant ? { requireSignupGrant: true } : {}),
         modality: draft.modality,
         prompt,
         model: selected.id,
-        mode: selected.mode,
+        mode: submittedMode,
         parameters: submittedParameters,
         ...(submittedCapabilityId ? { capabilityId: submittedCapabilityId } : {}),
         ...(Object.keys(effectiveCapabilityOptions).length ? { capabilityOptions: effectiveCapabilityOptions } : {}),
@@ -521,6 +516,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       };
       const requestIds = Array.from({ length: runCount }, () => crypto.randomUUID());
       if (!autoRetry && draft.modality === 'video') reportSeedanceRequests(requestIds, selected.modelId, sourceContext, v2Page, v2Scene, v2StudioCtx);
+      if (!autoRetry && coveredByGrant && !submittedReferences.length) trackFreeGenerateClick(selected.modelId);
       const createJob = (requestId: string) => assetRequest<{ job: GenerationJob }>({ ...baseRequest, requestId });
       if (runCount <= 1) {
         const result = await createJob(requestIds[0]);
@@ -584,115 +580,33 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   };
   submitRef.current = submit;
   const autoSubmitDraftKey = studio?.draftKey ?? (cloudWeb ? 'assets/create' : undefined);
-  const signInInFlightRef = useRef(false);
-  const signInUnlockTimerRef = useRef<number | null>(null);
-  const armedSignInRef = useRef<{ draftKey: string; returnTo: string } | null>(null);
-  const hostedGuestRef = useRef(hostedGuest);
-  hostedGuestRef.current = hostedGuest;
-  const clearSignInUnlockTimer = () => {
-    if (signInUnlockTimerRef.current !== null) {
-      window.clearTimeout(signInUnlockTimerRef.current);
-      signInUnlockTimerRef.current = null;
-    }
-  };
-  useEffect(() => () => {
-    clearSignInUnlockTimer();
-    const armed = armedSignInRef.current;
-    if (armed && hostedGuestRef.current && currentReturnToPath() !== armed.returnTo) {
-      clearGuestStudioAutoSubmit(armed.draftKey);
-    }
-  }, []);
-  useEffect(() => {
-    const armed = armedSignInRef.current;
-    if (armed && hostedGuest && (!active || armed.draftKey !== autoSubmitDraftKey)) {
-      clearSignInUnlockTimer();
-      clearGuestStudioAutoSubmit(armed.draftKey);
-      armedSignInRef.current = null;
-      signInInFlightRef.current = false;
-      setBusy(false);
-      return;
-    }
-    if (!hostedGuest || !autoSubmitDraftKey || signInInFlightRef.current) return;
-    clearGuestStudioAutoSubmit(autoSubmitDraftKey);
-  }, [active, hostedGuest, autoSubmitDraftKey]);
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onPageHide = () => {
-      clearSignInUnlockTimer();
-    };
-    const onPageShow = (event: PageTransitionEvent) => {
-      if (!event.persisted) return;
-      clearSignInUnlockTimer();
-      signInInFlightRef.current = false;
-      if (mounted.current) setBusy(false);
-      if (hostedGuestRef.current) {
-        const keyToClear = armedSignInRef.current?.draftKey ?? autoSubmitDraftKey;
-        if (keyToClear) clearGuestStudioAutoSubmit(keyToClear);
-        armedSignInRef.current = null;
-      }
-    };
-    window.addEventListener('pagehide', onPageHide);
-    window.addEventListener('pageshow', onPageShow);
-    return () => {
-      window.removeEventListener('pagehide', onPageHide);
-      window.removeEventListener('pageshow', onPageShow);
-    };
-  }, [autoSubmitDraftKey]);
+  const { signInInFlightRef, runGuestSignIn } = useGuestStudioSignIn({
+    active, isGuest: hostedGuest, draftKey: autoSubmitDraftKey, cloudWeb, mountedRef: mounted,
+    setBusy, onError, errorMessage: t('Could not update account'),
+  });
   const signInToGenerate = async () => {
     if (signInInFlightRef.current || busy) return;
     const draftKey = !draft.target ? autoSubmitDraftKey : undefined;
     if (draftKey) {
-      const draftToPersist: AssetDraft = {
+      savePersistedStudioDraft(draftKey, {
         ...draft,
         batchCount: showStudioBatch && batchCount > 1 ? batchCount : undefined,
-      };
-      savePersistedStudioDraft(draftKey, draftToPersist);
-      if (promptReady && draft.references.length >= minimumReferences) {
-        armGuestStudioAutoSubmit(draftKey, modelId || parameterModel?.id);
-        armedSignInRef.current = { draftKey, returnTo: currentReturnToPath() };
-      } else {
-        clearGuestStudioAutoSubmit(draftKey);
-        armedSignInRef.current = null;
-      }
+      });
     }
     const hookId = 'studio_generate';
     const entryId = signInGateEntryIdRef.current ?? tracking.newTrackingId();
     const workType = draft.modality === 'video' ? 'motion' : draft.modality === 'image' ? 'design' : 'none';
     send('ui_click', { page_name: trackingPage, area: 'asset_create', element: 'sign_in', hook_id: hookId, entry_id: entryId, studio_id: effectiveStudioId, modality: draft.modality });
     trackV2ElementClicked({ page: v2Page, scene: v2Scene, area: 'composer', element: 'sign_in', hook_id: 'onboarding_signin', entry_id: entryId }, { studio: effectiveStudioId, workType });
-    let keepLocked = false;
-    signInInFlightRef.current = true;
-    setBusy(true);
-    try {
-      await startAccountLogin({ hookId, entryId, studioId: effectiveStudioId, modality: draft.modality, workType });
-      keepLocked = cloudWeb && !isDesktopApp();
-      if (keepLocked && typeof window !== 'undefined') {
-        clearSignInUnlockTimer();
-        // Unlock the CTA if the user aborts a slow navigation (e.g. Esc) while keeping
-        // auto-submit armed for legitimate redirects that simply take >8s.
-        signInUnlockTimerRef.current = window.setTimeout(() => {
-          signInUnlockTimerRef.current = null;
-          signInInFlightRef.current = false;
-          if (mounted.current) setBusy(false);
-        }, 8000);
-      }
-    } catch {
-      clearSignInUnlockTimer();
-      armedSignInRef.current = null;
-      if (draftKey) clearGuestStudioAutoSubmit(draftKey);
-      if (mounted.current) onError(t('Could not update account'));
-    } finally {
-      if (!keepLocked) {
-        clearSignInUnlockTimer();
-        signInInFlightRef.current = false;
-        if (mounted.current) setBusy(false);
-      }
-    }
+    await runGuestSignIn({
+      draftKey, shouldArm: promptReady && draft.references.length >= minimumReferences,
+      armModelId: modelId || parameterModel?.id, hookId, entryId,
+      studioId: effectiveStudioId, modality: draft.modality, workType,
+    });
   };
   useEffect(() => {
-    // A different model or uncertain gift funding requires explicit confirmation.
     const missingModel = !hostedGuest && modelId && gateway && !gateway.models.some(model => model.id === modelId);
-    if (autoSubmitDraftKey && active && (nb3WithoutGiftStatus || missingModel || (!hostedGuest && failed))) {
+    if (autoSubmitDraftKey && active && (uncertainFunding || missingModel || (!hostedGuest && failed))) {
       clearGuestStudioAutoSubmit(autoSubmitDraftKey);
       return;
     }
@@ -700,16 +614,29 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         && (nb3FlagshipLocked || giftDoesNotCoverLite || grantState === 'none' || grantState === 'expired' || grantState === 'exhausted')) {
       clearGuestStudioAutoSubmit(autoSubmitDraftKey);
     }
-    if (!autoSubmitDraftKey || !active || hostedGuest || busy || uploadingReferences || !selected || accountNotIncluded || !promptReady || invalidReferences || capabilityBlocked) return;
-    if (!hasPendingGuestStudioAutoSubmit(autoSubmitDraftKey, Date.now(), selected.id)) return;
-    clearGuestStudioAutoSubmit(autoSubmitDraftKey);
-    void submitRef.current();
-  }, [gateway, failed, modelId, active, hostedGuest, busy, uploadingReferences, selected, accountNotIncluded, promptReady, invalidReferences, capabilityBlocked, autoSubmitDraftKey, nb3Blocked, nb3FlagshipLocked, giftDoesNotCoverLite, grantState, nb3WithoutGiftStatus, account?.state]);
+  }, [gateway, failed, modelId, active, hostedGuest, autoSubmitDraftKey, nb3Blocked, nb3FlagshipLocked, giftDoesNotCoverLite, grantState, uncertainFunding, account?.state]);
+  const assetAutoSubmitReady = Boolean(
+    active && !hostedGuest && !busy && !uploadingReferences && selected && !accountNotIncluded
+    && promptReady && !invalidReferences && !capabilityBlocked && !uncertainFunding && !failed
+    && !(modelId && gateway && !gateway.models.some(model => model.id === modelId)),
+  );
+  useGuestStudioAutoSubmit({
+    draftKey: autoSubmitDraftKey, snapshot: JSON.stringify([draft.target ? null : draft, mode, scene?.id, modelId, batchCount, parameterDrafts, videoMediaMode]),
+    ready: assetAutoSubmitReady,
+    modelId: selected?.id,
+    onTrack: (key, selectedId) => {
+      if (routeCtx.suppressed) return;
+      trackV2ElementViewed({
+        page: v2Page, scene: v2Scene, area: 'onboarding', element: 'handoff', hook_id: 'onboarding_signin',
+      }, { ...v2StudioCtx, viewKey: `guest_studio_autosubmit:${key}:${selectedId}` });
+    },
+    onSubmit: () => submitRef.current(),
+  });
   const referenceControls = (items: AssetDraft['references'], update: (references: AssetDraft['references']) => void, maximum = Infinity) => <div className="om-asset-references"><Button variant="plain" className="om-nav-item om-creation-reference" onClick={() => onReference()} disabled={items.length >= maximum}><RiAddLine size={16} />{t('Reference asset')}</Button>{items.map(item => <Button variant="plain" key={`${item.reference.assetId}/${item.reference.versionId}/${item.reference.role ?? ''}`} className="om-badge om-nav-item" onClick={() => update(items.filter(r => r !== item))} aria-label={t('Remove reference: {name}', { name: item.name })}><RiImageLine size={14} /><span>{item.name}</span><RiCloseLine size={14} /></Button>)}</div>;
   const references = referenceControls(draft.references, references => setDraft({ ...draft, references }), maximumReferences);
 
   const providerSettingsButton = modelProvidersEnabled
-    ? <IconButton variant="plain" className="om-nav-item" aria-label={t('Model providers')} onClick={openModelSettings} icon={<RiSettings3Line size={15} />} />
+    ? <Button variant="plain" className="om-nav-item" aria-label={t('Model providers')} onClick={openModelSettings}><RiSettings3Line size={15} /></Button>
     : null;
   const providerHeading = <div className="om-creation-row"><span className="om-eyebrow">{t('Provider')}</span>{providerSettingsButton}</div>;
   const modelHeading = <div className="om-creation-row"><span className="om-eyebrow">{t('Generation model')}</span>{providerSettingsButton}</div>;
@@ -1001,7 +928,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         hook_id: 'model_switcher_gate',
         entry_id: entryId,
       },
-      { studio: effectiveStudioId },
+      v2StudioCtx,
     );
     if (hostedGuest) {
       const savedDraft = Boolean(autoSubmitDraftKey && !draft.target);
@@ -1020,27 +947,26 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         draftPreserved: savedDraft && Boolean(draft.prompt.trim()),
         returnTo: currentReturnToPath(),
         attribution: { studioId: effectiveStudioId, modality: draft.modality },
-      });
+      }, { signInClickReported: true });
       return;
     }
-    openBalanceGate({
-      reason: 'plan_not_included',
-      requiredPlan: openDesignImageModelTier(lockedModel) === 'pro' ? 'pro' : 'plus',
-      pageName: trackingPage,
+    openModelPickerPricing({
+      locale,
+      entryId,
       studioId: effectiveStudioId,
       modality: draft.modality,
-      entryId,
-      hookId: 'model_picker_upgrade',
+      recommendedPlan: openDesignImageModelTier(lockedModel) === 'pro' ? 'pro' : 'plus',
+      account,
     });
   };
   const renderModelPicker = (imageDock?: ComponentProps<typeof CreationModelPicker>['imageDock']) => studio?.guestPreview && !imageDock
-    ? <GenerationModelPickers signupOffer={guestOffer} models={compatible} preferred={preferred} modelHeading={studioModelHeading} disabled={!compatible.length} onChoose={chooseModel} />
+    ? <GenerationModelPickers signupOffer={guestOffer} models={compatible} providers={gateway?.status.providers} preferred={preferred} modelHeading={studioModelHeading} disabled={!compatible.length} guestLocked={hostedGuest} onLockedModelClick={openLockedModel} onChoose={chooseModel} />
     : hostedGuest && cloudMediaLocked && !studio?.guestPreview ? null
     : gateway && !failed && (!cloudModelsUnavailable || previewCatalog || studio?.guestPreview) && (studio ? compatible.length > 0 : choices.length > 0) ? (studio
     ? <CreationModelPicker signupOffer={guestOffer ?? activeGrant} imageDock={imageDock} models={compatible} providers={gateway.status.providers} selected={preferred} appearance={formAppearance} layout={pickerLayout} active={active}
       hideProvider={unifiedCloudOnly} suppressCampaign={mediaWorkspace}
-      accountPrompt={accountPrompt} providerHeading={providerHeading} modelHeading={studioModelHeading} disabled={busy} onChoose={chooseModel}
-      runnableModels={previewCatalog ? available : undefined}
+      accountPrompt={hostedGuest && draft.modality === 'image' ? 'sign-in' : accountPrompt} providerHeading={providerHeading} modelHeading={studioModelHeading} disabled={busy} onChoose={chooseModel}
+      runnableModels={previewCatalog || (unifiedCloudOnly && !hostedGuest && draft.modality === 'image') ? available : undefined}
       onLockedModelClick={openLockedModel}
       popupClassName={formPopupClass} onManageProviders={modelProvidersEnabled ? openModelSettings : undefined} onConfigureProvider={configureProvider} />
     : <GenerationModelPickers models={choices} preferred={preferred} modelHeading={modelHeading} disabled={busy} onChoose={chooseModel} />) : <>
@@ -1081,8 +1007,9 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       autoSelected: !modelId,
       preview: studio.guestPreview,
     }) : undefined}
-    onLockedResolutionClick={(_val, labelText, entryId) => {
-      openResolutionGate({ resolutionLabel: labelText, pageName: trackingPage, studioId: effectiveStudioId, modality: draft.modality, ...(entryId ? { entryId } : {}) });
+    onLockedResolutionClick={(val, labelText, entryId) => {
+      const requiredPlan = requiredPlanForResolution([val, labelText].filter(Boolean).join(' / '));
+      openResolutionGate({ resolutionLabel: labelText, requiredPlan, pageName: trackingPage, studioId: effectiveStudioId, modality: draft.modality, ...(entryId ? { entryId } : {}) });
     }}
     onChange={value => {
       setParameterDrafts(current => ({ ...current, [parameterKey]: value }));
@@ -1109,7 +1036,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const generateLabel = t(guestGrantSignup && hostedGuest ? 'Sign in for free images'
     : hostedGuest ? 'Sign in to generate'
     : exhaustedGrant ? 'Upgrade to Plus'
-    : !hostedGuest && busy ? 'Submitting your idea…' : featureRule?.actionLabel ?? kind.action);
+    : !hostedGuest && busy ? 'Submitting your idea…' : (!hostedGuest && currentGrantModel && !draft.references.length) ? 'Free Generate' : featureRule?.actionLabel ?? kind.action);
   const generateButton = guestGrantSignup && hostedGuest ? <Button variant="plain" type="button"
     className="om-button om-creation-submit-button om-creation-login-cta" data-primary {...generateAction}>
     <RiSparklingFill size={16} />{generateLabel}
@@ -1149,10 +1076,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
             <span className={isDock ? 'sr-only' : 'om-scene-source-index'}>{t('Image {index}', { index: index + 1 })}</span>
           ) : null}
           <span className="om-sr-only">{item.name}</span>
-          <IconButton variant="plain" className="om-scene-source-remove" aria-label={removeLabel} icon={removeIcon} onClick={remove} />
+          <Button variant="plain" className="om-scene-source-remove" aria-label={removeLabel} onClick={remove}>{removeIcon}</Button>
         </div> : <div key={key} className="om-scene-source-file">
           {preview}
-          <IconButton variant="plain" aria-label={removeLabel} icon={removeIcon} onClick={remove} />
+          <Button variant="plain" aria-label={removeLabel} onClick={remove}>{removeIcon}</Button>
         </div>) : <Button variant="plain" key={key} className="om-nav-item" aria-label={removeLabel} onClick={remove}>
           {preview}{removeIcon}
         </Button>;
@@ -1273,13 +1200,12 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
                           <span className="om-video-frame-scrim" aria-hidden="true" />
                           <span className="om-video-frame-tag">{t('First frame')}</span>
                         </Button>
-                        <IconButton
+                        <Button
                           variant="plain"
                           className="om-video-frame-remove"
                           aria-label={t('Remove reference: {name}', { name: videoFirstFrameItem.name })}
-                          icon={<RiCloseLine size={12} />}
                           onClick={() => removeReference(videoFirstFrameItem)}
-                        />
+><RiCloseLine size={12} /></Button>
                       </>
                     ) : (
                       <Button
@@ -1296,11 +1222,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
                   </div>
                   {videoSupportsEndFrame && (videoFirstFrameItem || videoLastFrameItem) && (
                     <Tooltip label={t('Swap first and end frames')} wrap>
-                      <IconButton
+                      <Button
                         variant="plain"
                         className="om-video-frame-swap"
                         aria-label={t('Swap first and end frames')}
-                        icon={<RiRepeatLine size={13} />}
                         onClick={() => setDraft(current => {
                           const first = current.references.find(item => item.reference.role !== 'last_frame');
                           const last = current.references.find(item => item.reference.role === 'last_frame');
@@ -1310,7 +1235,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
                           if (first) next.push({ ...first, reference: { ...first.reference, role: 'last_frame' } });
                           return { ...current, references: next };
                         })}
-                      />
+><RiRepeatLine size={13} /></Button>
                     </Tooltip>
                   )}
                   {videoSupportsEndFrame || videoLastFrameItem ? (
@@ -1322,13 +1247,12 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
                             <span className="om-video-frame-scrim" aria-hidden="true" />
                             <span className="om-video-frame-tag">{t(videoSupportsEndFrame ? 'End frame' : 'First frame only')}</span>
                           </Button>
-                          <IconButton
+                          <Button
                             variant="plain"
                             className="om-video-frame-remove"
                             aria-label={t('Remove reference: {name}', { name: videoLastFrameItem.name })}
-                            icon={<RiCloseLine size={12} />}
                             onClick={() => removeReference(videoLastFrameItem)}
-                          />
+><RiCloseLine size={12} /></Button>
                         </>
                       ) : (
                         <Button
@@ -1380,13 +1304,12 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
                     <div key={`${assetId}/${versionId}/${item.reference.role ?? ''}`} className="om-scene-source-file om-video-ref-thumb" title={item.name}>
                       <img src={assetMediaUrl(assetId, versionId)} alt="" />
                       <span className="om-sr-only">{item.name}</span>
-                      <IconButton
+                      <Button
                         variant="plain"
                         className="om-video-frame-remove"
                         aria-label={t('Remove reference: {name}', { name: item.name })}
-                        icon={<RiCloseLine size={12} />}
                         onClick={() => removeReference(item)}
-                      />
+><RiCloseLine size={12} /></Button>
                     </div>
                   );
                 })}
@@ -1554,7 +1477,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
               {dockHeader}
               {showCollapseHandle && (
                 <Tooltip label={t('Collapse composer')} wrap>
-                  <IconButton size="xs"
+                  <Button size="xs"
                     variant="ghost"
                     aria-label={t('Collapse composer')}
                     icon={<RiArrowDownSLine size={16} />}
@@ -1593,7 +1516,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
             <div className="om-dock-controls-row">
               {showDockAddButton && (
                 <Tooltip label={t('Choose an asset')} wrap>
-                  <IconButton size="xs"
+                  <Button size="xs"
                     variant="ghost"
                     className="om-dock-add-btn"
                     aria-label={t(uploadingReferences ? 'Uploading…' : 'Choose an asset')}
@@ -1638,8 +1561,8 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       <h2 className="om-sr-only">{t(draft.target ? 'Create a new version' : 'Creative studio')}</h2>
       <div className="om-choice-tabs om-task-modes" role="group" aria-label={t('Task type')}>{(cloudWeb ? ['direct'] as const : ['direct', 'agent'] as const).map(value => <Tooltip label={t(value === 'direct' ? 'Direct generation' : 'Agent conversation')} wrap key={value}><Button variant="plain" className="om-nav-item" aria-pressed={mode === value} aria-label={t(value === 'direct' ? 'Direct generation' : 'Agent conversation')} disabled={switching} onClick={() => onMode(value)}>{value === 'direct' ? <RiSparklingLine size={15} /> : <RiChat1Line size={15} />}<span>{t(value === 'direct' ? 'Generate' : 'Agent')}</span></Button></Tooltip>)}</div>
       <AssetTaskHistory tooltip={selectedTask?.title ?? t('New task')} {...history} trigger={<Button variant="plain" className="om-nav-item om-task-picker" aria-label={t('Select task')} disabled={switching}><span>{selectingTask ? t('Loading tasks…') : selectedTask?.title ?? t('New task')}</span><RiArrowDownSLine size={14} /></Button>} />
-      <Tooltip label={t('New task')} wrap><IconButton size="xs" aria-label={t('New task')} icon={<RiAddLine size={17} />} disabled={switching} onClick={onNew} /></Tooltip>
-      <Tooltip label={t('Close creator')} wrap><IconButton size="xs" aria-label={t('Close creator')} icon={<RiCloseLine size={17} />} onClick={onClose} /></Tooltip>
+      <Tooltip label={t('New task')} wrap><Button variant="ghost" size="xs" aria-label={t('New task')} icon={<RiAddLine size={17} />} disabled={switching} onClick={onNew} /></Tooltip>
+      <Tooltip label={t('Close creator')} wrap><Button variant="ghost" size="xs" aria-label={t('Close creator')} icon={<RiCloseLine size={17} />} onClick={onClose} /></Tooltip>
     </header>}
     {!scene && !cloudWeb && <div className="om-asset-chat-panel" hidden={mode !== 'agent'}><AssetConversation conversationId={taskIds.agent} onChanged={onChatChanged} onStarted={onChatStarted} onSending={setAgentSending} active={active && mode === 'agent'} references={agentReferences.map(r => r.reference)} referenceControls={referenceControls(agentReferences, setAgentReferences)} jobs={jobs} onCancel={onCancel} onView={onView} onRetrySave={onRetrySave} onResume={onResume} onRetryJob={onRetryJob} onError={onError} /></div>}{mode === 'direct' && <>
       {isVideoSidebar ? (

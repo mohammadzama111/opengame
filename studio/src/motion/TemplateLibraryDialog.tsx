@@ -4,7 +4,7 @@ import { buildSuperAgentHandoff } from '../../../shared/capability-hub';
 import '../../../packages/design-system/studio/discovery.css';
 import '../../../packages/design-system/studio/media-detail.css';
 import { withTemplateAttribution } from '../../../shared/template-prompts';
-import { IconButton } from 'open-design-ui/icon-button';
+import { Input } from 'open-design-ui/input';
 import { CategoryStrip } from './CategoryStrip';
 import { TemplateIndustryMenu } from './TemplateIndustryMenu';
 import { collectionFacet, formatCategories, industryCollection, type TemplateCollection } from './templateCollections';
@@ -29,7 +29,7 @@ import { isEditableTemplate, matchesTemplateCategory, type GalleryTemplate } fro
 import { templatePrompt, type IntegrationInfo } from '../../../shared/integration';
 import { useI18n } from '../i18n/I18n';
 import { motionApi } from './useWorkspace';
-import { GalleryFilterPopover, GallerySortMenu, matchesGalleryFilters } from './GalleryFilters';
+import { formatGalleryFacetValue, GalleryFilterPopover, GallerySortMenu, matchesGalleryFilters } from './GalleryFilters';
 import { Skeleton } from '../components/ui/Skeleton';
 import { Tooltip } from '../components/ui/Tooltip';
 import { Popover } from '../components/ui/Popover';
@@ -54,7 +54,7 @@ import type { DetailView, FilterAction, FilterGroup, Placement, Sort } from './t
 import { hasDismissedLocalAgentHandoff, TemplateAiMediaPrepStrip, TemplateCopiedHandoffCard, TemplateHandoffSteps, TemplateOpenRecovery, type TemplateOpenProgress } from './TemplateHandoffInfo';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
 import { TemplateDetailReview, TemplateProductionNotes, TemplateGuideReview, TemplateReviewSpecs } from './TemplateDetailReview';
-import { templateHandoffEnabled, templateHandoffPrompt, preparedTemplateProjects, pendingTemplateProjects, rememberTemplateRequest, forgetTemplateRequest, TemplatePreparationBlockedError, findPreparedTemplate, type PreparedTemplateProject } from './templateHandoff';
+import { templateHandoffEnabled, templateHandoffPrompt, preparedTemplateProjects, pendingTemplateProjects, rememberTemplateRequest, forgetTemplateRequest, TemplatePreparationBlockedError, findPreparedTemplate, requestTemplateSuperAgent, type PreparedTemplateProject } from './templateHandoff';
 import { useAccountSummary } from './AccountSettings';
 import { openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
 import { RiArrowDownSLine, RiArrowLeftLine, RiArrowRightLine, RiArrowRightUpLine, RiCloseLine, RiDownload2Line, RiGitBranchLine, RiInformationLine, RiSearchLine, RiSparklingLine } from "open-design-ui/icons";
@@ -688,25 +688,24 @@ export function TemplateLibraryDialog(props: Props) {
   const searchPlaceholder = t(blackFriday ? 'Search templates…' : props.creators && !props.creator ? 'Search creators' : 'Search templates, creators, styles…');
   const searchLabel = t(props.creators && !props.creator ? 'Search creators' : 'Search templates');
   const useInlineSearch = !chrome || !props.inWorkspace || Boolean(props.creators) || blackFriday;
-  const searchField = <label className="om-field om-search-field">
-    <RiSearchLine size={16} className="motion-icon" />
-    <input ref={search} type="search" maxLength={200} value={query} placeholder={searchPlaceholder} aria-label={searchLabel}
-      onChange={event => setQuery(event.target.value)}
-      onFocus={() => { currentSearchContext.current.activity(); tracking.reportRecoveryAction('search_focus', listContext()); }}
-      onCompositionStart={() => { composing.current = true; setSearchComposing(true); }}
-      onCompositionEnd={event => {
-        composing.current = false;
-        setQuery(event.currentTarget.value);
-        setSearchComposing(false);
-        setSettle(value => value + 1);
-      }}
-      onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) confirmSearch(); }} />
-    {useInlineSearch && <kbd>{searchShortcut}</kbd>}
-  </label>;
+  const searchField = <Input ref={search} size="default" type="search" className="om-search-field"
+    prefix={<RiSearchLine size={16} className="motion-icon text-text-muted" />}
+    suffix={useInlineSearch ? <kbd>{searchShortcut}</kbd> : undefined}
+    maxLength={200} value={query} placeholder={searchPlaceholder} aria-label={searchLabel}
+    onChange={event => setQuery(event.target.value)}
+    onFocus={() => { currentSearchContext.current.activity(); tracking.reportRecoveryAction('search_focus', listContext()); }}
+    onCompositionStart={() => { composing.current = true; setSearchComposing(true); }}
+    onCompositionEnd={event => {
+      composing.current = false;
+      setQuery(event.currentTarget.value);
+      setSearchComposing(false);
+      setSettle(value => value + 1);
+    }}
+    onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) confirmSearch(); }} />;
   const closeLabel = t(props.creators ? 'Close' : 'Close template library');
   const searchActions = <div className="om-control-row om-gallery-header-actions">
     {useInlineSearch && searchField}
-    <Tooltip label={closeLabel}><IconButton size="xs" variant="ghost" ref={libraryClose} className="om-button om-icon-button" disabled={props.busy} onClick={props.onClose} aria-label={closeLabel} icon={<RiCloseLine size={16} className="motion-icon" />} /></Tooltip>
+    <Tooltip label={closeLabel}><Button size="xs" variant="ghost" ref={libraryClose} className="om-button om-icon-button" disabled={props.busy} onClick={props.onClose} aria-label={closeLabel} icon={<RiCloseLine size={16} className="motion-icon" />} /></Tooltip>
   </div>;
   const gallery = !detailOnly && <>
     {!blackFriday && !props.creators && <div className={styles.stickyHeader}>
@@ -735,7 +734,7 @@ export function TemplateLibraryDialog(props: Props) {
           <GallerySortMenu value={sort} options={templateSortOptions} onChange={changeSort} />
         </div>
       </div>
-      {hasFilters && <div className={styles.chips}>{format && <Button variant="plain" onClick={() => props.onCollectionChange?.(null)} aria-label={t('Remove filter {value}', { value: t(formatCategories[format]) })}>{t(formatCategories[format])}<RiCloseLine size={12} className="motion-icon" /></Button>}{brandsOnly && <Button variant="plain" onClick={() => chooseBrands(false)} aria-label={t('Remove filter {value}', { value: t('TOP 100 brands') })}>{t('TOP 100 brands')}<RiCloseLine size={12} className="motion-icon" /></Button>}{query && <Button variant="plain" onClick={clearSearch} aria-label={t('Remove filter {value}', { value: query })}><RiSearchLine size={12} className="motion-icon" />{query}<RiCloseLine size={12} className="motion-icon" /></Button>}{facets.flatMap(([key]) => (selected[key] ?? []).map(value => <Button variant="plain" key={key + value} onClick={() => toggle(key, value)} aria-label={t('Remove filter {value}', { value: t(value) })}>{key === 'brand' ? value : t(value)}<RiCloseLine size={12} className="motion-icon" /></Button>))}{compareWithout && <Button variant="plain" onClick={() => setCompareWithout('')}>{t('Excluding {brand}', { brand: compareWithout })}<RiCloseLine size={12} className="motion-icon" /></Button>}{editableOnly && <Button variant="plain" onClick={() => toggleEditable(false)}>{t('Ready to edit')}<RiCloseLine size={12} className="motion-icon" /></Button>}{hasAppliedFilters && <Button variant="plain" onClick={reset}>{t('Clear filters')}</Button>}<span>{countLabel(resultCount)}</span></div>}
+      {hasFilters && <div className={styles.chips}>{format && <Button variant="plain" onClick={() => props.onCollectionChange?.(null)} aria-label={t('Remove filter {value}', { value: t(formatCategories[format]) })}>{t(formatCategories[format])}<RiCloseLine size={12} className="motion-icon" /></Button>}{brandsOnly && <Button variant="plain" onClick={() => chooseBrands(false)} aria-label={t('Remove filter {value}', { value: t('TOP 100 brands') })}>{t('TOP 100 brands')}<RiCloseLine size={12} className="motion-icon" /></Button>}{query && <Button variant="plain" onClick={clearSearch} aria-label={t('Remove filter {value}', { value: query })}><RiSearchLine size={12} className="motion-icon" />{query}<RiCloseLine size={12} className="motion-icon" /></Button>}{facets.flatMap(([key]) => (selected[key] ?? []).map(value => { const label = formatGalleryFacetValue(key, value, t); return <Button variant="plain" key={key + value} onClick={() => toggle(key, value)} aria-label={t('Remove filter {value}', { value: label })}>{label}<RiCloseLine size={12} className="motion-icon" /></Button>; }))}{compareWithout && <Button variant="plain" onClick={() => setCompareWithout('')}>{t('Excluding {brand}', { brand: compareWithout })}<RiCloseLine size={12} className="motion-icon" /></Button>}{editableOnly && <Button variant="plain" onClick={() => toggleEditable(false)}>{t('Ready to edit')}<RiCloseLine size={12} className="motion-icon" /></Button>}{hasAppliedFilters && <Button variant="plain" onClick={reset}>{t('Clear filters')}</Button>}<span>{countLabel(resultCount)}</span></div>}
     </div>}
     {blackFriday && !props.creators ? <BlackFridayCollection templates={campaignItems}
       featuredPreviewsEnabled={props.open && !preview && !props.collectionSkillOpen} onBack={props.onClose}
@@ -826,10 +825,10 @@ export function TemplateLibraryDialog(props: Props) {
         </div>
         <div ref={detailInfo} className={styles.detailInfo}>
           <div className={styles.detailNav}>
-            <Tooltip withinDialog wrap label={t('Close template preview')}><IconButton variant="plain" className={styles.iconButton} autoFocus={!handoffPreview} onClick={closeDetail} aria-label={t('Close template preview')} icon={<RiCloseLine size={20} className="motion-icon" />} /></Tooltip>
+            <Tooltip withinDialog wrap label={t('Close template preview')}><Button variant="plain" className={styles.iconButton} autoFocus={!handoffPreview} onClick={closeDetail} aria-label={t('Close template preview')}><RiCloseLine size={20} className="motion-icon" /></Button></Tooltip>
             <span className={styles.detailCount}>{previewIndex >= 0 ? `${previewIndex + 1} / ${galleryItems.length}` : t('Related templates')}</span>
-            <Tooltip withinDialog wrap label={t('Previous template')}><IconButton variant="plain" className={styles.iconButton} disabled={galleryItems.length < 2} onClick={() => navigate(-1)} aria-label={t('Previous template')} icon={<RiArrowLeftLine size={18} className="motion-icon" />} /></Tooltip>
-            <Tooltip withinDialog wrap label={t('Next template')}><IconButton variant="plain" className={styles.iconButton} disabled={galleryItems.length < 2} onClick={() => navigate(1)} aria-label={t('Next template')} icon={<RiArrowRightLine size={18} className="motion-icon" />} /></Tooltip>
+            <Tooltip withinDialog wrap label={t('Previous template')}><Button variant="plain" className={styles.iconButton} disabled={galleryItems.length < 2} onClick={() => navigate(-1)} aria-label={t('Previous template')}><RiArrowLeftLine size={18} className="motion-icon" /></Button></Tooltip>
+            <Tooltip withinDialog wrap label={t('Next template')}><Button variant="plain" className={styles.iconButton} disabled={galleryItems.length < 2} onClick={() => navigate(1)} aria-label={t('Next template')}><RiArrowRightLine size={18} className="motion-icon" /></Button></Tooltip>
           </div>
           <div ref={reviewBody} className={styles.detailBody}>
             <h2 ref={detailTitle} tabIndex={handoffPreview ? -1 : undefined} className="om-media-detail-title">{preview.title}</h2>
@@ -860,10 +859,10 @@ export function TemplateLibraryDialog(props: Props) {
             </header>{(manualCopy ? <textarea className={styles.manualCopy} readOnly rows={8} value={manualCopy} aria-label={t('Content to copy')} onFocus={event => event.currentTarget.select()} /> : prompt ? <p className={promptExpanded ? styles.fullInstruction : styles.shortInstruction}>{prompt}</p> : promptError ? <div className={styles.promptFailure} role="status">{t('Could not load the instruction.')}<Button variant="plain" onClick={() => retryPrompt(value => value + 1)}>{t('Retry')}</Button></div> : <div className={styles.promptSkeleton} role="status" aria-label={t('Loading instruction…')}>{[100, 94, 100, 86, 62].map((width, index) => <Skeleton key={index} style={{ width: `${width}%`, height: 10 }} />)}</div>)}<Button variant="plain" disabled={!prompt} className={`om-text-link ${styles.expandInstruction}`} data-quiet aria-expanded={promptExpanded} onClick={() => { tracking.reportInstructionExpanded(preview, !promptExpanded, detailView.current); setPromptExpanded(!promptExpanded); }}>{t(promptExpanded ? 'Show less' : 'Show instruction')}<RiArrowDownSLine size={14} className="motion-icon" /></Button></section>}
             {!handoffPreview && <div className={styles.actions}>
               {isEditableTemplate(preview) && <Button size="sm" variant="ghost" className="om-button h-auto" data-primary disabled={props.busy || props.openingDisabled} onClick={() => { tracking.reportUseClicked(preview, 'open_edit', detailView.current); closeDetail(); props.onOpen(preview.id); }}>{t('Open and edit')}<RiArrowRightUpLine size={16} className="motion-icon" /></Button>}
-              {chrome?.openInSuperAgent && <Button size="sm" variant="ghost" className="om-button h-auto" onClick={() => { tracking.reportTemplateSuperAgentClicked(preview, detailView.current); openLatest.current = false; detail.current?.close(); dialog.current?.close(); chrome.openInSuperAgent!(buildSuperAgentHandoff({ kind: 'motion-template', id: preview.id, title: preview.title, subtitle: preview.subtitle || preview.collection, previewUrl: preview.posterUrl, workflow: templateWorkflow(preview), tags: preview.tags }, { hiddenInstructions: prompt || undefined, locale, autoSend: false })); }}><RiSparklingLine size={16} />{t('Run in Super Agent')}</Button>}
+              {chrome?.openInSuperAgent && <Button size="sm" variant="ghost" className="om-button h-auto" onClick={() => { tracking.reportTemplateSuperAgentClicked(preview, detailView.current); requestTemplateSuperAgent({ guestMode: props.guestMode, chrome, templateId: preview.id, onOpen: () => { openLatest.current = false; detail.current?.close(); dialog.current?.close(); chrome.openInSuperAgent!(buildSuperAgentHandoff({ kind: 'motion-template', id: preview.id, title: preview.title, subtitle: preview.subtitle || preview.collection, previewUrl: preview.posterUrl, workflow: templateWorkflow(preview), tags: preview.tags }, { hiddenInstructions: prompt || undefined, locale, autoSend: true })); } }); }}><RiSparklingLine size={16} />{t('Run in Super Agent')}</Button>}
               {externalAgentSetup && <div className={styles.recreateActions}>
                 <Button size="sm" variant="ghost" className="om-button h-auto" data-primary={!isEditableTemplate(preview) || undefined} disabled={!prompt} onClick={() => void copy()}>{t(cloudWeb ? 'Copy for local Agent' : 'Recreate template')}<RiSparklingLine size={16} className="motion-icon" /></Button>
-                <Tooltip withinDialog wrap label={t('Recreate and submit')}><IconButton variant="plain" className={`om-button ${styles.submitTemplate}`} disabled={!prompt} onClick={() => void copy(true)} aria-label={t('Recreate and submit')} icon={<RiGitBranchLine size={17} className="motion-icon" />} /></Tooltip>
+                <Tooltip withinDialog wrap label={t('Recreate and submit')}><Button variant="plain" className={`om-button ${styles.submitTemplate}`} disabled={!prompt} onClick={() => void copy(true)} aria-label={t('Recreate and submit')}><RiGitBranchLine size={17} className="motion-icon" /></Button></Tooltip>
               </div>}
               {externalAgentSetup && copiedHandoff && <TemplateCopiedHandoffCard mode={cloudWeb ? 'cloud' : 'local'} onOpenConnections={chrome ? () => { closeDetail(); chrome.openConnections('home_composer'); } : undefined} onDismiss={() => setCopiedHandoff(false)} />}
               {chrome && <TemplateAiMediaPrepStrip pageName="studio" templateId={preview.id} onGenerate={() => { closeDetail(); chrome.openAssets(); }} />}
@@ -890,11 +889,11 @@ export function TemplateLibraryDialog(props: Props) {
               {externalAgentSetup && copiedHandoff && <TemplateCopiedHandoffCard mode={cloudWeb ? 'cloud' : 'local'} onOpenConnections={chrome ? () => { closeDetail(); chrome.openConnections('home_composer'); } : undefined} onDismiss={() => setCopiedHandoff(false)} />}
               <div className={styles.handoffActions}>
                 {isEditableTemplate(preview) && <><p>{t('A separate project keeps your current work intact. Replace the sample content after opening.')}</p><Button size="sm" variant="ghost" className="om-button h-auto" data-primary disabled={props.busy || props.openingDisabled || ['creating', 'opening', 'unknown'].includes(projectProgress[preview.id]?.state)} onClick={() => void prepareProject(preview)}>{t(projectProgress[preview.id]?.state === 'creating' ? 'Creating project…' : projectProgress[preview.id]?.state === 'opening' ? 'Opening project…' : projectProgress[preview.id]?.result ? 'Continue editing this project' : 'Open and edit')}<RiArrowRightUpLine size={16} className="motion-icon" /></Button></>}
-                {chrome?.openInSuperAgent && <Button size="sm" variant="ghost" className="om-button h-auto" onClick={() => { tracking.reportTemplateSuperAgentClicked(preview, detailView.current); openLatest.current = false; detail.current?.close(); dialog.current?.close(); chrome.openInSuperAgent!(buildSuperAgentHandoff({ kind: 'motion-template', id: preview.id, title: preview.title, subtitle: preview.subtitle || preview.collection, previewUrl: preview.posterUrl, workflow: templateWorkflow(preview), tags: preview.tags }, { hiddenInstructions: prompt || undefined, locale, autoSend: false })); }}><RiSparklingLine size={16} />{t('Run in Super Agent')}</Button>}
+                {chrome?.openInSuperAgent && <Button size="sm" variant="ghost" className="om-button h-auto" onClick={() => { tracking.reportTemplateSuperAgentClicked(preview, detailView.current); requestTemplateSuperAgent({ guestMode: props.guestMode, chrome, templateId: preview.id, onOpen: () => { openLatest.current = false; detail.current?.close(); dialog.current?.close(); chrome.openInSuperAgent!(buildSuperAgentHandoff({ kind: 'motion-template', id: preview.id, title: preview.title, subtitle: preview.subtitle || preview.collection, previewUrl: preview.posterUrl, workflow: templateWorkflow(preview), tags: preview.tags }, { hiddenInstructions: prompt || undefined, locale, autoSend: true })); } }); }}><RiSparklingLine size={16} />{t('Run in Super Agent')}</Button>}
                 {externalAgentSetup && <div className={styles.recreateActions}>
                   <Button size="sm" variant="ghost" className="om-button h-auto" data-primary={!isEditableTemplate(preview) || undefined} disabled={!prompt} onClick={() => void copy()}>{t(cloudWeb ? 'Copy for local Agent' : 'Recreate this template')}<RiSparklingLine size={16} className="motion-icon" /></Button>
                   <Tooltip withinDialog wrap label={t('Contribute a template')} description={t('Copy contribution instructions for source, a preview and credits.')}>
-                    <IconButton variant="plain" className={`om-button ${styles.submitTemplate}`} disabled={!prompt} aria-label={t('Copy contribution brief')} onClick={() => void copy(true)} icon={<RiGitBranchLine size={17} className="motion-icon" />} />
+                    <Button variant="plain" className={`om-button ${styles.submitTemplate}`} disabled={!prompt} aria-label={t('Copy contribution brief')} onClick={() => void copy(true)}><RiGitBranchLine size={17} className="motion-icon" /></Button>
                   </Tooltip>
                 </div>}
                 {chrome && <TemplateAiMediaPrepStrip pageName="studio" templateId={preview.id} onGenerate={() => { closeDetail(); chrome.openAssets(); }} />}

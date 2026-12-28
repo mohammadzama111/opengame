@@ -11,8 +11,10 @@ import {
   readSuperAgentFileContent,
 } from './superAgentClient';
 import { resolveInternalArtifactRoute } from './SuperAgentWorkspace';
+import { normalizeMediaUrl } from './MediaPreviewLightbox';
 import type { DesktopBridgeApi } from '../../../shared/platform-host';
-import type { SuperAgentArtifact } from '../../../shared/super-agent';
+import { PUBLIC_BASE_META_NAME, resetPublicBaseCache } from '../../../shared/public-base';
+import { SUPER_AGENT_API, type SuperAgentArtifact } from '../../../shared/super-agent';
 
 it('opens local game asset references through the file viewer and preserves web links and other text', async () => {
   const host = document.createElement('div');
@@ -356,5 +358,132 @@ it('falls back to chatId files when codingWorkdir registration fails with 404 wi
   } finally {
     vi.unstubAllGlobals();
     clearCachedSuperAgentFileRoots();
+  }
+});
+
+it('resolves explicit OpenTV asset URLs and upgrades bare UUID media chips in TV chats instead of file-content 404', async () => {
+  const stitchedMp4 = 'fed0f7b2-d02b-421a-8ce3-4907f99498e6.mp4';
+  const origin = 'https://open-design.ai';
+
+  expect(resolveInternalArtifactRoute(`/api/opentv/assets/tv-proj-1/${stitchedMp4}/file`, [], origin)).toEqual({
+    kind: 'tv-asset',
+    projectId: 'tv-proj-1',
+    assetKey: stitchedMp4,
+    inferredKind: 'asset-video',
+  });
+  expect(resolveInternalArtifactRoute(
+    `https://open-design.ai/studio/api/opentv/projects/tv-proj-1/assets/file?path=${stitchedMp4}&workspaceId=ws-1`,
+    [],
+    origin,
+  )).toEqual({
+    kind: 'tv-asset',
+    projectId: 'tv-proj-1',
+    assetKey: stitchedMp4,
+    workspaceId: 'ws-1',
+    inferredKind: 'asset-video',
+  });
+  expect(resolveInternalArtifactRoute(`https://evil.example/api/opentv/assets/tv-proj-1/${stitchedMp4}/file`, [], origin)).toBeNull();
+  expect(resolveInternalArtifactRoute(`/studio/_api/site/api/opentv/assets/tv-proj-1/${stitchedMp4}/file`, [], origin)).toEqual({
+    kind: 'tv-asset',
+    projectId: 'tv-proj-1',
+    assetKey: stitchedMp4,
+    inferredKind: 'asset-video',
+  });
+  expect(resolveInternalArtifactRoute(
+    `https://open-design.ai/studio/_api/site/api/opentv/assets/tv-proj-1/${stitchedMp4}/file?workspaceId=ws-team`,
+    [],
+    origin,
+  )).toEqual({
+    kind: 'tv-asset',
+    projectId: 'tv-proj-1',
+    assetKey: stitchedMp4,
+    workspaceId: 'ws-team',
+    inferredKind: 'asset-video',
+  });
+  expect(resolveInternalArtifactRoute(
+    `https://open-design.ai/studio/api/opentv/assets/tv-proj-1/${stitchedMp4}/file`,
+    [],
+    origin,
+  )).toEqual({
+    kind: 'tv-asset',
+    projectId: 'tv-proj-1',
+    assetKey: stitchedMp4,
+    inferredKind: 'asset-video',
+  });
+  expect(resolveInternalArtifactRoute(
+    `https://evil.example/studio/_api/site/api/opentv/assets/tv-proj-1/${stitchedMp4}/file`,
+    [],
+    origin,
+  )).toBeNull();
+
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(
+      <PreviewLinkContext.Provider value={{ chatId: 'tv-chat-1', tvProjectId: 'tv-proj-1' }}>
+        <SimpleMarkdown
+          content={`| EP2 | \`${stitchedMp4}\` | \`notes.md\` |`}
+          onOpenFilePath={vi.fn()}
+        />
+      </PreviewLinkContext.Provider>,
+    ));
+    const links = Array.from(host.querySelectorAll('a'));
+    expect(links.map(a => a.getAttribute('href'))).toEqual([
+      `/api/opentv/assets/tv-proj-1/${stitchedMp4}/file`,
+      `${SUPER_AGENT_API}/file-content?path=notes.md&raw=1&chatId=tv-chat-1`,
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('normalizes OpenTV and Design media URLs with apiPath without rewriting them to /motion-api/, while keeping legacy /api/ rewrites', () => {
+  const clearMeta = () => {
+    document.querySelector(`meta[name="${PUBLIC_BASE_META_NAME}"]`)?.remove();
+    resetPublicBaseCache();
+  };
+  clearMeta();
+  try {
+    // Standalone mode (no od-public-base meta)
+    expect(normalizeMediaUrl('/api/opentv/assets/proj-1/ep2.mp4/file')).toBe('/api/opentv/assets/proj-1/ep2.mp4/file');
+    expect(normalizeMediaUrl('/api/opentv/assets/proj-1/ep2.mp4/file?download=1&filename=ep2.mp4')).toBe(
+      '/api/opentv/assets/proj-1/ep2.mp4/file?download=1&filename=ep2.mp4',
+    );
+    expect(normalizeMediaUrl('/api/design/projects/d-1/files/hero.png')).toBe('/api/design/projects/d-1/files/hero.png');
+    expect(normalizeMediaUrl('/api/assets/a-1/versions/v-1/file')).toBe('/motion-api/assets/a-1/versions/v-1/file');
+    expect(normalizeMediaUrl('https://s3.example.test/signed.mp4?sig=1')).toBe('https://s3.example.test/signed.mp4?sig=1');
+
+    // Merged-site mode (<meta name="od-public-base" data-api="/studio/_api/site">)
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', PUBLIC_BASE_META_NAME);
+    meta.setAttribute('content', '/studio');
+    meta.setAttribute('data-origin', 'https://open-design.ai');
+    meta.setAttribute('data-api', '/studio/_api/site');
+    meta.setAttribute('data-auth', '/studio/_api/game');
+    meta.setAttribute('data-assets', '/studio-assets/game/build-1');
+    document.head.appendChild(meta);
+    resetPublicBaseCache();
+
+    expect(normalizeMediaUrl('/api/opentv/assets/proj-1/ep2.mp4/file')).toBe(
+      '/studio/_api/site/api/opentv/assets/proj-1/ep2.mp4/file',
+    );
+    expect(normalizeMediaUrl('/api/opentv/assets/proj-1/ep2.mp4/file?download=1&filename=ep2.mp4')).toBe(
+      '/studio/_api/site/api/opentv/assets/proj-1/ep2.mp4/file?download=1&filename=ep2.mp4',
+    );
+    expect(normalizeMediaUrl('/api/design/projects/d-1/files/hero.png')).toBe(
+      '/studio/_api/site/api/design/projects/d-1/files/hero.png',
+    );
+    // Idempotent for already-prefixed merged-site URLs
+    expect(normalizeMediaUrl('/studio/_api/site/api/opentv/assets/proj-1/ep2.mp4/file')).toBe(
+      '/studio/_api/site/api/opentv/assets/proj-1/ep2.mp4/file',
+    );
+    expect(normalizeMediaUrl('/studio/_api/site/api/design/projects/d-1/files/hero.png')).toBe(
+      '/studio/_api/site/api/design/projects/d-1/files/hero.png',
+    );
+    // Legacy OpenGame /api/ paths still rewrite to /motion-api/
+    expect(normalizeMediaUrl('/api/assets/a-1/versions/v-1/file')).toBe('/motion-api/assets/a-1/versions/v-1/file');
+    expect(normalizeMediaUrl('https://s3.example.test/signed.mp4?sig=1')).toBe('https://s3.example.test/signed.mp4?sig=1');
+  } finally {
+    clearMeta();
   }
 });

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
+import { SETTLED_MEDIA_PERSIST_FAILED } from '../../../../../../packages/opentv-shared/generation-outcome.ts';
 import { sanitizeSafeText } from '../../../../../../packages/opentv-contracts/text-sanitize.ts';
 import { parseUpstreamErrorBody } from '../../pilot/media.ts';
 import {
@@ -9,12 +10,19 @@ import {
   type CloudVideoImageRole,
 } from '../../pilot/model-capabilities.ts';
 import { chatTimeoutMs, detectMediaMimeType, digest, isImageEdit, TransientAmrError, type Amr, type AmrMediaModality, type Attribution } from '../../auth/amr.ts';
-import { isContentPolicyCode, type CloudMonitor, type OpenTvTraceCarrier } from '../../metrics.ts';
+import {
+  isConcurrencyLimitCode,
+  isContentPolicyCode,
+  mapStatusToFailureCode,
+  normalizeFailureCode,
+  type CloudMonitor,
+  type OpenTvTraceCarrier,
+} from '../../metrics.ts';
 import { buildResolvedStitchPlan } from '../../routes/projects/stitch-plan.ts';
-import { resolveNodeOutputAssetId, writeNodeFailure, writeTake, writeTextTake, type BlobInfo, type Media } from './media.ts';
-import { orderKey, transaction, type Step, type StepModality } from './plan.ts';
+import { MediaTargetMissing, resolveNodeOutputAssetId, writeNodeFailure, writeTake, writeTextTake, type BlobInfo, type Media } from './media.ts';
+import { orderKey, sanitizeSpokenTtsText, transaction, type Step, type StepModality } from './plan.ts';
 import { confirmedSpecFailure } from './confirmed-spec.ts';
-import { advance, channel, type StoredPlan, type Ticket, type Transport } from './queue.ts';
+import { advance, channel, publishJobSnapshots, type StoredPlan, type Ticket, type Transport } from './queue.ts';
 
 interface Order extends Attribution {
   quote_id: string | null;
@@ -35,6 +43,7 @@ interface Order extends Attribution {
   run_age_ms?: number | null;
   prior_error_code?: string | null;
   pendingReconciliation?: boolean;
+  slotModality?: StepModality;
 }
 
 const DEFAULT_MAX_ASYNC_TASK_RUNTIME_MS = 20 * 60_000;
@@ -51,6 +60,60 @@ export interface Services {
   withTrace?: <T>(carrier: OpenTvTraceCarrier | undefined, fn: () => Promise<T>, spanName: string) => Promise<T>;
   onError?: (error: unknown, feature: string) => void;
   recordMultimodalAsyncContentPolicy?: CloudMonitor['recordMultimodalAsyncContentPolicy'];
+  logMultimodalFailure?: CloudMonitor['logMultimodalFailure'];
+}
+
+// Polls refresh the lease between requests. Cover slow I/O inside a single
+// dispatch or inspection too, without keeping timers across worker handoffs.
+async function withSlotHeartbeat<T>(
+  services: Services, order: Order, modality: StepModality, work: () => Promise<T>,
+): Promise<T> {
+  order.slotModality = modality;
+  const { renewSlot } = services.bus;
+  let pending = false;
+  const timer = renewSlot && setInterval(async () => {
+    if (pending || !order.slotModality) return;
+    pending = true;
+    try {
+      if (!await renewSlot(order.workspaceId, order.job_id, modality, order.idempotency_key)) {
+        clearInterval(timer);
+      }
+    } catch (error) {
+      services.onError?.(error, 'renew-slot');
+    } finally {
+      pending = false;
+    }
+  }, 20_000);
+  timer?.unref();
+  try {
+    return await work();
+  } catch (error) {
+    // An unconfirmed paid request still owns its slot until reconciliation.
+    if (!order.pendingReconciliation) await releaseSlot(services, order);
+    throw error;
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+async function releaseSlot(services: Services, order: Order, clearCooldown = false, cooldownMs?: number) {
+  const { workspaceId: ws, job_id: job, idempotency_key: owner, slotModality: modality } = order;
+  if (!modality) return;
+  order.slotModality = undefined;
+  if (cooldownMs && services.bus.paceConcurrencyLimit) {
+    try {
+      await services.bus.paceConcurrencyLimit(ws, modality, job, cooldownMs, owner);
+      return;
+    } catch (error) {
+      services.onError?.(error, 'pace-slot');
+    }
+  }
+  try {
+    await services.bus.release(ws, job, { modality, clearCooldown, owner });
+  } catch (error) {
+    // The bounded lease expires even if Redis is down during cleanup.
+    services.onError?.(error, 'release-slot');
+  }
 }
 
 export interface JobFailure {
@@ -67,6 +130,32 @@ interface FinishArtifact {
   bytes?: Uint8Array;
   contentType?: string;
   outputText?: string;
+  settled?: boolean;
+}
+
+const SETTLED_BILLING_STATUSES = new Set(['settled', 'charged', 'paid', 'captured']);
+
+function isUpstreamSettledPayload(payload: Record<string, unknown>): boolean {
+  if (payload.settled === true || payload.charged === true) return true;
+  for (const key of ['billing_status', 'billingStatus', 'settlement_status', 'settlementStatus'] as const) {
+    const raw = payload[key];
+    if (typeof raw === 'string' && SETTLED_BILLING_STATUSES.has(raw.trim().toLowerCase())) return true;
+  }
+  for (const key of ['actual_cost_usd', 'actualCostUsd', 'credits_charged', 'creditsCharged', 'settled_credits', 'settledCredits'] as const) {
+    const raw = payload[key];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return true;
+  }
+  return false;
+}
+
+class MediaTransferPersistError extends Error {
+  readonly code: string;
+  constructor(code: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'MediaTransferPersistError';
+    this.code = code;
+    this.cause = cause;
+  }
 }
 
 const PRE_BILLING_429_CODES = new Set([
@@ -94,12 +183,15 @@ const PERMANENT_429_CODES = new Set([
 
 const MAX_PRE_BILLING_429_ATTEMPTS = 6;
 const MAX_PRE_BILLING_429_WINDOW_MS = 300_000;
+// Keep real 429 attempts across long video slot waits, up to the plan lifetime.
 const PRE_BILLING_429_COUNTER_TTL_SEC = 900;
+const VIDEO_429_COUNTER_TTL_SEC = 7 * 86400;
 const preBilling429Key = (ws: string, key: string) => `tv:gen:429:${ws}:${key}`;
 const fallback429Counts = new Map<string, { count: number; expiresAt: number }>();
 
 async function recordPreBilling429Attempt(services: Services, order: Order): Promise<number> {
   const key = preBilling429Key(order.workspaceId, order.idempotency_key);
+  const ttl = order.slotModality === 'video' ? VIDEO_429_COUNTER_TTL_SEC : PRE_BILLING_429_COUNTER_TTL_SEC;
   const redisClient = services.bus.client as {
     incr?: (k: string) => Promise<number>;
     expire?: (k: string, ttl: number) => Promise<unknown>;
@@ -108,7 +200,7 @@ async function recordPreBilling429Attempt(services: Services, order: Order): Pro
     try {
       const count = await redisClient.incr(key);
       if (count === 1 && typeof redisClient.expire === 'function') {
-        await redisClient.expire(key, PRE_BILLING_429_COUNTER_TTL_SEC).catch(() => {});
+        await redisClient.expire(key, ttl).catch(() => {});
       }
       if (Number.isFinite(count) && count > 0) return count;
     } catch {
@@ -123,7 +215,7 @@ async function recordPreBilling429Attempt(services: Services, order: Order): Pro
   }
   const existing = fallback429Counts.get(key);
   const nextCount = existing && existing.expiresAt > now ? existing.count + 1 : 1;
-  fallback429Counts.set(key, { count: nextCount, expiresAt: now + PRE_BILLING_429_COUNTER_TTL_SEC * 1000 });
+  fallback429Counts.set(key, { count: nextCount, expiresAt: now + ttl * 1000 });
   return nextCount;
 }
 
@@ -156,12 +248,22 @@ export function isTransientProviderFailure(failure?: JobFailure): boolean {
   return TRANSIENT_PROVIDER_FAILURE_CODES.has(failure.code.trim().toLowerCase());
 }
 
+const CONCURRENCY_RETRY_BASE_MS = [8_000, 16_000, 30_000, 45_000, 60_000] as const;
+
 function computeTransientRetryDelayMs(attempt: number): number {
   // Exponential backoff (~4s, 8s, 16s, 32s, 36s -> ~96s window) with wide stagger jitter
   // so concurrent batch nodes hitting upstream server_busy do not stampede in lockstep.
   const baseMs = Math.min(36_000, 4_000 * Math.pow(2, Math.max(0, attempt - 1)));
   const jitterMs = Math.floor(Math.random() * 4_000);
   return baseMs + jitterMs;
+}
+
+export function computeConcurrencyRetryDelayMs(attempt: number, random = Math.random): number {
+  const idx = Math.min(CONCURRENCY_RETRY_BASE_MS.length - 1, Math.max(0, attempt - 1));
+  const baseMs = CONCURRENCY_RETRY_BASE_MS[idx];
+  const jitterWindowMs = idx >= 2 ? 5_000 : 4_000;
+  const jitterMs = Math.floor(Math.max(0, Math.min(0.999999, random())) * jitterWindowMs);
+  return Math.min(MAX_PRE_BILLING_429_WINDOW_MS, baseMs + jitterMs);
 }
 
 function normalizeFailure(failure?: JobFailure) {
@@ -214,26 +316,18 @@ async function loadReceiptRef(
   return fallback;
 }
 
-function extractTaskIdFromUnknown409Text(rawText: string): string | null {
-  let parsed: Record<string, unknown> | undefined;
-  try {
-    const json = JSON.parse(rawText);
-    if (json && typeof json === 'object' && !Array.isArray(json)) {
-      parsed = json as Record<string, unknown>;
-    }
-  } catch {
-    // plain text
-  }
+function responseTaskId(parsed: Record<string, unknown> | null): string | null {
   const nestedData = parsed?.data && typeof parsed.data === 'object' ? (parsed.data as Record<string, unknown>) : undefined;
   const nestedErr = parsed?.error && typeof parsed.error === 'object' ? (parsed.error as Record<string, unknown>) : undefined;
   const rawTaskId =
-    parsed?.task_id
+    parsed?.original_task_id
+    ?? parsed?.task_id
     ?? parsed?.taskId
     ?? nestedData?.task_id
     ?? nestedData?.taskId
+    ?? nestedErr?.original_task_id
     ?? nestedErr?.task_id
-    ?? nestedErr?.taskId
-    ?? rawText.match(/\b(?:vwt|iwt|awt)_[A-Za-z0-9_-]+\b/)?.[0];
+    ?? nestedErr?.taskId;
   if (typeof rawTaskId !== 'string') return null;
   const trimmed = rawTaskId.trim();
   return trimmed && trimmed !== '.' && trimmed !== '..' ? trimmed : null;
@@ -299,11 +393,24 @@ async function resolveOrderContext(
   return { modality: step?.modality ?? 'video', plan };
 }
 
+interface LoadedCanvasNodeMeta {
+  id: string;
+  type?: string;
+  position?: { x?: number; y?: number };
+  data: Record<string, unknown>;
+}
+
 async function loadCanvasGraph(
   db: Pool,
   ws: string,
   order: Order,
-): Promise<{ projectId: string; canvasId: string; nodes: Map<string, Record<string, unknown>> } | null> {
+): Promise<{
+  projectId: string;
+  canvasId: string;
+  nodes: Map<string, Record<string, unknown>>;
+  nodeMeta: Map<string, LoadedCanvasNodeMeta>;
+  nodePositions?: Record<string, { x?: number; y?: number }>;
+} | null> {
   let projectId = order.project_id;
   let canvasId = order.canvas_id;
   if (!projectId || !canvasId) {
@@ -315,19 +422,49 @@ async function loadCanvasGraph(
     canvasId = canvasId ?? rows[0]?.canvas_id;
   }
   if (!projectId || !canvasId) return null;
-  const { rows } = await db.query<{ graph: { nodes?: Array<{ id?: string; data?: Record<string, unknown> }> } }>(
-    'SELECT graph FROM tv_canvases WHERE workspace_id=$1 AND project_id=$2 AND canvas_id=$3 LIMIT 1',
+  const { rows } = await db.query<{
+    graph: {
+      nodes?: Array<{
+        id?: string;
+        type?: string;
+        position?: { x?: number; y?: number };
+        data?: Record<string, unknown>;
+      }>;
+    };
+    node_positions?: Record<string, { x?: number; y?: number }> | null;
+  }>(
+    'SELECT graph, node_positions FROM tv_canvases WHERE workspace_id=$1 AND project_id=$2 AND canvas_id=$3 LIMIT 1',
     [ws, projectId, canvasId],
   );
   const rawNodes = rows[0]?.graph?.nodes;
   if (!Array.isArray(rawNodes)) return null;
   const nodes = new Map<string, Record<string, unknown>>();
+  const nodeMeta = new Map<string, LoadedCanvasNodeMeta>();
   for (const n of rawNodes) {
     if (typeof n?.id === 'string' && n.data && typeof n.data === 'object') {
       nodes.set(n.id, n.data);
+      const resolvedType = typeof n.type === 'string' && n.type.trim()
+        ? n.type.trim()
+        : typeof n.data.nodeType === 'string' && n.data.nodeType.trim()
+          ? n.data.nodeType.trim()
+          : undefined;
+      const pos = n.position && typeof n.position === 'object'
+        ? {
+            ...(typeof n.position.x === 'number' && Number.isFinite(n.position.x) ? { x: n.position.x } : {}),
+            ...(typeof n.position.y === 'number' && Number.isFinite(n.position.y) ? { y: n.position.y } : {}),
+          }
+        : undefined;
+      nodeMeta.set(n.id, {
+        id: n.id,
+        ...(resolvedType ? { type: resolvedType } : {}),
+        ...(pos && (pos.x !== undefined || pos.y !== undefined) ? { position: pos } : {}),
+        data: n.data,
+      });
     }
   }
-  return { projectId, canvasId, nodes };
+  const rawPositions = rows[0]?.node_positions;
+  const nodePositions = rawPositions && typeof rawPositions === 'object' ? rawPositions : undefined;
+  return { projectId, canvasId, nodes, nodeMeta, ...(nodePositions ? { nodePositions } : {}) };
 }
 
 const MAX_TEXT_MULTIMODAL_ATTACHMENTS = 4;
@@ -457,7 +594,7 @@ async function buildRuntimeMediaBody(
         const params = parsed.parameters && typeof parsed.parameters === 'object'
           ? { ...(parsed.parameters as Record<string, unknown>) }
           : {};
-        params.text = hydratedPrompt;
+        params.text = typeof parsed.voice === 'string' ? sanitizeSpokenTtsText(hydratedPrompt) : hydratedPrompt;
         parsed.parameters = params;
         bodyMutated = true;
       } else if (step.promptSources.targetField === 'audio_prompt') {
@@ -680,24 +817,25 @@ async function requeueTransientOrder(
   order: Order,
   failedTaskId: string | null,
   services: Services,
-  maxAttempts = MAX_TRANSIENT_ORDER_ATTEMPTS,
-): Promise<boolean> {
+  options: { concurrencyLimit?: boolean } = {},
+): Promise<{ requeued: boolean; attempts?: number; delayMs?: number }> {
   const { workspaceId: ws, job_id: job } = order;
-  const scheduled = await transaction(db, async (cx) => {
+  const outcome = await transaction(db, async (cx) => {
     const { rows: [current] } = await cx.query<{ status: string }>(
       'SELECT status FROM tv_jobs WHERE workspace_id=$1 AND job_id=$2 FOR UPDATE',
       [ws, job],
     );
     if (!current || !['queued', 'submitting', 'running'].includes(current.status)) {
-      return null;
+      return { requeued: false as const };
     }
     const { rows: [countRow] } = await cx.query<{ attempts: number | string }>(
       'SELECT count(*)::int AS attempts FROM tv_video_orders WHERE workspace_id=$1 AND job_id=$2',
       [ws, job],
     );
     const attempts = Number(countRow?.attempts ?? 1);
-    if (!Number.isFinite(attempts) || attempts >= maxAttempts) {
-      return null;
+    const validAttempts = Number.isFinite(attempts) && attempts > 0 ? attempts : undefined;
+    if (!validAttempts || validAttempts >= MAX_TRANSIENT_ORDER_ATTEMPTS) {
+      return { requeued: false as const, attempts: validAttempts };
     }
     const failed = await cx.query<{
       project_id: string;
@@ -716,14 +854,16 @@ async function requeueTransientOrder(
       [order.idempotency_key, failedTaskId],
     );
     const prev = failed.rows[0];
-    if (!prev) return null;
+    if (!prev) return { requeued: false as const, attempts: validAttempts };
     const latest = await cx.query<{ seq: string }>(
       `SELECT COALESCE(max(order_seq), 0)::text AS seq FROM tv_video_orders
        WHERE workspace_id=$1 AND project_id=$2 AND canvas_id=$3`,
       [ws, prev.project_id, prev.canvas_id],
     );
     const nextSeq = String(BigInt(latest.rows[0]?.seq ?? order.order_seq) + 1n);
-    const delayMs = computeTransientRetryDelayMs(attempts);
+    const delayMs = options.concurrencyLimit
+      ? computeConcurrencyRetryDelayMs(validAttempts)
+      : computeTransientRetryDelayMs(validAttempts);
     await cx.query(
       `INSERT INTO tv_video_orders(
          workspace_id, project_id, canvas_id, node_id, job_id, order_seq,
@@ -750,13 +890,14 @@ async function requeueTransientOrder(
        WHERE workspace_id=$1 AND job_id=$2`,
       [ws, job],
     );
-    return { delayMs };
+    return { requeued: true as const, attempts: validAttempts, delayMs };
   });
-  if (!scheduled) return false;
-  await services.bus.release(ws, job);
+  if (!outcome.requeued) return outcome;
+  await releaseSlot(services, order, Boolean(failedTaskId || order.task_id),
+    options.concurrencyLimit ? outcome.delayMs : undefined);
   const plan = await services.bus.load(ws, order.run_id).catch(() => null);
-  await services.bus.enqueue(ws, job, scheduled.delayMs, plan?._trace);
-  return true;
+  await services.bus.enqueue(ws, job, outcome.delayMs, plan?._trace);
+  return outcome;
 }
 
 async function finish(
@@ -788,42 +929,90 @@ async function finish(
       : modality === 'audio'
         ? 'audio/mpeg'
         : 'image/png';
-    if (artifact?.bytes && services.media.saveBytes) {
-      blob = await services.media.saveBytes(order, artifact.bytes, artifact.contentType ?? defaultContentType);
-    } else if (artifact?.url && services.media.saveUrl) {
-      blob = await services.media.saveUrl(order, artifact.url, artifact.contentType ?? defaultContentType);
-    } else if (task && modality === 'video') {
-      blob = await services.media.save(order, task);
+    try {
+      if (artifact?.bytes && services.media.saveBytes) {
+        blob = await services.media.saveBytes(order, artifact.bytes, artifact.contentType ?? defaultContentType);
+      } else if (artifact?.url && services.media.saveUrl) {
+        blob = await services.media.saveUrl(order, artifact.url, artifact.contentType ?? defaultContentType);
+      } else if (task && modality === 'video') {
+        blob = await services.media.save(order, task);
+      }
+    } catch (transferError) {
+      const isSettledTransfer = Boolean(artifact?.settled || (modality === 'video' && task && !task.startsWith('sync-')));
+      const code = isSettledTransfer ? SETTLED_MEDIA_PERSIST_FAILED : 'GENERATION_PERSIST_FAILED';
+      const message = isSettledTransfer
+        ? 'Video generated and settled upstream, but saving to workspace failed. Retry recovery to fetch the original video without re-billing.'
+        : 'Could not read or save the generation result.';
+      order.pendingReconciliation = true;
+      await transaction(db, async cx => {
+        await cx.query(
+          `UPDATE tv_jobs SET error_code=$3, error_message=$4
+           WHERE workspace_id=$1 AND job_id=$2 AND status IN ('submitting','running','cancelling')`,
+          [ws, job, code, message],
+        );
+        await cx.query(
+          `UPDATE tv_video_orders
+           SET task_id=COALESCE(task_id,$2), uncertain_since=COALESCE(uncertain_since,now()), inspect_at=now()+interval '30 seconds'
+           WHERE idempotency_key=$1 AND status IN ('submitting','queued','running','cancelling')`,
+          [order.idempotency_key, task],
+        );
+      });
+      await releaseSlot(services, order);
+      if (services.bus?.client && typeof services.bus.client.publish === 'function') {
+        await publishJobSnapshots(db, services.bus.client, ws, [job]).catch(() => {});
+      }
+      throw new MediaTransferPersistError(code, transferError);
     }
   }
-  const { code: errCode, message: errMsg } = state === 'failed'
+  let { code: errCode, message: errMsg } = state === 'failed'
     ? normalizeFailure(failure)
     : { code: null, message: null };
   let updatedCanvas: { projectId: string; canvasId: string } | undefined;
   const changed = await transaction(db, async cx => {
     const { rows: [current] } = await cx.query('SELECT status FROM tv_jobs WHERE workspace_id=$1 AND job_id=$2 FOR UPDATE', [ws, job]);
-    if (!current || ['succeeded', 'failed', 'cancelled', 'skipped_upstream_failed'].includes(current.status)) return false;
+    if (!current || ['succeeded', 'failed', 'cancelled', 'skipped_upstream_failed'].includes(current.status)) {
+      return 'already_terminal' as const;
+    }
     if (order.status === 'queued' && !order.task_id && current.status !== 'queued') return false;
     const result = await cx.query(`UPDATE tv_video_orders SET status=$2, task_id=$3
       WHERE idempotency_key=$1 AND status IN ('submitting','running','queued','cancelling')
       AND (task_id IS NULL OR task_id=$3) RETURNING status`, [order.idempotency_key, state, task]);
     if (!result.rowCount) return false;
-    await cx.query(
-      'UPDATE tv_jobs SET status=$3, error_code=$4, error_message=$5 WHERE workspace_id=$1 AND job_id=$2',
-      [ws, job, state, errCode, errMsg],
-    );
     if (state === 'succeeded') {
       if (modality === 'text' && typeof artifact?.outputText === 'string') {
         updatedCanvas = await writeTextTake(cx, ws, job, seq, artifact.outputText);
       } else {
         const takeKind = modality === 'image' ? 'image' : modality === 'audio' ? 'audio' : 'video';
-        updatedCanvas = await writeTake(cx, ws, job, seq, blob, takeKind);
+        try {
+          updatedCanvas = await writeTake(cx, ws, job, seq, blob, takeKind);
+        } catch (error) {
+          // Both inline and polled results already have a project asset at this
+          // point. Replaying a paid result cannot restore a deleted node.
+          if (!(error instanceof MediaTargetMissing) || !blob) throw error;
+          const failed = await cx.query(
+            "UPDATE tv_video_orders SET status='failed' WHERE idempotency_key=$1 AND status='succeeded'",
+            [order.idempotency_key],
+          );
+          if (failed.rowCount !== 1) throw error;
+          state = 'failed';
+          errCode = 'GENERATION_PERSIST_FAILED';
+          errMsg = 'Canvas node missing. Add the generated result from project assets.';
+        }
       }
     } else if (state === 'failed') {
       updatedCanvas = await writeNodeFailure(cx, ws, job, errCode, errMsg, seq);
     }
+    const completed = await cx.query(
+      'UPDATE tv_jobs SET status=$3, error_code=$4, error_message=$5 WHERE workspace_id=$1 AND job_id=$2',
+      [ws, job, state, errCode, errMsg],
+    );
+    if (completed.rowCount !== 1) throw new Error('Job completion target no longer exists');
     return true;
   });
+  if (changed === 'already_terminal') {
+    if (services) await releaseSlot(services, order);
+    return;
+  }
   if (changed) {
     order.status = state;
     if (
@@ -847,7 +1036,8 @@ async function finish(
         }),
       ).catch(() => {});
     }
-    await services.bus.release(ws, job);
+    await releaseSlot(services, order, Boolean(order.task_id || task) || state === 'succeeded');
+    await clearPreBilling429Counter(services, order);
     await advance(db, services.bus, ws, order.run_id);
   }
 }
@@ -900,6 +1090,21 @@ function completionText(payload: Record<string, unknown>): string {
   return content.map(part => part?.type === 'text' && typeof part.text === 'string' ? part.text : '').join('');
 }
 
+const reusedKeyFailure = {
+  code: 'UPSTREAM_IDEMPOTENCY_KEY_REUSED',
+  message: 'A different request already used this key. No new request was submitted. Check the original task before retrying.',
+};
+
+async function finishUnknownRequest(
+  db: Pool, order: Order, services: Services | undefined, modality: AmrMediaModality, task: string | null,
+) {
+  // ADR 0005: an unknown submission may have been billed, even when AMR returns a task ID.
+  await finish(db, order, 'failed', task, services, { modality }, {
+    code: 'UPSTREAM_REQUEST_STATE_UNKNOWN',
+    message: 'OpenDesign could not confirm whether this request ran, so it was not resubmitted. Inspect the original task before retrying.',
+  });
+}
+
 async function persist(
   db: Pool,
   order: Order,
@@ -909,52 +1114,35 @@ async function persist(
   phase: 'submit' | 'poll',
 ) {
   if (!response.ok) {
-    // On HTTP 409 request_state_unknown during submit, AMR may already include a created task_id
-    // in the body. Bind it immediately so the 2.5s poller tracks the live task instead of losing it.
-    let recovered409TaskId: string | null = null;
-    if (phase === 'submit' && response.status === 409 && !order.task_id && modality !== 'text') {
-      try {
-        const clonedText = await response.clone().text();
-        recovered409TaskId = extractTaskIdFromUnknown409Text(clonedText);
-      } catch {
-        recovered409TaskId = null;
-      }
+    const { rawCode, rawMessage, payload } = await parseUpstreamErrorBody(response);
+    const failure = upstreamFailure(response.status, rawCode, rawMessage);
+    if (phase === 'poll') {
+      services?.logMultimodalFailure?.({
+        event: 'multimodal_upstream_failure',
+        modality,
+        failureCode: mapStatusToFailureCode(response.status, failure.code),
+        upstreamErrorCode: failure.code,
+        httpStatus: response.status,
+        jobId: order.job_id,
+        workspaceId: order.workspaceId,
+        phase: 'poll',
+      });
     }
-    const failure = await extractAmrError(response);
-    if (recovered409TaskId && /request_state_unknown/i.test(failure.code)) {
-      await db.query(`WITH locked AS (
-        SELECT j.workspace_id, j.job_id FROM tv_jobs j JOIN tv_video_orders o USING (workspace_id,job_id)
-        WHERE o.idempotency_key=$1 FOR UPDATE OF j
-      ), changed AS (
-        UPDATE tv_video_orders o SET task_id=$2, status=CASE WHEN o.status='cancelling' THEN o.status ELSE 'running' END,
-          uncertain_since=NULL, inspect_at=now()+interval '2.5 seconds'
-        FROM locked l WHERE o.workspace_id=l.workspace_id AND o.job_id=l.job_id AND o.idempotency_key=$1
-          AND (o.status=$3 OR o.status='cancelling') AND (o.task_id IS NULL OR o.task_id=$2)
-        RETURNING o.workspace_id,o.job_id
-      )
-      UPDATE tv_jobs j SET status='running', error_code=NULL, error_message=NULL FROM changed c
-        WHERE j.workspace_id=c.workspace_id AND j.job_id=c.job_id
-          AND (j.status='submitting' OR (j.status='running' AND j.error_code IS NOT NULL))`,
-        [order.idempotency_key, recovered409TaskId, order.status]);
-      if (services) await advance(db, services.bus, order.workspaceId, order.run_id);
-      return;
-    }
-    // Receipt poll 404 with explicit AMR `*_submission_not_found`: AMR definitively confirmed no
-    // task or charge exists for this idempotency key. Requeue once on transient pre-receipt drops
-    // (never blindly on request_state_unknown), or fail cleanly instead of hanging 15 minutes.
-    if (
-      phase === 'poll'
-      && !order.task_id
-      && response.status === 404
-      && /submission_not_found|order_not_found/i.test(failure.code)
-    ) {
-      const priorWasUnknownState = /request_state_unknown/i.test(order.prior_error_code ?? '');
-      if (!priorWasUnknownState && services && await requeueTransientOrder(db, order, null, services, 2)) {
-        return;
+    if (response.status === 409) {
+      const code = failure.code.trim().toLowerCase();
+      const task = order.task_id ?? responseTaskId(payload);
+      if (code === 'request_state_unknown' || payload?.error === 'request_state_unknown') {
+        return finishUnknownRequest(db, order, services, modality, task);
       }
-      if (!priorWasUnknownState || (order.uncertain_ms ?? 0) >= 45_000) {
-        await finish(db, order, 'failed', null, services, { modality }, failure);
-        return;
+      if (code === 'idempotency_key_reused') {
+        // A different fingerprint owns the original result. Keep its ID for read-only inspection.
+        return finish(db, order, 'failed', task, services, { modality }, reusedKeyFailure);
+      }
+      if (code === 'request_in_progress' || code === 'output_recovery_pending') {
+        if (task && !order.task_id && modality !== 'text') return trackTask(db, order, services, task, 'running');
+        return recordUncertainOutcome(db, order, services, modality, failure, phase, {
+          code: 'GENERATION_RESULT_UNCONFIRMED', message: 'The original request is still pending. Check it before retrying.',
+        });
       }
     }
     // Initial submission 4xx rejections (except 404/408/409/429) are guaranteed non-billed permanent failures.
@@ -967,8 +1155,7 @@ async function persist(
       && Boolean(order.task_id)
       && response.status >= 400 && response.status < 500
       && ![401, 403, 408, 429].includes(response.status);
-    // A failed lookup says nothing about the result of an accepted task. Keep the
-    // original code while reconciling (notably request_state_unknown above).
+    // A receipt 404 can mean a fingerprint mismatch. It never authorizes a fresh submission.
     const unconfirmed = { code: 'GENERATION_RESULT_UNCONFIRMED', message: failure.message };
     if (terminalSubmit4xx || terminalPoll4xx) {
       await finish(db, order, 'failed', order.task_id, services, { modality }, terminalSubmit4xx ? failure : unconfirmed, phase);
@@ -1021,6 +1208,24 @@ async function persist(
     return;
   }
 
+  const returnedId = typeof payload.task_id === 'string' ? payload.task_id.trim() : '';
+  const mismatched = order.task_id && returnedId && returnedId !== order.task_id;
+  if (typeof payload.phase === 'string' && payload.phase.trim().toLowerCase() === 'needs_reconciliation') {
+    // A conflicting ID must never replace the order's binding or keep an ambiguous task polling.
+    if (mismatched) {
+      return finish(db, order, 'failed', order.task_id, services, { modality }, {
+        code: 'UPSTREAM_REQUEST_STATE_UNKNOWN',
+        message: 'The task ID did not match the original request. It was not resubmitted. Inspect the original task before retrying.',
+      });
+    }
+    return finishUnknownRequest(db, order, services, modality, order.task_id ?? responseTaskId(payload));
+  }
+  if (mismatched) {
+    return recordUncertainOutcome(db, order, services, modality, {
+      code: 'INVALID_UPSTREAM_TASK', message: 'Generation returned a mismatched task ID.',
+    });
+  }
+
   const assets = Array.isArray(payload.assets)
     ? (payload.assets as Array<{ url?: string; content_type?: string }>)
     : Array.isArray(payload.data)
@@ -1040,18 +1245,37 @@ async function persist(
     return;
   }
 
-  const id = (typeof payload.task_id === 'string' ? payload.task_id : undefined) ?? order.task_id;
+  const id = returnedId || order.task_id;
   const status = typeof payload.status === 'string' ? payload.status.trim().toLowerCase() : undefined;
   const state = status === 'expired' ? 'failed' : status === 'canceled' ? 'cancelled' : status ?? 'queued';
   if (!id && (state === 'failed' || payload.error)) {
     const failure = extractPayloadFailure(payload, status ?? 'failed');
-    if (services && isTransientProviderFailure(failure) && await requeueTransientOrder(db, order, null, services)) {
+    const isConcurrencyLimit = isConcurrencyLimitCode(failure.code);
+    const requeueOutcome = services && isTransientProviderFailure(failure)
+      ? await requeueTransientOrder(db, order, null, services, { concurrencyLimit: isConcurrencyLimit })
+      : { requeued: false };
+    if (phase === 'poll') {
+      services?.logMultimodalFailure?.({
+        event: 'multimodal_upstream_failure',
+        modality,
+        failureCode: normalizeFailureCode(failure.code),
+        upstreamErrorCode: failure.code,
+        httpStatus: response.status,
+        jobId: order.job_id,
+        attempt: requeueOutcome.attempts,
+        workspaceId: order.workspaceId,
+        phase: 'poll',
+        action: requeueOutcome.requeued ? 'requeue' : 'fail',
+        retryDelayMs: requeueOutcome.requeued ? requeueOutcome.delayMs : undefined,
+      });
+    }
+    if (requeueOutcome.requeued) {
       return;
     }
     await finish(db, order, 'failed', null, services, { modality }, failure, phase);
     return;
   }
-  if (!id || id === '.' || id === '..' || (order.task_id && order.task_id !== id)) {
+  if (!id || id === '.' || id === '..') {
     await recordUncertainOutcome(db, order, services, modality, {
       code: 'INVALID_UPSTREAM_TASK', message: 'Generation returned a missing or mismatched task ID.',
     });
@@ -1063,10 +1287,34 @@ async function persist(
       ...(typeof firstAsset?.url === 'string' ? { url: firstAsset.url } : {}),
       ...(typeof firstAsset?.b64_json === 'string' ? { bytes: Uint8Array.from(Buffer.from(firstAsset.b64_json, 'base64')) } : {}),
       ...(typeof firstAsset?.content_type === 'string' ? { contentType: firstAsset.content_type } : {}),
+      ...(state === 'succeeded' && (isUpstreamSettledPayload(payload) || (modality === 'video' && !id.startsWith('sync-')))
+        ? { settled: true }
+        : {}),
     };
     const failure = state === 'failed' ? extractPayloadFailure(payload, status ?? state) : undefined;
-    if (state === 'failed' && services && isTransientProviderFailure(failure) && await requeueTransientOrder(db, order, id, services)) {
-      return;
+    if (state === 'failed') {
+      const isConcurrencyLimit = isConcurrencyLimitCode(failure?.code);
+      const requeueOutcome = services && isTransientProviderFailure(failure)
+        ? await requeueTransientOrder(db, order, id, services, { concurrencyLimit: isConcurrencyLimit })
+        : { requeued: false };
+      if (phase === 'poll' && failure) {
+        services?.logMultimodalFailure?.({
+          event: 'multimodal_upstream_failure',
+          modality,
+          failureCode: normalizeFailureCode(failure.code),
+          upstreamErrorCode: failure.code,
+          httpStatus: response.status,
+          jobId: order.job_id,
+          attempt: requeueOutcome.attempts,
+          workspaceId: order.workspaceId,
+          phase: 'poll',
+          action: requeueOutcome.requeued ? 'requeue' : 'fail',
+          retryDelayMs: requeueOutcome.requeued ? requeueOutcome.delayMs : undefined,
+        });
+      }
+      if (requeueOutcome.requeued) {
+        return;
+      }
     }
     await finish(db, order, state, id, services, artifact, failure, phase);
     return;
@@ -1087,15 +1335,16 @@ async function persist(
     && Number.isFinite(order.run_age_ms)
     && order.run_age_ms >= resolveMaxAsyncTaskRuntimeMs()
   ) {
-    if (services) {
-      await services.media.cancel(order, id).catch(() => {
-        // fail-open: best-effort upstream cancel when watchdog times out a stuck task
-      });
+    const cancelling = order.status === 'cancelling';
+    let cancelled = cancelling && modality !== 'video';
+    if (services && modality === 'video' && !(cancelling && order.task_id)) {
+      const outcome = await services.media.cancel(order, id);
+      cancelled = cancelling && outcome === 'cancelled';
     }
     await finish(
       db,
       order,
-      order.status === 'cancelling' ? 'cancelled' : 'failed',
+      cancelled ? 'cancelled' : 'failed',
       id,
       services,
       { modality },
@@ -1107,6 +1356,10 @@ async function persist(
     return;
   }
 
+  await trackTask(db, order, services, id, normalizedState);
+}
+
+async function trackTask(db: Pool, order: Order, services: Services | undefined, id: string, normalizedState: 'queued' | 'running') {
   // Keep a late task ID even if cancel raced the POST. Never revive a cancelled job.
   await db.query(`WITH locked AS (
     SELECT j.workspace_id, j.job_id FROM tv_jobs j JOIN tv_video_orders o USING (workspace_id,job_id)
@@ -1138,6 +1391,7 @@ async function persistResponse(
   } catch (error) {
     // A post-commit notification error must never change an already committed result.
     if (['succeeded', 'failed', 'cancelled'].includes(order.status)) throw error;
+    if (error instanceof MediaTransferPersistError) throw error;
     await recordUncertainOutcome(db, order, services, modality, {
       code: 'GENERATION_PERSIST_FAILED', message: 'Could not read or save the generation result.',
     });
@@ -1188,7 +1442,11 @@ async function send(
   await saveReceiptRef(services, order, order.idempotency_key, body);
   let response: Response;
   try {
-    response = await api.submit(order, order.idempotency_key, body, modality);
+    response = await api.submit(order, order.idempotency_key, body, modality, {
+      jobId: order.job_id,
+      attempt: 1,
+      defer429Log: Boolean(services),
+    });
   } catch (error) {
     await recordUncertainOutcome(db, order, services, modality, requestFailure(error), 'submit');
     if (!services) throw error;
@@ -1226,7 +1484,11 @@ async function send(
       const adaptedKey = `${order.idempotency_key}:${suffix}`;
       await saveReceiptRef(services, order, adaptedKey, adaptedBody);
       try {
-        response = await api.submit(order, adaptedKey, adaptedBody, modality);
+        response = await api.submit(order, adaptedKey, adaptedBody, modality, {
+          jobId: order.job_id,
+          attempt: 2,
+          defer429Log: Boolean(services),
+        });
       } catch (error) {
         await recordUncertainOutcome(db, order, services, modality, requestFailure(error), 'submit');
         if (!services) throw error;
@@ -1240,27 +1502,70 @@ async function send(
       const failure = await extractAmrError(response);
       const code = failure.code.trim().toLowerCase();
       const isPermanent429 = PERMANENT_429_CODES.has(code);
+      const isConcurrencyLimit = isConcurrencyLimitCode(code);
+      const failureCode = mapStatusToFailureCode(429, failure.code);
       // Support bounded pre-billing concurrency/rate-limit backoff across all modalities (OPEND-8353),
-      // while failing cleanly once retries or the 3-minute window are exhausted so jobs never hang forever.
+      // while failing cleanly once retries or the 5-minute window are exhausted so jobs never hang forever.
       const isRetryable429 = !isPermanent429 && (PRE_BILLING_429_CODES.has(code) || !order.task_id);
       if (!isRetryable429) {
+        services.logMultimodalFailure?.({
+          event: 'multimodal_upstream_failure',
+          modality,
+          failureCode,
+          upstreamErrorCode: failure.code,
+          httpStatus: 429,
+          jobId: order.job_id,
+          attempt: 1,
+          workspaceId: order.workspaceId,
+          phase: 'submit',
+          action: 'fail',
+        });
         await clearPreBilling429Counter(services, order);
         await finish(db, order, 'failed', order.task_id, services, { modality }, failure);
         return undefined;
       }
       const attempts = await recordPreBilling429Attempt(services, order);
-      const firstAttemptMs = order.uncertain_since ? Date.parse(String(order.uncertain_since)) : NaN;
+      const firstAttemptMs = order.uncertain_since ? new Date(order.uncertain_since).getTime() : NaN;
       const elapsedMs = Number.isFinite(firstAttemptMs) ? Math.max(0, Date.now() - firstAttemptMs) : 0;
       if (attempts >= MAX_PRE_BILLING_429_ATTEMPTS || elapsedMs >= MAX_PRE_BILLING_429_WINDOW_MS) {
+        services.logMultimodalFailure?.({
+          event: 'multimodal_upstream_failure',
+          modality,
+          failureCode,
+          upstreamErrorCode: failure.code,
+          httpStatus: 429,
+          jobId: order.job_id,
+          attempt: attempts,
+          workspaceId: order.workspaceId,
+          phase: 'submit',
+          action: 'fail',
+        });
         await clearPreBilling429Counter(services, order);
         await finish(db, order, 'failed', null, services, { modality }, failure);
         return undefined;
       }
-      const parsedHeaderSeconds = Number(retry) || (Date.parse(retry ?? '') - Date.now()) / 1000;
-      const baseMs = Number.isFinite(parsedHeaderSeconds) && parsedHeaderSeconds > 0
-        ? Math.min(30_000, Math.max(1500, Math.ceil(parsedHeaderSeconds * 1000)))
-        : computeTransientRetryDelayMs(attempts);
-      const delay = Math.min(35_000, Math.max(1500, baseMs));
+      const trimmedRetry = retry?.trim() ?? '';
+      const parsedHeaderSeconds = trimmedRetry
+        ? (Number(trimmedRetry) || (Date.parse(trimmedRetry) - Date.now()) / 1000)
+        : Number.NaN;
+      const delay = Number.isFinite(parsedHeaderSeconds) && parsedHeaderSeconds > 0
+        ? Math.min(MAX_PRE_BILLING_429_WINDOW_MS, Math.max(1500, Math.ceil(parsedHeaderSeconds * 1000)))
+        : isConcurrencyLimit
+          ? computeConcurrencyRetryDelayMs(attempts)
+          : Math.min(35_000, Math.max(1500, computeTransientRetryDelayMs(attempts)));
+      services.logMultimodalFailure?.({
+        event: 'multimodal_upstream_failure',
+        modality,
+        failureCode,
+        upstreamErrorCode: failure.code,
+        httpStatus: 429,
+        jobId: order.job_id,
+        attempt: attempts,
+        workspaceId: order.workspaceId,
+        phase: 'submit',
+        action: 'requeue',
+        retryDelayMs: delay,
+      });
       const { workspaceId: ws, job_id: job } = order;
       const next = await transaction(db, async cx => {
         const { rows: [row] } = await cx.query(`UPDATE tv_jobs SET status=CASE WHEN status='cancelling'
@@ -1270,12 +1575,13 @@ async function send(
           WHERE idempotency_key=$1`, [order.idempotency_key, row.status, delay]);
         return row?.status;
       });
-      await services.bus.release(ws, job);
       if (next === 'cancelled') {
+        await releaseSlot(services, order);
         await clearPreBilling429Counter(services, order);
         await advance(db, services.bus, ws, order.run_id);
         return undefined;
       }
+      await releaseSlot(services, order, false, isConcurrencyLimit ? delay : undefined);
       if (next === 'queued') return delay;
       return undefined;
     }
@@ -1400,40 +1706,43 @@ async function dispatchEditorStitch(
       ? (editorNodeData.editorTimeline as Record<string, unknown>)
       : undefined;
   const hasExplicitTimelineClips = Array.isArray(editorTimeline?.clips) && editorTimeline.clips.length > 0;
-  const allCanvasNodes = [...canvas.nodes.entries()].map(([id, data]) => ({
-    id,
-    type: typeof data.nodeType === 'string' ? data.nodeType : undefined,
-    data,
-  }));
+  const allCanvasNodes = [...canvas.nodeMeta.values()];
   const resolvedPlan = buildResolvedStitchPlan({
     nodes: allCanvasNodes,
     edges: [
       ...editorInputs.videoNodeIds.map(source => ({ source, target: editorNodeId })),
       ...editorInputs.audioNodeIds.map(source => ({ source, target: editorNodeId })),
     ],
+    ...(canvas.nodePositions ? { nodePositions: canvas.nodePositions } : {}),
     nodeId: editorNodeId,
     ...(hasExplicitTimelineClips ? { timeline: editorTimeline } : {}),
     ...(editorInputs.subtitles?.length ? { subtitles: editorInputs.subtitles } : {}),
   });
 
-  const clips: string[] = hasExplicitTimelineClips ? [...resolvedPlan.clips] : [];
+  const fallbackClips: string[] = [];
   const missingVideoIds: string[] = [];
   if (!hasExplicitTimelineClips) {
     for (const vidNodeId of editorInputs.videoNodeIds) {
       const resolved = resolveNodeOutputAssetId(canvas.nodes.get(vidNodeId));
-      if (resolved) clips.push(resolved.assetId);
+      if (resolved) fallbackClips.push(resolved.assetId);
       else missingVideoIds.push(vidNodeId);
     }
   }
-  const audio: string[] = hasExplicitTimelineClips ? [...resolvedPlan.audio] : [];
+  const fallbackAudio: string[] = [];
   const missingAudioIds: string[] = [];
   if (!hasExplicitTimelineClips) {
     for (const audNodeId of editorInputs.audioNodeIds) {
       const resolved = resolveNodeOutputAssetId(canvas.nodes.get(audNodeId));
-      if (resolved) audio.push(resolved.assetId);
+      if (resolved) fallbackAudio.push(resolved.assetId);
       else missingAudioIds.push(audNodeId);
     }
   }
+  const clips: string[] = hasExplicitTimelineClips
+    ? [...resolvedPlan.clips]
+    : (resolvedPlan.clips.length > 0 ? [...resolvedPlan.clips] : fallbackClips);
+  const audio: string[] = hasExplicitTimelineClips
+    ? [...resolvedPlan.audio]
+    : (resolvedPlan.audio.length > 0 ? [...resolvedPlan.audio] : fallbackAudio);
   if (missingVideoIds.length > 0 || missingAudioIds.length > 0) {
     const missing = [...missingVideoIds, ...missingAudioIds];
     await finish(db, order, 'failed', null, services, { modality: 'editor' }, {
@@ -1469,7 +1778,7 @@ async function dispatchEditorStitch(
       [ws, jobId],
     );
   });
-  await services.bus.release(ws, jobId);
+  await releaseSlot(services, order);
   try {
     await services.bus.enqueueMedia({
       kind: 'stitch',
@@ -1525,9 +1834,24 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
   }
 
   // Reserve a workspace concurrency slot BEFORE calling AMR identity/upload/submit (OPEND-8353).
-  // Jobs beyond the slot limit cleanly yield back to BullMQ delayed queue without stampeding AMR.
-  if (!await bus.reserve(ws, jobId)) return 2500;
+  // Jobs beyond the slot limit or active per-workspace concurrency cooldown cleanly yield back
+  // to BullMQ delayed queue without stampeding AMR.
+  const stepModality = step.modality ?? 'video';
+  if (typeof bus.acquireSlot === 'function') {
+    const acquired = await bus.acquireSlot(ws, jobId, stepModality, order.idempotency_key);
+    if (!acquired.acquired) return acquired.retryAfterMs;
+  } else if (!await bus.reserve(ws, jobId, stepModality, order.idempotency_key)) {
+    return 2500;
+  }
 
+  return withSlotHeartbeat(services, order, stepModality,
+    () => dispatchReserved(db, api, services, order, plan, step));
+}
+
+async function dispatchReserved(
+  db: Pool, api: Amr, services: Services, order: Order & { wait: number }, plan: StoredPlan, step: Step,
+) {
+  const { workspaceId: ws, job_id: jobId } = order;
   let actor: Awaited<ReturnType<Amr['membership']>> | null = null;
   let session: { auth_user_id: string; app_user_id: string } | undefined;
   try {
@@ -1540,7 +1864,7 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
     actor = session ? await api.membership(session.auth_user_id, ws) : null;
   } catch (err) {
     // Transient AMR identity 429/5xx or network timeout must back off and retry, never kill the DAG.
-    await bus.release(ws, jobId);
+    await releaseSlot(services, order);
     if (err instanceof TransientAmrError || (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError' || err.name === 'TypeError'))) {
       return 2500;
     }
@@ -1558,19 +1882,28 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
     return;
   }
 
+  const modality = step.modality ?? 'video';
   const claimed = await transaction(db, async cx => {
-    const result = await cx.query(`UPDATE tv_jobs SET status='submitting'
+    // A queued video can outlive the run-level watchdog before its first POST.
+    // Record the claim once, never on subsequent polls of the same task.
+    const result = await cx.query(`UPDATE tv_jobs SET status='submitting',
+      heartbeat_at=CASE WHEN $4='video' THEN now() ELSE heartbeat_at END
       WHERE workspace_id=$1 AND job_id=$2 AND status='queued' AND EXISTS (
         SELECT 1 FROM tv_auth_sessions WHERE workspace_id=$1 AND session_sha256=$3
           AND revoked_at IS NULL AND expires_at>now())
-      RETURNING job_id`, [ws, jobId, plan.sessionHash]);
+      RETURNING job_id`, [ws, jobId, plan.sessionHash, modality]);
     if (!result.rowCount) return false;
-    const claimLease = (step.modality ?? 'video') === 'video' ? '105 seconds' : '135 seconds';
-    const updated = await cx.query(`UPDATE tv_video_orders SET status='submitting',inspect_at=now()+interval '${claimLease}',
-      modality=$2, uncertain_since=COALESCE(uncertain_since,now())
-      WHERE idempotency_key=$1 AND status='queued' AND task_id IS NULL AND inspect_at<=now()`,
-      [order.idempotency_key, step.modality ?? 'video']);
+    const claimLease = modality === 'video' ? '105 seconds' : '135 seconds';
+    // inspect_at includes the provider backoff. Only exclude time spent
+    // waiting locally after the video was eligible to retry.
+    const slotWaitMs = modality === 'video' && order.wait < 0 ? -order.wait : 0;
+    const updated = await cx.query<{ uncertain_since: Date }>(`UPDATE tv_video_orders SET status='submitting',inspect_at=now()+interval '${claimLease}',
+      modality=$2, uncertain_since=COALESCE(uncertain_since + $3 * interval '1 ms',now())
+      WHERE idempotency_key=$1 AND status='queued' AND task_id IS NULL AND inspect_at<=now()
+      RETURNING uncertain_since`,
+      [order.idempotency_key, modality, slotWaitMs]);
     if (!updated.rowCount) throw new Error('Order not claimable');
+    if (updated.rows[0]) order.uncertain_since = updated.rows[0].uncertain_since;
     return true;
   });
   if (!claimed) {
@@ -1582,7 +1915,7 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
         message: 'Session expired while claiming generation job.',
       });
     } else if (!['submitting', 'running', 'cancelling'].includes(current.rows[0]?.status)) {
-      await bus.release(ws, jobId);
+      await releaseSlot(services, order);
     }
     return;
   }
@@ -1611,7 +1944,7 @@ export async function dispatch(db: Pool, api: Amr, services: Services, ticket: T
         await cx.query(`UPDATE tv_jobs SET status='queued' WHERE workspace_id=$1 AND job_id=$2 AND status='submitting'`, [ws, jobId]);
         await cx.query(`UPDATE tv_video_orders SET status='queued', inspect_at=now()+interval '3 seconds' WHERE idempotency_key=$1 AND status='submitting' AND task_id IS NULL`, [order.idempotency_key]);
       });
-      await bus.release(ws, jobId);
+      await releaseSlot(services, order);
       return 3000;
     }
     const msg = err instanceof Error ? err.message : 'Failed to upload upstream reference media';
@@ -1663,12 +1996,11 @@ export async function inspectDue(db: Pool, api: Amr, services?: Services, pollOn
       AND r.workspace_id=j.workspace_id AND r.run_id=j.run_id RETURNING ${columns},
       j.error_code AS prior_error_code,
       (extract(epoch from (now()-o.uncertain_since))*1000)::float8 AS uncertain_ms,
-      (extract(epoch from (now()-r.created_at))*1000)::float8 AS run_age_ms`);
+      (extract(epoch from (now()-COALESCE(j.heartbeat_at,r.created_at)))*1000)::float8 AS run_age_ms`);
   const results = await Promise.allSettled(rows.map(async order => {
     const { modality, plan } = await resolveOrderContext(order, services);
     if (modality === 'editor') return;
     const inspectOrder = async () => {
-      if (services) await services.bus.reserve(order.workspaceId, order.job_id);
       if (modality === 'text') {
         // Renew the concurrency slot during the live POST. Chat has neither receipts nor asynchronous tasks.
         if (order.uncertain_ms != null && order.uncertain_ms < chatTimeoutMs + 15_000) return;
@@ -1683,14 +2015,20 @@ export async function inspectDue(db: Pool, api: Amr, services?: Services, pollOn
         });
         return;
       }
-      let cancelError: unknown;
-      if (order.task_id && order.status === 'cancelling' && services) {
-        // A cancellation transport error must not hide an already paid result.
-        try {
-          await services.media.cancel(order, order.task_id);
-        } catch (error) {
-          cancelError = error;
+      // Older workers left these conflicts active. Never turn them into a new paid order.
+      const prior = order.prior_error_code?.toLowerCase();
+      if (prior === 'request_state_unknown' || prior === 'upstream_request_state_unknown') {
+        return finishUnknownRequest(db, order, services, modality, order.task_id);
+      }
+      if (prior === 'idempotency_key_reused' || prior === 'upstream_idempotency_key_reused') {
+        return finish(db, order, 'failed', order.task_id, services, { modality }, reusedKeyFailure);
+      }
+      if (modality === 'video' && order.task_id && order.status === 'cancelling' && services) {
+        const outcome = await services.media.cancel(order, order.task_id);
+        if (outcome === 'cancelled') {
+          return finish(db, order, 'cancelled', order.task_id, services, { modality });
         }
+        // A rejected or failed cancellation can still have a paid result.
       }
       let response: Response;
       try {
@@ -1701,15 +2039,28 @@ export async function inspectDue(db: Pool, api: Amr, services?: Services, pollOn
           response = await api.receipt(order, receiptRef.key, receiptRef.sha, modality);
         }
       } catch (error) {
-        await recordUncertainOutcome(db, order, services, modality, requestFailure(error));
+        const reqFailure = requestFailure(error);
+        services?.logMultimodalFailure?.({
+          event: 'multimodal_upstream_failure',
+          modality,
+          failureCode: reqFailure.code === 'UPSTREAM_TIMEOUT' ? 'timeout' : 'upstream_error',
+          upstreamErrorCode: reqFailure.code,
+          jobId: order.job_id,
+          workspaceId: order.workspaceId,
+          phase: 'poll',
+        });
+        await recordUncertainOutcome(db, order, services, modality, reqFailure);
         throw error;
       }
       await persistResponse(db, order, response, services, modality, 'poll');
-      if (cancelError) throw cancelError;
     };
     const runTracked = async () => {
       try {
-        await inspectOrder();
+        if (services && await services.bus.reserve(order.workspaceId, order.job_id, modality, order.idempotency_key)) {
+          await withSlotHeartbeat(services, order, modality, inspectOrder);
+        } else {
+          await inspectOrder();
+        }
       } catch (error) {
         if (services?.onError) {
           services.onError(error, 'inspect');

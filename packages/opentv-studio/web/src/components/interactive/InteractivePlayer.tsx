@@ -3,7 +3,6 @@ import {
   type CSSProperties,
 } from 'react';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { Slider } from 'open-design-ui/slider';
 import RiPlayFill from 'open-design-ui/icons/play-fill';
 import RiPauseFill from 'open-design-ui/icons/pause-fill';
@@ -189,12 +188,12 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
         if (previous) preferences.set(`homeDraft.interactive.backup.${story.id}`, previous);
         preservePrevious.current = false;
       }
-      preferences.set(`homeDraft.interactive.${story.id}`, JSON.stringify(serializeSave(state)));
+      preferences.set(`homeDraft.interactive.${story.id}`, JSON.stringify(serializeSave(state, story)));
       setSaveError(false);
     } catch {
       setSaveError(true);
     }
-  }, [mode, preferences, story.id]);
+  }, [mode, preferences, story]);
 
   function commit(next: PlaySessionState) {
     const previous = current.current;
@@ -476,9 +475,9 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
         </Button>}
         {!title && !ended && <>
           {rewindButton}
-          <IconButton size="sm" icon={<RiRefreshLine />} variant="ghost" aria-label={copy.restart} data-testid="player-restart-btn" onClick={restart} />
+          <Button size="sm" icon={<RiRefreshLine />} variant="ghost" aria-label={copy.restart} data-testid="player-restart-btn" onClick={restart} />
         </>}
-        {onExit && <IconButton variant="ghost" icon={<RiCloseLine />} aria-label={copy.exitPreview} data-testid="player-exit" onClick={onExit} />}
+        {onExit && <Button variant="ghost" icon={<RiCloseLine />} aria-label={copy.exitPreview} data-testid="player-exit" onClick={onExit} />}
       </header>
       <div className="otv-ig-player-stage" data-testid="player-stage" data-aspect={story.aspectRatio}
         style={{ position: 'relative', marginInline: 'auto', overflow: 'hidden', flexShrink: 0,
@@ -532,7 +531,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
           <span className="otv-ig-badge">{endingTypes[ending?.kind ?? 'neutral']}</span>
           <h2>{ending?.title ?? node.title}</h2>
           <p>{ending?.summary ?? node.summary}</p>
-          <small>{copy.explored(session.currentPath.length, percent)}</small>
+          <small>{copy.explored((session.pathOffset ?? 0) + session.currentPath.length, percent)}</small>
           <div className="otv-ig-ending-actions" style={{ ...row, justifyContent: 'center' }}>
             {onShare && (
               <Button size="sm" variant="primary" icon={<RiShareForwardLine />} data-testid="player-ending-share" onClick={onShare}>
@@ -596,7 +595,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
           ))}
         </div>}
         <div className="otv-ig-player-controls" style={row}>
-          <IconButton size="sm" data-testid="player-toggle-play" icon={paused ? <RiPlayFill /> : <RiPauseFill />}
+          <Button variant="ghost" size="sm" data-testid="player-toggle-play" icon={paused ? <RiPlayFill /> : <RiPauseFill />}
             aria-label={paused ? copy.play : copy.pause} onClick={() => setPaused(!paused)} />
           <span>{copy.clock(displayTimeMs)} / {copy.clock(duration)}</span>
           <div data-testid="player-scrub" style={{ flex: 1, minWidth: 80 }}
@@ -615,7 +614,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
             options={[1, 1.5, 2].map(rate => ({ value: String(rate), label: copy.playbackRate(rate) }))}
             onValueChange={next => setSpeed(Number(next))}
           />
-          <IconButton size="sm" variant="ghost" data-testid="player-mute" icon={muted ? <RiVolumeMuteFill /> : <RiVolumeUpFill />}
+          <Button size="sm" variant="ghost" data-testid="player-mute" icon={muted ? <RiVolumeMuteFill /> : <RiVolumeUpFill />}
             aria-label={muted ? copy.unmute : copy.mute} onClick={() => changeMute(!muted)} />
           <div data-testid="player-volume" style={{ width: 72 }}>
             <Slider label={copy.volume} min={0} max={1} step={0.01} value={muted ? 0 : volume}

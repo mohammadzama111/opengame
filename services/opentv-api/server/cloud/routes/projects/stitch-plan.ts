@@ -29,6 +29,7 @@ export interface StitchPlanClipConfig {
   transitionIn?: StitchTransitionKind;
   transitionDurationSec?: number;
   keepAudio?: boolean;
+  speechAudio?: boolean;
   filterPreset?: StitchFilterPreset;
 }
 
@@ -109,6 +110,18 @@ export function inferAudioRoleFromTrack(track: string): StitchAudioRole {
 
 export function inferAudioRoleFromNode(node: StitchPlanNodeLike | undefined): StitchAudioRole {
   const data = node?.data && typeof node.data === 'object' ? node.data : {};
+  const explicitTrackKind = String(
+    data.audioTrackKind ?? data.trackKind ?? data.kind ?? data.role ?? '',
+  ).trim().toLowerCase();
+  if (explicitTrackKind === 'sfx' || explicitTrackKind === 'sound-effect' || explicitTrackKind === 'sound-effects' || explicitTrackKind === 'sound_effect' || explicitTrackKind === 'sound_effects') {
+    return 'sfx';
+  }
+  if (explicitTrackKind === 'bgm' || explicitTrackKind === 'music' || explicitTrackKind === 'score') {
+    return 'bgm';
+  }
+  if (explicitTrackKind === 'vo' || explicitTrackKind === 'voiceover' || explicitTrackKind === 'tts' || explicitTrackKind === 'dialogue' || explicitTrackKind === 'narration' || explicitTrackKind === 'speech') {
+    return 'vo';
+  }
   const mode = String(data.mode ?? '').trim().toLowerCase();
   const model = String(data.model ?? '').trim().toLowerCase();
   const label = String(data.label ?? '').trim().toLowerCase();
@@ -121,6 +134,68 @@ export function inferAudioRoleFromNode(node: StitchPlanNodeLike | undefined): St
 
 function finiteNum(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+}
+
+function numericOrder(raw: unknown): number | undefined {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : Number.NaN;
+  return Number.isFinite(n) ? n : undefined;
+}
+
+const SHOT_LABEL_ORDER_RE = /(?:^|[\s_\-[（(])(?:S|Shot\s*|镜\s*|第\s*)(\d{1,3})(?:$|[\s_\-\]）)：:·.镜幕])/i;
+
+function extractShotLabelOrder(data: Record<string, unknown> | undefined): number | undefined {
+  if (!data) return undefined;
+  const raw = typeof data.label === 'string' ? data.label : typeof data.title === 'string' ? data.title : '';
+  if (!raw.trim()) return undefined;
+  const match = SHOT_LABEL_ORDER_RE.exec(raw.trim());
+  if (!match?.[1]) return undefined;
+  const n = Number(match[1]);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function resolveNodePosition(
+  node: StitchPlanNodeLike,
+  nodePositions?: Record<string, { x?: number; y?: number }>,
+): { x: number; y: number } | undefined {
+  const pos = nodePositions?.[node.id] ?? node.position;
+  if (!pos || typeof pos !== 'object') return undefined;
+  const hasX = typeof pos.x === 'number' && Number.isFinite(pos.x);
+  const hasY = typeof pos.y === 'number' && Number.isFinite(pos.y);
+  if (!hasX && !hasY) return undefined;
+  return { x: hasX ? pos.x! : 0, y: hasY ? pos.y! : 0 };
+}
+
+/**
+ * Deterministic SSOT comparator for upstream editor clip/audio source nodes when no explicit
+ * timeline exists. Priority:
+ * 1. Explicit numeric order (`shotIndex`, `shotNumber`, `order`, `index`)
+ * 2. Canvas coordinates (`nodePositions[id] ?? node.position`) using canonical row-major order
+ *    (`|dy| > 20 ? dy : dx`, matching `compareCanvasPosition` / `getOrderedIncomingEntries`)
+ * 3. Leading shot number in node label (`S1`, `Shot 1`, `镜1`, `第1镜`)
+ * 4. Preserve original input/edge order (return `0`) rather than scrambling by arbitrary node IDs
+ */
+export function compareStitchSourceNodes(
+  a: StitchPlanNodeLike,
+  b: StitchPlanNodeLike,
+  nodePositions?: Record<string, { x?: number; y?: number }>,
+): number {
+  const da = a.data ?? {};
+  const db = b.data ?? {};
+  const oa = numericOrder(da.shotIndex ?? da.shotNumber ?? da.order ?? da.index);
+  const ob = numericOrder(db.shotIndex ?? db.shotNumber ?? db.order ?? db.index);
+  if (oa !== undefined && ob !== undefined && oa !== ob) return oa - ob;
+  const pa = resolveNodePosition(a, nodePositions);
+  const pb = resolveNodePosition(b, nodePositions);
+  if (pa && pb) {
+    const dy = pa.y - pb.y;
+    if (Math.abs(dy) > 20) return dy;
+    const dx = pa.x - pb.x;
+    if (dx !== 0) return dx;
+  }
+  const la = extractShotLabelOrder(da);
+  const lb = extractShotLabelOrder(db);
+  if (la !== undefined && lb !== undefined && la !== lb) return la - lb;
+  return 0;
 }
 
 function parseSrtTimestamp(raw: string): number | null {
@@ -273,6 +348,18 @@ export function buildResolvedStitchPlan(input: {
     : undefined;
   const activeTimeline = input.timeline ?? savedTimeline;
 
+  const mergedPackagingRaw = {
+    ...(editorData.packaging && typeof editorData.packaging === 'object' ? (editorData.packaging as Record<string, unknown>) : {}),
+    ...(activeTimeline?.packaging && typeof activeTimeline.packaging === 'object' ? (activeTimeline.packaging as Record<string, unknown>) : {}),
+    ...(input.packaging && typeof input.packaging === 'object' ? (input.packaging as Record<string, unknown>) : {}),
+  };
+
+  const packaging = normalizePackaging(mergedPackagingRaw, {
+    fps: input.fps ?? activeTimeline?.fps ?? editorData.fps,
+    keepClipAudio: input.keepClipAudio ?? activeTimeline?.keepClipAudio ?? editorData.keepClipAudio,
+    defaultSubtitleStyle: activeTimeline?.defaultSubtitleStyle ?? editorData.defaultSubtitleStyle,
+  });
+
   const clipConfigs: StitchPlanClipConfig[] = [];
   const audioTracks: StitchPlanAudioTrack[] = [];
 
@@ -282,17 +369,38 @@ export function buildResolvedStitchPlan(input: {
       .filter((cl): cl is Record<string, unknown> => Boolean(cl && typeof cl === 'object'))
       .sort((a, b) => (finiteNum(a.startSec) ?? 0) - (finiteNum(b.startSec) ?? 0));
     for (const cl of normalized) {
-      if (cl.muted === true) continue;
+      const track = String(cl.track ?? (cl.kind === 'audio' ? 'audio' : 'video')).trim().toLowerCase();
+      const isVideoTrack = track === 'video' || track === 'image';
+      // Muted audio tracks are skipped; muted video tracks keep their picture and mute only clip audio.
+      if (!isVideoTrack && cl.muted === true) continue;
+      const srcNode = typeof cl.sourceNodeId === 'string' ? byId.get(cl.sourceNodeId) : undefined;
       let assetId = extractStitchAssetIdFromRef(cl.assetPath ?? cl.assetId);
-      if (!assetId && typeof cl.sourceNodeId === 'string') {
-        const srcNode = byId.get(cl.sourceNodeId);
+      if (!assetId && srcNode) {
         assetId = resolveStitchNodeAssetIds(srcNode)[0] ?? null;
       }
       if (!assetId) continue;
-      const track = String(cl.track ?? (cl.kind === 'audio' ? 'audio' : 'video')).trim().toLowerCase();
-      if (track === 'video' || track === 'image') {
+      if (isVideoTrack) {
         const rawTrans = typeof cl.transitionIn === 'string' ? cl.transitionIn.trim().toLowerCase() : '';
         const rawFilter = typeof cl.filterPreset === 'string' ? cl.filterPreset.trim().toLowerCase() : '';
+        const videoAudioMuted = cl.muted === true || finiteNum(cl.volume) === 0;
+        const srcNativeAudio = srcNode?.type === 'video' && srcNode.data?.generateAudio === true;
+        let keepAudio: boolean | undefined;
+        let speechAudio: boolean | undefined;
+        if (videoAudioMuted || packaging.keepClipAudio === false) {
+          keepAudio = false;
+        } else if (typeof cl.keepAudio === 'boolean') {
+          keepAudio = cl.keepAudio;
+          if (cl.keepAudio) {
+            if (typeof cl.speechAudio === 'boolean') speechAudio = cl.speechAudio;
+            else if (srcNativeAudio) speechAudio = true;
+          }
+        } else if (packaging.keepClipAudio === undefined && srcNativeAudio) {
+          keepAudio = true;
+          speechAudio = true;
+        } else if (packaging.keepClipAudio === true) {
+          if (typeof cl.speechAudio === 'boolean') speechAudio = cl.speechAudio;
+          else if (srcNativeAudio) speechAudio = true;
+        }
         clipConfigs.push({
           assetId,
           ...(finiteNum(cl.trimStartSec) !== undefined && finiteNum(cl.trimStartSec)! >= 0 ? { trimStartSec: finiteNum(cl.trimStartSec) } : {}),
@@ -301,7 +409,8 @@ export function buildResolvedStitchPlan(input: {
           ...(finiteNum(cl.speed) !== undefined && finiteNum(cl.speed)! >= 0.25 && finiteNum(cl.speed)! <= 4 ? { speed: finiteNum(cl.speed) } : {}),
           ...(VALID_TRANSITIONS.has(rawTrans as StitchTransitionKind) ? { transitionIn: rawTrans as StitchTransitionKind } : {}),
           ...(finiteNum(cl.transitionDurationSec) !== undefined && finiteNum(cl.transitionDurationSec)! >= 0 ? { transitionDurationSec: finiteNum(cl.transitionDurationSec) } : {}),
-          ...(typeof cl.keepAudio === 'boolean' ? { keepAudio: cl.keepAudio } : {}),
+          ...(keepAudio !== undefined ? { keepAudio } : {}),
+          ...(speechAudio !== undefined ? { speechAudio } : {}),
           ...(VALID_FILTERS.has(rawFilter as StitchFilterPreset) ? { filterPreset: rawFilter as StitchFilterPreset } : {}),
         });
       } else if (
@@ -338,16 +447,8 @@ export function buildResolvedStitchPlan(input: {
       if (assetId) audioTracks.push({ assetId, startSec: 0, role: 'audio' });
     }
   } else {
-    const posSort = (a: StitchPlanNodeLike, b: StitchPlanNodeLike) => {
-      const da = a.data ?? {};
-      const db = b.data ?? {};
-      const oa = Number(da.shotIndex ?? da.order ?? da.index ?? Number.NaN);
-      const ob = Number(db.shotIndex ?? db.order ?? db.index ?? Number.NaN);
-      if (Number.isFinite(oa) && Number.isFinite(ob) && oa !== ob) return oa - ob;
-      const pa = input.nodePositions?.[a.id] ?? a.position ?? {};
-      const pb = input.nodePositions?.[b.id] ?? b.position ?? {};
-      return (pa.x ?? 0) - (pb.x ?? 0) || (pa.y ?? 0) - (pb.y ?? 0) || a.id.localeCompare(b.id);
-    };
+    const posSort = (a: StitchPlanNodeLike, b: StitchPlanNodeLike) =>
+      compareStitchSourceNodes(a, b, input.nodePositions);
     const upstreamNodes = input.nodeId
       ? input.edges
           .filter(e => e.target === input.nodeId && typeof e.source === 'string')
@@ -360,7 +461,14 @@ export function buildResolvedStitchPlan(input: {
       const ids = resolveStitchNodeAssetIds(node);
       if (!ids.length) continue;
       if (node.type === 'video' || node.type === 'editor' || node.type === 'image') {
-        clipConfigs.push({ assetId: ids[0] });
+        // Explicit native-speech opt-in on DAG video nodes without forcing silent clips to mute
+        // historical video-only takes or overriding an explicit packaging.keepClipAudio setting.
+        const nativeSpeech = node.type === 'video' && node.data?.generateAudio === true;
+        clipConfigs.push({
+          assetId: ids[0],
+          ...(nativeSpeech && packaging.keepClipAudio === undefined ? { keepAudio: true, speechAudio: true } : {}),
+          ...(nativeSpeech && packaging.keepClipAudio === true ? { speechAudio: true } : {}),
+        });
       } else if (node.type === 'audio') {
         const role = inferAudioRoleFromNode(node);
         const explicitStart = finiteNum(node.data?.startSec);
@@ -370,8 +478,8 @@ export function buildResolvedStitchPlan(input: {
             ? voCursorSec
             : 0;
         const estDur = finiteNum(node.data?.durationSec) ?? 4;
-        if (role === 'vo' && explicitStart === undefined) {
-          voCursorSec += Math.max(1, estDur + 0.4);
+        if (role === 'vo') {
+          voCursorSec = Math.max(voCursorSec, startSec + Math.max(1, estDur + 0.4));
         }
         audioTracks.push({
           assetId: ids[0],
@@ -408,18 +516,6 @@ export function buildResolvedStitchPlan(input: {
       : undefined;
 
   const subtitles = burn ? (explicitSubtitles ?? fallbackSubtitles) : [];
-
-  const mergedPackagingRaw = {
-    ...(editorData.packaging && typeof editorData.packaging === 'object' ? (editorData.packaging as Record<string, unknown>) : {}),
-    ...(activeTimeline?.packaging && typeof activeTimeline.packaging === 'object' ? (activeTimeline.packaging as Record<string, unknown>) : {}),
-    ...(input.packaging && typeof input.packaging === 'object' ? (input.packaging as Record<string, unknown>) : {}),
-  };
-
-  const packaging = normalizePackaging(mergedPackagingRaw, {
-    fps: input.fps ?? activeTimeline?.fps ?? editorData.fps,
-    keepClipAudio: input.keepClipAudio ?? activeTimeline?.keepClipAudio ?? editorData.keepClipAudio,
-    defaultSubtitleStyle: activeTimeline?.defaultSubtitleStyle ?? editorData.defaultSubtitleStyle,
-  });
 
   return {
     clips: boundedClips.map(c => c.assetId),

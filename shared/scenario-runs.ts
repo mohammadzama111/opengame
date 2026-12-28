@@ -68,6 +68,7 @@ export type StepIteration = {
     concurrencyLimit?: number;
     modality: 'image' | 'video' | 'audio';
     model: string;
+    provider?: string;
     error?: string;
   };
   design?: { projectId: string; versionId: string | null; revision: string };
@@ -231,7 +232,7 @@ const commandRequirements: Record<ScenarioCommand, { required: string[]; extraPr
   add_iteration: { required: [...commonMutate, 'stepId', 'iteration'] },
   generate: {
     required: [...commonMutate, 'stepId', 'modality', 'model', 'prompt'],
-    extraProperties: { mode: { enum: ['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'] } },
+    extraProperties: { mode: { enum: ['text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech'] } },
   },
   sync: { required: ['runId'] },
   cancel: { required: [...commonMutate, 'stepId', 'iterationId'] },
@@ -282,7 +283,7 @@ export const scenarioToolArguments = {
     note: { type: 'string', maxLength: 2000 },
     modality: { enum: ['image', 'video', 'audio'] },
     model: { type: 'string', minLength: 1, maxLength: 300 },
-    mode: { enum: ['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech', 'starter', 'template', 'blank'] },
+    mode: { enum: ['text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech', 'starter', 'template', 'blank'] },
     prompt: { type: 'string', minLength: 1, maxLength: 20000 },
     parameters: { type: 'object', additionalProperties: true },
     referencePoolItemIds: { type: 'array', maxItems: 20, items: uuid },

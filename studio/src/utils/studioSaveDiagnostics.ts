@@ -1,3 +1,4 @@
+import { isSaveAbort } from "../../../shared/editor-stability";
 import { trackStudioEvent } from "./studioTelemetry";
 import { reportSaveFailure } from "../motion/editorTracking";
 import {
@@ -188,12 +189,8 @@ function getStudioSaveAttempt(error: unknown): number | undefined {
   return undefined;
 }
 
-function isStudioSaveAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
 function isRetryableStudioSaveError(error: unknown): boolean {
-  if (isStudioSaveAbortError(error)) return false;
+  if (isSaveAbort(error)) return false;
   if (error instanceof StudioSaveNetworkError) return true;
   const statusCode = getStudioSaveStatusCode(error);
   if (statusCode == null) return false;
@@ -235,7 +232,7 @@ export function isPersistedStudioSaveFailure(
   error: unknown,
   explicitStatusCode?: number | null,
 ): boolean {
-  if (error instanceof Error && error.name === "AbortError") return false;
+  if (isSaveAbort(error)) return false;
   if (error instanceof RejectedCanvasGesture) return false;
   if (error instanceof StudioSaveHttpError || error instanceof StudioSaveNetworkError) return true;
   if (

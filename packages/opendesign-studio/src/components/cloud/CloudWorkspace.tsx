@@ -7,9 +7,10 @@ import { CommentAvatarProvider } from '../../comments/CommentAvatar';
 import { cloudDirectory, type useCloudWorkspaceSession } from './useCloudWorkspaceSession';
 import { CloudPilotSession, setInitialPrompt, useCloudPilotActions } from './CloudPilot';
 import { DesktopMigrationModal } from './DesktopMigrationModal';
-import { Dialog, DialogDescription, DialogFooter, DialogTitle } from '../../shims/components';
 import { ArrowUpFromLine, File, Lock, LogOut, RefreshCw, Trash2, Users } from '../../shims/lucide-icons';
-import { Button, Divider } from 'open-design-ui';
+import { Button } from 'open-design-ui/button';
+import { Divider } from 'open-design-ui/divider';
+import { Modal } from 'open-design-ui/modal';
 import { cloudLabels } from '../../collab/cloud-labels';
 import { cloudProjectAccess } from '../../collab/cloud-project';
 import { CloudProjectActions } from './CloudProjectActions';
@@ -35,6 +36,7 @@ import {
   createDesignCloudProjectController, type DesignCloudProjectController, type DesignCloudSessionState,
 } from '../../providers/design-cloud-controller';
 import { CloudFileViewer } from '../FileViewer';
+import { DeckPositionContext } from './CloudDocument';
 import { CloudProjectView } from '../ProjectView';
 import { editorCopy } from './editor-copy';
 // Both browser entries lazy-load this module only for a cloud workspace.
@@ -501,34 +503,39 @@ function Projects({
           </article>;
         }} />
       {pendingPermanentDelete && (
-        <Dialog
-          role="alertdialog"
-          className={styles.dialog}
-          inertBackground
-          closeOnEscape
-          onClose={trashBusyId ? undefined : () => setPendingPermanentDelete(null)}
+        <Modal
+          open
+          size="sm"
+          className="od-cloud-modal"
+          title={isZh ? '彻底删除设计项目' : 'Delete project permanently'}
+          confirmLoading={Boolean(trashBusyId)}
+          labels={{ close: t('common.close') }}
+          onOpenChange={next => {
+            if (!next && !trashBusyId) setPendingPermanentDelete(null);
+          }}
+          footer={
+            <>
+              <Button size="sm" variant="secondary" disabled={Boolean(trashBusyId)} onClick={() => setPendingPermanentDelete(null)}>
+                {t('common.cancel')}
+              </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                data-testid="cloud-trash-delete-confirm"
+                disabled={Boolean(trashBusyId)}
+                onClick={() => void confirmDeleteTrashed()}
+              >
+                {isZh ? '彻底删除' : 'Delete permanently'}
+              </Button>
+            </>
+          }
         >
-          <DialogTitle>{isZh ? '彻底删除设计项目' : 'Delete project permanently'}</DialogTitle>
-          <DialogDescription>
+          <p>
             {isZh
               ? `确定要彻底删除「${pendingPermanentDelete.title}」吗？此操作无法撤销。`
               : `Permanently delete "${pendingPermanentDelete.title}"? This action cannot be undone.`}
-          </DialogDescription>
-          <DialogFooter>
-            <Button size="sm" variant="secondary" disabled={Boolean(trashBusyId)} onClick={() => setPendingPermanentDelete(null)}>
-              {t('common.cancel')}
-            </Button>
-            <Button
-              size="sm"
-              variant="danger"
-              data-testid="cloud-trash-delete-confirm"
-              disabled={Boolean(trashBusyId)}
-              onClick={() => void confirmDeleteTrashed()}
-            >
-              {isZh ? '彻底删除' : 'Delete permanently'}
-            </Button>
-          </DialogFooter>
-        </Dialog>
+          </p>
+        </Modal>
       )}
     </div>
   </main>;
@@ -588,6 +595,7 @@ function ProjectSession({
   discard.current = editorCopy[locale][3];
   const denialRechecked = useRef(false);
   const unsavedNotesRef = useRef(false);
+  const deckPosition = useRef<{ path: string; index: number } | null>(null);
   const lastExternalRevision = useRef(externalRevision);
   const lastExternalReloadKey = useRef(externalReloadKey);
   const [visibility, setVisibility] = useState<DesignProjectSummary['visibility']>();
@@ -656,13 +664,8 @@ function ProjectSession({
     const onPageHide = (event: PageTransitionEvent) => {
       // Pages entering bfcache keep their editor state and unsaved drafts intact.
       if (event.persisted || lostReported) return;
-      const failure = session.getLastSaveFailure();
+      const failure = session.getLastSaveFailure(unsavedNotesRef.current);
       if (!failure) return;
-      const hasMatchingUnsavedDraft =
-        failure.saveMode === 'visual'
-          ? session.hasUnsavedChanges
-          : unsavedNotesRef.current || session.hasUnsavedChanges;
-      if (!hasMatchingUnsavedDraft) return;
       lostReported = true;
       try {
         workbenchHost()?.track('editor_save_failed', {
@@ -797,9 +800,7 @@ function ProjectSession({
         }
       }}
       onUnsavedNotesChange={dirtyNotes => {
-        const wasDirty = unsavedNotesRef.current;
         unsavedNotesRef.current = dirtyNotes;
-        if (wasDirty && !dirtyNotes) controller.clearSaveFailure('manual');
         onUnsavedDraftChange?.(controller.hasUnsavedChanges || dirtyNotes);
       }}
       cloud={{
@@ -813,5 +814,7 @@ function ProjectSession({
         workspaceBillingUrl: readOnlyState.billingUrl,
       }} />
   </CloudPilotSession>;
-  return <CommentAvatarProvider context={context} viewers={state.activeViewers}>{editor}</CommentAvatarProvider>;
+  return <CommentAvatarProvider context={context} viewers={state.activeViewers}>
+    <DeckPositionContext.Provider value={deckPosition}>{editor}</DeckPositionContext.Provider>
+  </CommentAvatarProvider>;
 }

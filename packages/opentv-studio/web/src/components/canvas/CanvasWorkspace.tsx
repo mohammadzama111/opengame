@@ -40,6 +40,7 @@ import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
+import { Input } from 'open-design-ui/input';
 import {
   ASSET_UPLOAD_ACCEPT,
   buildTextNodeDataFromContent,
@@ -270,6 +271,7 @@ function isEditableTarget(target: EventTarget | null) {
 }
 
 const CanvasInner: React.FC = () => {
+  const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
@@ -901,7 +903,11 @@ const CanvasInner: React.FC = () => {
       );
       if (structuralChanges.length === 0) return;
 
-      const nextRf = applyNodeChanges(structuralChanges, rfNodes);
+      // A worker refresh or another edit can land between render and drag
+      // delivery. Apply the delta to the live graph, never to a rendered list.
+      const live = useAppStore.getState().getActiveCanvas();
+      if (!live || live.id !== canvas?.id || live.projectId !== canvas.projectId) return;
+      const nextRf = applyNodeChanges<Node<CanvasNodeData>>(structuralChanges, live.nodes);
       const shouldPersist = structuralChanges.some(
         (c) =>
           (c.type === 'position' && c.dragging === false) ||
@@ -916,7 +922,7 @@ const CanvasInner: React.FC = () => {
       }));
       setNodes(mapped, shouldPersist);
     },
-    [canvasNodes, rfNodes, setNodes, setSelectedNodeIds],
+    [canvas, canvasNodes, setNodes, setSelectedNodeIds],
   );
 
   const handleEdgesChange = useCallback(
@@ -938,6 +944,7 @@ const CanvasInner: React.FC = () => {
 
       const otherChanges = changes.filter((c) => c.type !== 'select' && c.type !== 'remove');
       if (otherChanges.length === 0) return;
+      if (useAppStore.getState().getActiveCanvas()?.edges !== canvasEdges) return;
       const existingById = new Map(canvasEdges.map((e) => [e.id, e]));
       const nextRf = applyEdgeChanges(otherChanges, rfEdges);
       const mapped: CanvasEdge[] = nextRf.map((e) => {
@@ -1291,7 +1298,7 @@ const CanvasInner: React.FC = () => {
   }, [pushHistorySnapshot]);
 
   const handleAutoLayout = useCallback(() => {
-    if (canvasNodes.length === 0) return;
+    if (!canvasNodes.length || useAppStore.getState().getActiveCanvas()?.nodes !== canvasNodes) return;
     const beforePositions: Record<string, { x: number; y: number }> = {};
     for (const node of canvasNodes) {
       beforePositions[node.id] = finitePosition(node.position);
@@ -1315,6 +1322,7 @@ const CanvasInner: React.FC = () => {
       setLayoutUndoSnapshot(null);
       return;
     }
+    if (useAppStore.getState().getActiveCanvas()?.nodes !== canvasNodes) return;
     const { positions } = layoutUndoSnapshot;
     const restored = canvasNodes.map((node) => {
       const prev = positions[node.id];
@@ -1491,8 +1499,11 @@ const CanvasInner: React.FC = () => {
         return;
       }
 
-      const nodeType: NodeType =
-        asset.kind === 'video' ? 'video' : asset.kind === 'audio' ? 'audio' : 'image';
+      if (asset.kind !== 'image' && asset.kind !== 'video' && asset.kind !== 'audio') {
+        pushToast(t.app.unsupportedCanvasAsset, 'warning');
+        return;
+      }
+      const nodeType: NodeType = asset.kind;
       const inferredAr = inferAspectRatioFromDimensions(asset.width, asset.height);
       addNode(nodeType, {
         position,
@@ -1990,7 +2001,9 @@ const CanvasInner: React.FC = () => {
     dimsTick,
     measuredRef,
     reactFlow,
-    setNodes,
+    setNodes: useCallback((nodes, persist, recordHistory) => {
+      if (useAppStore.getState().getActiveCanvas() === canvas) setNodes(nodes, persist, recordHistory);
+    }, [canvas, setNodes]),
     dismissCanvasMenus,
     onAutoLayout: handleAutoLayout,
     isModalOpen,
@@ -2894,27 +2907,27 @@ const CanvasInner: React.FC = () => {
               maxHeight: spawnPickerPos.maxHeight,
             }}
           >
-            <div className="otv-spawn-picker-search">
-              <input
-                ref={spawnSearchInputRef}
-                type="text"
-                value={spawnQuery}
-                onChange={(e) => setSpawnQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && filteredSpawnNodes.length > 0) {
-                    e.preventDefault();
-                    addNode(filteredSpawnNodes[0].type, {
-                      position: { x: spawnPicker.flowX, y: spawnPicker.flowY },
-                    });
-                    setSpawnPicker(null);
-                  }
-                }}
-                placeholder={isZh ? '添加节点' : 'Add node'}
-                aria-label={isZh ? '搜索节点' : 'Search nodes'}
-                data-testid="canvas-spawn-search"
-              />
-              <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
-            </div>
+            <Input
+              ref={spawnSearchInputRef}
+              type="text"
+              size="default"
+              className="otv-spawn-picker-search"
+              value={spawnQuery}
+              onChange={(e) => setSpawnQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && filteredSpawnNodes.length > 0) {
+                  e.preventDefault();
+                  addNode(filteredSpawnNodes[0].type, {
+                    position: { x: spawnPicker.flowX, y: spawnPicker.flowY },
+                  });
+                  setSpawnPicker(null);
+                }
+              }}
+              placeholder={isZh ? '添加节点' : 'Add node'}
+              aria-label={isZh ? '搜索节点' : 'Search nodes'}
+              data-testid="canvas-spawn-search"
+              suffix={<RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />}
+            />
 
             <div className="otv-spawn-picker-list">
               {filteredSpawnNodes.length > 0 ? (

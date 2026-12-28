@@ -1,6 +1,6 @@
 import { toPublic } from '../../../../shared/public-base.ts';
 import { tvPublicHref } from '../../../../shared/tv-route.ts';
-import { cloudScope, isCloud, standaloneWorkspace, switchWorkspace } from './api/cloud';
+import { cloudScope, cloudWorkspaceReady, isCloud, isCloudGuest, setCloudGuest, standaloneWorkspace, switchWorkspace } from './api/cloud';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import 'open-design-ui/fonts.css';
@@ -11,6 +11,8 @@ import './styles/toast.css';
 import './components/chrome/login-notice.css';
 import './components/billing/billing.css';
 import { App } from './App';
+import { api } from './api/client';
+import { HomePage, HomeShell } from './router/lazyPages';
 import { ConnectionStatus, useServiceOffline } from './components/chrome/ConnectionStatus';
 import { initializeStore, useAppStore } from './store/useAppStore';
 import { matchLanguage } from './i18n/locale';
@@ -22,6 +24,7 @@ import {
   initCloudBrowserObservability,
   setCloudObservabilityContext,
 } from './observability/cloudSentry';
+import { syncHostVisibility } from './utils/pageVisibility';
 import { isStudioEmbed } from './utils/studioEmbed';
 import { queueHostFocusRequest } from './utils/remoteCanvasFocus';
 
@@ -36,9 +39,13 @@ if (window.self === window.top && destination !== currentPath) {
 function startApp() {
   installVitePreloadErrorHandler();
   const initialUrl = new URL(window.location.href);
-  const initialWorkspace = standaloneWorkspace(initialUrl, tabStorage());
+  const initialGuest = initialUrl.searchParams.get('guest') === '1';
   const studioEmbed = isStudioEmbed();
+  const initialWorkspace = initialGuest ? '' : standaloneWorkspace(initialUrl, tabStorage(), studioEmbed);
   switchWorkspace(initialWorkspace);
+  if (studioEmbed && initialGuest) {
+    setCloudGuest(true);
+  }
   const cloudReporter = isCloud()
     ? initCloudBrowserObservability({
         embedded: studioEmbed,
@@ -63,6 +70,7 @@ function startApp() {
         type?: unknown;
         theme?: unknown;
         locale?: unknown;
+        guest?: unknown;
         workspaceId?: unknown;
         effectiveWriteAccess?: unknown;
         agentModels?: unknown;
@@ -83,7 +91,9 @@ function startApp() {
         });
         return;
       }
-      if (data.type !== 'opentv:host-sync') return;
+      if (data.type !== 'opentv:host-sync' || event.source !== window.parent) return;
+      // The ready handshake may finish before the lazy routes subscribe.
+      syncHostVisibility(event);
       if (data.theme === 'light' || data.theme === 'dark') {
         useAppStore.getState().setTheme(data.theme);
       }
@@ -91,11 +101,17 @@ function startApp() {
       if (nextLocale) {
         useAppStore.getState().setLocale(nextLocale);
       }
-      if (typeof data.workspaceId === 'string' && /^[\w-]+$/.test(data.workspaceId)) {
-        tabStorage().setItem('opentv.cloud.workspace', data.workspaceId);
+      if (data.guest === true) {
+        if (!isCloudGuest()) {
+          switchWorkspace('');
+          setCloudGuest(true);
+          void useAppStore.getState().bootstrap().catch(() => {});
+        }
+      } else if (typeof data.workspaceId === 'string' && /^[\w-]+$/.test(data.workspaceId)) {
         setCloudObservabilityContext({ workspaceId: data.workspaceId });
         if (cloudScope()?.id !== data.workspaceId) {
           switchWorkspace(data.workspaceId);
+          void useAppStore.getState().bootstrap().catch(() => {});
         }
       }
       if (
@@ -165,6 +181,19 @@ function startApp() {
     }
   } else {
     initializeStore(prefs);
+  }
+  if (cloudWorkspaceReady()) {
+    // Collapse CloudGate -> RootLayout -> HomeShell -> bootstrap serial waterfall
+    // by warming features, Home chunks, and read-only bootstrap data immediately in parallel.
+    void api.cloudFeatures().catch(() => {});
+    const embedBase = toPublic('/opentv-app');
+    const normalizedPath = initialUrl.pathname.replace(/\/+$/, '') || '/';
+    if (normalizedPath === '/' || normalizedPath === embedBase) {
+      void import('./layouts/RootLayout').catch(() => {});
+      void HomeShell.preload().catch(() => {});
+      void HomePage.preload().catch(() => {});
+    }
+    void useAppStore.getState().bootstrap(initialUrl.searchParams.get('projectId') ? 'local' : undefined).catch(() => {});
   }
   window.addEventListener('opentv:service-offline', () => {
     useServiceOffline.setState(true);

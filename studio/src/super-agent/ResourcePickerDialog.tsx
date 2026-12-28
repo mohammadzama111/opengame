@@ -1,4 +1,5 @@
 import { Button } from 'open-design-ui/button';
+import { Input } from 'open-design-ui/input';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { designRoutes, findDesignScenario } from '../../../shared/design-project';
 import {
@@ -197,7 +198,7 @@ export function resourceDisplaySubtitle({ kind, subtitle, scenario, modality, si
   }
   if (kind === 'folder' || kind === 'chat') return subtitle ? t(subtitle) : undefined;
   if (!subtitle) return undefined;
-  if (kind === 'model' || kind === 'browser-annotation') return subtitle;
+  if (kind === 'model' || kind === 'browser-annotation' || kind === 'motion-template') return subtitle;
   if (kind === 'asset') {
     if (subtitle === 'upload') return t('Local upload');
     if (subtitle === 'generated') return t('AI generated');
@@ -369,8 +370,10 @@ export function ResourcePickerPanel({
       <div className="om-sa-resource-popover-toolbar">
         <label className="om-sa-resource-search">
           {loading ? <RiLoader4Line size={14} /> : <RiSearchLine size={14} />}
-          <input
+          <Input
             type="search"
+            className="h-auto min-w-0 flex-1 rounded-none border-0 bg-transparent ring-0 focus-within:ring-0"
+            inputClassName="px-0"
             value={query}
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={event => {

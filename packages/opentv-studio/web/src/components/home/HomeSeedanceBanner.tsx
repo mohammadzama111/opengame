@@ -7,13 +7,14 @@ import RiShining2Fill from 'open-design-ui/icons/shining-2-fill';
 import { BRAND } from '@shared/brand';
 import cobaltBackdrop from '../../assets/seedance-banner/seedance-2-6-cobalt-bg.jpg';
 import { LazyStyle } from '@/components/common/LazyStyle';
-import { cloudEnabled } from '../../api/cloud';
+import { cloudEnabled, isCloudGuest, requestHostAuth } from '../../api/cloud';
 import { buildWorkspacePath } from '../../router/paths';
 import { confirmCanvasLeave, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
 import { isStudioEmbed } from '../../utils/studioEmbed';
+import { watchBannerVideo } from './bannerVideo';
 import bannerCss from './home-seedance-banner.css?inline';
 import { requestSuperAgentHandoff } from './superAgentHandoff';
 import {
@@ -54,7 +55,7 @@ export function HomeSeedanceBanner({ busy, openingCaseId, onOpeningChange }: Hom
   const models = useAppStore((s) => s.models);
   const pushToast = useAppStore((s) => s.pushToast);
   const resolvedBannerModel = useMemo(() => resolveSeedanceBannerModel(models), [models]);
-  const displayVersion = isSeedance25FallbackModel(resolvedBannerModel)
+  const displayVersion = !isCloudGuest() && isSeedance25FallbackModel(resolvedBannerModel)
     ? '2.5'
     : copy.wordmarkVersion;
 
@@ -106,19 +107,15 @@ export function HomeSeedanceBanner({ busy, openingCaseId, onOpeningChange }: Hom
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (!shouldPlay) {
-      video.pause();
-      return;
-    }
-    video.defaultMuted = true;
-    video.muted = true;
-    video.play().catch((err: unknown) => {
-      if (err instanceof Error && err.name === 'NotAllowedError') return;
-    });
-  }, [shouldPlay]);
+    return watchBannerVideo(video, reducedMotion ? undefined : SEEDANCE_BANNER_MEDIA.videoUrl, shouldPlay);
+  }, [shouldPlay, reducedMotion]);
 
   const handleLaunchNode = async () => {
     if (busy || opening) return;
+    if (isCloudGuest()) {
+      requestHostAuth('/', 'template_use');
+      return;
+    }
     if (!(await confirmCanvasLeave())) return;
     trackUiClick('home_banner', 'launch_seedance_banner', {
       nav_target: 'canvas',
@@ -211,7 +208,6 @@ export function HomeSeedanceBanner({ busy, openingCaseId, onOpeningChange }: Hom
           <video
             ref={videoRef}
             className="otv-sd26-video"
-            src={reducedMotion ? undefined : SEEDANCE_BANNER_MEDIA.videoUrl}
             poster={SEEDANCE_BANNER_MEDIA.posterUrl}
             muted
             loop

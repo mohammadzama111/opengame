@@ -1,3 +1,7 @@
+import type { commerceSchedule } from '../../shared/drama-ad-template.ts';
+import { planDramaScript, type DramaScriptPlan } from '../../shared/drama-ad-timeline.ts';
+import { timedCaptionCues } from './workflow-app-captions.ts';
+import { dialogueFromBeatLines, extractSoftRoleRoster, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
 import {
   BUILTIN_WORKFLOW_APPS,
   workflowAppsApiPath,
@@ -21,6 +25,87 @@ import type { Logger } from '../infra/logger.ts';
 export const DEFAULT_DRAMA_AD_CONFIG: WorkflowAppDramaAdConfig =
   BUILTIN_WORKFLOW_APPS.find((app) => app.slug === 'drama-ad')!.config.dramaAd!;
 
+const TURNAROUND_NO_TEXT_GUARDRAIL =
+  'Strictly no speech bubbles, no dialogue captions, no Chinese or English text labels, no watermarks.';
+
+function turnaroundProps(plan: WorkflowAppDramaPlan): string[] {
+  const props = new Set<string>();
+  function addList(value: string) {
+    for (const item of value.split(/[;；、]/)) {
+      const prop = item.trim().replace(/[。.]$/, '');
+      if (prop && !/^(?:无|无道具|无实物|none|n\/a)$/i.test(prop)) props.add(prop);
+    }
+  }
+  addList(plan.productProp ?? '');
+  // Only copy the prop inventory, never the video setting, voice or blocking directions.
+  const inventory = /(?:^|[。；;.!?\n])\s*(?:关键道具|道具|(?:key )?props?)\s*[:：]\s*([^。.!?\n]+)/gi;
+  const visuals = [
+    plan.continuityNote,
+    ...plan.beats.flatMap((beat) => [beat.camera, beat.action === beat.dialogue ? '' : beat.action, beat.visualPrompt]),
+  ];
+  for (const text of visuals) {
+    for (const match of (text ?? '').matchAll(inventory)) addList(match[1]);
+  }
+  return [...props];
+}
+
+export function buildDramaAdTurnaroundPrompt(input: {
+  readonly plan: WorkflowAppDramaPlan;
+  readonly config: WorkflowAppDramaAdConfig;
+  readonly adaptationNote?: string;
+  readonly feedback?: string;
+  readonly hasProductReference?: boolean;
+}): string {
+  const { plan } = input;
+  if (plan.templateId && plan.turnaroundPrompt) {
+    return [
+      plan.turnaroundPrompt,
+      input.hasProductReference && loadDramaAdDirectorSkill().meta.zh.sheetProductReference,
+      input.feedback?.trim(),
+    ].filter(Boolean).join('\n');
+  }
+  const props = turnaroundProps(plan);
+  // The film style may contain the portrait video ratio, which conflicts with the landscape sheet.
+  const style = plan.visualStyle.replace(/(?:竖屏\s*)?9[:：]16(?:\s*vertical)?/gi, '').trim();
+  const fallback = input.hasProductReference
+    ? '3:2 studio reference sheet on a clean neutral backdrop.'
+    : input.config.turnaroundPromptPrefix;
+  const parts = [plan.turnaroundPrompt?.trim() || fallback, style];
+  if (plan.characters.length) {
+    parts.push(
+      'Group each on-screen character separately: adjacent full-body front, strict 90-degree side and back views of the same individual in identical clothing and shoes. Names are identifiers only.',
+      ...plan.characters.map((c) => [c.name, c.appearance, c.wardrobe].filter(Boolean).join(' — ')),
+    );
+  }
+  if (props.length) {
+    parts.push(
+      plan.characters.length
+        ? 'Below the cast, show each key object once as a separate, unobstructed still life, even when held in the poses.'
+        : 'Show each key object once as an unobstructed still life.',
+      'Only for explicitly packaged goods, show the front of the pack beside the actual item. Never invent packaging, logos, prices or endorsements.',
+      props.join(' | '),
+    );
+  }
+  if (input.adaptationNote?.trim()) parts.push(`Adaptation note: ${input.adaptationNote.trim()}`);
+  if (input.feedback?.trim()) parts.push(`Refinement: ${input.feedback.trim()}`);
+  if (input.hasProductReference) {
+    parts.push(
+      'Use the uploaded photo as the authoritative product reference, even when no prop was named.',
+      plan.characters.length
+        ? 'Place one unobstructed product view below the cast.'
+        : 'Show one unobstructed product view without people.',
+      'Match its shape, proportions, colors, material and existing packaging marks exactly, overriding conflicting visual descriptions. Exclude the photo background, people and added text. Never redesign the product or add labels.',
+    );
+  }
+  parts.push(
+    'One landscape 3:2 sheet on a seamless light gray studio background. No grid lines, borders or titles.',
+    input.hasProductReference
+      ? 'Keep the original printing on the product. No text outside it, no speech bubbles, captions or watermarks.'
+      : TURNAROUND_NO_TEXT_GUARDRAIL,
+  );
+  return parts.join('\n');
+}
+
 export function renderPromptTemplate(template: string, values: Record<string, string | undefined>): string {
   return template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_match, key: string) => {
     const val = values[key];
@@ -28,14 +113,24 @@ export function renderPromptTemplate(template: string, values: Record<string, st
   });
 }
 
+export interface WorkflowAppLlmPlanInput {
+  readonly commerce?: ReturnType<typeof commerceSchedule>;
+  readonly title: string;
+  readonly script: string;
+  readonly timingMode?: WorkflowAppDramaPlan['timingMode'];
+  readonly maxClipSec?: number;
+  readonly hasProductReference?: boolean;
+  readonly adaptationNote?: string;
+  readonly config: WorkflowAppDramaAdConfig;
+  readonly requestId: string;
+  readonly actor?: AuthContext;
+  readonly onHeartbeat?: () => Promise<boolean | void>;
+}
+
 export interface WorkflowAppLlmPort {
-  planDramaAd(input: {
-    title: string;
-    script: string;
-    adaptationNote?: string;
-    config: WorkflowAppDramaAdConfig;
-    requestId: string;
-  }): Promise<WorkflowAppDramaPlan>;
+  /** The AMR port implements the original director's shots/camera schema. */
+  readonly commerceDirector?: true;
+  planDramaAd(input: WorkflowAppLlmPlanInput): Promise<WorkflowAppDramaPlan>;
 }
 
 export type WorkflowAppAssetByteReader = (input: {
@@ -91,7 +186,7 @@ export function pad2(n: number): string {
 }
 
 function formatSrtTimestamp(totalSeconds: number): string {
-  const clamped = Math.max(0, totalSeconds);
+  const clamped = Math.round(Math.max(0, totalSeconds) * 1000) / 1000;
   const hours = Math.floor(clamped / 3600);
   const minutes = Math.floor((clamped % 3600) / 60);
   const seconds = Math.floor(clamped % 60);
@@ -99,7 +194,7 @@ function formatSrtTimestamp(totalSeconds: number): string {
   return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)},${String(millis).padStart(3, '0')}`;
 }
 
-export function buildSrtFromBeats(beats: readonly WorkflowAppPlanBeat[]): string {
+export function buildSrtFromBeats(beats: readonly WorkflowAppPlanBeat[], lockedKeywords: readonly string[] = []): string {
   let cursor = 0;
   const blocks: string[] = [];
   for (let i = 0; i < beats.length; i += 1) {
@@ -108,104 +203,88 @@ export function buildSrtFromBeats(beats: readonly WorkflowAppPlanBeat[]): string
     const start = cursor;
     const end = cursor + duration;
     cursor = end;
-    const line = (beat.dialogue || beat.action || `Shot ${i + 1}`).replace(/\r?\n/g, ' ').trim();
-    blocks.push(`${i + 1}\n${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}\n${line}`);
+    if (beat.lines) {
+      for (const [index, line] of beat.lines.entries()) {
+        const from = start + line.startSec;
+        const to = start + (beat.lines[index + 1]?.startSec ?? duration);
+        if (to <= from) continue;
+        for (const cue of timedCaptionCues(line.text, from, to, lockedKeywords)) {
+          blocks.push(`${blocks.length + 1}\n${formatSrtTimestamp(cue.start)} --> ${formatSrtTimestamp(cue.end)}\n${cue.phrase}`);
+        }
+      }
+    } else if (beat.dialogue.trim()) {
+      blocks.push(`${blocks.length + 1}\n${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}\n${beat.dialogue.trim()}`);
+    }
   }
   return `${blocks.join('\n\n')}\n`;
 }
 
+export function dramaPlanTiming(timeline: DramaScriptPlan, maxClipSec?: number) {
+  const clipCap = typeof maxClipSec === 'number' && Number.isFinite(maxClipSec) && maxClipSec >= 4 && maxClipSec < 10
+    ? Math.floor(maxClipSec)
+    : undefined;
+  return {
+    timingVersion: 2 as const,
+    timingMode: timeline.timingMode,
+    ...(timeline.shots.length ? { sourceTimeline: true as const } : {}),
+    ...(clipCap && timeline.timingMode === 'smart' ? { maxClipSec: clipCap } : {}),
+  };
+}
+
+export function dramaPlannerTimingDirection(timeline: DramaScriptPlan): string {
+  const { originalTiming, smartTiming } = loadDramaAdDirectorSkill().meta.en;
+  const direction = timeline.timingMode === 'original'
+    ? `The section durations are fixed. ${originalTiming}`
+    : smartTiming;
+  return `${direction} Apply speech cues only to existing dialogue. Keep silent shots silent. Never invent dialogue or narration.`;
+}
+
 /**
- * Deterministic structured script-to-storyboard planner used as fallback when no external
- * OpenAI-compatible text endpoint is configured (or during offline tests).
+ * Deterministic structured script-to-storyboard planner used ONLY as an offline fallback in
+ * unit tests / local mock mode when no real LLM endpoint or AMR Pilot is configured.
  */
 export function compileDramaAdPlanFallback(input: {
   title: string;
   script: string;
+  timingMode?: WorkflowAppDramaPlan['timingMode'];
+  maxClipSec?: number;
   adaptationNote?: string;
   config: WorkflowAppDramaAdConfig;
 }): WorkflowAppDramaPlan {
-  const lines = input.script
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-
-  const speakerMap = new Map<string, string[]>();
-  const parsedDialogues: { speaker: string; text: string }[] = [];
-  for (const line of lines) {
-    const match = /^([^:\uff1a]{1,20})[:\uff1a]\s*(.+)$/.exec(line);
-    if (match) {
-      const speaker = match[1].trim();
-      const text = match[2].trim();
-      parsedDialogues.push({ speaker, text });
-      if (!speakerMap.has(speaker)) speakerMap.set(speaker, []);
-      speakerMap.get(speaker)!.push(text);
-    } else {
-      parsedDialogues.push({ speaker: 'Narrator', text: line });
-    }
-  }
-
-  const characters: WorkflowAppPlanCharacter[] = [];
-  for (const [speaker] of speakerMap) {
-    if (/^(?:narrator|voiceover|vo|subtitle)$/i.test(speaker)) continue;
-    const isSciFi = /alien|robot|mecha|cyborg/i.test(speaker);
-    characters.push({
-      name: speaker,
-      appearance: isSciFi
-        ? 'Sleek translucent lavender-metallic alien silhouette with expressive eyes and subtle forehead glow, cinematic realism'
-        : 'Expressive young urban protagonist with natural skin texture and lively commercial acting presence',
-      wardrobe: isSciFi
-        ? 'Matte white articulated lightweight spacesuit with soft teal chest indicator'
-        : 'Warm cream knitwear, clean editorial everyday styling',
-    });
-  }
-  if (characters.length === 0) {
-    characters.push({
-      name: 'Lead',
-      appearance: 'Approachable modern lead with expressive features and natural cinematic lighting',
-      wardrobe: 'Clean contemporary everyday outfit matching commercial short-drama aesthetics',
-    });
-  }
-
-  const shotCount = Math.max(1, Math.min(12, input.config.shotCount || 6));
-  const shotDurationSec = Math.max(4, Math.min(15, input.config.shotDurationSec || 9));
+  const maxShots = Math.max(1, Math.min(12, input.config.shotCount || 6));
+  const timeline = planDramaScript(input.script, maxShots, input.timingMode, input.maxClipSec);
+  const characters: WorkflowAppPlanCharacter[] = extractSoftRoleRoster(input.script)
+    .filter((role) => !role.voiceOnly)
+    .map(({ name }) => ({
+      name,
+      appearance: `Distinctive appearance faithful to character "${name}" in the story`,
+      wardrobe: `Story-appropriate costume and styling matching "${name}"`,
+    }));
   const cameraPresets = [
     'Medium close-up establishing frame with gentle push-in',
-    'Shot-reverse-shot medium frame with subtle handheld energy',
-    'Shallow-depth close-up of character and product interaction',
-    'Macro hero product texture shot with crisp appetizing highlights',
-    'Two-shot comedy reaction beat with snappy pacing',
-    'Closing product hero packshot with warm slow pull-back',
+    'Shot-reverse-shot medium frame with natural handheld energy',
+    'Shallow-depth close-up capturing expressive facial reaction',
+    'Medium two-shot showing character interaction and key story prop',
+    'Dynamic reaction close-up with snappy narrative pacing',
+    'Closing medium-wide story payoff frame with smooth pull-back',
   ];
-
-  const grouped: string[] = [];
-  if (parsedDialogues.length === 0) {
-    for (let i = 0; i < shotCount; i += 1) {
-      grouped.push(`${input.title} scene ${i + 1}`);
-    }
-  } else {
-    for (let i = 0; i < shotCount; i += 1) {
-      const start = Math.floor((i * parsedDialogues.length) / shotCount);
-      const end = Math.max(start + 1, Math.floor(((i + 1) * parsedDialogues.length) / shotCount));
-      const slice = parsedDialogues.slice(start, Math.min(parsedDialogues.length, end));
-      const joined = slice
-        .map((item) => (item.speaker === 'Narrator' ? item.text : `${item.speaker}: ${item.text}`))
-        .join(' ');
-      grouped.push(joined || parsedDialogues[parsedDialogues.length - 1].text);
-    }
-  }
 
   const noteSuffix = input.adaptationNote?.trim() ? ` Adaptation note: ${input.adaptationNote.trim()}.` : '';
   const castSummary = characters.map((c) => `${c.name}(${c.appearance}, ${c.wardrobe})`).join('; ');
-  const beats: WorkflowAppPlanBeat[] = grouped.map((dialogue, idx) => {
+  const shots = timeline.shots.length ? timeline.shots : [{
+    durationSec: input.config.shotDurationSec, lines: [],
+  }];
+  const beats: WorkflowAppPlanBeat[] = shots.map((shot, idx) => {
     const camera = cameraPresets[idx % cameraPresets.length];
-    const action = `Shot ${idx + 1}: ${camera}, performing beat "${dialogue.slice(0, 64)}"`;
+    const action = timeline.shots.length ? camera : input.script;
     return {
       index: idx + 1,
-      durationSec: shotDurationSec,
+      durationSec: shot.durationSec,
       camera,
       action,
-      dialogue,
-      visualPrompt: `${input.config.shotPromptPrefix}. Story: ${input.title}. Cast: ${castSummary}. Shot ${idx + 1}/${shotCount}: ${camera}. Action & dialogue cue: ${dialogue}.${noteSuffix}`,
+      lines: shot.lines,
+      dialogue: dialogueFromBeatLines(shot.lines),
+      visualPrompt: `${input.config.shotPromptPrefix}. Story: ${input.title}. Cast: ${castSummary}. Shot ${idx + 1}/${shots.length}: ${action}.${noteSuffix}`,
     };
   });
 
@@ -220,13 +299,14 @@ export function compileDramaAdPlanFallback(input: {
   return {
     title: input.title,
     visualStyle: input.adaptationNote?.trim()
-      ? `Realistic vertical commercial short drama (${input.adaptationNote.trim()})`
-      : 'Warm cinematic vertical commercial short drama (9:16)',
-    continuityNote: `Cast: ${castSummary}. Original dialogue & price terms strictly locked.`,
+      ? `Story-faithful vertical short drama (${input.adaptationNote.trim()})`
+      : 'Story-faithful vertical short drama (9:16)',
+    continuityNote: `Cast: ${castSummary}. Original dialogue & promo terms strictly locked.`,
     lockedKeywords,
+    ...dramaPlanTiming(timeline, input.maxClipSec),
     characters,
     beats,
-    srt: buildSrtFromBeats(beats),
+    srt: buildSrtFromBeats(beats, lockedKeywords),
   };
 }
 
@@ -244,10 +324,17 @@ export function createDefaultWorkflowAppLlmPort(
 
   return {
     async planDramaAd(input) {
+      if (input.commerce) throw new Error('The commerce-dialogue director requires AMR Pilot.');
       if (!apiUrl || !apiKey) {
         return compileDramaAdPlanFallback(input);
       }
       try {
+        const timeline = planDramaScript(
+          input.script,
+          Math.max(1, Math.min(12, input.config.shotCount || 6)),
+          input.timingMode,
+          input.maxClipSec,
+        );
         const endpoint = apiUrl.endsWith('/chat/completions')
           ? apiUrl
           : `${apiUrl.replace(/\/+$/, '')}/chat/completions`;
@@ -269,8 +356,12 @@ export function createDefaultWorkflowAppLlmPort(
                   title: input.title,
                   script: input.script,
                   adaptationNote: input.adaptationNote ?? '',
-                  shotCount: input.config.shotCount,
-                  shotDurationSec: input.config.shotDurationSec,
+                  shotCount: timeline.shots.length || input.config.shotCount,
+                  lockedTimeline: timeline.shots.length ? timeline.shots : undefined,
+                  timingMode: timeline.timingMode,
+                  performanceDirection: dramaPlannerTimingDirection(timeline),
+                  ...(input.hasProductReference ? { hasProductReference: true } : {}),
+                  shotDurationSec: timeline.shots.length ? undefined : input.config.shotDurationSec,
                   aspectRatio: input.config.aspectRatio,
                 }),
               },
@@ -293,6 +384,9 @@ export function createDefaultWorkflowAppLlmPort(
         if (!Array.isArray(parsed.beats) || parsed.beats.length === 0) {
           return compileDramaAdPlanFallback(input);
         }
+        if (timeline.shots.length && timeline.shots.length !== parsed.beats.length) {
+          return compileDramaAdPlanFallback(input);
+        }
         const beats: WorkflowAppPlanBeat[] = parsed.beats.slice(0, 12).map((beat, idx) => ({
           index: idx + 1,
           durationSec:
@@ -300,6 +394,11 @@ export function createDefaultWorkflowAppLlmPort(
           camera: String(beat.camera || `Shot ${idx + 1}`),
           action: String(beat.action || beat.dialogue || `Shot ${idx + 1}`),
           dialogue: String(beat.dialogue || ''),
+          ...(timeline.shots[idx] ? {
+            lines: timeline.shots[idx].lines,
+            dialogue: dialogueFromBeatLines(timeline.shots[idx].lines),
+            durationSec: timeline.shots[idx].durationSec,
+          } : {}),
           visualPrompt: String(beat.visualPrompt || `${input.config.shotPromptPrefix}. ${beat.action || ''}`),
         }));
         const characters: readonly WorkflowAppPlanCharacter[] =
@@ -315,7 +414,8 @@ export function createDefaultWorkflowAppLlmPort(
           visualStyle: String(parsed.visualStyle || '9:16 vertical short drama'),
           characters,
           beats,
-          srt: typeof parsed.srt === 'string' && parsed.srt.trim() ? parsed.srt : buildSrtFromBeats(beats),
+          ...dramaPlanTiming(timeline, input.maxClipSec),
+          srt: !timeline.shots.length && typeof parsed.srt === 'string' && parsed.srt.trim() ? parsed.srt : buildSrtFromBeats(beats),
         };
       } catch (error) {
         options.logger?.warn('Workflow app LLM call failed; falling back to structured planner', {
@@ -363,6 +463,7 @@ export interface ParsedMediaJobResult {
   readonly state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   readonly progress?: number;
   readonly stage?: string;
+  readonly queueReason?: 'concurrency_limit' | 'server_busy';
   readonly assetId?: string;
   readonly versionId?: string;
   readonly error?: string;
@@ -392,14 +493,21 @@ export function parseMediaJobPayload(raw: Record<string, unknown>): ParsedMediaJ
       : typeof job.phase === 'string' && job.phase.trim()
         ? job.phase.trim()
         : undefined;
+  const queueReason: ParsedMediaJobResult['queueReason'] =
+    job.queueReason === 'concurrency_limit' || job.queueReason === 'server_busy'
+      ? job.queueReason
+      : rawStage === 'queued_concurrency'
+        ? 'concurrency_limit'
+        : undefined;
+  const normalizedStage =
+    state === 'queued' && queueReason === 'concurrency_limit'
+      ? 'queued_concurrency'
+      : rawStage;
   const progress =
     state === 'completed' ? 100 : state === 'failed' || state === 'cancelled' ? 0 : rawProgress;
-  const stage =
-    state === 'completed'
-      ? 'completed'
-      : state === 'failed' || state === 'cancelled'
-        ? state
-        : rawStage;
+  const outcomeUnknown = state === 'failed' &&
+    (job.errorCode === 'request_state_unknown' || job.errorCode === 'media_execution_unknown');
+  const stage = outcomeUnknown ? 'request_state_unknown' : state === 'queued' || state === 'running' ? normalizedStage : state;
   let assetId = typeof job.assetId === 'string' && job.assetId ? job.assetId : undefined;
   let versionId = typeof job.versionId === 'string' && job.versionId ? job.versionId : undefined;
   if ((!assetId || !versionId) && Array.isArray(job.libraryAssets) && job.libraryAssets.length > 0) {
@@ -413,7 +521,16 @@ export function parseMediaJobPayload(raw: Record<string, unknown>): ParsedMediaJ
       : typeof job.errorMessage === 'string' && job.errorMessage
         ? job.errorMessage
         : undefined;
-  return { jobId, state, progress, stage, assetId, versionId, error };
+  return {
+    jobId,
+    state,
+    progress,
+    stage,
+    ...(queueReason ? { queueReason } : {}),
+    assetId,
+    versionId,
+    error,
+  };
 }
 
 export function upsertStep(
@@ -453,6 +570,7 @@ export function resolveLiveImageModel(
   preferredModelId: string,
   liveModels: readonly Model[],
   preferredRatio?: string,
+  hasInputs = false,
 ): { modelId: string; parameters: Record<string, unknown> } {
   const liveImageModels = liveModels.filter((m) => m.modality === 'image');
   const candidates = [preferredModelId, ...DEFAULT_IMAGE_FALLBACK_MODELS];
@@ -469,7 +587,7 @@ export function resolveLiveImageModel(
     };
   }
 
-  const opts = generationOptions(matched, false);
+  const opts = generationOptions(matched, hasInputs);
   const ratioField = opts?.fields.find((f) => f.key === 'aspect_ratio');
   const resolutionField = opts?.fields.find((f) => f.key === 'resolution');
   const sizeField = opts?.fields.find((f) => f.key === 'size');
@@ -482,7 +600,7 @@ export function resolveLiveImageModel(
         ? ratioField.default
         : undefined) ??
       ratioChoices[0];
-    const compatible = chosenRatio ? compatibleImageResolutions(matched, chosenRatio, false) : undefined;
+    const compatible = chosenRatio ? compatibleImageResolutions(matched, chosenRatio, hasInputs) : undefined;
     const resolutionChoices =
       compatible && compatible.length > 0
         ? compatible

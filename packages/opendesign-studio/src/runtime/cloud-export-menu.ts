@@ -1,6 +1,6 @@
 import type { DesignProjectCapabilities } from '../providers/design-cloud-client';
 
-export type CloudExportFormat = 'html' | 'zip' | 'pdf' | 'print-pdf' | 'pptx';
+export type CloudExportFormat = 'html' | 'zip' | 'png' | 'jpg' | 'pdf' | 'print-pdf' | 'pptx';
 
 export interface CloudExportItem {
   format: CloudExportFormat;
@@ -17,21 +17,33 @@ export function cloudExportMenuItems(
   const isHtml = opts.isHtml ?? true;
   const isMarkdown = opts.isMarkdown ?? false;
   const isDeck = opts.isDeck ?? false;
-  const canRenderPdf = isHtml || isMarkdown;
+  const canRenderVisual = isHtml || isMarkdown;
   return [
     { format: 'html', visible: true, enabled: canExport, disabledReason: canExport ? undefined : 'forbidden' },
     { format: 'zip', visible: true, enabled: canExport, disabledReason: canExport ? undefined : 'forbidden' },
     {
+      format: 'png',
+      visible: true,
+      enabled: canExport && canRenderVisual,
+      disabledReason: !canExport ? 'forbidden' : !canRenderVisual ? 'html-only' : undefined,
+    },
+    {
+      format: 'jpg',
+      visible: true,
+      enabled: canExport && canRenderVisual,
+      disabledReason: !canExport ? 'forbidden' : !canRenderVisual ? 'html-only' : undefined,
+    },
+    {
       format: 'pdf',
       visible: true,
-      enabled: canExport && canRenderPdf,
-      disabledReason: !canExport ? 'forbidden' : !canRenderPdf ? 'html-only' : undefined,
+      enabled: canExport && canRenderVisual,
+      disabledReason: !canExport ? 'forbidden' : !canRenderVisual ? 'html-only' : undefined,
     },
     {
       format: 'print-pdf',
-      visible: canRenderPdf,
-      enabled: canExport && canRenderPdf,
-      disabledReason: !canExport ? 'forbidden' : !canRenderPdf ? 'html-only' : undefined,
+      visible: canRenderVisual,
+      enabled: canExport && canRenderVisual,
+      disabledReason: !canExport ? 'forbidden' : !canRenderVisual ? 'html-only' : undefined,
     },
     {
       format: 'pptx',

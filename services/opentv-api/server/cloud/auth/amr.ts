@@ -4,6 +4,7 @@ import type { WorkspaceActor } from '../../../../../packages/opentv-shared/cloud
 import {
   extractErrorCodeFromJson,
   extractErrorCodeFromPartialJson,
+  isConcurrencyLimitCode,
   isContentPolicyCode,
   mapStatusToFailureCode,
   type CloudMonitor,
@@ -97,11 +98,38 @@ export function detectMediaMimeType(bytes: Uint8Array, fallback?: string): strin
     bytes.byteLength >= 12
     && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70
   ) {
-    // ISO Base Media File Format (`ftyp`): distinguish QuickTime (`qt  `) from MP4.
-    if (bytes[8] === 0x71 && bytes[9] === 0x74 && bytes[10] === 0x20 && bytes[11] === 0x20) {
+    // ISO Base Media File Format (`ftyp`): distinguish QuickTime, audio M4A/M4B, and AVIF/HEIC images from MP4 video.
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    if (brand === 'qt  ') {
       return 'video/quicktime';
     }
+    if (brand === 'M4A ' || brand === 'M4B ') {
+      return 'audio/mp4';
+    }
+    if (brand === 'avif' || brand === 'avis') {
+      return 'image/avif';
+    }
+    if (
+      brand === 'heic'
+      || brand === 'heix'
+      || brand === 'hevc'
+      || brand === 'hevx'
+      || brand === 'mif1'
+      || brand === 'msf1'
+    ) {
+      return 'image/heic';
+    }
+    const normalizedFallback = fallback?.split(';')[0]?.trim().toLowerCase();
+    if (normalizedFallback === 'audio/mp4' || normalizedFallback === 'audio/x-m4a') {
+      return 'audio/mp4';
+    }
     return 'video/mp4';
+  }
+  if (
+    bytes.byteLength >= 4
+    && bytes[0] === 0x67 && bytes[1] === 0x6c && bytes[2] === 0x54 && bytes[3] === 0x46
+  ) {
+    return 'model/gltf-binary';
   }
   if (
     bytes.byteLength >= 4
@@ -139,6 +167,11 @@ export function detectMediaMimeType(bytes: Uint8Array, fallback?: string): strin
 }
 export type Attribution = Pick<WorkspaceActor, 'workspaceId' | 'memberId' | 'role'>;
 export type AmrMediaModality = 'video' | 'image' | 'audio' | 'text';
+export interface AmrSubmitContext {
+  readonly jobId?: string;
+  readonly attempt?: number;
+  readonly defer429Log?: boolean;
+}
 export class TransientAmrError extends Error {
   readonly status?: number;
   constructor(message: string, status?: number) {
@@ -171,7 +204,7 @@ export function isImageEdit(body: string) {
 export function amr(
   env: NodeJS.ProcessEnv,
   request = fetch,
-  monitor?: Pick<CloudMonitor, 'recordMultimodal'>,
+  monitor?: Pick<CloudMonitor, 'recordMultimodal'> & Partial<Pick<CloudMonitor, 'logMultimodalFailure'>>,
 ) {
   const base = new URL(env.AMR_API_INTERNAL_URL ?? '');
   const linkBase = env.AMR_LINK_INTERNAL_URL ? new URL(env.AMR_LINK_INTERNAL_URL) : base;
@@ -262,7 +295,13 @@ export function amr(
       const data = await fetchIdentity(authUserId, workspaceId);
       return data ? parseWorkspace(data, workspaceId) : null;
     },
-    async submit(actor: Attribution, key: string, body: string, modality: AmrMediaModality = 'video') {
+    async submit(
+      actor: Attribution,
+      key: string,
+      body: string,
+      modality: AmrMediaModality = 'video',
+      context?: AmrSubmitContext,
+    ) {
       let targetPath = videoPath;
       let targetOrigin = base;
       let timeoutMs = 90_000;
@@ -299,11 +338,25 @@ export function amr(
         const response = await video(actor, targetPath, key, body, targetOrigin, timeoutMs, includeRole);
         if (!response.ok) {
           const rawCode = await readUpstreamErrorCode(response);
+          const failureCode = mapStatusToFailureCode(response.status, rawCode);
           monitor?.recordMultimodal({
             modality,
             outcome: 'error',
-            failureCode: mapStatusToFailureCode(response.status, rawCode),
+            failureCode,
           });
+          if (!(response.status === 429 && context?.defer429Log)) {
+            monitor?.logMultimodalFailure?.({
+              event: 'multimodal_upstream_failure',
+              modality,
+              failureCode,
+              upstreamErrorCode: rawCode,
+              httpStatus: response.status,
+              jobId: context?.jobId,
+              attempt: context?.attempt ?? 1,
+              workspaceId: actor.workspaceId,
+              phase: 'submit',
+            });
+          }
           return response;
         }
         const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
@@ -315,12 +368,19 @@ export function amr(
         }
         let validPayload = false;
         let inlineContentPolicy = false;
+        let inlineConcurrencyLimit = false;
+        let inlineErrorCode: string | undefined;
         try {
           const parsed = (await response.clone().json()) as Record<string, unknown> | null;
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const parsedStatus = typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : '';
-            if (parsedStatus === 'failed' && isContentPolicyCode(extractErrorCodeFromJson(parsed))) {
+            if (parsedStatus === 'failed') {
+              inlineErrorCode = extractErrorCodeFromJson(parsed);
+            }
+            if (parsedStatus === 'failed' && isContentPolicyCode(inlineErrorCode)) {
               inlineContentPolicy = true;
+            } else if (parsedStatus === 'failed' && isConcurrencyLimitCode(inlineErrorCode)) {
+              inlineConcurrencyLimit = true;
             } else if (modality === 'text') {
               const firstChoice = Array.isArray(parsed.choices)
                 ? (parsed.choices[0] as { message?: { content?: unknown } } | undefined)
@@ -348,18 +408,49 @@ export function amr(
         } catch {
           validPayload = false;
         }
+        const payloadFailureCode = validPayload
+          ? 'none'
+          : inlineContentPolicy
+            ? 'content_policy'
+            : inlineConcurrencyLimit
+              ? 'concurrency_limit_exceeded'
+              : 'upstream_error';
         monitor?.recordMultimodal({
           modality,
           outcome: validPayload ? 'ok' : 'error',
-          failureCode: validPayload ? 'none' : inlineContentPolicy ? 'content_policy' : 'upstream_error',
+          failureCode: payloadFailureCode,
         });
+        if (!validPayload) {
+          monitor?.logMultimodalFailure?.({
+            event: 'multimodal_upstream_failure',
+            modality,
+            failureCode: payloadFailureCode,
+            upstreamErrorCode: inlineErrorCode ?? 'invalid_upstream_payload',
+            httpStatus: response.status,
+            jobId: context?.jobId,
+            attempt: context?.attempt ?? 1,
+            workspaceId: actor.workspaceId,
+            phase: 'submit',
+          });
+        }
         return response;
       } catch (error) {
         const isTimeout = error instanceof Error && error.name === 'TimeoutError';
+        const failureCode = isTimeout ? 'timeout' : 'upstream_error';
         monitor?.recordMultimodal({
           modality,
           outcome: 'error',
-          failureCode: isTimeout ? 'timeout' : 'upstream_error',
+          failureCode,
+        });
+        monitor?.logMultimodalFailure?.({
+          event: 'multimodal_upstream_failure',
+          modality,
+          failureCode,
+          upstreamErrorCode: isTimeout ? 'upstream_timeout' : 'upstream_request_failed',
+          jobId: context?.jobId,
+          attempt: context?.attempt ?? 1,
+          workspaceId: actor.workspaceId,
+          phase: 'submit',
         });
         throw error;
       }

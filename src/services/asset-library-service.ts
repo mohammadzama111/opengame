@@ -60,6 +60,7 @@ import {
 } from '../infra/storage.ts';
 import { loadProjectOrThrow } from './project-files-service.ts';
 import {
+  SHELF_MAX_FILE_BYTES,
   libraryFileGone,
   libraryFilePath,
   movableVersionColumns,
@@ -2553,7 +2554,8 @@ export class AssetLibraryService {
       });
     const body = nodeStreamChunks(object.stream);
     // A version from before the Shelf library is served from S3 this time and moved in the background.
-    if (this.library && options.moveToShelf !== false) {
+    // Versions exceeding Shelf's per-file limit stay in workspace S3 CAS permanently.
+    if (this.library && options.moveToShelf !== false && metadata.sizeBytes <= SHELF_MAX_FILE_BYTES) {
       await this.queues
         .enqueueMediaIngest('library_move', { workspaceId: ctx.workspaceId, versionId: metadata.versionId })
         .catch(() => {});

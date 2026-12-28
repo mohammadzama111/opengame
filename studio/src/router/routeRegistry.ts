@@ -91,8 +91,9 @@ export function resolveWorkspaceRouteRedirect(
 
 export type WorkspaceRouteDefinition = {
   id: WorkspaceRouteId;
-  /** Keep mounted once visited (hidden + inert while inactive) so edits/scroll persist. */
+  /** Keep mounted once visited (hidden + inert while inactive); policy sets pinned vs busy-aware LRU eviction. */
   keepAlive: boolean;
+  keepAlivePolicy?: 'pinned' | 'evictable';
   /**
    * Wrap hidden KeepAlive subtrees in React 19.2 `<Activity mode="hidden">` so
    * observers, timers, media decoders, and low-priority updates suspend while offscreen.
@@ -130,8 +131,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
   },
   {
     id: 'explore',
-    keepAlive: true,
-    suspendWhenHidden: true,
+    keepAlive: false,
     standalone: true,
     trackingPage: 'explore',
     productDomain: 'platform',
@@ -139,7 +139,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
   },
   {
     id: 'agent',
-    keepAlive: true,
+    keepAlive: true, keepAlivePolicy: 'evictable',
     standalone: true,
     trackingPage: 'creative_studio',
     productDomain: 'agent',
@@ -259,7 +259,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
   },
   {
     id: 'tv',
-    keepAlive: true,
+    keepAlive: true, keepAlivePolicy: 'pinned',
     standalone: true,
     trackingPage: 'creative_studio',
     productDomain: 'opentv',
@@ -283,7 +283,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
   },
   {
     id: 'assets',
-    keepAlive: true,
+    keepAlive: true, keepAlivePolicy: 'evictable',
     standalone: true,
     trackingPage: 'assets',
     productDomain: 'platform',
@@ -291,7 +291,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
   },
   {
     id: 'editor',
-    keepAlive: true,
+    keepAlive: true, keepAlivePolicy: 'pinned',
     standalone: false,
     trackingPage: 'studio',
     productDomain: 'motion',
@@ -677,6 +677,15 @@ export function resolveV2PageArrival(
     case 'studio': {
       const rawId = page.studio?.studio.id;
       const modality = page.studio?.scene.modality;
+      if (rawId === 'ads') {
+        return {
+          arrivalKey: 'studio:ads',
+          page: 'studio',
+          scene: 'workflows',
+          studio: 'motion',
+          workType: 'motion',
+        };
+      }
       if (rawId === 'design' || modality === 'image') {
         return {
           arrivalKey: 'studio:image',
@@ -743,6 +752,15 @@ export function resolveV2PageArrival(
         workType: 'motion',
       };
     case 'skills':
+      if (page.specialty?.id === 'ads') {
+        return {
+          arrivalKey: 'studio:ads',
+          page: 'studio',
+          scene: 'workflows',
+          studio: 'motion',
+          workType: 'motion',
+        };
+      }
       return {
         arrivalKey: 'explore:skills',
         page: 'explore',

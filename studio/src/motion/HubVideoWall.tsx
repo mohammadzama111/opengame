@@ -1,7 +1,6 @@
 import '../../../packages/design-system/studio/media-detail.css';
 import './sceneDiscovery.css';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useToast } from '../hooks/useToast';
 import { Tooltip } from '../components/ui/Tooltip';
@@ -14,6 +13,7 @@ import type { GalleryTemplate } from '../../../shared/catalog';
 import { rankSearchResults } from '../../../shared/fuzzy-search';
 import styles from './TemplateLibraryDialog.module.css';
 import { StudioToastViewport } from '../components/StudioToastViewport';
+import { UserAvatar } from './UserAvatar';
 import { useI18n } from '../i18n/I18n';
 import type { HubVideo } from './gemini4Videos';
 import { reportHubClick } from './exploreTracking';
@@ -76,7 +76,7 @@ export function HubVideoWall({ hubId, signedIn, videos, title, query = '' }: { h
   const shown = useMemo(() => {
     const byCategory = videos.filter(video => filter === 'all' || video.category === filter);
     const trimmed = query.trim();
-    if (!trimmed) return [...byCategory].sort((a, b) => b.views - a.views);
+    if (!trimmed) return byCategory;
     return rankSearchResults(byCategory, trimmed, video => ({
       id: video.id,
       title: t(video.title),
@@ -115,7 +115,7 @@ export function HubVideoWall({ hubId, signedIn, videos, title, query = '' }: { h
 
   return <section className="om-hub-videos" aria-label={t('Made with {model}', { model: title })}>
     <div className="om-discovery-heading"><div className="om-hub-video-title">
-      <h2 className="om-subtitle">{t('Made with {model}', { model: title })}</h2><span className="om-hub-video-sort">{xMark}{t('Ranked by X popularity')}</span>
+      <h2 className="om-subtitle">{t('Made with {model}', { model: title })}</h2><span className="om-hub-video-sort"><RiSparklingLine size={12} />{t('Featured showcase')}</span>
     </div>
       <div className="om-hub-video-filters">
       <nav className="om-choice-tabs" aria-label={t('Filter videos')}>{tabs.map(([id, label]) => <Button variant="plain" key={id} className="om-nav-item" aria-pressed={filter === id}
@@ -135,7 +135,7 @@ export function HubVideoWall({ hubId, signedIn, videos, title, query = '' }: { h
           <span className="om-gallery-card-top"><span>{video.variant}</span>{video.code && <span>{t('Made in code')}</span>}<span>{t('{value}s', { value: video.duration })}</span></span>
           {video.platform === 'x' && <span className="om-hub-video-heat" aria-label={t('{count} views on X', { count: compact.format(video.views) })}>{xMark}<RiEyeLine size={12} />{compact.format(video.views)}</span>}
           <span className="om-gallery-card-bottom">
-            <span className="om-gallery-avatar" aria-hidden="true">{video.authorName.slice(0, 1).toUpperCase()}{video.avatar && <img src={video.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" />}</span>
+            <UserAvatar seed={video.authorName || video.author} src={video.avatar} className="om-gallery-avatar" aria-hidden="true" />
             <span className="om-gallery-card-caption"><strong>{t(video.title)}</strong><small>{video.author}{video.platform === 'x' && <> · {t('{count} views', { count: compact.format(video.views) })}</>}</small></span>
             <span className="om-gallery-card-arrow"><RiArrowRightUpLine size={18} /></span>
           </span>
@@ -276,15 +276,15 @@ function HubVideoDetail({ videos, id, onChange, onClose, returnFocus, title, tra
           </div>
           <div className={styles.detailInfo}>
             <div className={styles.detailNav}>
-              <Tooltip withinDialog wrap label={t('Close template preview')}><IconButton variant="plain" className={styles.iconButton} autoFocus onClick={() => { track('close_detail', { video: video.id }); onClose(); }} aria-label={t('Close template preview')} icon={<RiCloseLine size={20} className="motion-icon" />} /></Tooltip>
+              <Tooltip withinDialog wrap label={t('Close template preview')}><Button variant="plain" className={styles.iconButton} autoFocus onClick={() => { track('close_detail', { video: video.id }); onClose(); }} aria-label={t('Close template preview')}><RiCloseLine size={20} className="motion-icon" /></Button></Tooltip>
               <span className={styles.detailCount}>{index + 1} / {videos.length}</span>
-              <Tooltip withinDialog wrap label={t('Previous template')}><IconButton variant="plain" className={styles.iconButton} disabled={videos.length < 2} onClick={() => step(-1)} aria-label={t('Previous template')} icon={<RiArrowLeftLine size={18} className="motion-icon" />} /></Tooltip>
-              <Tooltip withinDialog wrap label={t('Next template')}><IconButton variant="plain" className={styles.iconButton} disabled={videos.length < 2} onClick={() => step(1)} aria-label={t('Next template')} icon={<RiArrowRightLine size={18} className="motion-icon" />} /></Tooltip>
+              <Tooltip withinDialog wrap label={t('Previous template')}><Button variant="plain" className={styles.iconButton} disabled={videos.length < 2} onClick={() => step(-1)} aria-label={t('Previous template')}><RiArrowLeftLine size={18} className="motion-icon" /></Button></Tooltip>
+              <Tooltip withinDialog wrap label={t('Next template')}><Button variant="plain" className={styles.iconButton} disabled={videos.length < 2} onClick={() => step(1)} aria-label={t('Next template')}><RiArrowRightLine size={18} className="motion-icon" /></Button></Tooltip>
             </div>
             <div className={styles.detailBody}>
               <h2 className="om-media-detail-title">{t(video.title)}</h2>
               <div className={styles.creator}>
-                <span className="om-gallery-avatar" aria-hidden="true">{video.authorName.slice(0, 1).toUpperCase()}{video.avatar && <img src={video.avatar} alt="" referrerPolicy="no-referrer" />}</span>
+                <UserAvatar seed={video.authorName || video.author} src={video.avatar} className="om-gallery-avatar" aria-hidden="true" />
                 <div><strong>{video.author}</strong></div>
                 <Tooltip withinDialog wrap label={t('Source')}><a className={styles.sourceLink} href={video.post} target="_blank" rel="noreferrer" onClick={() => track('view_source', { video: video.id })} aria-label={t('Source')}><RiArrowRightUpLine size={18} className="motion-icon" /></a></Tooltip>
               </div>
@@ -331,7 +331,7 @@ function HubVideoDetail({ videos, id, onChange, onClose, returnFocus, title, tra
                 <div className={styles.recreateActions}>
                   <Button size="sm" variant="ghost" className="om-button h-auto" data-primary onClick={() => void copy()}>{t(cloudWeb ? 'Copy for local Agent' : 'Recreate this template')}<RiSparklingLine size={16} className="motion-icon" /></Button>
                   <Tooltip withinDialog wrap label={t('Contribute a template')} description={t('Copy contribution instructions for source, a preview and credits.')}>
-                    <IconButton variant="plain" className={`om-button ${styles.submitTemplate}`} aria-label={t('Copy contribution brief')} onClick={() => void copy(true)} icon={<RiGitBranchLine size={17} className="motion-icon" />} />
+                    <Button variant="plain" className={`om-button ${styles.submitTemplate}`} aria-label={t('Copy contribution brief')} onClick={() => void copy(true)}><RiGitBranchLine size={17} className="motion-icon" /></Button>
                   </Tooltip>
                 </div>
               </div>
@@ -345,7 +345,7 @@ function HubVideoDetail({ videos, id, onChange, onClose, returnFocus, title, tra
               <div className="om-gallery-poster" data-loaded="true"><img src={item.poster} alt="" loading="lazy" referrerPolicy="no-referrer" /></div>
               <span className="om-gallery-card-shade" />
               {item.platform === 'x' && <span className="om-hub-video-heat">{xMark}<RiEyeLine size={12} />{compact.format(item.views)}</span>}
-              <span className="om-gallery-card-bottom"><span className="om-gallery-avatar" aria-hidden="true">{item.authorName.slice(0, 1).toUpperCase()}{item.avatar && <img src={item.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" />}</span><span className="om-gallery-card-caption"><strong>{t(item.title)}</strong><small>{item.author}</small></span></span>
+              <span className="om-gallery-card-bottom"><UserAvatar seed={item.authorName || item.author} src={item.avatar} className="om-gallery-avatar" aria-hidden="true" /><span className="om-gallery-card-caption"><strong>{t(item.title)}</strong><small>{item.author}</small></span></span>
             </Button></div>
           </article>)}</div>
         </section>}

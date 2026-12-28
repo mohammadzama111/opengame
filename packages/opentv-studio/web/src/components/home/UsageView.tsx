@@ -17,6 +17,8 @@ import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { selectUsageProjects } from '../../utils/usageProjectList';
 import { Button } from 'open-design-ui/button';
+import { Checkbox } from 'open-design-ui/checkbox';
+import { Input } from 'open-design-ui/input';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { LazyStyle } from '../common/LazyStyle';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -333,7 +335,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
             <div className="otv-kpi-cell">
               <span className="otv-kpi-label">
-                {isZh ? '套餐与积分构成' : 'Plan & Credit Breakdown'}
+                {isZh ? '套餐与余额构成' : 'Plan & Balance Breakdown'}
               </span>
               <div className="otv-kpi-value" style={{ fontSize: 'var(--od-text-lg)' }}>
                 {planLabel ?? pendingPlanLabel(isZh)}
@@ -344,7 +346,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                   billing.rechargeCreditsUsd !== undefined)
                   ? isZh
                     ? `套餐 ${formatUsd(billing.subscriptionCreditsUsd ?? 0)} · 非订阅/充值 ${formatUsd(billing.rechargeCreditsUsd ?? 0)}`
-                    : `Plan ${formatUsd(billing.subscriptionCreditsUsd ?? 0)} · Credits ${formatUsd(billing.rechargeCreditsUsd ?? 0)}`
+                    : `Plan ${formatUsd(billing.subscriptionCreditsUsd ?? 0)} · Balance ${formatUsd(billing.rechargeCreditsUsd ?? 0)}`
                   : billing?.planStatus
                     ? isZh
                       ? `订阅状态：${billing.planStatus}${billing.billingInterval ? ` (${billing.billingInterval})` : ''}`
@@ -522,30 +524,27 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
           {summary.byProject.length > 0 && (
             <div className="otv-filter-bar otv-usage-project-filters">
-              <div className="otv-search-wrap">
-                <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
-                <input
-                  type="search"
-                  aria-label={t.usage.searchProjects}
-                  placeholder={t.usage.searchProjects}
-                  value={projectQuery}
-                  onChange={event => {
-                    setProjectQuery(event.target.value);
-                    setExpanded(false);
-                  }}
-                />
-              </div>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={hideZero}
-                  onChange={event => {
-                    setHideZero(event.target.checked);
-                    setExpanded(false);
-                  }}
-                />
+              <Input
+                type="search"
+                className="otv-usage-project-search"
+                prefix={<RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />}
+                aria-label={t.usage.searchProjects}
+                placeholder={t.usage.searchProjects}
+                value={projectQuery}
+                onChange={event => {
+                  setProjectQuery(event.target.value);
+                  setExpanded(false);
+                }}
+              />
+              <Checkbox
+                checked={hideZero}
+                onChange={event => {
+                  setHideZero(event.target.checked);
+                  setExpanded(false);
+                }}
+              >
                 {t.usage.hideZeroCost}
-              </label>
+              </Checkbox>
             </div>
           )}
 

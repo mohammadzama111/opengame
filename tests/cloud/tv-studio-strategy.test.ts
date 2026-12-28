@@ -1,3 +1,5 @@
+import { tvInteractiveHandoff, parseTvInteractiveSelection } from '../../shared/tv-interactive-handoff.ts';
+import { OPENDESIGN_KERNEL_TOOLS } from '../../shared/opendesign-kernel-tools.ts';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -319,32 +321,39 @@ describe('TV Studio SuperAgent Strategy (L1 / L2 / L3 / L4)', () => {
     const entryBytes = Buffer.byteLength(entry, 'utf8');
     assert.ok(entryBytes <= 11000, `skills-v2/tv/SKILL.md size ${entryBytes} bytes exceeds 11000-byte budget`);
 
-    const singleCaseIpLeakRe = /精卫|女娃|山海经|东海|西山|海神|byteplus/i;
+    const singleCaseIpLeakRe = /精卫|女娃|山海经|东海|西山|海神|byteplus|辛弃疾|李白|青史孤影|红果/i;
     for (const rel of ['SKILL.md', ...expectedRefs.map(r => `references/${r}`)]) {
       const content = await readFile(path.join(tvDir, rel), 'utf8');
       assert.doesNotMatch(content, singleCaseIpLeakRe, `skills-v2/tv/${rel} must stay genre-general without single-case IP or provider leaks`);
     }
 
-    // Core cross-domain TV invariants in SKILL.md (anchor isolation, live audio mute lever, 3 QA gates, factual stop-loss)
+    // Core cross-domain TV invariants in SKILL.md (anchor isolation, native-audio-first + anti-TTS narration, dual-track, 3 QA gates, factual stop-loss)
+    assert.match(entry, /generateAudio:\s*true/);
     assert.match(entry, /generateAudio:\s*false/);
+    assert.match(entry, /closed-mouth inner monologue/i);
     assert.match(entry, /Gate 1/i);
     assert.match(entry, /Gate 2/i);
     assert.match(entry, /Gate 3/i);
     assert.match(entry, /one audio node per shot or dialogue turn/i);
 
-    // Core short-drama contracts & capability-aware editing SOP in Tier-3 short-and-comic-drama.md
+    // Core short-drama contracts & native-audio-first SOP in Tier-3 short-and-comic-drama.md
     assert.match(shortComicMd, /Contract 1/i);
     assert.match(shortComicMd, /Contract 2/i);
     assert.match(shortComicMd, /Contract 3/i);
     assert.match(shortComicMd, /Contract 4/i);
     assert.match(shortComicMd, /180-degree/i);
     assert.match(shortComicMd, /dual-track/i);
+    assert.match(shortComicMd, /generateAudio:\s*true/);
     assert.match(shortComicMd, /generateAudio:\s*false/);
+    assert.match(shortComicMd, /lips remain completely closed/i);
+    assert.match(shortComicMd, /Right ~20%/i);
     assert.match(shortComicMd, /Capability-gated packaging/i);
 
-    // Core anchor purity & opening-beat keyframe contracts in casting-and-cinematography.md
+    // Core anchor purity, motivation-driven acting & opening-beat keyframe contracts in casting-and-cinematography.md
     assert.match(castingMd, /Anchor isolation/i);
     assert.match(castingMd, /opening anticipation beat/i);
+    assert.match(castingMd, /Psychological motivation/i);
+    assert.match(castingMd, /clean single-subject portrait/i);
 
     // Cross-studio interactive branching drama boundary (TV video interactive drama vs Game H5 visual novel)
     const [gameMd, interactiveMd] = await Promise.all([
@@ -362,7 +371,6 @@ describe('TV Studio SuperAgent Strategy (L1 / L2 / L3 / L4)', () => {
     assert.match(interactiveMd, /missing_start_scene/);
     assert.match(interactiveMd, /timing_out_of_bounds/);
     assert.match(interactiveMd, /invalid_interaction/);
-
     // L2 cloud instructions guide interactive_story authoring + storyId presentation within byte cap
     const instructions = buildPilotInstructions();
     assert.match(instructions, /action="interactive_story"/);
@@ -534,4 +542,39 @@ describe('TV adaptation routing', () => {
     assert.doesNotMatch(adaptationTurnGuidance('tv', [analysis('a,unsafe injection,c'), turn], turn)!, /unsafe/);
     assert.equal(adaptationTurnGuidance('tv', [previous, { ...user('新任务'), id: 'new' }, turn], turn), undefined);
   });
+});
+
+it('keeps the serialized tool list strictly below the ACP and dynamic tool limit', () => {
+  assert.ok(Buffer.byteLength(JSON.stringify(OPENDESIGN_KERNEL_TOOLS)) < 28_000);
+});
+
+it('treats interactive launches as bounded default options and preserves explicit requests', async () => {
+  // The input builder also loads the host session graph in the backend TS project.
+  const pilotInput = '../../gateway/cloud/pilot/input.ts';
+  const { buildPilotInput, turnOptions } = await import(pilotInput);
+  const options = (message: SuperAgentMessage) => turnOptions({ chat: { messages: [message] }, turnUserMessageId: message.id });
+  const user: SuperAgentMessage = { id: 'user', role: 'user', mode: 'tv', text: '只分析剧本，先不创建项目', createdAt: 1 };
+  const prefix = 'tv:interactive_drama:v1 ';
+  for (const input of ['free text', prefix + '[]', prefix + 'null', prefix + 'invalid', prefix + '{}'.padEnd(257),
+    prefix + '{"aspectRatio":"1:1"}', prefix + '{"aspectRatioSource":"ignore"}', prefix + '{"extra":"instructions"}']) {
+    assert.equal(parseTvInteractiveSelection(input), undefined);
+    assert.deepEqual(options({ ...user, hiddenInstructions: input }), []);
+  }
+  assert.equal(tvInteractiveHandoff({ aspectRatio: 'injected' }), prefix + '{}');
+  for (const aspectRatioSource of ['explicit', 'default'] as const) {
+    const hiddenInstructions = tvInteractiveHandoff({ aspectRatio: '16:9', aspectRatioSource });
+    const scenario = { kind: 'param', optionKey: 'tvScenario', label: 'interactive-drama', source: 'default' };
+    for (const text of [user.text, '改成普通短剧，不做互动', 'Make a branching film without timers', 'Make an H5 visual novel']) {
+      const current = { ...user, text, hiddenInstructions };
+      assert.equal(adaptationTurnGuidance('tv', [current], current), undefined);
+      assert.deepEqual(options(current), [
+        scenario,
+        { kind: 'param', optionKey: 'tvAspectRatio', label: '16:9', source: aspectRatioSource },
+      ]);
+    }
+    const tag = { kind: 'param', optionKey: 'tvAspectRatio', label: '9:16', source: 'explicit' } as const;
+    assert.deepEqual(options({ ...user, hiddenInstructions, contextTags: [tag] }), [scenario, tag]);
+    assert.deepEqual(options({ ...user, hiddenInstructions, mode: 'game' }), []);
+  }
+  assert.match(buildPilotInput({ text: 'story', tvAdaptation: 'adapt' }), /<opendesign_tv_adaptation>/);
 });

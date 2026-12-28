@@ -18,6 +18,7 @@ import {
   type CloudModelCapabilities,
 } from '../../pilot/model-capabilities.ts';
 import { resolveKnownLegacyTemplateModelSlug } from '../../pilot/template-models.ts';
+import { compareStitchSourceNodes } from '../../routes/projects/stitch-plan.ts';
 
 export type StepModality = AmrMediaModality | 'editor';
 export type StepMediaRole = 'first_frame' | 'last_frame' | 'reference' | 'video_ref';
@@ -381,21 +382,29 @@ function sortEditorSources(sources: string[], nodes: Map<string, CanvasNode>): s
   return [...sources].sort((a, b) => {
     const na = nodes.get(a);
     const nb = nodes.get(b);
-    const da = (na?.data ?? {}) as Record<string, unknown>;
-    const db = (nb?.data ?? {}) as Record<string, unknown>;
-    const oa = Number(da.shotIndex ?? da.order ?? da.index ?? Number.NaN);
-    const ob = Number(db.shotIndex ?? db.order ?? db.index ?? Number.NaN);
-    if (Number.isFinite(oa) && Number.isFinite(ob) && oa !== ob) return oa - ob;
-    const xa = Number(na?.position?.x ?? Number.NaN);
-    const xb = Number(nb?.position?.x ?? Number.NaN);
-    if (Number.isFinite(xa) && Number.isFinite(xb) && xa !== xb) return xa - xb;
-    return 0;
+    if (!na || !nb) return 0;
+    return compareStitchSourceNodes(
+      { id: a, type: na.type, position: na.position, data: na.data as Record<string, unknown> | undefined },
+      { id: b, type: nb.type, position: nb.position, data: nb.data as Record<string, unknown> | undefined },
+    );
   });
 }
 
 export { isRenderableEditorNode };
 
-function audioKind(mode: string, model: string) {
+function audioKind(mode: string, model: string, data?: Record<string, unknown>) {
+  const explicitTrackKind = String(
+    data?.audioTrackKind ?? data?.trackKind ?? data?.kind ?? data?.role ?? '',
+  ).trim().toLowerCase();
+  if (explicitTrackKind === 'sfx' || explicitTrackKind === 'sound-effect' || explicitTrackKind === 'sound-effects' || explicitTrackKind === 'sound_effect' || explicitTrackKind === 'sound_effects') {
+    return 'sfx';
+  }
+  if (explicitTrackKind === 'bgm' || explicitTrackKind === 'music' || explicitTrackKind === 'score') {
+    return 'music';
+  }
+  if (explicitTrackKind === 'vo' || explicitTrackKind === 'voiceover' || explicitTrackKind === 'tts' || explicitTrackKind === 'dialogue' || explicitTrackKind === 'narration' || explicitTrackKind === 'speech') {
+    return 'tts';
+  }
   if (mode === 'text-to-sfx' || mode === 'sfx' || /sfx|sound[-_]?effect/i.test(model)) return 'sfx';
   if (mode === 'text-to-music' || /music|suno|(?:^|[-_/])udio(?:[-_/]|$)/i.test(model)) return 'music';
   return 'tts';
@@ -405,7 +414,7 @@ export function isSpeechNode(node: CanvasNode): boolean {
   if (!node?.data) return false;
   const data = node.data as Record<string, unknown>;
   return String(node.type ?? data.nodeType).trim().toLowerCase() === 'audio'
-    && audioKind(String(data.mode ?? '').trim().toLowerCase(), normalizeCloudMediaModel(String(data.model))) === 'tts';
+    && audioKind(String(data.mode ?? '').trim().toLowerCase(), normalizeCloudMediaModel(String(data.model)), data) === 'tts';
 }
 
 const STAGE_DIRECTION_HINT_RE =
@@ -470,13 +479,21 @@ export function sanitizeSpokenTtsText(rawText: string): string {
   return text.trim() || rawText.trim();
 }
 
-function speechVoice(model: string, voiceId: unknown, catalog: readonly CloudCatalogModelEntry[]): string {
+const HAN_TEXT_RE = /\p{Script=Han}/u;
+
+function speechVoice(
+  model: string,
+  voiceId: unknown,
+  catalog: readonly CloudCatalogModelEntry[],
+  spokenText?: string,
+): string {
   const requested = typeof voiceId === 'string' ? voiceId.trim() : '';
+  const preferredLanguage = spokenText && HAN_TEXT_RE.test(spokenText) ? 'zh' : undefined;
   const entry = catalog.find(item => item.modality === 'audio' && item.id.replace(/^opendesign:/, '') === model);
   const voices = entry?.voices;
   const declaredDefault = entry?.defaultVoice?.trim() || undefined;
   if (voices?.length) {
-    return reconcileSpeechVoiceForCatalog(requested, voices, declaredDefault) ?? declaredDefault ?? voices[0];
+    return reconcileSpeechVoiceForCatalog(requested, voices, declaredDefault, preferredLanguage) ?? declaredDefault ?? voices[0];
   }
   if (declaredDefault && (!requested || (/^elevenlabs[-/]/i.test(model) && /_bigtts$/i.test(requested)))) {
     return declaredDefault;
@@ -732,7 +749,7 @@ export function planSteps(
     }
 
     if (rawKind === 'audio') {
-      const kind = audioKind(mode, bareModel);
+      const kind = audioKind(mode, bareModel, data);
       const spokenText = kind === 'tts' ? sanitizeSpokenTtsText(joinedPrompt) : joinedPrompt;
       const rawSpeed = typeof data.speed === 'number' && Number.isFinite(data.speed) && data.speed >= 0.5 && data.speed <= 2
         ? data.speed
@@ -752,7 +769,7 @@ export function planSteps(
           ? JSON.stringify({ model: bareModel, parameters: { prompt: joinedPrompt } })
           : JSON.stringify({
               model: bareModel,
-              voice: speechVoice(bareModel, data.voiceId ?? data.voice ?? data.speakerVoice, catalog),
+              voice: speechVoice(bareModel, data.voiceId ?? data.voice ?? data.speakerVoice, catalog, spokenText),
               parameters: {
                 text: spokenText,
                 ...(rawSpeed !== undefined ? { speed: rawSpeed } : {}),

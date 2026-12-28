@@ -1,5 +1,4 @@
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18n';
 import { RiErrorWarningLine, RiLoader4Line, RiZoomInLine, RiZoomOutLine } from 'open-design-ui/icons';
@@ -69,7 +68,7 @@ export function ImageArtifactView({
   return (
     <div className="om-sa-media-stage" data-kind="image">
       <div className="om-sa-zoom-bar">
-        <IconButton size="xs"
+        <Button size="xs"
           variant="ghost"
           className="motion-icon-button"
           aria-label={t('Zoom out')}
@@ -87,7 +86,7 @@ export function ImageArtifactView({
         >
           {Math.round(zoom * 100)}%
         </Button>
-        <IconButton size="xs"
+        <Button size="xs"
           variant="ghost"
           className="motion-icon-button"
           aria-label={t('Zoom in')}
@@ -97,7 +96,7 @@ export function ImageArtifactView({
         />
       </div>
 
-      <div className="om-sa-image-checkerboard">
+      <div className="om-sa-image-viewport">
         {showPendingState ? (
           <div className="om-empty om-sa-viewer-empty om-sa-image-pending" role="status" aria-live="polite">
             <RiLoader4Line size={24} className="om-sa-deliverable-spin" />
@@ -122,6 +121,7 @@ export function ImageArtifactView({
         ) : (
           <img
             key={`${activeUrl}:${retrySeq}`}
+            className="motion-color-checkerboard"
             src={activeUrl}
             alt={title}
             style={{ transform: `scale(${zoom})` }}

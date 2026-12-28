@@ -49,13 +49,18 @@ export function promoteSentryDisabledTraceparent(
 ): string | undefined {
   if (!traceparent || !sentryTrace) return undefined;
   const tpMatch = W3C_TRACEPARENT_RE.exec(traceparent.trim());
-  if (!tpMatch || tpMatch[3].toLowerCase() !== '00') return undefined;
-  const [, traceId, spanId] = tpMatch;
+  const traceId = tpMatch?.[1];
+  const spanId = tpMatch?.[2];
+  const tpFlags = tpMatch?.[3];
+  if (!traceId || !spanId || !tpFlags || tpFlags.toLowerCase() !== '00') return undefined;
   const stMatch = SENTRY_TRACE_RE.exec(sentryTrace.trim());
+  const stTraceId = stMatch?.[1];
+  const stSpanId = stMatch?.[2];
   if (
-    !stMatch ||
-    stMatch[1].toLowerCase() !== traceId.toLowerCase() ||
-    stMatch[2].toLowerCase() !== spanId.toLowerCase()
+    !stTraceId ||
+    !stSpanId ||
+    stTraceId.toLowerCase() !== traceId.toLowerCase() ||
+    stSpanId.toLowerCase() !== spanId.toLowerCase()
   ) {
     return undefined;
   }
@@ -196,7 +201,7 @@ export function normalizeHttpRoute(rawPath: string): string {
   if (path === '/s' || path.startsWith('/s/')) return '/s/:slug';
   if (path === '/p' || path.startsWith('/p/')) return '/p/:slug';
   if (/^(?:\/cloud)?\/artifact\/[^/]+\/[^/]+\/?$/.test(path)) return '/artifact/:projectId/:slug';
-  if (/^\/api\/share-auth\/(start|callback|dev-callback|session|logout)$/.test(path)) return path;
+  if (/^\/api\/design\/share-auth\/(start|callback|dev-callback|session|logout)$/.test(path)) return path;
   if (/^\/api\/design\/shares\/[^/]+\/meta$/.test(path)) return '/api/design/shares/:token/meta';
   if (/^\/api\/design\/shares\/[^/]+\/comments$/.test(path)) return '/api/design/shares/:token/comments';
 

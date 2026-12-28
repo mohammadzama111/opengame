@@ -1,5 +1,5 @@
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
+import { Input } from 'open-design-ui/input';
 import { useEffect, useId, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react';
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { Popover } from '../components/ui/Popover';
@@ -13,7 +13,7 @@ import {
   resourceKindLabel,
 } from './ResourcePickerDialog';
 import { useComposerResources, type ComposerSubmenuKind } from './useComposerResources';
-import { RiCloseLine, RiFolderLine, RiSearchLine } from 'open-design-ui/icons';
+import { RiCheckLine, RiCloseLine, RiFolderLine, RiSearchLine } from 'open-design-ui/icons';
 
 export function ComposerSubmenu({
   trigger, kind, label, open, onOpenChange, parentList, selectedKeys, onSelect,
@@ -138,26 +138,31 @@ export function ComposerSubmenu({
       )}
     >
       <div className="om-sa-mention-menu-head">
-        <div className="om-sa-mention-search">
-          <RiSearchLine size={14} />
-          <input
-            ref={search}
-            type="text"
-            role="searchbox"
-            data-panel-search-input
-            value={query}
-            placeholder={placeholder}
-            aria-label={isProject ? t('Search projects') : placeholder}
-            aria-controls={listId}
-            aria-activedescendant={activeId}
-            onChange={event => { setQuery(event.target.value); setCursor(0); }}
-          />
-          {query && (
-            <IconButton variant="plain" className="om-sa-mention-search-clear" aria-label={t('Clear search')}
+        <Input
+          ref={search}
+          size="default"
+          type="text"
+          role="searchbox"
+          data-panel-search-input
+          className="om-sa-mention-search"
+          prefix={<RiSearchLine size={14} className="text-text-muted" />}
+          suffix={query ? (
+            <Button
+              variant="ghost"
+              size="xxs"
+              className="om-sa-mention-search-clear"
+              aria-label={t('Clear search')}
+              icon={<RiCloseLine size={13} />}
               onClick={() => { setQuery(''); setCursor(0); search.current?.focus(); }}
-              icon={<RiCloseLine size={13} />} />
-          )}
-        </div>
+            />
+          ) : undefined}
+          value={query}
+          placeholder={placeholder}
+          aria-label={isProject ? t('Search projects') : placeholder}
+          aria-controls={listId}
+          aria-activedescendant={activeId}
+          onChange={event => { setQuery(event.target.value); setCursor(0); }}
+        />
       </div>
       {result?.failed && (
         <div className="flex items-center justify-between gap-2 px-3 py-1 text-xs" role="status">
@@ -191,7 +196,7 @@ export function ComposerSubmenu({
               aria-selected={picked}
               data-selected={picked || undefined}
               data-active={cursor === index || undefined}
-              className="om-sa-mention-row"
+              className="om-sa-mention-row rounded-(--r3)"
               onMouseDown={event => event.preventDefault()}
               onPointerMove={() => setCursor(index)}
               onClick={() => choose(index)}
@@ -205,8 +210,12 @@ export function ComposerSubmenu({
                 <strong title={title}>{title}</strong>
                 {subtitle && <small title={subtitle}>{subtitle}</small>}
               </span>
-              {picked ? <span className="om-sa-mention-row-trailing">{t('Selected')}</span>
-                : !isProject && !isLibrary && <span className="om-sa-mention-row-kind">{t(resourceKindLabel(item.kind))}</span>}
+              {picked ? (
+                <span className="om-sa-mention-row-trailing">
+                  <RiCheckLine size={14} aria-hidden="true" />
+                  {t('Selected')}
+                </span>
+              ) : !isProject && !isLibrary && <span className="om-sa-mention-row-kind">{t(resourceKindLabel(item.kind))}</span>}
             </Button>
           );
         })}

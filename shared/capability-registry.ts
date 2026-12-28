@@ -1,4 +1,5 @@
-import type { Modality, Model } from './gateway.ts';
+import { isFlareImage } from './amr-media-contract.ts';
+import { modelReferenceLimit, type Modality, type Model } from './gateway.ts';
 import { isSfxModel } from './audio-kind.ts';
 import { modelCapabilities } from './model-capabilities.ts';
 import { ToolInputError } from './tool-input-error.ts';
@@ -34,7 +35,7 @@ export function defaultCapabilityControlChoice(control: CapabilityControl): Capa
 export type CapabilityExecutor =
   | {
       kind: 'model';
-      mode?: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+      mode?: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
     }
   | {
       kind: 'prompt-preset';
@@ -42,7 +43,7 @@ export type CapabilityExecutor =
       models?: readonly string[];
       modelRequires?: CapabilityModelRequirement;
       recommendedModel?: string;
-      mode?: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+      mode?: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
       defaultParameters?: Record<string, unknown>;
       defaultDuration?: number;
       forceAudio?: boolean;
@@ -52,7 +53,7 @@ export type CapabilityExecutor =
       providers: readonly string[];
       models: readonly string[];
       recommendedModel: string;
-      mode?: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+      mode?: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
       defaultParameters?: Record<string, unknown>;
       optionToParameter?: Record<string, string>;
     }
@@ -995,6 +996,34 @@ export function capabilitySupportsModel(capability: CapabilityDefinition, model:
   return false;
 }
 
+export function imageToolReferenceRange(cap: CapabilityDefinition, model: Model) {
+  const promptOnly = isFlareImage(model) && (cap.id === 'text-to-image' || cap.id === 'shot-image');
+  return {
+    min: cap.input.minReferences,
+    max: promptOnly ? 0 : Math.min(cap.input.maxReferences, modelReferenceLimit(model)),
+  };
+}
+
+export function imageToolReferenceRanges(model: Model, catalog = defaultCapabilities) {
+  const ranges: Record<string, { min: number; max: number }> = {};
+  for (const cap of listCapabilitiesForChannel(catalog, 'mcp', { modality: 'image' })) {
+    if (!capabilitySupportsModel(cap, model)) continue;
+    const range = imageToolReferenceRange(cap, model);
+    if (range.max >= range.min) ranges[cap.id] = range;
+  }
+  return ranges;
+}
+
+export function imageReferenceHint(capabilityId: string, count: number, model?: Model): string {
+  if (count === 0) return ' Supply the required images or use text-to-image without images.';
+  if (capabilityId !== 'text-to-image' && capabilityId !== 'shot-image') return '';
+  const limit = model && modelReferenceLimit(model);
+  if (limit !== undefined && count > limit) {
+    return ` Remove the images or choose an image-edit model that accepts ${count} images.`;
+  }
+  return ' Use capabilityId "image-edit" with the images or omit them for prompt-only generation.';
+}
+
 export function resolveCapabilityOptions(
   capability: CapabilityDefinition,
   options: Record<string, unknown> = {},
@@ -1025,6 +1054,16 @@ export function validateCapabilityOptions(capability: CapabilityDefinition, opti
     }
   }
   return resolveCapabilityOptions(capability, record);
+}
+
+export function missingCapabilityPromptMessage(capabilityId: string): string {
+  if (capabilityId === 'sound-effects') {
+    return `prompt is required for capability ${capabilityId}: pass the sound effect description in top-level prompt (not inside parameters.text)`;
+  }
+  if (capabilityId === 'music') {
+    return `prompt is required for capability ${capabilityId}: pass the music description in top-level prompt (not inside parameters.text)`;
+  }
+  return `prompt is required for capability ${capabilityId}`;
 }
 
 /**
@@ -1059,12 +1098,12 @@ export function checkCapabilityGenerateInput(
   const options = validateCapabilityOptions(cap, args.capabilityOptions);
   const rawPrompt = typeof args.prompt === 'string' ? args.prompt : '';
   if (cap.input.promptRequired && !rawPrompt.trim()) {
-    throw new ToolInputError(`prompt is required for capability ${cap.id}`, 'prompt', 'missing');
+    throw new ToolInputError(missingCapabilityPromptMessage(cap.id), 'prompt', 'missing');
   }
   const referenceCount = Array.isArray(args.references) ? args.references.length : 0;
   if (referenceCount < cap.input.minReferences || referenceCount > cap.input.maxReferences) {
     throw new ToolInputError(
-      `capability ${cap.id} requires ${cap.input.minReferences}..${cap.input.maxReferences} reference assets`,
+      `capability ${cap.id} requires ${cap.input.minReferences}..${cap.input.maxReferences} reference assets` + (cap.modality === 'image' ? imageReferenceHint(cap.id, referenceCount) : ''),
       'references',
       'out_of_range',
     );

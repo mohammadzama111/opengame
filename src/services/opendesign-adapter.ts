@@ -1,3 +1,4 @@
+import { normalizeCapabilities } from './opendesign-media-capabilities.ts';
 import { Readable } from 'node:stream';
 import {
   ProviderError,
@@ -8,8 +9,9 @@ import {
   streamMedia,
   type Fetcher,
 } from '../../gateway/network.ts';
+import { OPEN_DESIGN_MAX_SOURCE_REFERENCE_BYTES } from '../../shared/asset-limits.ts';
 import { OPEN_DESIGN_MEDIA_MODELS_PATH } from '../../gateway/opendesign.ts';
-import { parseErrorBody, signupRestrictionError } from './amr-error.ts';
+import { httpGatewayError, parseErrorBody, readErrorDetails } from './amr-error.ts';
 import { signupRestrictionMessage } from './signup-restriction.ts';
 import { signupGrantImageModel, parseSignupGrantOffer, type SignupGrantOffer } from '../../shared/signup-grant.ts';
 import { parseGatewayBillingSummary } from './opendesign-billing.ts';
@@ -17,7 +19,7 @@ import { currentProductId, type ProductId } from '../../shared/product-identity.
 import { buildAmrUpstreamHeaders } from './amr-upstream-headers.ts';
 import type { Modality, Model } from '../../shared/gateway.ts';
 import { classifyAudioKind } from '../../shared/audio-kind.ts';
-import { buildAmrVideoSubmitPayload, readInvalidAmrVideoParams, submitWithAmrVideoAdaptation } from './amr-video-adaptation.ts';
+import { buildAmrVideoSubmitPayload, submitWithAmrVideoAdaptation } from './amr-video-adaptation.ts';
 import { generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../../shared/generation-options.ts';
 import { normalizeImageParameters } from './image-profile-compat.ts';
 import { buildAudioSubmitRequest } from './opendesign-audio-routing.ts';
@@ -51,7 +53,7 @@ const MAX_MODEL_LABEL_CHARS = 120;
 const MAX_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_METADATA_BYTES = 2_000_000;
 const MODEL_CACHE_TTL_SEC = 300;
-const DEFAULT_MAX_REF_IMAGE_BYTES = 20 * 1024 * 1024;
+const DEFAULT_MAX_REF_IMAGE_BYTES = OPEN_DESIGN_MAX_SOURCE_REFERENCE_BYTES;
 
 export interface ModelCatalogCache {
   get(key: string): Promise<string | null>;
@@ -100,70 +102,6 @@ export interface OpenDesignGatewayOptions {
    * leak onto external third-party URLs.
    */
   wrapFetcher?: (base: Fetcher, targets: readonly string[]) => Fetcher;
-}
-
-function normalizeCapabilities(row: Record<string, unknown>): Partial<Model> {
-  const rawCaps = row.capabilities;
-  const capabilities =
-    rawCaps && typeof rawCaps === 'object' && !Array.isArray(rawCaps)
-      ? (rawCaps as Record<string, unknown>)
-      : undefined;
-  if (!capabilities) return {};
-
-  const max =
-    typeof capabilities.max_input_images === 'number' &&
-    Number.isInteger(capabilities.max_input_images) &&
-    capabilities.max_input_images > 0
-      ? capabilities.max_input_images
-      : undefined;
-
-  if (row.kind === 'image' && capabilities.edits === true) {
-    return {
-      nativeOptions: capabilities,
-      supportsImageReference: true,
-      maxInputImages: max ?? 1,
-    };
-  }
-  if (row.kind === 'video' && max) {
-    return { nativeOptions: capabilities, maxInputImages: max };
-  }
-  return {
-    nativeOptions: capabilities,
-    ...(row.kind === 'image' && capabilities.edits === false
-      ? { supportsImageReference: false }
-      : {}),
-  };
-}
-
-function readErrorDetails(body: Record<string, unknown>, headerRetryAfterMs?: number) {
-  const error = body.error && typeof body.error === 'object' && !Array.isArray(body.error)
-    ? body.error as Record<string, unknown>
-    : undefined;
-  const rawCode = [error?.code, error?.error_code, body.error_code, body.code, body.error].find(
-    (code): code is string => typeof code === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(code),
-  );
-  const invalidParams = readInvalidAmrVideoParams(body, error);
-  const status = error?.status ?? body.status;
-  const retryAfterMs = headerRetryAfterMs ?? readBodyRetryAfterMs(body, error);
-  return {
-    rawCode,
-    ...(invalidParams.length > 0 ? { invalidParams } : {}),
-    status: typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined,
-    retryable: typeof error?.retryable === 'boolean' ? error.retryable : undefined,
-    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-  };
-}
-
-function httpGatewayError(status: number, body: Record<string, unknown> = {}, headerRetryAfterMs?: number): GatewayError {
-  const restriction = signupRestrictionError(status, body);
-  if (restriction) return restriction;
-  const details = readErrorDetails(body, headerRetryAfterMs);
-  const error = classifyGatewayError({
-    ...details,
-    status,
-    retryable: details.retryable ?? (status === 408 || status === 429 || status >= 500),
-  });
-  return new GatewayError(error.code, error.message, { ...error, status, ...(details.invalidParams ? { invalidParams: details.invalidParams } : {}) });
 }
 
 function isTimeoutErrorLike(error: unknown): boolean {
@@ -304,8 +242,18 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     }
 
     if (!response.ok) {
+      const body = parseErrorBody(rawText);
+      // AMR can issue a video task ID before the provider confirms acceptance.
+      // Keep the receipt so the worker polls that ID without another paid POST.
+      if (response.status === 409 && init.method === 'POST' &&
+          url === `${this.apiUrl}/api/v1/media/videos/tasks` &&
+          new Headers(init.headers).get('Idempotency-Key')?.trim() &&
+          readErrorDetails(body).rawCode === 'request_state_unknown' &&
+          typeof body.task_id === 'string' && VALID_REMOTE_ID_REGEX.test(body.task_id)) {
+        return { body: { task_id: body.task_id }, headers: response.headers };
+      }
       const retryAfterHeader = typeof response.headers?.get === 'function' ? response.headers.get('retry-after') : null;
-      throw httpGatewayError(response.status, parseErrorBody(rawText), parseGatewayRetryAfterMs(retryAfterHeader));
+      throw httpGatewayError(response.status, body, parseGatewayRetryAfterMs(retryAfterHeader));
     }
 
     if (!rawText.trim()) return { body: {}, headers: response.headers };
@@ -661,10 +609,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     }
   }
 
-  /**
-   * Submit a paid generation task with stable `Idempotency-Key`.
-   * NEVER wrapped in automatic retry to prevent silent double-billing.
-   */
+  // Use a stable idempotency key and never retry automatically to avoid double billing.
   async submitTask(
     ctx: GatewayCallContext,
     input: GatewaySubmitInput,
@@ -722,11 +667,23 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
         resolvedParameters: resolved,
       }));
     } else if (input.modality === 'image') {
+      if (modelForValidation.imageAccess === 'grant' && !input.requireSignupGrant) {
+        throw new GatewayError('invalid_request', 'This model requires signup credit.', { status: 403, retryable: false });
+      }
       const wireParams = this.buildImageWireParameters(resolved);
       const imageIds = input.inputs.map((entry) => entry.remoteAssetId);
       const isEdit =
         imageIds.length > 0 || (Array.isArray(resolved.images) && resolved.images.length > 0);
-      endpoint = isEdit ? '/images/edits' : '/images/generations';
+      if (isEdit && !input.requireSignupGrant && (modelForValidation.supportsSignupGrantReference || modelForValidation.nativeOptions?.edits === false)) {
+        throw new GatewayError('invalid_request', 'This model does not support paid reference edits.', { status: 400 });
+      }
+      if (input.requireSignupGrant && (resolved.images !== undefined || imageIds.some(id => !id.trim()))) {
+        throw new GatewayError('invalid_request', 'Signup image references must use uploaded assets.', { status: 400 });
+      }
+      // Older generation handlers silently drop images. Never retry this as a paid edit.
+      endpoint = isEdit && input.requireSignupGrant
+        ? '/images/signup-grant/generations'
+        : isEdit ? '/images/edits' : '/images/generations';
       payload = {
         ...wireParams,
         model: input.modelId,
@@ -756,7 +713,9 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     };
     const submitted = await submitWithAmrVideoAdaptation({
       modality: input.modality, payload, baseIdempotencyKey: ctx.idempotencyKey ?? input.jobId, postSubmit,
-      isAdaptableError: (err) => err instanceof GatewayError && err.status === 400 && err.code === 'invalid_request' && !err.outcomeUnknown ? (err.invalidParams ?? []) : null,
+      // Never turn a template's cast sheet into the first frame or drop its locked timing/canvas.
+      isAdaptableError: (err) => !input.preserveVideoParameters && err instanceof GatewayError &&
+        err.status === 400 && err.code === 'invalid_request' && !err.outcomeUnknown ? (err.invalidParams ?? []) : null,
       onRetryError: rethrowOrTimeout,
       onNonAdaptableError: async (err) => {
         if (err instanceof MissingSignupOptionsError) err.message = signupRestrictionMessage(signupGrantImageModel(await this.getSignupGrantOffer(ctx.signal), input.modelId)?.parameters);
@@ -831,6 +790,10 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     );
 
     const status = typeof result.status === 'string' ? result.status : '';
+    if (input.modality === 'video' && !['succeeded', 'failed', 'cancelled', 'canceled'].includes(status) &&
+        (status === 'request_state_unknown' || result.phase === 'needs_reconciliation')) {
+      return { remoteTaskId: input.remoteTaskId, status: 'pending', awaitingConfirmation: true };
+    }
     if (['queued', 'pending', 'submitted'].includes(status)) {
       return { remoteTaskId: input.remoteTaskId, status: 'pending' };
     }

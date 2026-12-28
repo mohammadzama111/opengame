@@ -1,4 +1,5 @@
 import { Button } from 'open-design-ui/button';
+import { Input } from 'open-design-ui/input';
 import { createPortal } from 'react-dom';
 import {
   memo,
@@ -40,6 +41,7 @@ import { routeUpgradeClick, type UpgradeDestination } from './upgradeRouting';
 import { isKnownCloudGuest, useCloudDisklessMode } from '../utils/cloudRuntime';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
 import { clearAuthPendingDraft, isHomeBriefDraftAction, matchesAuthReturnPath, readAuthPendingDraft } from './authRecoveryStore';
+import { readInitialPendingBrief, usePendingBriefAutoResume } from './usePendingBriefAutoResume';
 import { homeBriefHandoff } from './superAgentHandoff';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
 import { RiCloseLine } from 'open-design-ui/icons';
@@ -460,10 +462,10 @@ export function ExploreYearEndArcadeHero({
   const [hasSwitchedChannel, setHasSwitchedChannel] = useState(false);
   const [crtHovered, setCrtHovered] = useState(false);
   const [promptFocused, setPromptFocused] = useState(false);
-  const [promptValue, setPromptValue] = useState(() => {
-    const pending = cloud ? readAuthPendingDraft() : null;
-    return isHomeBriefDraftAction(pending?.action) && matchesAuthReturnPath(pending?.returnTo ?? '')
-      ? pending?.instruction ?? '' : '';
+  const [promptValue, setPromptValue] = useState(() => readInitialPendingBrief(cloud));
+  usePendingBriefAutoResume({
+    enabled: cloud, chrome, draft: promptValue, page: 'explore', studio: 'super_agent', viewKeyPrefix: 'explore_brief_autosend',
+    onResume: (trimmed, key) => { setPromptValue(''); if (onSubmitCloudBrief) onSubmitCloudBrief(homeBriefHandoff(trimmed, key)); else onStartGame?.(trimmed); },
   });
   const [ideasOpen, setIdeasOpen] = useState(false);
   const [emptyNudge, setEmptyNudge] = useState(false);
@@ -472,11 +474,7 @@ export function ExploreYearEndArcadeHero({
   const [dockIdeasOpen, setDockIdeasOpen] = useState(false);
   const [dockEmptyNudge, setDockEmptyNudge] = useState(false);
   const [dockPortalHost, setDockPortalHost] = useState<HTMLElement | null>(null);
-  const [rightHandMotion, setRightHandMotion] = useState<RightHandMotionState>({
-    phase: 'idle',
-    buttonIdx: null,
-    seq: 0,
-  });
+  const [rightHandMotion, setRightHandMotion] = useState<RightHandMotionState>({ phase: 'idle', buttonIdx: null, seq: 0 });
   const [hoveredButtonIdx, setHoveredButtonIdx] = useState<number | null>(null);
 
   const heroRef = useRef<HTMLElement>(null);
@@ -1604,9 +1602,10 @@ export function ExploreYearEndArcadeHero({
               data-ideas-open={dockIdeasOpen ? 'true' : undefined}
               onSubmit={handleDockPromptSubmit}
             >
-              <input
+              <Input
                 ref={dockInputRef}
-                className={styles.arcadePromptInput}
+                className="h-full min-w-0 flex-1 rounded-none border-0 bg-transparent shadow-none ring-0 focus-within:ring-0"
+                inputClassName={`${styles.arcadePromptInput} px-0`}
                 type="text"
                 tabIndex={floatingDockVisible ? 0 : -1}
                 value={promptValue}
@@ -2058,9 +2057,10 @@ export function ExploreYearEndArcadeHero({
               data-ideas-open={ideasOpen ? 'true' : undefined}
               onSubmit={handlePromptSubmit}
             >
-              <input
+              <Input
                 ref={promptInputRef}
-                className={styles.arcadePromptInput}
+                className="h-full min-w-0 flex-1 rounded-none border-0 bg-transparent shadow-none ring-0 focus-within:ring-0"
+                inputClassName={`${styles.arcadePromptInput} px-0`}
                 type="text"
                 value={promptValue}
                 onChange={handlePromptEdit}

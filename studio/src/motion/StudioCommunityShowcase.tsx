@@ -1,4 +1,4 @@
-import { NB3_LITE_MODEL, signupGrantState } from '../../../shared/signup-grant';
+import { nanoBananaHubNotice } from './nanoBananaHubNotice';
 import type { useMediaCatalog } from './useMediaCatalog';
 import './sceneDiscovery.css';
 import './studioCommunityShowcase.css';
@@ -8,7 +8,6 @@ import { useI18n } from '../i18n/I18n';
 import { ensureLocaleNamespaces } from '../i18n/messages';
 import { findMediaStudio } from '../../../shared/studio-catalog';
 import { clearStudioRemixParams } from './studioUrlPrefill';
-import { isNb3FreeView } from './useComposerGrant';
 import { useAccountSummary } from './AccountSettings';
 import { campaignPricingHref, campaignPricingUrl, newCampaignEntryId, pricingLinkTargetProps, useBlackFridayActive } from './campaignAttribution';
 import { studioDestination } from './creativeStudios';
@@ -54,26 +53,6 @@ function parseVideoRatio(ratio: string): number {
   return Math.max(0.56, Math.min(2.35, w / h));
 }
 
-/** Visually rich 3D & cinematic Gemini 4 scenes prioritized ahead of text-heavy dashboards or minimal diagrams. */
-const GEMINI_VISUAL_PRIORITY: readonly string[] = [
-  'x-18', // Golden wooden pagoda 3D complex
-  'x-34', // Black hole event horizon in three.js
-  'x-17', // 3D wizard chess
-  'x-4',  // Gemini neon launch film
-  'x-19', // Desk photo to playable 3D racer
-  'x-21', // Procedural future gunship
-  'x-37', // Mechanical eye explosion
-  'x-44', // Yonkers mech walking across NYC
-  'x-16', // 534 paintings generated in code
-  'x-47', // Victorian carriage 3D interactive
-  'x-25', // Synthwave mini golf
-  'x-38', // Radial engine cutaway
-  'x-13', // 3D kinetic type with music
-  'x-14', // Pixel CAD exploded view
-  'x-36', // Electric motor cinematic explainer
-];
-const geminiPriorityRank = new Map(GEMINI_VISUAL_PRIORITY.map((id, idx) => [id, idx]));
-
 /** Weighted model sequence for Video Community "All" so top rows open with flagship cinema VFX before weaving in 3D/code showcases. */
 const VIDEO_ALL_SEQUENCE: readonly MediaShowcaseHubId[] = [
   'happywan', 'seedance-2-5', 'seedance-2-6', 'happywan', 'seedance-2-5', 'seedance-2-6', 'gemini-4',
@@ -98,14 +77,7 @@ function hubShowcaseEntries(hub: ModelHub, target: MediaShowcaseHubTarget, isZh:
     }));
   }
   if (!hub.videos.length) return [];
-  return [...hub.videos]
-    .sort((a, b) => {
-      const rankA = geminiPriorityRank.get(a.id) ?? Number.POSITIVE_INFINITY;
-      const rankB = geminiPriorityRank.get(b.id) ?? Number.POSITIVE_INFINITY;
-      if (rankA !== rankB) return rankA - rankB;
-      return b.views - a.views;
-    })
-    .map(video => ({
+  return hub.videos.map(video => ({
       id: `${hub.id}-${video.id}`,
       title: video.title,
       tag: video.category,
@@ -316,33 +288,15 @@ export function StudioCommunityShowcase({
     onRemix(item, t(item.prompt).trim(), selectedHub.id, aspectRatioLabel(item.aspectRatio));
   }, [visible, catalog, selectedHub, cases, onRemix, t]);
 
-  const gateway = catalog?.status.providers.find(item => item.id === 'opendesign') ?? catalog?.status.providers[0];
-  const nb3FreeView = isNb3FreeView({ cloudWeb, hubId: selectedHub?.id, signedIn, gateway, account: account.account });
-  const grant = account.account?.signupGrant;
-  const grantState = account.error || account.account?.billingUnavailable || gateway?.signupGrantState === 'unknown'
-    ? 'unknown' : signupGrantState(grant);
+  const notice = cloudWeb && selectedHub?.id === 'nano-banana-3' ? nanoBananaHubNotice(account, catalog, locale, t) : undefined;
   const modelNames = modelHubsForModality.map(entry => entry.hub.latestModel).join(' · ');
   const galleryKey = selectedHub ? `studio-community-${selectedHub.id}` : `studio-community-${modality}-all`;
   const title = selectedHub
     ? selectedHub.latestModel
     : t(modality === 'image' ? 'Image Community' : 'Video Community');
   const summary = selectedHub
-    ? (nb3FreeView
-      ? t('Nano Banana 3 Lite generates 1K images. Upgrade for the flagship model and up to 8K resolution.')
-      : t(selectedHub.summary))
+    ? t(selectedHub.summary)
     : t('Explore ready-to-remix works and prompts across {models}.', { models: modelNames });
-  const nb3GrantText = !nb3FreeView || (signedIn && account.account?.plan === 'go') || account.error ? undefined
-    : account.account?.state === 'signed-out'
-      ? t('Standard Free signup gift: $0.10 for 3 days, up to 100 Lite images at $0.001 each, shared with other eligible models.')
-      : grantState === 'active' && grant && grant.allowedModels.includes(NB3_LITE_MODEL)
-        ? t('Shared signup gift remaining: ${amount}. Expires {date}.', {
-          amount: new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(Number(grant.remainingUsd)),
-          date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(grant.expiresAt)),
-        })
-        : !signedIn || grantState === 'unknown' ? undefined
-          : grantState === 'active'
-            ? t('This signup gift does not cover Nano Banana 3 Lite.')
-            : t('No active signup gift remains.');
   const defaultModelLabel = selectedHub
     ? selectedHub.latestModel
     : modelHubsForModality[0]?.hub.latestModel ?? title;
@@ -416,7 +370,7 @@ export function StudioCommunityShowcase({
         galleryKey={galleryKey}
         title={title}
         summary={<>{summary}{learnMore}</>}
-        summaryNote={nb3GrantText}
+        summaryNote={notice?.gift}
         defaultModelLabel={defaultModelLabel}
         cases={cases}
         emptyKind={modality}

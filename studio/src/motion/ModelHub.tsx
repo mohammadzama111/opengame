@@ -1,5 +1,5 @@
 import { aspectRatioLabel } from './showcaseAspectRatio';
-import { NB3_LITE_MODEL, signupGrantState } from '../../../shared/signup-grant';
+import { nanoBananaHubNotice } from './nanoBananaHubNotice';
 import '../../../packages/design-system/studio/discovery.css';
 import './sceneDiscovery.css';
 import { createPortal } from 'react-dom';
@@ -7,6 +7,7 @@ import { useDialogBehavior } from '../components/ui/useDialogBehavior';
 import { useToast } from '../hooks/useToast';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { Button } from 'open-design-ui/button';
+import { Input } from 'open-design-ui/input';
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { isDesktopApp, openBillingAndRefreshOnFocus } from '../utils/platformHost';
 import { useCloudFeatureEnabled, useExternalAgentSetupAvailable } from '../utils/cloudFeatures';
@@ -21,7 +22,6 @@ import { mediaLabels, sceneDestination, type StudioDestination } from './creativ
 import { hasOpenDesignPreviewForHub, selectModelForHub } from './creationModels';
 import type { GameCard } from '../../../shared/game-contract';
 import { isModelRunnableOnProvider } from '../../../shared/gateway';
-import { isNb3FreeView } from './useComposerGrant';
 import { isOpenDesignProvider } from './imageMenuModels';
 import type { AssetDraft } from './AssetComposer';
 import { FableModelHubView } from './FableModelHubView';
@@ -462,24 +462,8 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   };
 
   const eyebrowText = t(hub.eyebrow);
-  const nb3FreeView = isNb3FreeView({ cloudWeb, hubId: hub.id, signedIn, gateway, account: account.account });
-  const grant = account.account?.signupGrant;
-  const grantState = account.error || account.account?.billingUnavailable || gateway?.signupGrantState === 'unknown'
-    ? 'unknown' : signupGrantState(grant);
-  const summaryText = nb3FreeView
-    ? t('Nano Banana 3 Lite generates 1K images. Upgrade for the flagship model and up to 8K resolution.')
-    : t(hub.summary);
-  const nb3GrantText = !nb3FreeView || (signedIn && account.account?.plan === 'go') || account.error ? undefined
-    : account.account?.state === 'signed-out'
-    ? t('Standard Free signup gift: $0.10 for 3 days, up to 100 Lite images at $0.001 each, shared with other eligible models.')
-    : grantState === 'active' && grant && grant.allowedModels.includes(NB3_LITE_MODEL)
-      ? t('Shared signup gift remaining: ${amount}. Expires {date}.', {
-        amount: new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(Number(grant.remainingUsd)), date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(grant.expiresAt)),
-      })
-      : !signedIn || grantState === 'unknown' ? undefined
-      : grantState === 'active'
-        ? t('This signup gift does not cover Nano Banana 3 Lite.')
-        : t('No active signup gift remains.');
+  const notice = cloudWeb && hub.id === 'nano-banana-3' ? nanoBananaHubNotice(account, catalog, locale, t) : undefined;
+  const summaryText = t(hub.summary);
 
   if (hub.kind === 'nano-banana-3') {
     const nb3PreferredModel = cloudWeb ? `hub:${hub.id}` : primaryMatchedModel?.id;
@@ -488,7 +472,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
         hub={hub}
         preferredModelId={nb3PreferredModel}
         pinDestinationModel={!cloudWeb}
-        cloudNotice={nb3FreeView ? { summary: summaryText, gift: nb3GrantText } : undefined}
+        cloudNotice={notice ? { summary: summaryText, gift: notice.gift } : undefined}
         onLaunchDraft={(destination, draft) => {
           track('hub_hero', 'open_in_studio', { model: primaryMatchedModel?.id ?? hub.id });
           if (onScene) onScene(destination, draft);
@@ -592,7 +576,6 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
                   )}
                 </div>
                 <p>{summaryText}</p>
-                {nb3GrantText && <p className="om-muted">{nb3GrantText}</p>}
               </div>
 
               <div className="om-hub-editorial-controls">
@@ -990,8 +973,8 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
     <div className="om-gallery-sticky-header"><header className="om-gallery-header">
       <div className="om-gallery-wordmark"><BackToExploreButton onClick={() => { track('hub_header', 'back_to_explore'); onExplore(); }} /><span className="om-gallery-page-label">{hub.latestModel}</span></div>
       <div className="om-control-row om-gallery-header-actions">
-        <label className="om-field om-search-field"><RiSearchLine size={16} className="motion-icon" /><input ref={search} type="search" maxLength={200} value={query} onChange={event => setQuery(event.target.value)} onFocus={() => track('hub_header', 'search_focus')}
-          placeholder={t('Search videos, creators, scenes…')} aria-label={t('Search videos')} /><kbd>{searchShortcut}</kbd></label>
+        <Input ref={search} size="default" type="search" className="om-search-field" prefix={<RiSearchLine size={16} className="motion-icon text-text-muted" />} suffix={<kbd>{searchShortcut}</kbd>} maxLength={200} value={query} onChange={event => setQuery(event.target.value)} onFocus={() => track('hub_header', 'search_focus')}
+          placeholder={t('Search videos, creators, scenes…')} aria-label={t('Search videos')} />
         <GitHubLink className="om-button" />
       </div>
     </header></div>
@@ -1017,7 +1000,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
               const entryId = newTrackingId();
               track('hub_hero', 'sign_in', { hookId: 'model_hub_signin', entryId });
               if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-                openEntitlementModal({ mode: 'guest', hookId: 'model_hub_signin', entryId });
+                openEntitlementModal({ mode: 'guest', hookId: 'model_hub_signin', entryId }, { signInClickReported: true });
                 return;
               }
               setPendingAttribution('sign_in', 'model_hub_signin', entryId);

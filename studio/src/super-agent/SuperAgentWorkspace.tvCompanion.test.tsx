@@ -3,9 +3,12 @@ import { act, StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { OPENTV_WORKSPACE_HEADER } from '../../../packages/opentv-contracts';
+import { PUBLIC_BASE_META_NAME, resetPublicBaseCache } from '../../../shared/public-base';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import { I18nProvider } from '../i18n/I18n';
 import { setPrivateSwrIdentity } from '../motion/swrCache';
+import { fetchTvProjectOverview, fetchTvReferenceProjects } from './useComposerResources';
+import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { preloadArtifactBrowserPane, SuperAgentWorkspace } from './SuperAgentWorkspace';
 import { clearSuperAgentCache } from './superAgentClient';
@@ -14,6 +17,7 @@ function mountTvCompanionTest(fetchHandler: (url: URL, init?: RequestInit) => Pr
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   clearSuperAgentCache();
   setCachedCloudDisklessMode(true);
+  setCloudFeatureOverridesForTest({ opentvCloud: true });
   setCloudAuthHint('authenticated');
   setPrivateSwrIdentity({ userId: 'tv-user', workspaceId: 'ws-1' });
   const settings = window.happyDOM.settings;
@@ -27,6 +31,7 @@ function mountTvCompanionTest(fetchHandler: (url: URL, init?: RequestInit) => Pr
     settings.enableIframePageLoading = loadFrames;
     setCloudAuthHint(null);
     setCachedCloudDisklessMode(null);
+    setCloudFeatureOverridesForTest(null);
     setPrivateSwrIdentity(null);
     clearSuperAgentCache();
     vi.unstubAllGlobals();
@@ -48,6 +53,24 @@ function mountTvCompanionTest(fetchHandler: (url: URL, init?: RequestInit) => Pr
 }
 
 describe('SuperAgentWorkspace TV canvas companion', () => {
+  it('blocks TV companion and composer requests in unconfigured cloud shells', async () => {
+    const { root, container, fetchMock } = mountTvCompanionTest(() => Response.json({ conversations: [] }));
+    setCloudFeatureOverridesForTest(null);
+    const noop = vi.fn();
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="en">
+        <SuperAgentWorkspace active chatId={null} requestedMode="tv" requestedTvCanvas={{ projectId: 'p', canvasId: 'c' }}
+          onChatIdChange={noop} onOpenDesignProject={noop} onOpenMotionProject={noop} onOpenAsset={noop}
+          onOpenBrandKit={noop} onOpenAgentSettings={noop} onOpenMcp={noop} />
+      </I18nProvider>);
+    });
+    expect(await fetchTvReferenceProjects('ws-1')).toEqual([]);
+    expect(await fetchTvProjectOverview('p', 'ws-1')).toBeNull();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/opentv/'))).toEqual([]);
+    expect(container.querySelector('iframe[src*="opentv-app"]')).toBeNull();
+    expect(noop).not.toHaveBeenCalled();
+  });
+
   it('opens an empty left SuperAgent chat and right TV canvas editor when requestedTvCanvas is set', async () => {
     const createBodies: Array<Record<string, unknown>> = [];
     const seenHeaders: Array<string | null> = [];
@@ -280,7 +303,7 @@ describe('SuperAgentWorkspace TV canvas companion', () => {
     });
   });
 
-  it('restores the server-persisted activeCanvasId when hard-reloading a TV companion /agent/:chatId directly (OPEND-8409)', async () => {
+  it.each([false, true])('restores the persisted TV canvas on /agent/:chatId only when enabled (OPEND-8409, enabled: %s)', async enabled => {
     const now = Date.now();
     const savedConversation = {
       id: 'sa-reload-tv-1',
@@ -306,7 +329,7 @@ describe('SuperAgentWorkspace TV canvas companion', () => {
       ],
     };
 
-    const { container, root } = mountTvCompanionTest(async (url) => {
+    const { container, root, fetchMock } = mountTvCompanionTest(async (url) => {
       if (url.pathname === '/api/opentv/projects/tv-proj-reload') {
         return Response.json({
           project: { id: 'tv-proj-reload', name: 'Reload Multi-Canvas Drama', activeCanvasId: 'tv-canvas-2' },
@@ -320,6 +343,7 @@ describe('SuperAgentWorkspace TV canvas companion', () => {
       }
       return Response.json({});
     });
+    setCloudFeatureOverridesForTest({ opentvCloud: enabled });
 
     await act(async () => {
       await preloadArtifactBrowserPane();
@@ -342,6 +366,12 @@ describe('SuperAgentWorkspace TV canvas companion', () => {
       );
     });
 
+    if (!enabled) {
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/chats/sa-reload-tv-1'))).toBe(true);
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/opentv/'))).toBe(false);
+      expect(container.querySelector('iframe[src*="opentv-app"]')).toBeNull();
+      return;
+    }
     await vi.waitFor(() => {
       const iframe = container.querySelector<HTMLIFrameElement>('.om-sa-iframe-frame iframe');
       expect(iframe?.src).toContain('/opentv-app/projects/tv-proj-reload/canvas/tv-canvas-2');
@@ -860,5 +890,472 @@ describe('SuperAgentWorkspace TV canvas companion', () => {
       expect(iframe?.src).toContain('mode=play');
     });
     expect(onChatIdChange).not.toHaveBeenCalled();
+  });
+
+  it('preserves an explicit secondary canvasId when creating a new TV companion chat even when server activeCanvasId differs', async () => {
+    const onChatIdChange = vi.fn();
+    let overviewCalls = 0;
+    let createdConversation: Record<string, unknown> | null = null;
+    const { container, root } = mountTvCompanionTest(async (url, init) => {
+      if (url.pathname === '/api/opentv/projects/tv-proj-c2') {
+        overviewCalls += 1;
+        return Response.json({
+          project: { id: 'tv-proj-c2', name: 'Secondary Canvas Drama', activeCanvasId: 'tv-canvas-1' },
+        });
+      }
+      if (url.pathname.endsWith('/super-agent/chats') && (!init?.method || init.method === 'GET')) {
+        return Response.json({ conversations: [], externalTasks: [] });
+      }
+      if (url.pathname.endsWith('/super-agent/chats') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        const now = Date.now();
+        createdConversation = {
+          id: 'sa-tv-chat-c2',
+          title: body.title ?? 'Short Drama Studio',
+          intent: body.intent ?? 'tv',
+          state: 'idle',
+          messages: [],
+          approvals: [],
+          artifacts: body.initialArtifact ? [body.initialArtifact] : [],
+          activeArtifactId: (body.initialArtifact as { id?: string } | undefined)?.id,
+          createdAt: now,
+          updatedAt: now,
+        };
+        return Response.json({ conversation: createdConversation });
+      }
+      if (url.pathname.endsWith('/super-agent/chats/sa-tv-chat-c2')) {
+        return Response.json({ conversation: createdConversation });
+      }
+      return Response.json({});
+    });
+
+    function Harness() {
+      const [chatId, setChatId] = useState<string | null>(null);
+      return (
+        <SuperAgentWorkspace
+          active
+          chatId={chatId}
+          requestedMode={chatId ? null : 'tv'}
+          requestedTvCanvas={chatId ? null : { projectId: 'tv-proj-c2', canvasId: 'tv-canvas-2', workspaceId: 'ws-1' }}
+          onChatIdChange={(nextId, replace) => {
+            onChatIdChange(nextId, replace);
+            setChatId(nextId);
+          }}
+          onOpenDesignProject={vi.fn()}
+          onOpenMotionProject={vi.fn()}
+          onOpenAsset={vi.fn()}
+          onOpenBrandKit={vi.fn()}
+          onOpenAgentSettings={vi.fn()}
+          onOpenMcp={vi.fn()}
+        />
+      );
+    }
+
+    await act(async () => {
+      await preloadArtifactBrowserPane();
+      root.render(
+        <I18nProvider initialLocale="en">
+          <Harness />
+        </I18nProvider>,
+      );
+    });
+
+    await vi.waitFor(() => expect(onChatIdChange).toHaveBeenCalledWith('sa-tv-chat-c2', true));
+    // Flush any post-render overview sync effects that might attempt to overwrite the explicit canvas.
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    });
+
+    const iframe = container.querySelector<HTMLIFrameElement>('.om-sa-iframe-frame iframe');
+    expect(iframe?.src).toContain('/opentv-app/projects/tv-proj-c2/canvas/tv-canvas-2');
+    expect(iframe?.src).not.toContain('tv-canvas-1');
+    expect(overviewCalls).toBe(1);
+  });
+
+  it('does not redundantly re-fetch project overview after opening a linked TV companion chat with workspaceId', async () => {
+    const onChatIdChange = vi.fn();
+    let overviewCalls = 0;
+    const now = Date.now();
+    const linkedConversation = {
+      id: 'sa-linked-ws-1',
+      title: 'Workspace Synced Drama',
+      intent: 'tv',
+      engine: 'pilot',
+      model: 'gemini-3.8-flash',
+      permissionMode: 'auto',
+      state: 'idle',
+      createdAt: now,
+      updatedAt: now,
+      messages: [],
+      approvals: [],
+      activeArtifactId: 'tv:tv-proj-ws-sync:tv-canvas-1',
+      artifacts: [
+        {
+          id: 'tv:tv-proj-ws-sync:tv-canvas-1',
+          kind: 'web',
+          title: 'Workspace Synced Drama',
+          url: '/opentv-app/projects/tv-proj-ws-sync/canvas/tv-canvas-1?cloud=1&embed=studio&workspaceId=ws-1',
+          updatedAt: now,
+        },
+      ],
+    };
+
+    const { container, root } = mountTvCompanionTest(async (url, init) => {
+      if (url.pathname === '/api/opentv/projects/tv-proj-ws-sync') {
+        overviewCalls += 1;
+        return Response.json({
+          project: { id: 'tv-proj-ws-sync', name: 'Workspace Synced Drama', activeCanvasId: 'tv-canvas-2' },
+        });
+      }
+      if (url.pathname.endsWith('/super-agent/chats') && (!init?.method || init.method === 'GET')) {
+        if (url.searchParams.get('gameId') === 'tv-proj-ws-sync') {
+          return Response.json({
+            conversations: [{ id: 'sa-linked-ws-1', title: 'Workspace Synced Drama', intent: 'tv', state: 'idle' }],
+            externalTasks: [],
+          });
+        }
+        return Response.json({ conversations: [], externalTasks: [] });
+      }
+      if (url.pathname.endsWith('/super-agent/chats/sa-linked-ws-1')) {
+        return Response.json({ conversation: linkedConversation });
+      }
+      return Response.json({});
+    });
+
+    function Harness() {
+      const [chatId, setChatId] = useState<string | null>(null);
+      return (
+        <SuperAgentWorkspace
+          active
+          chatId={chatId}
+          requestedMode={chatId ? null : 'tv'}
+          requestedTvCanvas={chatId ? null : { projectId: 'tv-proj-ws-sync', workspaceId: 'ws-1' }}
+          onChatIdChange={(nextId, replace) => {
+            onChatIdChange(nextId, replace);
+            setChatId(nextId);
+          }}
+          onOpenDesignProject={vi.fn()}
+          onOpenMotionProject={vi.fn()}
+          onOpenAsset={vi.fn()}
+          onOpenBrandKit={vi.fn()}
+          onOpenAgentSettings={vi.fn()}
+          onOpenMcp={vi.fn()}
+        />
+      );
+    }
+
+    await act(async () => {
+      await preloadArtifactBrowserPane();
+      root.render(
+        <I18nProvider initialLocale="en">
+          <Harness />
+        </I18nProvider>,
+      );
+    });
+
+    await vi.waitFor(() => expect(onChatIdChange).toHaveBeenCalledWith('sa-linked-ws-1', true));
+    await vi.waitFor(() => {
+      const iframe = container.querySelector<HTMLIFrameElement>('.om-sa-iframe-frame iframe');
+      expect(iframe?.src).toContain('/opentv-app/projects/tv-proj-ws-sync/canvas/tv-canvas-2');
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    });
+    expect(overviewCalls).toBe(1);
+  });
+
+  it('opens stitched TV MP4 UUID chips from assistant Markdown in the video lightbox instead of file:// FILE_NOT_FOUND', async () => {
+    const now = Date.now();
+    const stitchedMp4 = 'fed0f7b2-d02b-421a-8ce3-4907f99498e6.mp4';
+    const missingMp4 = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.mp4';
+    const signHeaders: Array<string | null> = [];
+    const fileContentPaths: string[] = [];
+
+    const conversation = {
+      id: 'sa-tv-stitched-1',
+      title: '力士脱靴·李白（2集竖屏短剧）',
+      intent: 'tv',
+      state: 'idle',
+      createdAt: now,
+      updatedAt: now,
+      approvals: [],
+      activeArtifactId: 'tv:tv-proj-libai:canvas-main',
+      artifacts: [
+        {
+          id: 'tv:tv-proj-libai:canvas-main',
+          kind: 'web',
+          title: '力士脱靴·李白（2集竖屏短剧）',
+          url: '/opentv-app/projects/tv-proj-libai/canvas/canvas-main?cloud=1&embed=studio&workspaceId=ws-drama-1',
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      messages: [
+        {
+          id: 'm-user-1',
+          role: 'user',
+          text: '最终成片呢？',
+          createdAt: now,
+        },
+        {
+          id: 'm-assistant-1',
+          role: 'assistant',
+          text: `已生成成片：\`${stitchedMp4}\` 和本地兜底文件 \`${missingMp4}\``,
+          createdAt: now + 1,
+        },
+      ],
+    };
+
+    const { container, root } = mountTvCompanionTest(async (url, init) => {
+      if (url.pathname === '/api/opentv/projects/tv-proj-libai') {
+        return Response.json({
+          project: { id: 'tv-proj-libai', name: '力士脱靴·李白', activeCanvasId: 'canvas-main' },
+        });
+      }
+      if (url.pathname === '/api/opentv/assets/sign' && init?.method === 'POST') {
+        signHeaders.push(new Headers(init.headers).get(OPENTV_WORKSPACE_HEADER));
+        const body = JSON.parse(String(init.body ?? '{}')) as { projectId?: string; assetIds?: string[] };
+        if (body.projectId === 'tv-proj-libai' && body.assetIds?.includes(stitchedMp4)) {
+          return Response.json({
+            urls: {
+              [stitchedMp4]: { url: 'https://s3.example.test/libai-ep2-inline.mp4?X-Amz-Signature=abc' },
+            },
+          });
+        }
+        return new Response(null, { status: 404 });
+      }
+      if (url.pathname === '/api/opentv/projects/tv-proj-libai/assets/download-url') {
+        if (url.searchParams.get('path') === stitchedMp4) {
+          return Response.json({
+            url: 'https://s3.example.test/libai-ep2-dl.mp4?X-Amz-Signature=def',
+            filename: stitchedMp4,
+            attachmentReady: true,
+          });
+        }
+        return new Response(null, { status: 404 });
+      }
+      if (url.pathname.endsWith('/super-agent/file-content')) {
+        fileContentPaths.push(url.searchParams.get('path') ?? '');
+        return Response.json({ error: 'FILE_NOT_FOUND' }, { status: 404 });
+      }
+      if (url.pathname.endsWith('/super-agent/chats/sa-tv-stitched-1')) {
+        return Response.json({ conversation });
+      }
+      return Response.json({});
+    });
+
+    await act(async () => {
+      await preloadArtifactBrowserPane();
+      root.render(
+        <I18nProvider initialLocale="en">
+          <SuperAgentWorkspace
+            active
+            chatId="sa-tv-stitched-1"
+            onChatIdChange={vi.fn()}
+            onOpenDesignProject={vi.fn()}
+            onOpenMotionProject={vi.fn()}
+            onOpenAsset={vi.fn()}
+            onOpenBrandKit={vi.fn()}
+            onOpenAgentSettings={vi.fn()}
+            onOpenMcp={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const stitchedChip = await vi.waitFor(() => {
+      const link = Array.from(container.querySelectorAll<HTMLAnchorElement>('a.om-sa-file-chip'))
+        .find(el => el.textContent?.includes(stitchedMp4));
+      expect(link).toBeTruthy();
+      return link!;
+    });
+
+    expect(stitchedChip.getAttribute('href')).toBe(`/api/opentv/assets/tv-proj-libai/${stitchedMp4}/file`);
+
+    await act(async () => {
+      stitchedChip.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+
+    await vi.waitFor(() => {
+      const video = document.querySelector<HTMLVideoElement>('video.om-sa-lightbox-video');
+      expect(video?.getAttribute('src')).toBe('https://s3.example.test/libai-ep2-inline.mp4?X-Amz-Signature=abc');
+    });
+    expect(signHeaders).toEqual(['ws-drama-1']);
+    expect(fileContentPaths).toEqual([]);
+    expect(container.textContent).not.toContain('FILE_NOT_FOUND');
+
+    // Clicking a UUID MP4 that does NOT exist in the TV project falls back cleanly to workspace-file lookup.
+    const missingChip = Array.from(container.querySelectorAll<HTMLAnchorElement>('a.om-sa-file-chip'))
+      .find(el => el.textContent?.includes(missingMp4));
+    expect(missingChip).toBeTruthy();
+
+    await act(async () => {
+      missingChip!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+
+    await vi.waitFor(() => {
+      expect(fileContentPaths).toContain(missingMp4);
+    });
+  });
+
+  it('opens persisted opendesign_present TV asset-video cards via signed team-workspace URLs under merged site (/studio/_api/site) and preserves them in Viewer', async () => {
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', PUBLIC_BASE_META_NAME);
+    meta.setAttribute('content', '/studio');
+    meta.setAttribute('data-origin', 'https://open-design.ai');
+    meta.setAttribute('data-api', '/studio/_api/site');
+    meta.setAttribute('data-auth', '/studio/_api/game');
+    meta.setAttribute('data-assets', '/studio-assets/game/build-1');
+    document.head.appendChild(meta);
+    resetPublicBaseCache();
+    onTestFinished(() => {
+      document.querySelector(`meta[name="${PUBLIC_BASE_META_NAME}"]`)?.remove();
+      resetPublicBaseCache();
+    });
+
+    const now = Date.now();
+    const stitchedMp4 = 'fed0f7b2-d02b-421a-8ce3-4907f99498e6.mp4';
+    const artifactId = `tv-asset:tv-proj-present:${stitchedMp4}`;
+    const signCalls: Array<{ path: string; wsHeader: string | null }> = [];
+    const downloadUrlCalls: Array<{ path: string; wsHeader: string | null }> = [];
+
+    const conversation = {
+      id: 'sa-tv-present-1',
+      title: 'Present TV Video',
+      intent: 'tv',
+      state: 'idle',
+      createdAt: now,
+      updatedAt: now,
+      approvals: [],
+      activeArtifactId: 'tv:tv-proj-present:canvas-main',
+      artifacts: [
+        {
+          id: 'tv:tv-proj-present:canvas-main',
+          kind: 'web',
+          title: 'Present TV Video',
+          url: '/opentv-app/projects/tv-proj-present/canvas/canvas-main?cloud=1&embed=studio&workspaceId=ws-team-tv',
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: artifactId,
+          kind: 'asset-video',
+          title: 'EP2 Final Cut',
+          projectId: 'tv-proj-present',
+          url: `/api/opentv/assets/tv-proj-present/${stitchedMp4}/file`,
+          downloadUrl: `/api/opentv/assets/tv-proj-present/${stitchedMp4}/file?download=1&filename=ep2.mp4`,
+          createdAt: now + 1,
+          updatedAt: now + 1,
+          presentedAt: now + 1,
+        },
+      ],
+      messages: [
+        {
+          id: 'm-user-present',
+          role: 'user',
+          text: '把成片给我看下',
+          createdAt: now,
+        },
+        {
+          id: 'm-assistant-present',
+          role: 'assistant',
+          text: `成片已准备好：[直接链接](/studio/_api/site/api/opentv/assets/tv-proj-present/${stitchedMp4}/file)`,
+          artifactIds: [artifactId],
+          createdAt: now + 1,
+        },
+      ],
+    };
+
+    const { container, root } = mountTvCompanionTest(async (url, init) => {
+      if (url.pathname.endsWith('/api/opentv/projects/tv-proj-present')) {
+        return Response.json({
+          project: { id: 'tv-proj-present', name: 'Present TV Video', activeCanvasId: 'canvas-main' },
+        });
+      }
+      if (url.pathname.endsWith('/api/opentv/assets/sign') && init?.method === 'POST') {
+        signCalls.push({ path: url.pathname, wsHeader: new Headers(init.headers).get(OPENTV_WORKSPACE_HEADER) });
+        return Response.json({
+          urls: {
+            [stitchedMp4]: { url: 'https://s3.example.test/present-ep2-inline.mp4?sig=inline1' },
+          },
+        });
+      }
+      if (url.pathname.endsWith('/api/opentv/projects/tv-proj-present/assets/download-url')) {
+        downloadUrlCalls.push({ path: url.pathname, wsHeader: new Headers(init?.headers).get(OPENTV_WORKSPACE_HEADER) });
+        return Response.json({
+          url: 'https://s3.example.test/present-ep2-dl.mp4?sig=dl2',
+          filename: 'ep2.mp4',
+        });
+      }
+      if (url.pathname.endsWith('/super-agent/chats/sa-tv-present-1')) {
+        return Response.json({ conversation });
+      }
+      return Response.json({});
+    });
+
+    await act(async () => {
+      await preloadArtifactBrowserPane();
+      root.render(
+        <I18nProvider initialLocale="en">
+          <SuperAgentWorkspace
+            active
+            chatId="sa-tv-present-1"
+            onChatIdChange={vi.fn()}
+            onOpenDesignProject={vi.fn()}
+            onOpenMotionProject={vi.fn()}
+            onOpenAsset={vi.fn()}
+            onOpenBrandKit={vi.fn()}
+            onOpenAgentSettings={vi.fn()}
+            onOpenMcp={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    // Deliverable card renders for the persisted opendesign_present TV asset-video
+    const playButton = await vi.waitFor(() => {
+      const card = container.querySelector<HTMLElement>('.om-sa-deliverable-card[data-kind="asset-video"]');
+      expect(card).toBeTruthy();
+      const stageVideo = card!.querySelector<HTMLVideoElement>('video.om-sa-deliverable-stage-img');
+      if (stageVideo) {
+        expect(stageVideo.getAttribute('src')).toBe(`/studio/_api/site/api/opentv/assets/tv-proj-present/${stitchedMp4}/file`);
+      }
+      const btn = card!.querySelector<HTMLButtonElement>('.om-sa-deliverable-btn[data-primary]');
+      expect(btn).toBeTruthy();
+      return btn!;
+    });
+
+    // Clicking Play on the TV deliverable card resolves signed S3 URLs with team workspace header
+    await act(async () => {
+      playButton.click();
+    });
+
+    await vi.waitFor(() => {
+      const video = document.querySelector<HTMLVideoElement>('video.om-sa-lightbox-video');
+      expect(video?.getAttribute('src')).toBe('https://s3.example.test/present-ep2-inline.mp4?sig=inline1');
+    });
+    expect(signCalls).toEqual([
+      { path: '/studio/_api/site/api/opentv/assets/sign', wsHeader: 'ws-team-tv' },
+    ]);
+    expect(downloadUrlCalls).toEqual([
+      { path: '/studio/_api/site/api/opentv/projects/tv-proj-present/assets/download-url', wsHeader: 'ws-team-tv' },
+    ]);
+
+    // Escalating from Lightbox -> Open in Viewer opens the persisted tab with the refreshed signed URLs
+    const openInViewerBtn = [...document.querySelectorAll<HTMLButtonElement>('.om-sa-lightbox-actions button')]
+      .find(btn => btn.textContent?.includes('Open in Viewer'));
+    expect(openInViewerBtn).toBeTruthy();
+    await act(async () => {
+      openInViewerBtn!.click();
+    });
+
+    await vi.waitFor(() => {
+      const viewerVideo = container.querySelector<HTMLVideoElement>('.om-sa-media-stage video');
+      expect(viewerVideo?.getAttribute('src')).toBe('https://s3.example.test/present-ep2-inline.mp4?sig=inline1');
+    });
+    const more = container.querySelector<HTMLButtonElement>('button[aria-label="Browser options"]')!;
+    await act(async () => more.click());
+    const viewerDownload = document.querySelector<HTMLAnchorElement>('.om-sa-browser-menu a[download]');
+    expect(viewerDownload?.getAttribute('href')).toBe('https://s3.example.test/present-ep2-dl.mp4?sig=dl2');
   });
 });

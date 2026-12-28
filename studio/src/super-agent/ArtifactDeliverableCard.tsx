@@ -1,28 +1,26 @@
 import { apiPath } from '../../../shared/public-base';
+import { formatMotionDeliverableSubtitle, MotionDeliverableCardTitle, resolveDeliverableStageVideoUrl } from './motionExportCardPresentation';
+import { VideoFrameThumbnail } from '../components/ui/VideoFrameThumbnail';
 import { downloadGameFile } from './gameDownload';
 import { embeddedEditors } from '../gameHostBoundary/editor';
 import { gamePortalRoot } from '../gameHostBoundary/chrome';
 import { Button } from 'open-design-ui/button';
-import { gameFetch, gameResourceUrl } from '../gameHostBoundary/api';
-import { IconButton } from 'open-design-ui/icon-button';
+import { gameFetch } from '../gameHostBoundary/api';
 import { Slider } from 'open-design-ui/slider';
 import { detectGameAssetPreview } from '../../../shared/game-asset-preview';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { OPENTV_WORKSPACE_HEADER } from '../../../packages/opentv-contracts';
 import {
   RiArrowDownSLine,
   RiArrowRightSLine,
   RiArrowRightUpLine,
   RiDownload2Line,
   RiExternalLinkLine,
-  RiFilePdfLine,
-  RiFilePptLine,
   RiFolderOpenLine,
-  RiGlobalLine,
   RiLink,
   RiLoader4Line,
   RiPaletteLine,
   RiPlayFill,
-  RiPrinterLine,
   RiShareForwardLine,
   RiUpload2Line,
 } from 'open-design-ui/icons';
@@ -36,7 +34,7 @@ import {
 } from '../../../shared/design-project';
 import { gameGenreLabels, type GameGenre } from '../../../shared/game-contract';
 import { isPlayableAdArtifact, type SuperAgentArtifact } from '../../../shared/super-agent';
-import { isTvStudioArtifact } from '../../../shared/tv-studio-host';
+import { isTvStudioArtifact, readValidTvWorkspaceId } from '../../../shared/tv-studio-host';
 import type { WebPublishTargetKind } from '../../../shared/web-publish';
 import { Menu, MenuItem } from '../components/ui/Menu';
 import { Tooltip } from '../components/ui/Tooltip';
@@ -50,7 +48,8 @@ import { RemixIcon } from '../icons/RemixIcons';
 import { useAccountSummary } from '../motion/AccountSettings';
 import { modelDisplayLabel } from '../motion/generationLabels';
 import { getPrivateCacheEpoch, subscribePrivateCacheInvalidation } from '../motion/swrCache';
-import { isMediaArtifact } from './assetPresentation';
+import { isMediaArtifact, mediaDownloadExtension, type MotionExportVersionMeta } from './assetPresentation';
+import { DeliverableExportUpsell } from './DeliverableExportUpsell';
 import { resolveMotionExportDownloadUrl, resolveMotionExportPlayUrl } from './motionExportUrls';
 import { buildGamePublishOpenInput, resolveGameCloudTarget, resolvePublishableGameId } from './gamePublish/gamePublishEntry';
 import { gamePublishActions, useGamePublishSession } from './gamePublish/gamePublishStore';
@@ -58,29 +57,19 @@ import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { isKnownCloudGuest, useCloudDisklessMode } from '../utils/cloudRuntime';
 import { apiUrl } from '../../../shared/api-paths';
 import { assetImageCoverCandidateUrls, isUncommittedMidTurnPilotMedia } from './imagePreviewReadiness';
+import { createDesignCloudClient, resolveDesignCloudRuntime } from '../../../packages/opendesign-studio/src/providers/design-cloud-client';
+import { cloudExportMenuItems, type CloudExportFormat } from '../../../packages/opendesign-studio/src/runtime/cloud-export-menu';
 import {
-  createDesignCloudClient,
-  resolveDesignCloudRuntime,
-} from '../../../packages/opendesign-studio/src/providers/design-cloud-client';
-import {
-  cloudExportMenuItems,
-  type CloudExportFormat,
-  type CloudExportItem,
-} from '../../../packages/opendesign-studio/src/runtime/cloud-export-menu';
-import {
+  CLOUD_DESIGN_EXPORT_ICONS,
+  CLOUD_DESIGN_EXPORT_LABELS,
+  cloudDesignExportItemHint,
   detectCloudDesignDeckHtml,
-  exportCloudDesignAsBrowserPdf,
-  exportCloudDesignAsBrowserPptx,
   exportCloudDesignAsPrintPdf,
+  runCloudDesignBrowserExport,
 } from '../opendesign/cloudExportBridge';
-import {
-  formatAudioClock,
-  isInlineAudioArtifact,
-  isLightboxMediaArtifact,
-  MediaPreviewLightbox,
-  resolveArtifactMediaUrl,
-  useInlineAudioPlayer,
-} from './MediaPreviewLightbox';
+import { formatAudioClock, isInlineAudioArtifact, isLightboxMediaArtifact, MediaPreviewLightbox, normalizeMediaUrl, resolveArtifactMediaUrl, useInlineAudioPlayer } from './MediaPreviewLightbox';
+import { PreviewLinkContext } from './PreviewLink';
+import { parseExplicitTvAssetArtifactUrl } from './tvCanvasCompanion';
 
 export type DeliverableTone = 'agent' | 'coding' | 'image' | 'video' | 'audio';
 
@@ -357,19 +346,13 @@ function resolveMediaDownloadUrl(artifact: SuperAgentArtifact, cloud = false): s
     return resolveMotionExportDownloadUrl(artifact, cloud);
   }
   if (artifact.kind === 'workspace-file' && artifact.downloadUrl) {
-    return artifact.downloadUrl;
+    return normalizeMediaUrl(artifact.downloadUrl) ?? undefined;
   }
   if (isMediaArtifact(artifact.kind)) {
-    return artifact.downloadUrl || (artifact.url ? appendDownloadParam(artifact.url) : undefined);
+    const raw = artifact.downloadUrl || (artifact.url ? appendDownloadParam(artifact.url) : undefined);
+    return raw ? (normalizeMediaUrl(raw) ?? undefined) : undefined;
   }
   return undefined;
-}
-
-function mediaDownloadExtension(kind: SuperAgentArtifact['kind']): string {
-  if (kind === 'motion-export' || kind === 'asset-video') return 'mp4';
-  if (kind === 'asset-audio') return 'mp3';
-  if (kind === 'asset-3d') return 'glb';
-  return 'png';
 }
 
 export function safeFilenameSlug(title: string, fallback: string): string {
@@ -391,13 +374,18 @@ export function appendDownloadParam(rawUrl: string): string {
       ? `${parsed.pathname}${parsed.search}${parsed.hash}`
       : parsed.href;
   } catch {
+    if (/[?&]download=/.test(rawUrl)) return rawUrl;
     return rawUrl.includes('?') ? `${rawUrl}&download=1` : `${rawUrl}?download=1`;
   }
 }
 
-export async function triggerFetchDownload(url: string, fallbackFilename: string): Promise<string> {
+export async function triggerFetchDownload(
+  url: string,
+  fallbackFilename: string,
+  init?: RequestInit,
+): Promise<string> {
   const root = gamePortalRoot();
-  const res = await gameFetch(url);
+  const res = init ? await gameFetch(url, init) : await gameFetch(url);
   if (!res.ok) {
     let message = `HTTP ${res.status}`;
     try {
@@ -452,34 +440,12 @@ const WEB_EXPORT_OPTIONS: { format: DesignExportFormat; label: string; icon: str
 // OpenDesign Cloud (`opendesignCloudEnabled`) uses the pure-browser export pipeline from `packages/opendesign-studio`.
 const CLOUD_SUPPORTED_DESIGN_EXPORT_FORMATS = new Set<DesignExportFormat>(['html', 'zip', 'open-design']);
 
-const CLOUD_DESIGN_EXPORT_ICONS: Record<CloudExportFormat, typeof RiGlobalLine> = {
-  html: RiGlobalLine,
-  zip: RiDownload2Line,
-  pdf: RiFilePdfLine,
-  'print-pdf': RiPrinterLine,
-  pptx: RiFilePptLine,
-};
-
-const CLOUD_DESIGN_EXPORT_LABELS: Record<CloudExportFormat, string> = {
-  html: 'Export HTML',
-  zip: 'Export ZIP',
-  pdf: 'Export PDF',
-  'print-pdf': 'Print / Vector PDF',
-  pptx: 'Export PPTX',
-};
-
-function cloudDesignExportItemHint(item: CloudExportItem): string | undefined {
-  if (item.disabledReason === 'deck-only') return 'Available for slide decks only';
-  if (item.disabledReason === 'html-only') return 'Available for HTML and Markdown files only';
-  if (item.format === 'print-pdf') return 'Selectable text, external fonts & full CSS';
-  return undefined;
-}
-
 export type ArtifactDeliverableCardProps = {
   artifact: SuperAgentArtifact;
   previewGallery?: SuperAgentArtifact[];
   chatId?: string | null;
-  layout?: 'default' | 'hero';
+  layout?: 'default' | 'hero' | 'compact-motion-project';
+  motionExportMeta?: MotionExportVersionMeta;
   generating?: boolean;
   isActiveInViewer?: boolean;
   onOpenArtifactId: (artifactId: string) => void;
@@ -845,7 +811,7 @@ function buildCoverCandidates(artifact: SuperAgentArtifact): string[] {
   const candidates: string[] = [];
   const pushUnique = (raw?: string | null) => {
     if (!raw) return;
-    const normalized = gameResourceUrl(raw.trim().replace(/^\/api\//, '/motion-api/'));
+    const normalized = normalizeMediaUrl(raw);
     if (normalized && !candidates.includes(normalized)) {
       candidates.push(normalized);
     }
@@ -885,6 +851,7 @@ export function ArtifactDeliverableCard({
   previewGallery,
   chatId = null,
   layout = 'default',
+  motionExportMeta,
   generating = false,
   isActiveInViewer = false,
   onOpenArtifactId,
@@ -896,13 +863,15 @@ export function ArtifactDeliverableCard({
   onOpenInAssets,
   onOpenInBrandKit,
 }: ArtifactDeliverableCardProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [exportBusy, setExportBusy] = useState(false);
   const [cloudExportProgress, setCloudExportProgress] = useState<{ done: number; total: number } | null>(null);
   const [cloudDeckDetected, setCloudDeckDetected] = useState<boolean | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
   const deckDetectAbortRef = useRef<AbortController | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
+  const [exported, setExported] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [coverIdx, setCoverIdx] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
@@ -926,12 +895,18 @@ export function ArtifactDeliverableCard({
   const meta = artifactDeliverableMeta(artifact);
   const isHero = layout === 'hero';
   const unfinishedGame = isUnfinishedGameArtifact(artifact);
-  const subtitleText = unfinishedGame
-    ? t('The Agent stopped before finishing this game.')
-    : formatArtifactCardSubtitle(artifact, t);
+  const compactProject = layout === 'compact-motion-project';
+  const subtitleText = formatMotionDeliverableSubtitle(artifact, motionExportMeta, locale, t, formatAudioClock)
+    ?? (unfinishedGame ? t('The Agent stopped before finishing this game.') : formatArtifactCardSubtitle(artifact, t));
   const cloud = useCloudDisklessMode();
-  const opendesignCloudEnabled = cloud && useCloudFeatureEnabled('opendesignCloud');
+  const opendesignCloudEnabled = useCloudFeatureEnabled('opendesignCloud') && cloud;
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud') && cloud;
+  const { tvWorkspaceId: contextTvWorkspaceId, onOpenMediaArtifact } = useContext(PreviewLinkContext);
   const { account: workspaceAccount } = useAccountSummary({ eager: false, enabled: false });
+  const activeTvWorkspaceId = readValidTvWorkspaceId(
+    workspaceAccount?.activeWorkspace?.externalWorkspaceId ?? workspaceAccount?.activeWorkspace?.id ?? null,
+  );
+  const tvAssetRef = parseExplicitTvAssetArtifactUrl(artifact.url);
   const isTeamWorkspaceAdmin =
     workspaceAccount?.activeWorkspace?.workspaceType === 'team' &&
     (workspaceAccount.activeWorkspace.role === 'owner' || workspaceAccount.activeWorkspace.role === 'admin');
@@ -956,12 +931,18 @@ export function ArtifactDeliverableCard({
     artifactId: artifact.id,
     enabled: inlineAudio,
     onFallbackOpen: () => onOpenArtifactId(artifact.id),
-    onPlaybackError: () => onNotify?.(t('Could not play audio'), 'error'),
+    onPlaybackError: () => {
+      if (tvAssetRef && opentvCloudEnabled && onOpenMediaArtifact) {
+        onOpenMediaArtifact(artifact, previewGallery);
+        return;
+      }
+      onNotify?.(t('Could not play audio'), 'error');
+    },
   });
 
   const handlePrimaryAction = () => {
     if (isDirectExportDownload && artifact.downloadUrl) {
-      void handleDirectDownload(artifact.downloadUrl, artifact.title);
+      void handleDirectDownload(normalizeMediaUrl(artifact.downloadUrl) ?? artifact.downloadUrl, artifact.title);
       return;
     }
     if (inlineAudio) {
@@ -969,6 +950,10 @@ export function ArtifactDeliverableCard({
       return;
     }
     if (lightboxMedia) {
+      if (tvAssetRef && opentvCloudEnabled && onOpenMediaArtifact) {
+        onOpenMediaArtifact(artifact, previewGallery);
+        return;
+      }
       setLightboxOpen(true);
       return;
     }
@@ -982,11 +967,8 @@ export function ArtifactDeliverableCard({
     isHero && artifact.kind === 'design-project',
     cloud,
   );
-  const stageVideoUrl = !uncommittedMidTurnMedia && !thumbUrl && !designStageUrl && (artifact.kind === 'motion-export' || artifact.kind === 'asset-video')
-    ? (artifact.kind === 'motion-export' && cloud
-        ? resolveMotionExportPlayUrl(artifact, true)
-        : gameResourceUrl((artifact.url || artifact.downloadUrl || '').replace(/^\/api\//, '/motion-api/'))) || null
-    : null;
+  const stageVideoUrl = !uncommittedMidTurnMedia && !designStageUrl
+    ? resolveDeliverableStageVideoUrl(artifact, thumbUrl, cloud) : null;
   const hasVisualStage = isHero && Boolean(thumbUrl || stageVideoUrl || designStageUrl);
   const hasDesignStageOverlayActions = Boolean(isHero && designStageUrl && artifact.kind === 'design-project' && artifact.projectId);
   const isPortraitCover = Boolean(thumbUrl && artifact.kind === 'game-project' && artifact.scenario === 'portrait');
@@ -1005,7 +987,7 @@ export function ArtifactDeliverableCard({
       ? t('Editable project open')
       : showViewerActiveState
         ? t(artifact.kind === 'game-project' ? 'Playing in Viewer' : 'Previewing in Viewer')
-        : t(meta.primaryActionLabel);
+        : compactProject ? t('Edit latest project') : t(meta.primaryActionLabel);
   const primaryIcon = inlineAudio
     ? (audio.playing ? 'pause-fill' : 'play-fill')
     : unfinishedGame
@@ -1110,6 +1092,7 @@ export function ArtifactDeliverableCard({
         fallback,
       );
       onNotify?.(t('Exported {name}', { name: filename }), 'info');
+      setExported(true);
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : t('Export failed'), 'error');
     } finally {
@@ -1180,9 +1163,7 @@ export function ArtifactDeliverableCard({
             setCloudExportProgress({ done, total });
           },
         };
-        const filename = format === 'pdf'
-          ? await exportCloudDesignAsBrowserPdf(exportOpts)
-          : await exportCloudDesignAsBrowserPptx(exportOpts);
+        const filename = await runCloudDesignBrowserExport(format, exportOpts);
         onNotify?.(t('Exported {name}', { name: filename }), 'info');
       } finally {
         if (exportAbortRef.current === abortController) {
@@ -1208,7 +1189,8 @@ export function ArtifactDeliverableCard({
   const handleDesignExport = async (format: DesignExportFormat) => {
     if (!artifact.projectId || exportBusy) return;
     if (opendesignCloudEnabled) {
-      const cloudFormat: CloudExportFormat = format === 'html' || format === 'pdf' || format === 'pptx' ? format : 'zip';
+      const cloudFormat: CloudExportFormat =
+        format === 'html' || format === 'png' || format === 'pdf' || format === 'pptx' ? format : 'zip';
       await handleCloudDesignExport(cloudFormat);
       return;
     }
@@ -1219,6 +1201,7 @@ export function ArtifactDeliverableCard({
         filePath: artifact.entry ?? null,
       });
       onNotify?.(t('Exported {name}', { name: filename }), 'info');
+      setExported(true);
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : t('Export failed'), 'error');
     } finally {
@@ -1258,12 +1241,13 @@ export function ArtifactDeliverableCard({
     }
   };
 
-  const handleDirectDownload = useCallback(async (url: string, fallbackName: string) => {
+  const handleDirectDownload = useCallback(async (url: string, fallbackName: string, init?: RequestInit) => {
     if (exportBusy) return;
     setExportBusy(true);
     try {
-      const filename = await triggerFetchDownload(url, fallbackName);
+      const filename = await triggerFetchDownload(url, fallbackName, init);
       onNotify?.(t('Downloaded {name}', { name: filename }), 'info');
+      setExported(true);
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : t('Download failed'), 'error');
     } finally {
@@ -1274,9 +1258,14 @@ export function ArtifactDeliverableCard({
   const handleDownloadMediaArtifact = useCallback((target: SuperAgentArtifact) => {
     const url = resolveMediaDownloadUrl(target, cloud);
     if (!url) return;
+    const targetTvRef = parseExplicitTvAssetArtifactUrl(target.downloadUrl || target.url);
+    const tvWs = targetTvRef
+      ? (targetTvRef.workspaceId ?? contextTvWorkspaceId ?? activeTvWorkspaceId ?? undefined)
+      : undefined;
+    const init = tvWs ? { headers: { [OPENTV_WORKSPACE_HEADER]: tvWs } } : undefined;
     const ext = mediaDownloadExtension(target.kind);
-    void handleDirectDownload(url, `${safeFilenameSlug(target.title, target.id)}.${ext}`);
-  }, [cloud, handleDirectDownload]);
+    void handleDirectDownload(url, `${safeFilenameSlug(target.title, target.id)}.${ext}`, init);
+  }, [activeTvWorkspaceId, cloud, contextTvWorkspaceId, handleDirectDownload]);
 
   const mediaDownloadUrl = resolveMediaDownloadUrl(artifact, cloud);
 
@@ -1421,6 +1410,8 @@ export function ArtifactDeliverableCard({
     ) : null
   ) : null;
 
+  const cardTitle = <MotionDeliverableCardTitle artifact={artifact} motionExportMeta={motionExportMeta} t={t} />;
+
   const actionsBar = (
     <div className="om-sa-deliverable-actions" role="group" aria-label={t('Artifact actions')}>
       <Button
@@ -1467,7 +1458,7 @@ export function ArtifactDeliverableCard({
           filePath={cloudTarget.filePath}
           title={artifact.title}
           revisionKey={artifact.revision ?? String(artifact.updatedAt)}
-          triggerLabel={t('Share')}
+          triggerLabel={cloudTarget.targetKind === 'motion' ? t('Publish project preview') : t('Share')}
           triggerIcon="share-forward-line"
           triggerClassName="om-sa-deliverable-btn"
           onOpenAccount={onOpenAccountSettings}
@@ -1490,7 +1481,11 @@ export function ArtifactDeliverableCard({
 
       {!hasDesignStageOverlayActions && designExportMenu}
 
-      {mediaDownloadUrl && !isDirectExportDownload && (
+      {mediaDownloadUrl && artifact.kind === 'motion-export' ? (
+        <a className="om-sa-deliverable-btn" href={mediaDownloadUrl} download>
+          <RiDownload2Line size={13} /><span>{t('Download')}</span>
+        </a>
+      ) : mediaDownloadUrl && !isDirectExportDownload && (
         <Button
           variant="plain"
           type="button"
@@ -1577,7 +1572,7 @@ export function ArtifactDeliverableCard({
         className="om-sa-deliverable-card"
         data-kind={artifact.kind}
         data-unfinished={unfinishedGame || undefined}
-        data-layout={isHero ? 'hero' : undefined}
+        data-layout={layout === 'default' ? undefined : layout}
         data-has-stage={hasVisualStage || undefined}
         data-wide-cover={isWideThumb || undefined}
         data-portrait-cover={isPortraitCover || undefined}
@@ -1646,6 +1641,10 @@ export function ArtifactDeliverableCard({
                     className="om-sa-deliverable-design-thumb"
                     onAuthExpired={handleDesignPreviewAuthExpired}
                   />
+                ) : stageVideoUrl && artifact.kind === 'motion-export' ? (
+                  <VideoFrameThumbnail src={stageVideoUrl} fallback={
+                    <video className="om-sa-deliverable-stage-img" src={stageVideoUrl + '#t=1'} muted playsInline preload="metadata" />
+                  } />
                 ) : stageVideoUrl ? (
                   <video
                     className="om-sa-deliverable-stage-img"
@@ -1683,14 +1682,14 @@ export function ArtifactDeliverableCard({
                 onClick={handlePrimaryAction}
               >
                 <span className="om-sa-deliverable-meta">
-                  <strong title={artifact.title}>{artifact.title}</strong>
+                  {cardTitle}
                   <small>{subtitleText}</small>
                 </span>
               </Button>
               {actionsBar}
             </div>
           </>
-        ) : isHero ? (
+        ) : isHero || compactProject ? (
           <div className="om-sa-deliverable-hero-compact">
             <Button
               variant="plain"
@@ -1700,7 +1699,7 @@ export function ArtifactDeliverableCard({
             >
               {coverVisual}
               <span className="om-sa-deliverable-meta">
-                <strong title={artifact.title}>{artifact.title}</strong>
+                {cardTitle}
                 <small>{subtitleText}</small>
               </span>
             </Button>
@@ -1717,7 +1716,7 @@ export function ArtifactDeliverableCard({
             >
               {coverVisual}
               <span className="om-sa-deliverable-meta">
-                <strong title={artifact.title}>{artifact.title}</strong>
+                {cardTitle}
                 <small>{subtitleText}</small>
               </span>
               {!usesInlinePreview && (
@@ -1731,6 +1730,8 @@ export function ArtifactDeliverableCard({
           </>
         )}
       </div>
+
+      {exported && <DeliverableExportUpsell artifact={artifact} />}
 
       {lightboxMedia && (
         <MediaPreviewLightbox

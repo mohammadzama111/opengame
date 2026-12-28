@@ -1,10 +1,11 @@
+import { isCloudFeatureEnabled } from '../utils/cloudFeatures';
 import type { MentionMenuCategory } from './mentionCategories';
 export { mapResourceTabToMentionCategory, type MentionMenuCategory } from './mentionCategories';
 import { embeddedEditors } from '../gameHostBoundary/editor';
 import { useStudioPortalContainer } from '../components/ui/PortalContainer';
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
+import { Input } from 'open-design-ui/input';
 import {
   forwardRef, useCallback, useEffect, useId,
   useImperativeHandle,
@@ -141,7 +142,7 @@ function artifactToMentionItem(artifact: SuperAgentArtifact): SuperAgentResource
       subtitle: artifact.subtitle,
     };
   }
-  if (isTvStudioArtifact(artifact)) {
+  if (isTvStudioArtifact(artifact) && isCloudFeatureEnabled('opentvCloud')) {
     const parsed = parseTvStudioArtifactUrl(artifact.url);
     if (parsed?.projectId) {
       return {
@@ -233,6 +234,7 @@ async function enrichCloudMentionCatalog(
   if (!getCachedCloudDisklessMode()) return base;
   const { category, query, locale, workspaceId } = options;
   const guest = isKnownCloudGuest();
+  const opentvCloudEnabled = isCloudFeatureEnabled('opentvCloud');
   const wantAssets = !guest && (category === 'all' || category === 'asset');
   const wantTemplates = embeddedEditors && (category === 'all' || category === 'template');
   const wantProjects = embeddedEditors && !guest && (category === 'all' || category === 'projects');
@@ -253,7 +255,7 @@ async function enrichCloudMentionCatalog(
     wantProjects || (embeddedEditors && !guest && category === 'motion-project')
       ? motionApi<ProjectCatalog>('/projects', { suppressAuthRecovery: true })
       : Promise.resolve(null),
-    !guest && (category === 'all' || category === 'projects' || category === 'motion-project')
+    opentvCloudEnabled && !guest && (category === 'all' || category === 'projects' || category === 'motion-project')
       ? fetchTvReferenceProjects(workspaceId)
       : Promise.resolve(null),
   ]);
@@ -1036,40 +1038,43 @@ const MentionPanel = forwardRef<ComposerMentionMenuHandle, MentionMenuProps & {
             {showsSearch && (
               <div className="om-sa-mention-menu-head">
                 {!flyout && source !== 'plus' && (
-                  <IconButton
-                    variant="plain"
+                  <Button
+                    variant="ghost"
+                    size="xs"
                     className="om-sa-mention-menu-close"
                     aria-label={t('Back to attachment options')}
-                    onClick={() => onAttachmentViewChange?.(source === 'workspace' ? 'attachments' : 'motion-attachments')}
                     icon={<RiArrowLeftLine size={15} />}
+                    onClick={() => onAttachmentViewChange?.(source === 'workspace' ? 'attachments' : 'motion-attachments')}
                   />
                 )}
-                <div className="om-sa-mention-search">
-                  <RiSearchLine size={14} />
-                  <input
-                    ref={searchInputRef}
-                    type="text"
-                    value={query}
-                    placeholder={searchPlaceholder}
-                    aria-label={t('Search context to mention')}
-                    onChange={event => onQueryChange(event.target.value)}
-                  />
-                  {query && (
-                    <IconButton
-                      variant="plain"
+                <Input
+                  ref={searchInputRef}
+                  size="default"
+                  type="text"
+                  className="om-sa-mention-search flex-1"
+                  prefix={<RiSearchLine size={14} className="text-text-muted" />}
+                  suffix={query ? (
+                    <Button
+                      variant="ghost"
+                      size="xxs"
                       className="om-sa-mention-search-clear"
                       aria-label={t('Clear search')}
-                      onClick={() => onQueryChange('')}
                       icon={<RiCloseLine size={13} />}
+                      onClick={() => onQueryChange('')}
                     />
-                  )}
-                </div>
-                <IconButton
-                  variant="plain"
+                  ) : undefined}
+                  value={query}
+                  placeholder={searchPlaceholder}
+                  aria-label={t('Search context to mention')}
+                  onChange={event => onQueryChange(event.target.value)}
+                />
+                <Button
+                  variant="ghost"
+                  size="xs"
                   className="om-sa-mention-menu-close"
                   aria-label={t('Close menu')}
-                  onClick={() => onClose(true)}
                   icon={<RiCloseLine size={15} />}
+                  onClick={() => onClose(true)}
                 />
               </div>
             )}
@@ -1119,7 +1124,7 @@ const MentionPanel = forwardRef<ComposerMentionMenuHandle, MentionMenuProps & {
                             tabIndex={isAttachmentMenu ? -1 : undefined}
                             aria-selected={isActive}
                             data-active={isActive || undefined}
-                            className="om-sa-mention-row"
+                            className="om-sa-mention-row rounded-(--r3)"
                             onMouseDown={event => event.preventDefault()}
                             onPointerMove={event => {
                               const prev = lastPointerRef.current;
@@ -1221,7 +1226,7 @@ const MentionPanel = forwardRef<ComposerMentionMenuHandle, MentionMenuProps & {
                             aria-selected={isActive}
                             data-active={isActive || undefined}
                             data-entry-type="command"
-                            className="om-sa-mention-row"
+                            className="om-sa-mention-row rounded-(--r3)"
                             onMouseDown={event => event.preventDefault()}
                             onPointerMove={event => {
                               const prev = lastPointerRef.current;
@@ -1268,7 +1273,7 @@ const MentionPanel = forwardRef<ComposerMentionMenuHandle, MentionMenuProps & {
                           aria-selected={isActive}
                           data-active={isActive || undefined}
                           data-selected={isPicked || undefined}
-                          className="om-sa-mention-row"
+                          className="om-sa-mention-row rounded-(--r3)"
                           onMouseDown={event => event.preventDefault()}
                           onPointerMove={event => {
                             const prev = lastPointerRef.current;

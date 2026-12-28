@@ -1,4 +1,4 @@
-import { isModelRunnableOnProvider, type Modality, type Model } from '../../../../shared/gateway';
+import { isModelRunnableOnProvider, requiresImageSignupGrant, type Modality, type Model } from '../../../../shared/gateway';
 import {
   scenarioAgentPrompt,
   scenarioRunAgentPrompt,
@@ -164,7 +164,11 @@ export function selectScenarioModels(
     .filter(model => {
       if (model.modality !== modality) return false;
       if (scene && !supportsScene(model, scene)) return false;
-      return isModelRunnableOnProvider(model, catalog.status.providers);
+      if (!isModelRunnableOnProvider(model, catalog.status.providers)) return false;
+      // Scenario and Quick Media jobs cannot request signup funding.
+      if (modality !== 'image') return true;
+      const provider = catalog.status.providers.find(item => item.id === model.provider);
+      return provider !== undefined && !requiresImageSignupGrant(model, provider);
     })
     .sort((a, b) => scenarioProviderRank(a.provider) - scenarioProviderRank(b.provider));
 }

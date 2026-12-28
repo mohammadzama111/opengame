@@ -4322,11 +4322,8 @@
     }
   },
   "src/entrypoints/api.ts": {
-    "no-unused-vars": {
-      "count": 2
-    },
     "od/no-api-path-literal": {
-      "count": 8
+      "count": 7
     },
     "od/no-process-env": {
       "count": 3
@@ -4335,7 +4332,7 @@
       "count": 4
     },
     "od/no-product-token": {
-      "count": 26
+      "count": 25
     },
     "od/no-raw-fetch": {
       "count": 1
@@ -5068,11 +5065,6 @@
       "count": 4
     }
   },
-  "src/workers/media-generate.ts": {
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
   "src/workers/media-ingest.ts": {
     "od/no-process-env": {
       "count": 1
@@ -5248,9 +5240,6 @@
       "count": 4
     },
     "od/no-shell-imports-product": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     },
     "react-hooks/exhaustive-deps": {
@@ -6000,7 +5989,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 6
+      "count": 5
     },
     "react-hooks/exhaustive-deps": {
       "count": 3
@@ -6744,11 +6733,8 @@
     "od/no-product-token": {
       "count": 1
     },
-    "od/no-raw-fetch": {
-      "count": 2
-    },
     "od/no-swallowed-catch": {
-      "count": 2
+      "count": 1
     },
     "od/no-window-bus": {
       "count": 6
@@ -7157,15 +7143,7 @@
   },
   "studio/src/motion/EntitlementPromoModal.test.tsx": {
     "od/no-window-bus": {
-      "count": 7
-    }
-  },
-  "studio/src/motion/EntitlementPromoModal.tsx": {
-    "od/no-swallowed-catch": {
       "count": 2
-    },
-    "react-hooks/exhaustive-deps": {
-      "count": 1
     }
   },
   "studio/src/motion/EntitlementTouchpointCards.test.tsx": {
@@ -8480,9 +8458,6 @@
   "studio/src/motion/exploreClarity.ts": {
     "od/no-product-token": {
       "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 4
     }
   },
   "studio/src/motion/exploreTracking.ts": {
@@ -10584,9 +10559,6 @@
   "studio/src/scenario/adsStudioSeed.ts": {
     "od/no-raw-storage": {
       "count": 7
-    },
-    "od/no-swallowed-catch": {
-      "count": 3
     }
   },
   "studio/src/scenario/curatedAdTemplates.ts": {
@@ -11284,7 +11256,7 @@
       "count": 25
     },
     "react-hooks/exhaustive-deps": {
-      "count": 13
+      "count": 7
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 3
@@ -11799,7 +11771,7 @@
   },
   "studio/src/utils/legacyDesktopHost.ts": {
     "od/no-product-token": {
-      "count": 2
+      "count": 1
     },
     "od/no-swallowed-catch": {
       "count": 4
@@ -13321,7 +13293,7 @@
   },
   "tests/cloud/one-tap-routes.test.ts": {
     "od/no-api-path-literal": {
-      "count": 8
+      "count": 7
     },
     "od/no-process-env": {
       "count": 4
