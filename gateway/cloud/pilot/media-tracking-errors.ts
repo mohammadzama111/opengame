@@ -53,7 +53,7 @@ const PILOT_LOCAL_ONLY_ERROR_CODES = new Set([
   'outbound_host_denied', 'paid_generation_forbidden', 'paid_media_forbidden',
   ...PAID_MEDIA_APPROVAL_ERROR_CODES,
   'storage_failed', 'media_save_failed', 'project_write_failed', 'write_failed', 'blob_write_failed',
-  'media_api_disabled', 'aborted', 'cancelled', 'canceled',
+  'media_target_unverified', 'media_api_disabled', 'aborted', 'cancelled', 'canceled',
 ]);
 const PILOT_WRAPPER_ERROR_CODES = new Set([
   'capability_run_failed', 'job_read_failed', 'job_write_failed', 'tool_failed', 'error', 'unknown', 'unknown_error',
@@ -95,7 +95,7 @@ const ENTITLEMENT_FAILURE_CODES = new Set([
   'signup_grant_required', 'signup_grant_restricted', 'model_access_denied',
   'account_not_entitled', 'plan_not_entitled', 'not_entitled', 'model_not_entitled',
   'plan_required', 'upgrade_required', 'media_not_included', 'entitlement_required',
-  'plus_required', 'no_entitled_media_models', 'media_forbidden',
+  'plus_required', 'no_entitled_media_models', 'media_forbidden', 'library_quota_exceeded',
   'workspace_forbidden', 'workspace_frozen', 'workspace_locked', 'workspace_read_only',
   'account_frozen', 'account_banned',
 ]);
@@ -375,6 +375,16 @@ export function classifyPilotMediaFailure(
     return { outcome: 'failure', failureStage: 'validation', failureCode: 'storage_failed', failureCategory: 'infra' };
   }
 
+  // Workspace asset library quota exhaustion is a user plan limit, not an infra storage failure.
+  if (codeSet.has('library_quota_exceeded')) {
+    return {
+      outcome: 'failure',
+      failureStage: explicitStage ?? 'save',
+      failureCode: 'entitlement_required',
+      failureCategory: 'user',
+    };
+  }
+
   // Storage / sandbox filesystem save failures (e.g., EACCES / EXDEV / ENOSPC / cross-mount rename).
   if (
     explicitStage === 'save' ||
@@ -394,6 +404,21 @@ export function classifyPilotMediaFailure(
     explicitCode.includes('write_failed')
   ) {
     return { outcome: 'failure', failureStage: 'save', failureCode: 'storage_failed', failureCategory: 'infra' };
+  }
+
+  // Pilot pre-submit mount verification failures (`media_target_unverified`) are tagged with
+  // `category: "permission_denied"`, but represent a Pilot-local mount verification fault rather than
+  // a user plan entitlement denial. Save-stage occurrences are already classified above as `save/storage_failed`.
+  if (
+    codeSet.has('media_target_unverified') ||
+    lower.includes('could not verify the original writable project')
+  ) {
+    return {
+      outcome: 'failure',
+      failureStage: explicitStage ?? 'validation',
+      failureCode: 'internal_error',
+      failureCategory: 'infra',
+    };
   }
 
   // Download failures take precedence over free-text HTTP 403 / permission_denied on signed URLs.
