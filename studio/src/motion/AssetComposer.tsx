@@ -29,6 +29,7 @@ import {
   armGuestStudioAutoSubmit,
   clearGuestStudioAutoSubmit,
   currentReturnToPath,
+  matchesAuthReturnPath,
   hasPendingGuestStudioAutoSubmit,
   savePersistedStudioDraft,
 } from './authRecoveryStore';
@@ -600,7 +601,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   useEffect(() => () => {
     clearSignInUnlockTimer();
     const armed = armedSignInRef.current;
-    if (armed && hostedGuestRef.current && currentReturnToPath() !== armed.returnTo) {
+    if (armed && hostedGuestRef.current && !matchesAuthReturnPath(armed.returnTo)) {
       clearGuestStudioAutoSubmit(armed.draftKey);
     }
   }, []);

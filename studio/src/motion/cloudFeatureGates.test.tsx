@@ -647,15 +647,17 @@ describe('Cloud Phase 1 feature gates', () => {
     expect(filterLabels).toEqual(['All', 'Music', 'Sound effects', 'Speech']);
 
     await mountApp('/sound', 1);
-    const titles = [...container.querySelectorAll('.om-audio-card strong')].map(el => el.textContent?.trim());
-    expect(titles).toContain('Minimal product score');
-    expect(titles).toContain('Notification chime');
-    expect(titles).toContain('Success sound');
+    expect(location.pathname).toBe('/audio');
+    const redirectedTabs = [...container.querySelectorAll<HTMLButtonElement>('button[data-sound-tab]')].map(
+      el => el.dataset.soundTab,
+    );
+    expect(redirectedTabs).toContain('music');
+    expect(redirectedTabs).toContain('sfx');
   });
 
   it.each([
     ['/audio/sfx', '/audio/music'],
-    ['/sound/sfx', '/sound/music'],
+    ['/sound/sfx', '/audio/music'],
   ])('redirects direct navigation from %s to %s via replace when soundEffects is overridden off', async (blockedPath, expectedPath) => {
     setCloudFeatureOverridesForTest({ soundEffects: false });
     const historyLengthBefore = history.length;

@@ -507,7 +507,7 @@ export function workspacePageHref(
     } else if (page.studio.mediaTab) {
       url.pathname = `/${encodeURIComponent(page.studio.scene.modality)}/${encodeURIComponent(soundSegment)}`;
     } else if (page.studio.studio.id === 'sound') {
-      url.pathname = page.studio.home ? '/sound' : `/sound/${encodeURIComponent(soundSegment)}`;
+      url.pathname = page.studio.home ? '/audio' : `/audio/${encodeURIComponent(soundSegment)}`;
     } else if (page.studio.studio.id === 'cinema') {
       url.pathname = `/cinema/${encodeURIComponent(page.studio.scene.id)}`;
     } else if (page.studio.studio.surface === 'techniques') {
