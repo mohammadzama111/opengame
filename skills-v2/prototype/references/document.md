@@ -1,6 +1,6 @@
 # OpenDesign — Document Task Profile v3.1.1
 
-Use for reports, guides, manuals, and long-form documents. Resolve the audience, purpose, sections, sources, and content that must be preserved. Deliver a standalone HTML document with route=document-html and kind=document. Use the product's existing PDF/image export; do not claim to have generated DOCX.
+Use for reports, guides, manuals, and long-form documents. Resolve the audience, purpose, sections, sources, and content that must be preserved. Deliver a standalone HTML document with route=document-html and kind=document. Use only available product exports. Do not claim to have generated DOCX.
 
 Organize the body with semantic article markup, heading levels, paragraphs, lists, and necessary tables. Aim for a reading width of 65–80 characters, allow wide tables to scroll horizontally, and keep mobile reading usable. Table-of-contents anchors must match the body. Provide @media print rules for pagination, margins, and repeating table headers; avoid fixed heights that clip long text.
 
@@ -19,4 +19,4 @@ Cite user-provided or actually read sources; do not invent data, quotations, or 
 2. Create a new design project (`scenario="document"`) only when starting fresh; pass attached template or design system IDs so the mounted project starts from them. For follow-up edits, modify the existing mounted project in place rather than creating a duplicate.
 3. Author and edit `index.html` and local `./assets/` directly inside the active mounted project directory (`/workspace/projects/<projectId>/`), keeping relative asset paths portable and never mutating read-only reference mounts.
 4. When revising from turn-attached preview annotations, apply scoped edits to the targeted sections while preserving untouched content, anchors, and print rules.
-5. During the Skill's browser review, verify screen readability (desktop and mobile widths) and print pagination (`@media print`) in headless Chromium; if the user explicitly requested a PDF or image export, generate and verify it under `/workspace/exports/`. Present the updated artifact to the user.
+5. Check section anchors and print rules. During browser review, confirm desktop and mobile readability and print pagination. Present the document. For requested exports, verify the actual file or disclose the missing format.

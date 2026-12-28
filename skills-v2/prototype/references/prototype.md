@@ -66,12 +66,8 @@ ancestor or bind after insertion. An initialization-time lookup cannot bind a
 detail or cart action that does not exist yet. Reopening a view must retain a
 working handler without accumulating duplicate actions.
 
-Meet the quality floor below while authoring the source, then use the Skill's
-browser review to verify it in headless Chromium across target
-viewports before delivery (checking layout/overflow, real interactive flows,
-console/page errors, broken images, and visual screenshots). Present the
-verified artifact to the user, and disclose any unrun checks or residual risks
-honestly in the delivery summary.
+Meet the quality floor while authoring. Use the prototype Skill's verification
+mode for this turn. Present the artifact and disclose unrun checks or residual risks.
 
 ## Build Requirements
 
@@ -360,7 +356,7 @@ abstractions solely to follow this guidance.
 
 ### Quality floor
 
-Meet the following before presenting the prototype (and verify in headless Chromium):
+Meet the following before presenting the prototype.
 
 - Font references resolve; layout carries no overflow or clipping risk;
   alignment structure is complete.
@@ -410,4 +406,4 @@ For handheld prototypes, author self-contained mobile-first markup sized for `39
 2. Create a new design project (`scenario="prototype"`) only when starting fresh; pass attached template or design system IDs so the server writes starter files (`DESIGN.md` + `tokens.css`) directly into the mounted project. When applying or switching a catalog design system on an existing project, install `design-system:<id>` server-side directly onto that project (writing `DESIGN.md`, `tokens.css`, and linking `./tokens.css` without clobbering existing HTML) instead of copy-pasting raw CSS. For follow-up edits, modify the existing mounted project in place rather than creating a duplicate.
 3. Author and edit `index.html` and local `./assets/` directly inside the active mounted project directory (`/workspace/projects/<projectId>/`), keeping relative asset paths portable and never mutating read-only reference mounts.
 4. When revising from turn-attached preview annotations, apply scoped edits to the targeted elements or flows while preserving unrelated sections, design tokens, and state logic.
-5. During the Skill's browser review, verify layout, interactive flows, and console cleanliness across target viewports in headless Chromium, then present the artifact to the user.
+5. Follow the prototype Skill's review and delivery steps. Include layout, interactions and console errors across target viewports in any browser review.

@@ -31,7 +31,10 @@ Build responsive, genuinely interactive HTML/CSS/JS prototypes, brand websites, 
    - Design real interactive states (hover, focus, active, selected, empty, loading, error, modal/drawer toggles, tab switches, realistic mock presets/data) rather than static dead mockups.
    - Reject generic template aesthetics: establish deliberate typography scale, clear spacing rhythm, WCAG AA contrast, and intentional visual identity tailored to the domain.
    - For follow-up iterations or attached preview comments, edit the existing project in place—never recreate a duplicate project when iterating.
-4. **Verify the deliverable in a headless browser and finish:**
+4. **Verify and present the same project**
+   - Use the host's review mode for this turn across all scenario guides. In static-only mode, check script syntax, local dependencies and control bindings together within the allowed pass. Fix known defects, present the project and report layout and behavior as unverified.
+
+   **Browser review when permitted**
    - Before the single full review, finish the requested flows and plan the main journeys, expected outcomes and defining visual details. Include desktop 1280×768 and mobile 390×844, or portrait 390×844 for mobile-first prototypes. Check below the fold and exercise real interactions. Confirm zero horizontal overflow, console errors, page errors and broken images. Preserve scrolling and animations.
    - Run all journeys together on the same mounted project revision, with stable IDs and viewports. Give independent flows a fresh browser context each and keep dependent actions together. Use real inputs on visible and enabled targets. Assert the expected visible result or state change, including dismissal and focus return. Use host checks for routine measurements when available.
    - Record each result, continue independent checks after a failure and close resources even on timeout. Missing, skipped or interrupted checks remain unverified even on exit zero. Follow the host's recovery scope and stop when its review closes.
