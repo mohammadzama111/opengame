@@ -85,12 +85,13 @@ export function SidebarAnimatedIcon({ name, size = 18 }: { name: string; size?: 
     case 'ads-studio-line':
       return (
         <svg {...common} className="om-sidebar-anim-icon om-ic-marketing" data-sidebar-icon={name}>
-          <path
-            className="om-ic-mega-body"
-            d="M4 10.2v3.6a1.4 1.4 0 0 0 1.4 1.4h2.4l6.2 3.3V5.5L7.8 8.8H5.4A1.4 1.4 0 0 0 4 10.2Z"
-          />
-          <path className="om-ic-mega-w1" d="M17.2 9.2a3.8 3.8 0 0 1 0 5.6" />
-          <path className="om-ic-mega-w2" d="M19.6 7a6.8 6.8 0 0 1 0 10" />
+          <g className="om-ic-mega-body">
+            <path d="M4.2 12.6a2.1 2.1 0 0 0 1.2 2.7l1.8.7 7.1 1.4a1.1 1.1 0 0 0 1.3-1.1V6.7a1.1 1.1 0 0 0-1.4-1.05L7.1 8.4l-1.7.7a2.1 2.1 0 0 0-1.2 2.6Z" />
+            <path d="M8.4 8.2v7.6" />
+          </g>
+          <path className="om-ic-mega-w1" d="M18.4 9.1 20.4 8" />
+          <path className="om-ic-mega-w2" d="M18.7 12.2h2.1" />
+          <path className="om-ic-mega-w3" d="M18.4 15.2 20.4 16.3" />
         </svg>
       );
 

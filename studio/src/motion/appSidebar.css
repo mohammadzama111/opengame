@@ -71,8 +71,8 @@
     color-mix(in srgb, var(--motion-neutral-n0) 5.5%, transparent)
   );
   --om-sidebar-row-active-bg: light-dark(
-    color-mix(in srgb, var(--motion-text) 9%, transparent),
-    color-mix(in srgb, var(--motion-neutral-n0) 10.5%, transparent)
+    color-mix(in srgb, var(--motion-text) 8%, transparent),
+    color-mix(in srgb, var(--motion-neutral-n0) 9.5%, transparent)
   );
   display: flex;
   flex-direction: column;
@@ -420,7 +420,7 @@ button.om-app-brand {
 }
 
 :root[data-motion-ui][data-motion-studio] .om-app-sidebar[data-workspace-only='true'] .om-app-sidebar-item[data-active='true'] {
-  background: transparent;
+  background: var(--om-sidebar-row-active-bg);
   color: var(--motion-strong);
   font-weight: var(--motion-weight-medium);
 }
@@ -1271,7 +1271,7 @@ button.om-app-brand {
   }
 
   &[data-active='true'] {
-    background-color: transparent;
+    background-color: var(--om-sidebar-row-active-bg);
   }
 }
 
