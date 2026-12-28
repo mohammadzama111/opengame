@@ -96,7 +96,7 @@ export function ImageArtifactView({
         />
       </div>
 
-      <div className="om-sa-image-checkerboard">
+      <div className="om-sa-image-viewport">
         {showPendingState ? (
           <div className="om-empty om-sa-viewer-empty om-sa-image-pending" role="status" aria-live="polite">
             <RiLoader4Line size={24} className="om-sa-deliverable-spin" />
@@ -121,6 +121,7 @@ export function ImageArtifactView({
         ) : (
           <img
             key={`${activeUrl}:${retrySeq}`}
+            className="motion-color-checkerboard"
             src={activeUrl}
             alt={title}
             style={{ transform: `scale(${zoom})` }}
