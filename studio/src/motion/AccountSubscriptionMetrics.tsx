@@ -3,7 +3,7 @@ import { activeSignupGrant, defaultSignupGrantImageModel } from '../../../shared
 import { RemixIcon } from '../icons/RemixIcons';
 import { useI18n } from '../i18n/I18n';
 import { openExternalUrl } from '../utils/platformHost';
-import { buildCloudSubscriptionUrl } from './accountOffer';
+import { buildAccountSettingsBillingUrl } from './accountOffer';
 import { formatBalance } from './balanceFormat';
 import type { CloudAccountSummary } from './cloudAccountTypes';
 import { newTrackingId } from './reporting';
@@ -31,7 +31,6 @@ export function AccountSubscriptionMetrics({
   const grantImageModel = defaultSignupGrantImageModel(signupGrant);
 
   function openBilling(billing: 'plan' | 'recharge') {
-    const hookId = billing === 'plan' ? 'settings_subscription' : 'balance_gate_topup';
     const entryId = newTrackingId();
     trackV2ElementClicked(
       {
@@ -45,15 +44,7 @@ export function AccountSubscriptionMetrics({
       },
       { studio: 'none', workType: 'none' },
     );
-    const url = buildCloudSubscriptionUrl(
-      { hookId, entryId, studioId: 'account' },
-      account,
-      {
-        requireAuth: true,
-        billing,
-        ...(billing === 'plan' && plan ? { recommendedPlan: 'plus' as const, billingCycle: 'yearly' as const } : {}),
-      },
-    );
+    const url = buildAccountSettingsBillingUrl(billing, plan ?? undefined, account, entryId);
     void openExternalUrl(url).catch(() => onBillingError(t('Unable to open billing')));
   }
 
