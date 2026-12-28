@@ -119,9 +119,10 @@ type ManagedProjectTarget =
   | { kind: 'tv'; project: TvProjectSummary | TvProjectCard };
 
 async function requestTvJson(path: string, init: RequestInit, tvWorkspaceId?: string) {
+  if (!tvWorkspaceId) throw new Error('Workspace required');
   const headers: Record<string, string> = {
     ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-    ...(tvWorkspaceId ? { 'x-od-workspace-id': tvWorkspaceId } : {}),
+    'x-od-workspace-id': tvWorkspaceId,
   };
   const res = await fetch(apiPath(path), { ...init, credentials: 'include', headers });
   if (!res.ok) {

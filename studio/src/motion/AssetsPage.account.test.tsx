@@ -3,6 +3,7 @@ import { act, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, it, vi } from 'vitest';
+import { OPENTV_API_PREFIX, OPENTV_WORKSPACE_HEADER } from '../../../packages/opentv-contracts';
 import { AssetsPage } from './AssetsPage';
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { RouteViewport } from '../router/RouteViewport';
@@ -13,12 +14,14 @@ import { useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { readWorkspacePage } from './workspacePageRouting';
 import type { AssetComposer } from './AssetComposer';
 
+let activeWorkspace: { id: string; externalWorkspaceId: string } | undefined;
+
 vi.mock('./AssetComposer', () => ({
   AssetComposer: ({ draft }: ComponentProps<typeof AssetComposer>) => <textarea readOnly value={draft.prompt} />,
 }));
 vi.mock('./AccountSettings', async original => ({
   ...await original<typeof import('./AccountSettings')>(),
-  useAccountSummary: () => ({ account: { state: 'signed-in' }, refresh: vi.fn() }),
+  useAccountSummary: () => ({ account: { state: 'signed-in', activeWorkspace }, refresh: vi.fn() }),
 }));
 vi.mock('./assetClient', () => ({ assetRequest: async () => ({ jobs: [], assets: [], total: 0, nextOffset: null }) }));
 vi.mock('./gatewayClient', () => ({ gatewayRequest: async () => ({}) }));
@@ -31,25 +34,37 @@ it.each([false, true])('gates the cloud TV tab, shelf, and requests including bo
   const render = (active = true) => act(async () => root.render(<AssetsPage active={active} />));
   const button = (text: string) => [...container.querySelectorAll('.om-asset-tabs button')].find(node => node.textContent === text);
   const originalUrl = location.href;
-  const requests: string[] = [];
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  const projectsPath = `${OPENTV_API_PREFIX}/projects`;
+  const assetsPath = `${OPENTV_API_PREFIX}/assets`;
+  const requests: { path: string; workspace: string | null }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
-    if (path.startsWith('/api/opentv/')) requests.push(path);
-    return Response.json({ projects: path === '/api/opentv/projects' ? [{ id: 'p', title: 'TV pilot' }] : [], assets: [] });
+    if (path.startsWith(`${OPENTV_API_PREFIX}/`)) {
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+      requests.push({ path, workspace: headers.get(OPENTV_WORKSPACE_HEADER) });
+    }
+    return Response.json({ projects: path === projectsPath ? [{ id: 'p', title: 'TV pilot' }] : [], assets: [] });
   }));
   setCachedCloudDisklessMode(true);
   setCloudFeatureOverridesForTest({ opentvCloud: enabled });
   try {
     await render();
     expect(Boolean(button('Short Drama'))).toBe(enabled);
+    expect(requests).toEqual([]);
+    expect(container.querySelector('[aria-label="Short Drama projects"]')).toBeNull();
+
+    activeWorkspace = { id: 'ws-internal-1', externalWorkspaceId: 'ws_ext_123' };
+    await render();
     expect(Boolean(container.querySelector('[aria-label="Short Drama projects"]'))).toBe(enabled);
-    expect(requests.sort()).toEqual(enabled ? ['/api/opentv/assets', '/api/opentv/projects'] : []);
+    expect(requests.map(request => request.path).sort()).toEqual(enabled ? [assetsPath, projectsPath] : []);
+    for (const request of requests) expect(request.workspace).toBe(activeWorkspace.externalWorkspaceId);
     await render(false);
     history.replaceState(null, '', '/assets?tab=tv');
     await render();
     expect(button('Short Drama')?.getAttribute('aria-current')).toBe(enabled ? 'page' : undefined);
     if (!enabled) expect(requests).toEqual([]);
   } finally {
+    activeWorkspace = undefined;
     history.replaceState(null, '', originalUrl);
     setCloudFeatureOverridesForTest(null);
     await act(async () => root.unmount());
