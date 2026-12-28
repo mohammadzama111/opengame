@@ -13,7 +13,7 @@ import type { SuperAgentPendingSubmission } from './optimisticHandoff';
 import type { SuperAgentCreationModeId } from './ModeResourceShowcase';
 import type { SuperAgentMotionHandoffOptions } from '../../../shared/capability-hub';
 
-import type { DraftStudio, AgentSelection } from './ConversationStream';
+import type { DraftStudio, AgentSelection } from './composerDraftTypes';
 export interface ConversationStreamProps {
   active?: boolean;
   catalogComposerRef?: Ref<(conversationId: string, prompt: string) => void>;
