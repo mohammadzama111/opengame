@@ -509,6 +509,7 @@ export type TvStudioHostLocale =
 
 export interface TvStudioHostSyncMessage {
   type: 'opentv:host-sync';
+  visible?: boolean;
   theme: 'light' | 'dark';
   locale: TvStudioHostLocale;
   workspaceId?: string;

@@ -100,7 +100,7 @@ export function renderInteractivePlayerScript(opts: PlayerScriptOptions): string
   const getTree = () => engine.tree(story, state);
   function save() {
     lastSave = performance.now();
-    try { localStorage.setItem(storageKey, JSON.stringify({ ...engine.save(state), remaining, remainingMax, taps })); } catch {}
+    try { localStorage.setItem(storageKey, JSON.stringify({ ...engine.save(state, story), remaining, remainingMax, taps })); } catch {}
   }
   addEventListener('pagehide', save);
   function showLoading() {
