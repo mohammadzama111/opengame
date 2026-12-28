@@ -330,24 +330,18 @@ export const htmlCommunityClient = {
   },
 };
 
-const EXTERNAL_PROBE_TIMEOUT_MS = 4000;
-
-/** Opaque request, so only a network failure is visible. A slow answer counts as reachable: never hide a frame that may be working. */
-export async function isExternalDemoReachable(url: string, signal: AbortSignal): Promise<boolean> {
-  const probe = diagnosticFetch(url, { mode: 'no-cors', credentials: 'omit', signal }).then(
+/**
+ * Opaque request, so only a network failure is visible. It has no timeout: while the answer is
+ * pending the stage keeps its Retry and Open tab controls, because the frame may be an error page.
+ */
+export function isExternalDemoReachable(url: string, signal: AbortSignal): Promise<boolean> {
+  return diagnosticFetch(url, { mode: 'no-cors', credentials: 'omit', signal }).then(
     () => true,
     () => {
       // fail-open: the rejection is the answer; the stage shows Retry and Open tab
       return false;
     },
   );
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const slow = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), EXTERNAL_PROBE_TIMEOUT_MS); });
-  try {
-    return await Promise.race([probe, slow]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export function localizeHtmlItem(

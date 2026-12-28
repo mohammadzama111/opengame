@@ -582,12 +582,20 @@ describe('HtmlCommunityDetailModal', () => {
     const pill = document.body.querySelector('.om-html-detail-loader-pill[data-slow="true"]')!;
     expect(pill.textContent).toContain('无法加载该作品。');
 
-    probe.mockResolvedValueOnce(new Response(null));
+    // A hanging answer proves nothing, so the frame stays covered until the address responds.
+    let answer!: (response: Response) => void;
+    probe.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    vi.useFakeTimers();
     await act(async () => {
       pill.querySelector<HTMLButtonElement>('.om-html-detail-loader-action')!.click();
       await flushMicrotasks();
     });
     await load();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    vi.useRealTimers();
+    expect(document.body.querySelector('iframe.om-html-detail-iframe')!.getAttribute('data-ready')).toBeNull();
+    expect(document.body.querySelector('.om-html-detail-loader-pill[data-slow="true"] .om-html-detail-loader-action')).not.toBeNull();
+    await act(async () => { answer(new Response(null)); await flushMicrotasks(); });
     expect(document.body.querySelector('iframe.om-html-detail-iframe')!.getAttribute('data-ready')).toBe('true');
   });
 
