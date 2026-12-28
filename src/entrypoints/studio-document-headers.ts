@@ -1,6 +1,45 @@
 import { prismGuideFiles } from '../../shared/template-motion-guide-document.ts';
+import { embeddedAuthConfigured } from '../auth/embedded-auth.ts';
+import type { AppConfig } from '../infra/config.ts';
 import { STUDIO_CSP_REPORT_PATH } from '../routes/csp-report.ts';
-import { DEFAULT_EMBEDDABLE_GAME_FRAME_ORIGINS, parseStudioCspExtraFrameOrigins } from '../infra/studio-csp.ts';
+import { isStudioHome } from '../../shared/merged-studio-path.ts';
+import { studioCspEnforced, DEFAULT_EMBEDDABLE_GAME_FRAME_ORIGINS, normalizeStrictHttpsCspOrigin, parseStudioCspExtraFrameOrigins } from '../infra/studio-csp.ts';
+
+export function hostedPopupOrigin(config: AppConfig, publicOrigin: string, url: URL): string | null {
+  if (publicOrigin !== config.STUDIO_HOSTED_POPUP_ORIGIN || !studioCspEnforced(config, publicOrigin)) return null;
+  if (['embed', 'preview', 'hostChrome', 'share', 'play', 'game', 'work'].some(key => url.searchParams.has(key))) return null;
+  if (/^(?:404|preview|share|play|work)$/.test(url.searchParams.get('page') ?? '')) return null;
+  const home = isStudioHome(url.pathname.replace(/^\/studios\//, '/'));
+  return home || /^\/(?:index\.html|agent|explore|create|studios|settings|assets|editor(?:\/[a-zA-Z0-9_-]+)?)?\/?$/.test(url.pathname)
+    ? config.OPENDESIGN_API_URL : null;
+}
+
+export function hostedPopupMeta(config: AppConfig, popupOrigin: string | null): string {
+  return popupOrigin && config.OIDC_ISSUER
+    ? ` data-hosted-popup-origin="${popupOrigin}" data-hosted-popup-issuer="${new URL(config.OIDC_ISSUER).origin}"` : '';
+}
+
+export function studioDocumentPolicies(config: AppConfig, options: Parameters<typeof buildStudioDocumentSecurityHeaders>[0]) {
+  const common = {
+    ...options,
+    embeddedAuth: embeddedAuthConfigured(config),
+    // Silent OIDC login can run independently of embedded auth, including in report-only mode.
+    oidcIssuer: config.AUTH_MODE === 'oidc' ? config.OIDC_ISSUER : null,
+  };
+  const policies = (enforce: boolean) => ({
+    standard: buildStudioDocumentSecurityHeaders({ ...common, enforce }),
+    embedded: buildStudioDocumentSecurityHeaders({ ...common, enforce, allowSameOriginEmbed: true }),
+  });
+  const enforcing = policies(true);
+  const reporting = policies(false);
+  const email = buildStudioDocumentSecurityHeaders({ ...common, enforce: true, directEmail: true });
+  return (publicOrigin: string, allowSameOriginEmbed: boolean, popupEnabled = false) => {
+    const selected = studioCspEnforced(config, publicOrigin) ? enforcing : reporting;
+    if (allowSameOriginEmbed) return selected.embedded;
+    if (popupEnabled && selected === enforcing && publicOrigin === config.STUDIO_HOSTED_POPUP_ORIGIN) return email;
+    return selected.standard;
+  };
+}
 
 export function normalizeCspOrigin(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim();
@@ -20,8 +59,8 @@ export function normalizeCspOrigin(raw: string | null | undefined): string | nul
  * and Studio's embedded game/preview frames. Enforces the `identity-credentials-get`
  * Permissions-Policy and `Cross-Origin-Opener-Policy: same-origin-allow-popups` (never
  * `same-origin`). The document CSP `frame-src` allowlist merges `'self'`, `blob:`, GIS,
- * `previewOrigin`, server-derived embeddable game origins (embeddable community games plus
- * approved external playable H5 embed hosts), and validated HTTPS origins from
+ * the OIDC issuer for silent sign-in, the AMR API for post-sign-in session sync, `previewOrigin`,
+ * server-derived embeddable game origins (community games and approved H5 hosts), and validated HTTPS origins from
  * `STUDIO_CSP_EXTRA_FRAME_ORIGINS` so new embeddable partners can be onboarded via server
  * config without a frontend or desktop release. Framing is denied by default (`'none'` /
  * `DENY`) and relaxed to same-origin (`'self'` / `SAMEORIGIN`) only when
@@ -34,37 +73,51 @@ export function buildStudioDocumentSecurityHeaders(
     previewOrigin?: string | null;
     storagePublicOrigin?: string | null;
     extraFrameOrigins?: string | readonly string[] | null;
+    oidcIssuer?: string | null;
+    /** AMR API origin framed by the post-sign-in AMR session sync iframe (`/auth/amr-session/sync`). */
+    amrSessionSyncOrigin?: string | null;
     enforce?: boolean;
     embeddedAuth?: boolean;
+    directEmail?: boolean;
     allowSameOriginEmbed?: boolean;
     clarityEnabled?: boolean;
+    scriptHashes?: readonly string[];
   } = {},
 ): Record<string, string> {
   const preview = normalizeCspOrigin(options.previewOrigin) ?? '';
   const storageOrigin = normalizeCspOrigin(options.storagePublicOrigin) ?? '';
   const extraFrames = parseStudioCspExtraFrameOrigins(options.extraFrameOrigins).origins;
-  const challengeOrigin = options.embeddedAuth && options.enforce ? 'https://challenges.cloudflare.com' : '';
+  const amrSessionSyncOrigin = normalizeCspOrigin(options.amrSessionSyncOrigin) ?? '';
+  const challenge = 'https://challenges.cloudflare.com';
+  const challengeOrigin = options.embeddedAuth && options.enforce ? challenge : '';
+  const direct = options.directEmail && options.enforce && !options.allowSameOriginEmbed;
+  const widgetOrigin = direct ? challenge : challengeOrigin;
   const uniqueSources = (sources: string[]) => [...new Set(sources.filter(Boolean))].join(' ');
   const scriptSrc = uniqueSources([
     "'self'",
-    "'unsafe-inline'",
+    ...(options.scriptHashes ?? []).filter(hash => /^[A-Za-z0-9+/]{43}=$/.test(hash)).map(hash => `'sha256-${hash}'`),
     "'wasm-unsafe-eval'",
     'https://accounts.google.com/gsi/client',
-    'https://static.cloudflareinsights.com/beacon.min.js',
-    'https://static.cloudflareinsights.com/beacon.min.js/',
-    challengeOrigin,
+    // Exclude the edge-injected analytics script from documents that can collect credentials.
+    ...(direct ? [] : [
+      'https://static.cloudflareinsights.com/beacon.min.js',
+      'https://static.cloudflareinsights.com/beacon.min.js/',
+    ]),
+    widgetOrigin,
     ...(options.clarityEnabled ? ['https://www.clarity.ms', 'https://scripts.clarity.ms'] : []),
   ]);
   const frameSrc = uniqueSources([
     "'self'",
     'blob:',
     'https://accounts.google.com/gsi/',
-    challengeOrigin,
+    widgetOrigin,
+    normalizeStrictHttpsCspOrigin(normalizeCspOrigin(options.oidcIssuer)) ?? '',
     preview,
     // A published guide can fall back to sandboxed navigation when CORS blocks reads.
     prismGuideFiles,
     ...DEFAULT_EMBEDDABLE_GAME_FRAME_ORIGINS,
     ...extraFrames,
+    amrSessionSyncOrigin,
   ]);
   const connectSrc = uniqueSources([
     "'self'",
@@ -88,8 +141,6 @@ export function buildStudioDocumentSecurityHeaders(
     ...(!options.enforce ? { 'Content-Security-Policy': frameAncestors } : {}),
     [options.enforce ? 'Content-Security-Policy' : 'Content-Security-Policy-Report-Only']: [
       "default-src 'self'",
-      // Cloudflare injects this existing Web Analytics beacon at the edge. It posts
-      // to the same-origin /cdn-cgi/rum endpoint; remove the source if injection is disabled.
       // Local model-viewer Draco/Basis decoders require Wasm compilation, not JavaScript eval.
       `script-src ${scriptSrc}`,
       "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",

@@ -9,7 +9,7 @@
  */
 import { useEffect, useState } from 'react';
 import { captureLandingAttribution } from '../../../tracking/browser-attribution';
-import { LOCALIZED_PRICING_PREFIXES } from '../../../shared/pricing-locales';
+import { canonicalPricingHref, LOCALIZED_PRICING_PREFIXES } from '../../../shared/pricing-locales';
 
 export const GLOBAL_PLACEMENTS_RESOURCE_ID = 'f76fe5c9-8406-4024-95ed-2f512d4d11e7';
 export const GLOBAL_PLACEMENTS_DEFAULT_CHANNEL = 'default';
@@ -400,7 +400,7 @@ export function resetGlobalPlacementsCacheForTests(): void {
   inFlight.clear();
 }
 
-async function fetchJsonWithTimeout(url: string, timeoutMs = 5000): Promise<unknown> {
+export async function fetchPrismJsonWithTimeout(url: string, timeoutMs = 5000): Promise<unknown> {
   if (typeof fetch !== 'function') throw new Error('fetch unavailable');
   const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
   const timer = controller && typeof window !== 'undefined'
@@ -439,11 +439,11 @@ export function loadGlobalPlacements(
   const primaryUrl = resolveGlobalPlacementsLocaleUrl(env, loc, channel);
   const fallbackUrl = resolveGlobalPlacementsLocaleUrl(env, GLOBAL_PLACEMENTS_DEFAULT_LOCALE, channel);
 
-  const promise = fetchJsonWithTimeout(primaryUrl)
+  const promise = fetchPrismJsonWithTimeout(primaryUrl)
     .catch((err: unknown) => {
       const status = (err as { status?: number } | null)?.status;
       if (loc !== GLOBAL_PLACEMENTS_DEFAULT_LOCALE && status === 404) {
-        return fetchJsonWithTimeout(fallbackUrl);
+        return fetchPrismJsonWithTimeout(fallbackUrl);
       }
       throw err;
     })
@@ -718,7 +718,7 @@ export function mergeAttributedPlacementHref(
       }
     }
 
-    return target.href;
+    return canonicalPricingHref(target);
   } catch {
     return options.fallbackAttributedUrl ?? '#';
   }

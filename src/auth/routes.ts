@@ -1,7 +1,12 @@
+import { browserSessionStatus, hostedPopup, hostedPopupError } from './hosted-popup.ts';
+import {
+  HANDOFF_SILENT_PREFIX, SILENT_SIGNIN_COOKIE_PREFIX, SILENT_SIGNIN_COOKIE_MAX_AGE_SEC,
+  silentSignInCookieName, silentSignInCookie, markHandoffDenial, releaseHandoffGroup, HANDOFF_COOKIE_PREFIX,
+} from './silent-signin.ts';
 import { updateAccountSwitch, type AccountSwitchAction } from '../../shared/account-switch.ts';
 import { redirectWithAccountSwitch, renderAuthPopupCallbackResponse, serializeScriptJson } from './browser-handoff.ts';
-import { billingReturnUrl } from '../../shared/billing-return-page.ts';
-import { LOCALIZED_PRICING_PREFIXES } from '../../shared/pricing-locales.ts';
+import { isPublicPricingTargetPath, normalizePricingTicket } from './pricing-ticket.ts';
+import { canonicalPricingHref, LOCALIZED_PRICING_PREFIXES } from '../../shared/pricing-locales.ts';
 import { LANDING_ATTRIBUTION_KEYS, sanitizeLandingAttributionValue } from '../../tracking/landing-attribution.ts';
 import { createHmac, randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
@@ -19,8 +24,9 @@ import { applyOAuthConsentSecurityHeaders, applyOAuthRedirectSecurityHeaders, st
 import { amrPilotAuthFromConfig, type AmrPilotAuthClient } from './amr-pilot-auth.ts';
 import { createEmbeddedAuthRoutes, embeddedAuthConfigured, EMBEDDED_AUTH_COOKIE, revokeEmbeddedAttempt } from './embedded-auth.ts';
 import { isAmrOneTapError, type AmrOneTapAttribution } from './amr-identity.ts';
+import { createAmrSessionFallbackRoutes, grantAmrSessionSyncQuota, revokeAmrSessionSyncQuota } from './amr-session-sync.ts';
+import { mountOneTapSessionRoutes } from './amr-session-sync-routes.ts';
 import {
-  mountOneTapLifecycleRoutes,
   oneTapExplicitChallengeKey,
   createOneTapRateLimiter,
   invalidIssuedOneTapBindingResponse,
@@ -60,7 +66,12 @@ import {
   type OAuth21Config,
 } from './oauth21.ts';
 import { createPat, listPats, revokePat } from './pat.ts';
-import { authenticatePilotOAuthClient, isPilotOAuthClient, refreshPilotTurnTokens } from './pilot-turn-grants.ts';
+import {
+  authenticatePilotOAuthClient,
+  isPilotOAuthClient,
+  parseBasicClientAuth,
+  refreshPilotTurnTokens,
+} from './pilot-turn-grants.ts';
 import { resolvePreviewTokenSecret } from './preview-token.ts';
 import {
   DEFAULT_SESSION_TTL_SEC,
@@ -73,7 +84,6 @@ import {
   SESSION_COOKIE_NAME,
   clearCookie,
   createBrowserSession,
-  hasActiveBrowserSessionToken,
   isHttpsOrigin,
   isSilentSessionCookieName,
   oidcEndSessionOnLogoutCacheKey,
@@ -95,6 +105,8 @@ import {
   verifyCsrfOrigin,
 } from './session.ts';
 import { assertSafeReturnTo, randomBase64Url, sha256Hex, timingSafeStringEqual } from './store.ts';
+import { mergedSiteOrigins } from '../infra/merged-site.ts';
+import { internalReturnTo, mergedSiteCallbackUrl, publicBillingReturn, publicPageFor, requestAppOrigin } from './merged-site-auth.ts';
 import {
   buildReproofReturnToPath, isTerminalSessionProofRejection, readReproofStage, REPROOF_QUERY_KEYS, restoreReproofWorkspace,
 } from './upgrade-reproof.ts';
@@ -103,7 +115,6 @@ const OIDC_RESTART_COOKIE = 'om_oidc_restart';
 const OAUTH_CONSENT_TTL_SEC = 600;
 const ONETAP_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const UPGRADE_ALLOWED_TARGET_PREFIXES = ['/dashboard', '/cloud/dashboard', '/pricing', '/plans', ...LOCALIZED_PRICING_PREFIXES] as const;
-const PUBLIC_PRICING_TARGET_PREFIXES = ['/pricing', '/plans', ...LOCALIZED_PRICING_PREFIXES] as const;
 // Attribution the upgrade handoff may forward to the console. Studio's cloud subscription and plan links emit
 // `od_placement_id`, so the allowlist must carry it or placement attribution survives the direct console URL only.
 const UPGRADE_ATTRIBUTION_QUERY_KEYS = [
@@ -122,11 +133,10 @@ const UPGRADE_ATTRIBUTION_QUERY_KEYS = [
   'od_ref_work',
   'ref',
   'test_run_id',
-  'od_placement_id',
+  'od_placement_id', 'od_campaign_id',
   'game_id',
-  'template_id',
-  // The plan a Studio gate recommends on Pricing; only known plan tiers pass sanitizeUpgradeAttributionValue.
-  'plan',
+  'template_id', 'hub_id',
+  'plan', 'plan_id', 'billing_cycle', 'interval', 'billing_interval', 'checkout',
   ...LANDING_ATTRIBUTION_KEYS,
 ] as const;
 
@@ -134,18 +144,6 @@ const UPGRADE_ATTRIBUTION_QUERY_KEYS = [
 function isRechargeTargetPath(targetPath: string): boolean {
   try {
     return new URL(targetPath, 'https://example.invalid').searchParams.get('billing') === 'recharge';
-  } catch {
-    return false;
-  }
-}
-
-function isPublicPricingTargetPath(targetPath: string): boolean {
-  try {
-    const parsed = new URL(targetPath, 'https://example.invalid');
-    const normalized = parsed.pathname.replace(/\/+$/, '') || '/';
-    return PUBLIC_PRICING_TARGET_PREFIXES.some(
-      (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
-    );
   } catch {
     return false;
   }
@@ -159,16 +157,17 @@ function resolveGuestPricingRedirectUrl(targetPath: string, config: AppConfig): 
     const baseUrl = new URL(baseSource);
     const pathname = parsedTarget.pathname === '/plans' ? '/pricing' : parsedTarget.pathname;
     const dest = new URL(`${pathname}${parsedTarget.search}`, baseUrl.origin);
-    return isSafeOpenDesignHandoffUrl(dest.toString(), config) ? dest.toString() : null;
+    return isSafeOpenDesignHandoffUrl(dest.href, config) ? canonicalPricingHref(dest) : null;
   } catch {
     return null;
   }
 }
 
-const RECOMMENDED_PLAN_VALUES = new Set(['plus', 'pro', 'max']);
-
+const RECOMMENDED_PLAN_VALUES = new Set(['go', 'plus', 'pro', 'max', 'ultra']), BILLING_CYCLE_VALUES = new Set(['monthly', 'yearly']);
 function sanitizeUpgradeAttributionValue(key: string, value: string | null): string | undefined {
-  if (key === 'plan') return value && RECOMMENDED_PLAN_VALUES.has(value.trim()) ? value.trim() : undefined;
+  if (key === 'plan' || key === 'plan_id') return value && RECOMMENDED_PLAN_VALUES.has(value.trim()) ? value.trim() : undefined;
+  if (key === 'billing_cycle' || key === 'interval' || key === 'billing_interval') return value && BILLING_CYCLE_VALUES.has(value.trim()) ? value.trim() : undefined;
+  if (key === 'checkout') return value?.trim() === 'auto' ? 'auto' : undefined;
   const landingKey = LANDING_ATTRIBUTION_KEYS.find(candidate => candidate === key);
   return landingKey ? sanitizeLandingAttributionValue(landingKey, value) : sanitizeOptionalShortString(value, 256);
 }
@@ -246,7 +245,7 @@ function resolveFallbackUpgradeRedirectUrl(targetPath: string, config: AppConfig
         ? `${basePrefix}${pathname}`
         : pathname;
     const dest = new URL(`${resolvedPathname}${parsedTarget.search}`, baseUrl.origin);
-    return isSafeOpenDesignHandoffUrl(dest.toString(), config) ? dest.toString() : null;
+    return isSafeOpenDesignHandoffUrl(dest.href, config) ? canonicalPricingHref(dest) : null;
   } catch {
     return null;
   }
@@ -391,21 +390,6 @@ function renderUpgradeHandoffUnavailableHtml(retryPath: string): string {
   });
 }
 
-function parseBasicClientAuth(header: string | undefined): { clientId: string; clientSecret: string } | null {
-  if (!header || !header.startsWith('Basic ')) return null;
-  try {
-    const decoded = Buffer.from(header.slice(6).trim(), 'base64').toString('utf8');
-    const sep = decoded.indexOf(':');
-    if (sep <= 0) return null;
-    return {
-      clientId: decodeURIComponent(decoded.slice(0, sep)),
-      clientSecret: decodeURIComponent(decoded.slice(sep + 1)),
-    };
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The fields of a `POST /oauth/token` request and the client it names (HTTP Basic or body credentials).
  * Hono caches the body, so the request can be read again by a later handler.
@@ -452,8 +436,7 @@ const AUTH_ATTR_COOKIE_NAME = 'om_auth_attr';
  *   shared `om_oidc_tx` / `om_auth_attr` cookies, and the callback clears only that cookie.
  */
 const SILENT_SIGNIN_STATE_PREFIX = 's.';
-const SILENT_SIGNIN_COOKIE_PREFIX = 'om_oidc_silent_';
-const SILENT_SIGNIN_COOKIE_MAX_AGE_SEC = 120;
+
 /** Lightweight same-origin landing page for Studio's hidden sync frame. */
 const SILENT_SIGNIN_COMPLETE_PATH = '/auth/silent-complete';
 /** Query flag Studio reads after a silent sign-in found no usable OpenDesign session. */
@@ -461,10 +444,6 @@ export const SILENT_SIGNIN_MISS_QUERY_PARAM = 'od_sso';
 
 function isSilentSignInState(state: string): boolean {
   return state.startsWith(SILENT_SIGNIN_STATE_PREFIX);
-}
-
-function silentSignInCookieName(state: string): string {
-  return `${SILENT_SIGNIN_COOKIE_PREFIX}${sha256Hex(state).slice(0, 16)}`;
 }
 
 interface SilentSignInAttempt {
@@ -586,6 +565,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
   async function discardSilentSession(token: string) {
     await revokeBrowserSession(deps.store, { rawToken: token }, deps.cache);
     await deleteSessionProof(sha256Hex(token));
+    await revokeAmrSessionSyncQuota(deps.cache, sha256Hex(token));
     await deps.cache?.del(oidcIdTokenCacheKey(token));
   }
 
@@ -595,6 +575,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
       const { txCookieValue } = parseSilentSignInAttempt(value);
       if (!txCookieValue) continue;
       const grant = await deps.oidc?.readSilentSession(txCookieValue, true);
+      if (name.startsWith(HANDOFF_COOKIE_PREFIX)) await releaseHandoffGroup(deps.cache, txCookieValue);
       if (grant) await discardSilentSession(grant.token);
     }
   }
@@ -711,7 +692,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
   // -------------------------------------------------------------------------
 
   app.get('/auth/login', async (c) => {
-    const returnTo = assertSafeReturnTo(c.req.query('returnTo'));
+    const returnTo = assertSafeReturnTo(internalReturnTo(deps.config, c.req.raw, c.req.query('returnTo')));
     const cookies = parseCookies(c.req.header('cookie'));
     const dntSuppressed = c.req.header('dnt') === '1' || c.req.header('sec-gpc') === '1' || c.req.query('tracking') === 'off';
     // A query entry must not borrow the other half of a pair from a different source.
@@ -797,7 +778,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
     if (!silent) {
       await revokeEmbeddedAttempt(deps.cache, cookies);
       await cancelPendingSilentSignIns(cookies);
-      if (embeddedAuthConfigured(deps.config)) {
+      if (embeddedAuthConfigured(deps.config) || hostedPopup(deps, requestAppOrigin(deps.config, c.req.raw), cookies).accepts(popupAttemptId)) {
         for (const [name, value] of Object.entries(cookies)) {
           if (name === ONETAP_CTX_COOKIE_NAME || name.startsWith(ONETAP_CTX_COOKIE_PREFIX)) await revokeOneTapBinding(sha256Hex(value));
         }
@@ -806,7 +787,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
     let login;
     try {
       login = await deps.oidc.startLogin(returnTo, {
-        popup, popupAttemptId, trackingSuppressed: dntSuppressed,
+        popup, popupAttemptId, trackingSuppressed: dntSuppressed, callbackUrl: mergedSiteCallbackUrl(deps.config, c.req.raw),
         ...(previous ? { previousUserId: previous.auth.userId } : {}),
         prompt: switchAccount ? 'login' : prompt,
         ...(silent ? { statePrefix: SILENT_SIGNIN_STATE_PREFIX } : { v2Handoff }),
@@ -823,20 +804,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
     const headers = new Headers();
     if (silent) {
       // Never write (or clear) the shared interactive cookies: another tab may be mid sign-in.
-      headers.append(
-        'Set-Cookie',
-        serializeCookie(
-          silentSignInCookieName(state),
-          encodeURIComponent(JSON.stringify({ tx: txCookieValue })),
-          {
-            httpOnly: true,
-            secure: secureCookie,
-            sameSite: 'Lax',
-            path: '/auth',
-            maxAgeSec: SILENT_SIGNIN_COOKIE_MAX_AGE_SEC,
-          },
-        ),
-      );
+      headers.append('Set-Cookie', silentSignInCookie(state, txCookieValue, secureCookie));
       headers.set('Location', authorizationUrl);
       return new Response(null, { status: 302, headers });
     }
@@ -882,10 +850,15 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
     } else {
       headers.append('Set-Cookie', clearCookie(AUTH_ATTR_COOKIE_NAME, secureCookie, '/auth'));
     }
-    if (motionLane) {
+    const resolveSocialAccount = popup && !switchAccount && prompt === 'none' &&
+      hostedPopup(deps, requestAppOrigin(deps.config, c.req.raw), cookies).accepts(popupAttemptId);
+    if (motionLane || resolveSocialAccount) {
       return redirectWithAccountSwitch(headers, authorizationUrl, accountSwitchScript(state, {
         phase: 'start', via: switchAccount ? 'switch' : 'login', popupAttemptId,
-      }));
+      }), resolveSocialAccount ? {
+        apiOrigin: new URL(deps.config.OPENDESIGN_API_URL).origin,
+        errorPath: publicPageFor(deps.config, c.req.raw)(`/auth/popup-error/${popupAttemptId}`),
+      } : undefined);
     }
     headers.set('Location', authorizationUrl);
     return new Response(null, { status: 302, headers });
@@ -919,6 +892,9 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
     // A silent attempt reads and clears only its own state-named cookie; interactive cookies stay untouched.
     const silentSignIn = isSilentSignInState(state) ? parseSilentSignInAttempt(cookies[silentSignInCookieName(state)]) : null;
     const txCookieValue = silentSignIn ? silentSignIn.txCookieValue : (cookies[OIDC_TX_COOKIE_NAME] ?? null);
+    // Only the top-level attempt returns to a business page. Frame misses still use the frame sentinel.
+    const handoff = state.startsWith(HANDOFF_SILENT_PREFIX);
+    const miss = (target?: string) => handoff ? target ?? '/' : silentSignInMissLocation(target ?? SILENT_SIGNIN_COMPLETE_PATH);
     const attempt = new OidcAttempt(Boolean(silentSignIn));
     const restartSecret = cookies[OIDC_RESTART_COOKIE];
     const restartDestination = !silentSignIn && state && restartSecret && (code || oauthError)
@@ -933,12 +909,22 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
       headers.append('Set-Cookie', clearCookie(OIDC_TX_COOKIE_NAME, secureCookie, '/auth'));
       headers.append('Set-Cookie', clearCookie(AUTH_ATTR_COOKIE_NAME, secureCookie, '/auth'));
     };
-    const canonicalAppOrigin = new URL(deps.config.APP_PUBLIC_ORIGIN).origin;
+    const canonicalAppOrigin = requestAppOrigin(deps.config, c.req.raw);
     const clearSwitch = accountSwitchScript(state, { phase: 'clear' });
+    // Script hand-offs navigate the browser directly, so they carry the public page path.
+    const publicPage = publicPageFor(deps.config, c.req.raw);
     let verifiedPopupMeta: VerifiedOidcTransaction | null = null;
+    const hosted = hostedPopup(deps, canonicalAppOrigin, cookies);
+    const dismissed = new Error('Hosted sign-in is no longer enabled');
     const callback = {
       state, txCookieValue, iss, attempt,
-      onTransactionVerified: (meta: VerifiedOidcTransaction) => { verifiedPopupMeta = meta; },
+      expectedCallbackUrl: handoff || deps.config.STUDIO_HOSTED_POPUP_ORIGIN || mergedSiteOrigins(deps.config.APP_MERGED_SITE_ORIGIN).length > 1
+        ? mergedSiteCallbackUrl(deps.config, c.req.raw) ?? null : undefined,
+      onTransactionVerified: (meta: VerifiedOidcTransaction) => {
+        verifiedPopupMeta = meta;
+        // Retire a verified pending popup before token exchange or local user projection.
+        if (!oauthError && meta.popup && hosted.dismissOnly(meta.popupAttemptId)) throw dismissed;
+      },
     };
 
     try {
@@ -952,7 +938,8 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
           // signed-out state. AMR owns `signin_finished` reporting.
           const headers = new Headers();
           clearAttemptCookies(headers);
-          headers.set('Location', silentSignInMissLocation(verified ? returnTo : SILENT_SIGNIN_COMPLETE_PATH));
+          if (verified && handoff) markHandoffDenial(headers, state, oauthError, secureCookie);
+          headers.set('Location', miss(verified ? returnTo : undefined));
           return new Response(null, { status: 302, headers });
         }
         const headers = new Headers();
@@ -960,8 +947,9 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
           clearAttemptCookies(headers);
         }
         if (verified && popup) {
+          const needsInteraction = oauthError.endsWith('_required') && hostedPopup(deps, canonicalAppOrigin, cookies).accepts(popupAttemptId);
           return renderAuthPopupCallbackResponse({
-            status: 'cancelled',
+            status: needsInteraction ? 'error' : 'cancelled',
             switchScript: clearSwitch,
             attemptId: popupAttemptId,
             targetOrigin: canonicalAppOrigin,
@@ -970,7 +958,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
           });
         }
         const location = flaggedReturnLocation(returnTo, 'auth_cancelled', '1');
-        if (clearSwitch) return redirectWithAccountSwitch(headers, location, clearSwitch);
+        if (clearSwitch) return redirectWithAccountSwitch(headers, publicPage(location), clearSwitch);
         headers.set('Location', location);
         return new Response(null, { status: 302, headers });
       }
@@ -982,8 +970,20 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
       attempt.reason = 'session_write_failed';
       const headers = new Headers();
       clearAttemptCookies(headers);
+      if (popup && hosted.accepts(popupAttemptId)) {
+        const ready = await hosted.record(popupAttemptId, membership.user.id);
+        return renderAuthPopupCallbackResponse({
+          status: ready ? 'success' : 'error', attemptId: popupAttemptId, switchScript: clearSwitch,
+          targetOrigin: canonicalAppOrigin, returnTo, headers,
+        });
+      }
       let silentToken: string | undefined;
       if (silentSignIn) {
+        if (!await hosted.allows(returnTo, membership.user.id)) {
+          attempt.failed('binding_failed');
+          headers.set('Location', miss(returnTo));
+          return new Response(null, { status: 302, headers });
+        }
         const existing = readBrowserSessionToken(cookies);
         const active = existing && await resolveBrowserSession(deps.store, existing, {
           authMode: deps.config.AUTH_MODE, cache: deps.cache,
@@ -995,13 +995,13 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
             // fail-open: a cache failure must not change where this silent attempt lands.
             await saveSessionProof(active.tokenHash, motionSessionProof, SESSION_PROOF_TTL_SEC).catch(() => {});
           }
-          headers.set('Location', active.auth.userId === membership.user.id ? returnTo : silentSignInMissLocation(returnTo));
+          headers.set('Location', active.auth.userId === membership.user.id ? returnTo : miss(returnTo));
           return new Response(null, { status: 302, headers });
         }
         const grant = await deps.oidc.readSilentSession(txCookieValue!);
         if (!grant || grant.binding !== silentSessionBinding(cookies) || cookies[OIDC_TX_COOKIE_NAME]) {
           attempt.failed('binding_failed');
-          headers.set('Location', silentSignInMissLocation(returnTo));
+          headers.set('Location', miss(returnTo));
           return new Response(null, { status: 302, headers });
         }
         silentToken = grant.token;
@@ -1033,7 +1033,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
       if (silentSignIn && !await deps.oidc.readSilentSession(txCookieValue!)) {
         attempt.failed('binding_failed');
         await discardSilentSession(session.token);
-        headers.set('Location', silentSignInMissLocation(returnTo));
+        headers.set('Location', miss(returnTo));
         return new Response(null, { status: 302, headers });
       }
       if (!silentSignIn) {
@@ -1086,12 +1086,12 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
         });
       }
       if (switchScript) {
-        return redirectWithAccountSwitch(headers, assertSafeReturnTo(returnTo), switchScript);
+        return redirectWithAccountSwitch(headers, publicPage(assertSafeReturnTo(returnTo)), switchScript);
       }
       headers.set('Location', returnTo);
       return new Response(null, { status: 302, headers });
     } catch (error) {
-      attempt.failed();
+      if (error !== dismissed) attempt.failed();
       const verifiedPopup = verifiedPopupMeta as VerifiedOidcTransaction | null;
       if (verifiedPopup?.popup) {
         const clearHeaders = new Headers();
@@ -1102,7 +1102,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
           attemptId: verifiedPopup.popupAttemptId,
           targetOrigin: canonicalAppOrigin,
           returnTo: verifiedPopup.returnTo,
-          httpStatus: isCloudError(error) ? (error.status as 400 | 401 | 403 | 500 | 502 | 503) : 500,
+          httpStatus: error === dismissed ? 200 : isCloudError(error) ? (error.status as 400 | 401 | 403 | 500 | 502 | 503) : 500,
           headers: clearHeaders,
         });
       }
@@ -1110,7 +1110,8 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
         // A silent attempt must never strand the user on an error page; interactive sign-in still reports errors.
         const headers = new Headers();
         clearAttemptCookies(headers);
-        headers.set('Location', silentSignInMissLocation(verifiedPopup?.returnTo ?? SILENT_SIGNIN_COMPLETE_PATH));
+        // A verified transaction can still fail during exchange or session persistence. Allow a retry.
+        headers.set('Location', miss(verifiedPopup?.returnTo));
         return new Response(null, { status: 302, headers });
       }
       if (prefersHtmlResponse(c.req.header('accept'))) {
@@ -1128,7 +1129,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
             authMode: deps.config.AUTH_MODE, cache: deps.cache,
           }).catch(() => null);
           if (active) {
-            if (clearSwitch) return redirectWithAccountSwitch(headers, '/', clearSwitch);
+            if (clearSwitch) return redirectWithAccountSwitch(headers, publicPage('/'), clearSwitch);
             headers.set('Location', '/');
             return new Response(null, { status: 302, headers });
           }
@@ -1156,6 +1157,8 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
         return c.json(error.toJSON(), error.status as 400 | 401 | 403 | 500 | 502 | 503);
       }
       throw error;
+    } finally {
+      if (handoff && verifiedPopupMeta && txCookieValue) await releaseHandoffGroup(deps.cache, txCookieValue);
     }
   });
 
@@ -1173,16 +1176,25 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
       }
     }
 
+    // A delayed console logout must not clear a different account's session or sign-in attempts.
+    const expected = c.req.header('x-expected-app-user-id');
+    const resolveSession = (token: string) => resolveBrowserSession(deps.store, token, {
+      authMode: deps.config.AUTH_MODE, cache: deps.cache,
+    });
+    const checked = expected !== undefined && rawSession ? await resolveSession(rawSession) : null;
+    if (expected !== undefined && !checked) return c.json({ ok: true, status: 'no_session' });
+    if (expected !== undefined && (!checked?.auth.appUserId || encodeURIComponent(checked.auth.appUserId) !== expected)) {
+      return c.json({ ok: false, code: 'ACCOUNT_MISMATCH' }, 409);
+    }
+
     await revokeEmbeddedAttempt(deps.cache, cookies);
     await cancelPendingSilentSignIns(cookies);
     let cachedIdToken: string | null = null;
     if (rawSession) {
       const tokenHash = sha256Hex(rawSession);
-      const resolved = await resolveBrowserSession(deps.store, rawSession, {
-        authMode: deps.config.AUTH_MODE,
-        cache: deps.cache,
-      }).catch(() => null);
+      const resolved = checked ?? await resolveSession(rawSession).catch(() => null);
       await deleteSessionProof(tokenHash);
+      await revokeAmrSessionSyncQuota(deps.cache, tokenHash);
       await revokeBrowserSession(deps.store, { rawToken: rawSession }, deps.cache);
       if (deps.onBrowserLogout) {
         await deps.onBrowserLogout(tokenHash).catch(() => {
@@ -1232,24 +1244,10 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
    * Always returns HTTP 200 with a boolean `authenticated` flag so popup-close
    * checks never generate console 401 noise when a visitor cancels sign-in.
    */
-  app.get('/auth/session', async (c) => {
-    c.header('Cache-Control', 'private, no-store');
-    c.header('Vary', 'Cookie, Authorization');
-    if (deps.config.AUTH_MODE === 'dev') {
-      return c.json({ authenticated: true, authMode: deps.config.AUTH_MODE }, 200);
-    }
-    const cookies = parseCookies(c.req.header('cookie'));
-    const rawSession = readBrowserSessionToken(cookies);
-    const authenticated = rawSession
-      ? await hasActiveBrowserSessionToken(deps.store, rawSession, {
-          authMode: deps.config.AUTH_MODE,
-          cache: deps.cache,
-        })
-      : false;
-    const clearProbe = finishOidcProbe(deps.config, cookies, authenticated);
-    if (clearProbe) c.header('Set-Cookie', clearProbe, { append: true });
-    return c.json({ authenticated, authMode: deps.config.AUTH_MODE }, 200);
-  });
+  app.get('/auth/session', c => browserSessionStatus(deps, c));
+  if (deps.config.APP_MERGED_SITE_PASSTHROUGH) {
+    app.get('/auth/popup-error/:attemptId', async (c, next) => hostedPopupError(deps, c) ?? await next());
+  }
 
   // Popups and silent frames ask the opener to refresh its existing account summary.
   app.use('/motion-api/account/summary', async (c, next) => {
@@ -1286,22 +1284,21 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
   if (deps.config.AUTH_MODE === 'oidc' && deps.amrIdentity?.isOneTapConfigured()) {
     const amrIdentity = deps.amrIdentity;
     const expectedOrigin = new URL(deps.config.APP_PUBLIC_ORIGIN).origin;
-    mountOneTapLifecycleRoutes({
-      app,
-      cache: deps.cache,
-      authRateLimiter: deps.authRateLimiter,
-      trustProxyHops: deps.config.TRUST_PROXY_HOPS,
-      expectedOrigin,
-      secureCookie,
+    mountOneTapSessionRoutes({
+      app, deps, amrIdentity, expectedOrigin, secureCookie, readSessionProof, deleteSessionProof,
+      revokeOneTapBinding, isOneTapBindingRevoked, hasUserLoggedOutSince,
       sanitizeChallengeId: (raw) => sanitizeOptionalShortString(raw, 256),
-      revokeOneTapBinding,
-      isOneTapBindingRevoked,
     });
     const explicitChallengeKey = oneTapExplicitChallengeKey;
-    const oneTapRateLimit = createOneTapRateLimiter(
-      deps.authRateLimiter,
-      deps.config.TRUST_PROXY_HOPS,
-    );
+    const oneTapRateLimit = createOneTapRateLimiter(deps.authRateLimiter, deps.config.TRUST_PROXY_HOPS);
+    const invalidBody = { code: 'INVALID_ARGUMENT', error: 'Invalid JSON body', message: 'Invalid JSON body' };
+    // An unavailable session store must not be interpreted as a signed-out browser.
+    const hasBrowserSession = async (cookies: ReturnType<typeof parseCookies>) => {
+      const token = readBrowserSessionToken(cookies);
+      return Boolean(token && await resolveBrowserSession(deps.store, token, {
+        authMode: deps.config.AUTH_MODE, cache: deps.cache,
+      }));
+    };
 
     app.post('/auth/one-tap/challenge', async (c) => {
       c.header('Cache-Control', 'no-store');
@@ -1326,17 +1323,11 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
         try {
           const parsed = await c.req.json();
           if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return c.json(
-              { code: 'INVALID_ARGUMENT', error: 'Invalid JSON body', message: 'Invalid JSON body' },
-              400,
-            );
+            return c.json(invalidBody, 400);
           }
           rawBody = parsed as Record<string, unknown>;
         } catch {
-          return c.json(
-            { code: 'INVALID_ARGUMENT', error: 'Invalid JSON body', message: 'Invalid JSON body' },
-            400,
-          );
+          return c.json(invalidBody, 400);
         }
       }
 
@@ -1359,7 +1350,9 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
       }
 
       const explicit = rawBody.explicit === true && embeddedAuthConfigured(deps.config) && Boolean(deps.cache);
-      const embeddedCookie = parseCookies(c.req.header('cookie'))[EMBEDDED_AUTH_COOKIE];
+      const cookies = parseCookies(c.req.header('cookie'));
+      if (!explicit && await hasBrowserSession(cookies)) return c.json({ code: 'SESSION_ACTIVE' }, 409);
+      const embeddedCookie = cookies[EMBEDDED_AUTH_COOKIE];
       if (embeddedAuthConfigured(deps.config) && embeddedCookie && !explicit) {
         return c.json({ code: 'CHALLENGE_INVALID', message: 'An explicit sign-in is already in progress.' }, 409);
       }
@@ -1447,17 +1440,11 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
       try {
         const parsed = await c.req.json();
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          return c.json(
-            { code: 'INVALID_ARGUMENT', error: 'Invalid JSON body', message: 'Invalid JSON body' },
-            400,
-          );
+          return c.json(invalidBody, 400);
         }
         rawBody = parsed as Record<string, unknown>;
       } catch {
-        return c.json(
-          { code: 'INVALID_ARGUMENT', error: 'Invalid JSON body', message: 'Invalid JSON body' },
-          400,
-        );
+        return c.json(invalidBody, 400);
       }
 
       const challengeId = sanitizeOptionalShortString(rawBody.challengeId, 256);
@@ -1500,6 +1487,10 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
         );
       }
       const explicit = Boolean(await deps.cache?.get(explicitChallengeKey(browserBindingHash)));
+      if (!explicit && await hasBrowserSession(cookies)) {
+        c.header('Set-Cookie', clearCookie(matchedCookieName, secureCookie, matchedCookiePath));
+        return c.json({ code: 'SESSION_ACTIVE' }, 409);
+      }
       if (embeddedAuthConfigured(deps.config) && cookies[EMBEDDED_AUTH_COOKIE] && !explicit) {
         c.header('Set-Cookie', clearCookie(matchedCookieName, secureCookie, matchedCookiePath));
         return c.json({ code: 'CHALLENGE_INVALID', message: 'An explicit sign-in is already in progress.' }, 409);
@@ -1733,6 +1724,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
               409,
             );
           }
+          if (!explicit) await grantAmrSessionSyncQuota(deps.config, deps.cache, session.tokenHash);
         }
 
         const headers = new Headers({
@@ -2136,8 +2128,9 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
       if (externalWorkspaceId) {
         ticketTarget.searchParams.set('workspaceId', externalWorkspaceId);
       }
+      if (publicPricing && !campaign) normalizePricingTicket(ticketTarget);
       const billingReturnTo = externalWorkspaceId && ['/dashboard', '/wallet', '/subscription'].includes(ticketTarget.pathname)
-        ? billingReturnUrl(deps.config.APP_PUBLIC_ORIGIN, returnPage)
+        ? publicBillingReturn(deps.config, c.req.raw, returnPage)
         : undefined;
       try {
         const ticket = await amrIdentity.createOneTapHandoffTicket({
@@ -2740,5 +2733,6 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
     return c.json({ ok: true, clientId, revokedTokens }, 200);
   });
 
+  app.route('/', createAmrSessionFallbackRoutes());
   return app;
 }

@@ -18,10 +18,10 @@ import { StudioToastViewport } from "../StudioToastViewport";
 import { beginStudioIo } from "../../telemetry/ioRecovery";
 import { useOptionalWorkspaceChrome } from "../../motion/WorkspaceChromeContext";
 import { newCampaignEntryId } from "../../motion/campaignAttribution";
-import { FirstExportUpsellBar } from "../../motion/monetization/FirstExportUpsellBar";
 import { trackV2ElementClicked, trackV2ElementViewed } from "../../motion/trackingV2";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import { normalizeHookId, sanitizeSnakeEnum, sanitizeV2EntityId } from "../../../../tracking/v2/contract.ts";
+import { publicUrl } from '../../utils/publicBase';
 
 const EXPORT_UPSELL_DISMISSED_KEY = 'openmotion.export-upsell.dismissed';
 function isExportUpsellDismissed(): boolean {
@@ -171,7 +171,7 @@ export const RenderQueueItem = memo(function RenderQueueItem({
       return;
     }
     if (tab) {
-      tab.location.href = fileSrc;
+      tab.location.href = publicUrl(fileSrc);
       finish({ outcome: 'success', file_status: fileStatus, delivery_status: 'opened' });
     } else {
       finish({ outcome: 'failure', file_status: fileStatus, delivery_status: 'popup_blocked' });
@@ -552,9 +552,6 @@ export const RenderQueueItem = memo(function RenderQueueItem({
             setUpsellDismissed(true);
           }} icon={<RemixIcon name="close-line" size={14} />} />
         </div>
-      )}
-      {isComplete && canAccessFile && (
-        <FirstExportUpsellBar studioId="motion" pageName="studio" />
       )}
       {job.status === "failed" && job.error && <div className="mt-2"><ErrorNotice key={job.error} message={job.error} diagnostic={diagnostic} context="export" compact /></div>}
       <StudioToastViewport {...toast} />

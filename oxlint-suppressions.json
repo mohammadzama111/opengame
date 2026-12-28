@@ -774,11 +774,6 @@
       "count": 5
     }
   },
-  "gateway/account-directory.ts": {
-    "od/no-process-env": {
-      "count": 2
-    }
-  },
   "gateway/account.ts": {
     "od/no-process-env": {
       "count": 3
@@ -1066,7 +1061,7 @@
   },
   "gateway/cloud/pilot/sessions.ts": {
     "od/no-swallowed-catch": {
-      "count": 2
+      "count": 1
     }
   },
   "gateway/cloud/pilot/settings.ts": {
@@ -3693,7 +3688,7 @@
   },
   "shared/preview-bridge.ts": {
     "no-useless-escape": {
-      "count": 17
+      "count": 3
     },
     "od/no-swallowed-catch": {
       "count": 1
@@ -4291,7 +4286,7 @@
       "count": 5
     },
     "od/no-swallowed-catch": {
-      "count": 24
+      "count": 22
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 1
@@ -4346,7 +4341,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 27
+      "count": 26
     }
   },
   "src/entrypoints/worker.ts": {
@@ -4494,7 +4489,7 @@
       "count": 22
     },
     "od/no-swallowed-catch": {
-      "count": 2
+      "count": 1
     }
   },
   "src/routes/account.ts": {
@@ -4523,7 +4518,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 2
+      "count": 1
     }
   },
   "src/routes/exports.ts": {
@@ -4758,7 +4753,7 @@
       "count": 2
     },
     "od/no-swallowed-catch": {
-      "count": 6
+      "count": 5
     }
   },
   "src/services/project-archive-service.ts": {
@@ -5074,11 +5069,8 @@
     }
   },
   "src/workers/media-generate.ts": {
-    "od/no-error-message-match": {
-      "count": 1
-    },
     "od/no-swallowed-catch": {
-      "count": 9
+      "count": 2
     }
   },
   "src/workers/media-ingest.ts": {
@@ -5089,7 +5081,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 23
+      "count": 22
     }
   },
   "src/workers/render-env.ts": {
@@ -5256,9 +5248,6 @@
       "count": 4
     },
     "od/no-shell-imports-product": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     },
     "react-hooks/exhaustive-deps": {
@@ -6008,7 +5997,7 @@
       "count": 1
     },
     "od/no-swallowed-catch": {
-      "count": 6
+      "count": 5
     },
     "react-hooks/exhaustive-deps": {
       "count": 3
@@ -6742,21 +6731,18 @@
       "count": 4
     },
     "od/no-raw-storage": {
-      "count": 15
+      "count": 14
     },
     "od/no-window-bus": {
-      "count": 20
+      "count": 19
     }
   },
   "studio/src/motion/AccountSettings.tsx": {
     "od/no-product-token": {
       "count": 1
     },
-    "od/no-raw-fetch": {
-      "count": 2
-    },
     "od/no-swallowed-catch": {
-      "count": 2
+      "count": 1
     },
     "od/no-window-bus": {
       "count": 6
@@ -6826,7 +6812,7 @@
       "count": 3
     },
     "od/no-product-token": {
-      "count": 18
+      "count": 12
     },
     "od/no-raw-storage": {
       "count": 2
@@ -6898,9 +6884,6 @@
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 2
-    },
-    "unicorn/prefer-string-starts-ends-with": {
-      "count": 1
     }
   },
   "studio/src/motion/AssetConversation.tsx": {
@@ -6925,9 +6908,6 @@
     }
   },
   "studio/src/motion/AssetsPage.tsx": {
-    "no-unused-vars": {
-      "count": 1
-    },
     "od/no-error-message-match": {
       "count": 1
     },
@@ -7150,7 +7130,7 @@
       "count": 2
     },
     "od/no-swallowed-catch": {
-      "count": 6
+      "count": 5
     },
     "od/no-window-bus": {
       "count": 1
@@ -7171,24 +7151,6 @@
   },
   "studio/src/motion/EntitlementPromoModal.test.tsx": {
     "od/no-window-bus": {
-      "count": 7
-    }
-  },
-  "studio/src/motion/EntitlementPromoModal.tsx": {
-    "od/no-swallowed-catch": {
-      "count": 2
-    },
-    "react-hooks/exhaustive-deps": {
-      "count": 1
-    }
-  },
-  "studio/src/motion/EntitlementTouchpointCards.test.tsx": {
-    "typescript/no-non-null-asserted-optional-chain": {
-      "count": 1
-    }
-  },
-  "studio/src/motion/EntitlementTouchpointCards.tsx": {
-    "react-hooks/exhaustive-deps": {
       "count": 2
     }
   },
@@ -7260,7 +7222,7 @@
       "count": 3
     },
     "od/no-product-token": {
-      "count": 57
+      "count": 55
     },
     "od/no-shell-imports-product": {
       "count": 2
@@ -7423,7 +7385,7 @@
   },
   "studio/src/motion/HomeTopNav.tsx": {
     "od/no-product-token": {
-      "count": 6
+      "count": 4
     },
     "od/no-shell-imports-product": {
       "count": 1
@@ -7481,10 +7443,7 @@
       "count": 1
     },
     "od/no-product-token": {
-      "count": 12
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
+      "count": 9
     },
     "react-hooks/exhaustive-deps": {
       "count": 1
@@ -7688,9 +7647,6 @@
     "od/no-api-path-literal": {
       "count": 2
     },
-    "od/no-locale-branch": {
-      "count": 1
-    },
     "od/no-product-literal": {
       "count": 1
     },
@@ -7752,7 +7708,7 @@
   },
   "studio/src/motion/PluginsPage.tsx": {
     "od/no-product-token": {
-      "count": 9
+      "count": 5
     }
   },
   "studio/src/motion/PreviewCanvasMenu.tsx": {
@@ -7872,22 +7828,6 @@
   "studio/src/motion/SettingsSurfaceBoundary.tsx": {
     "od/no-product-token": {
       "count": 1
-    }
-  },
-  "studio/src/motion/SidebarUpgradeCard.test.tsx": {
-    "od/no-raw-storage": {
-      "count": 5
-    }
-  },
-  "studio/src/motion/SidebarUpgradeCard.tsx": {
-    "od/no-product-token": {
-      "count": 1
-    },
-    "od/no-raw-storage": {
-      "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "studio/src/motion/SignInShowcase.tsx": {
@@ -8164,19 +8104,19 @@
   },
   "studio/src/motion/WorkspacePageNavigation.test.tsx": {
     "no-unused-vars": {
-      "count": 3
+      "count": 2
     },
     "od/no-api-path-literal": {
       "count": 15
     },
     "od/no-raw-storage": {
-      "count": 10
+      "count": 9
     },
     "od/no-shell-imports-product": {
       "count": 2
     },
     "od/no-window-bus": {
-      "count": 7
+      "count": 6
     }
   },
   "studio/src/motion/WorkspaceSearch.test.tsx": {
@@ -8300,10 +8240,10 @@
   },
   "studio/src/motion/authRecoveryStore.ts": {
     "od/no-product-token": {
-      "count": 3
+      "count": 2
     },
     "od/no-raw-storage": {
-      "count": 22
+      "count": 12
     },
     "od/no-swallowed-catch": {
       "count": 16
@@ -8516,9 +8456,6 @@
   "studio/src/motion/exploreClarity.ts": {
     "od/no-product-token": {
       "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 4
     }
   },
   "studio/src/motion/exploreTracking.ts": {
@@ -8723,7 +8660,7 @@
       "count": 2
     },
     "react-hooks/exhaustive-deps": {
-      "count": 10
+      "count": 9
     },
     "unicorn/no-useless-spread": {
       "count": 1
@@ -9093,13 +9030,13 @@
   },
   "studio/src/motion/googleOneTap.tsx": {
     "od/no-raw-fetch": {
-      "count": 2
+      "count": 1
     },
     "od/no-raw-storage": {
       "count": 8
     },
     "od/no-swallowed-catch": {
-      "count": 17
+      "count": 16
     },
     "od/no-window-bus": {
       "count": 4
@@ -9207,22 +9144,6 @@
   "studio/src/motion/modelThumbnail.ts": {
     "od/no-swallowed-catch": {
       "count": 5
-    }
-  },
-  "studio/src/motion/monetization/FailureCardGateButton.tsx": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "studio/src/motion/monetization/FirstExportUpsellBar.tsx": {
-    "od/no-product-token": {
-      "count": 1
-    },
-    "od/no-raw-storage": {
-      "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 3
     }
   },
   "studio/src/motion/monetization/MonetizationGateModal.tsx": {
@@ -10520,22 +10441,6 @@
       "count": 2
     }
   },
-  "studio/src/scenario/AdsTemplateCollection.tsx": {
-    "od/no-cjk-literal": {
-      "count": 15
-    },
-    "od/no-locale-branch": {
-      "count": 5
-    }
-  },
-  "studio/src/scenario/AdsTemplateRecreateDialog.tsx": {
-    "od/no-cjk-literal": {
-      "count": 9
-    },
-    "od/no-locale-branch": {
-      "count": 1
-    }
-  },
   "studio/src/scenario/AssetPoolPanel.test.tsx": {
     "od/no-api-path-literal": {
       "count": 1
@@ -10563,12 +10468,6 @@
     }
   },
   "studio/src/scenario/ScenarioHub.tsx": {
-    "od/no-cjk-literal": {
-      "count": 88
-    },
-    "od/no-locale-branch": {
-      "count": 25
-    },
     "od/no-swallowed-catch": {
       "count": 1
     }
@@ -10593,22 +10492,19 @@
   },
   "studio/src/scenario/ScenarioStudioView.tsx": {
     "no-unused-vars": {
-      "count": 3
+      "count": 2
     },
     "od/no-cjk-literal": {
-      "count": 66
+      "count": 56
     },
     "od/no-locale-branch": {
-      "count": 47
+      "count": 44
     },
     "od/no-product-token": {
       "count": 4
     },
-    "od/no-raw-storage": {
-      "count": 3
-    },
     "od/no-swallowed-catch": {
-      "count": 7
+      "count": 5
     },
     "react-hooks/exhaustive-deps": {
       "count": 1
@@ -10645,9 +10541,6 @@
   "studio/src/scenario/adsStudioSeed.ts": {
     "od/no-raw-storage": {
       "count": 7
-    },
-    "od/no-swallowed-catch": {
-      "count": 3
     }
   },
   "studio/src/scenario/curatedAdTemplates.ts": {
@@ -10675,9 +10568,6 @@
     }
   },
   "studio/src/scenario/productLibrary.ts": {
-    "od/no-product-token": {
-      "count": 1
-    },
     "od/no-raw-storage": {
       "count": 2
     },
@@ -10845,9 +10735,6 @@
   "studio/src/super-agent/AccountHandoffCard.tsx": {
     "od/no-product-token": {
       "count": 6
-    },
-    "react-hooks/exhaustive-deps": {
-      "count": 1
     }
   },
   "studio/src/super-agent/AgentModelPicker.test.tsx": {
@@ -10912,7 +10799,7 @@
       "count": 3
     },
     "od/no-swallowed-catch": {
-      "count": 19
+      "count": 18
     },
     "react-hooks/exhaustive-deps": {
       "count": 14
@@ -11000,7 +10887,7 @@
       "count": 16
     },
     "od/no-swallowed-catch": {
-      "count": 16
+      "count": 14
     },
     "react-hooks/exhaustive-deps": {
       "count": 5
@@ -11049,9 +10936,6 @@
     }
   },
   "studio/src/super-agent/ExecutionTimeline.tsx": {
-    "no-unused-vars": {
-      "count": 1
-    },
     "od/no-product-token": {
       "count": 61
     },
@@ -11082,11 +10966,6 @@
       "count": 1
     },
     "od/no-product-token": {
-      "count": 2
-    }
-  },
-  "studio/src/super-agent/GameBuildWait.test.tsx": {
-    "od/no-raw-storage": {
       "count": 2
     }
   },
@@ -11238,9 +11117,6 @@
     "od/no-product-token": {
       "count": 7
     },
-    "od/no-swallowed-catch": {
-      "count": 1
-    },
     "react-hooks/exhaustive-deps": {
       "count": 3
     }
@@ -11313,7 +11189,7 @@
   },
   "studio/src/super-agent/SuperAgentWorkspace.test.tsx": {
     "od/no-api-path-literal": {
-      "count": 137
+      "count": 136
     },
     "od/no-locale-branch": {
       "count": 5
@@ -11342,7 +11218,7 @@
   },
   "studio/src/super-agent/SuperAgentWorkspace.tsx": {
     "no-unused-vars": {
-      "count": 4
+      "count": 3
     },
     "od/no-api-path-literal": {
       "count": 4
@@ -11357,7 +11233,7 @@
       "count": 25
     },
     "react-hooks/exhaustive-deps": {
-      "count": 18
+      "count": 7
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 3
@@ -11394,9 +11270,6 @@
   "studio/src/super-agent/gamePublish/GamePublishPanel.tsx": {
     "od/no-api-path-literal": {
       "count": 1
-    },
-    "od/no-product-token": {
-      "count": 2
     },
     "od/no-swallowed-catch": {
       "count": 3
@@ -11590,7 +11463,7 @@
   },
   "studio/src/super-agent/studioPromptStarters.ts": {
     "od/no-cjk-literal": {
-      "count": 177
+      "count": 165
     },
     "od/no-locale-branch": {
       "count": 1
@@ -11872,7 +11745,7 @@
   },
   "studio/src/utils/legacyDesktopHost.ts": {
     "od/no-product-token": {
-      "count": 2
+      "count": 1
     },
     "od/no-swallowed-catch": {
       "count": 4
@@ -12776,7 +12649,7 @@
   },
   "template-library.ts": {
     "od/no-api-path-literal": {
-      "count": 2
+      "count": 1
     },
     "od/no-cjk-literal": {
       "count": 7
@@ -13027,7 +12900,7 @@
       "count": 18
     },
     "od/no-raw-fetch": {
-      "count": 8
+      "count": 6
     }
   },
   "tests/cloud-game-shelf.test.ts": {
@@ -13394,7 +13267,7 @@
   },
   "tests/cloud/one-tap-routes.test.ts": {
     "od/no-api-path-literal": {
-      "count": 8
+      "count": 7
     },
     "od/no-process-env": {
       "count": 4
@@ -13529,9 +13402,6 @@
     }
   },
   "tests/cloud/worker-media.test.ts": {
-    "no-unused-vars": {
-      "count": 1
-    },
     "od/no-api-path-literal": {
       "count": 6
     },
@@ -15167,7 +15037,7 @@
       "count": 3
     },
     "od/no-process-env": {
-      "count": 6
+      "count": 3
     }
   },
   "tests/tracking-types.ts": {

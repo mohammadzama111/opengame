@@ -20,7 +20,7 @@ import { useMediaCatalog } from './useMediaCatalog';
 import { useAccountSummary } from './AccountSettings';
 import { yearEndFields } from './yearEndTracking';
 import { mediaLabels, sceneDestination, type StudioDestination } from './creativeStudios';
-import { selectModelForHub } from './creationModels';
+import { hasOpenDesignPreviewForHub, selectModelForHub } from './creationModels';
 import type { GameCard } from '../../../shared/game-contract';
 import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import { isOpenDesignProvider } from './imageMenuModels';
@@ -35,6 +35,7 @@ import { reportHubCardImpression, reportHubClick, reportHubPageView, reportHubPr
 import { openPlansDialogWith, routeUpgradeClick } from './upgradeRouting';
 import { campaignPricingUrl, newCampaignEntryId, pricingLinkTargetProps, useBlackFridayActive } from './campaignAttribution';
 import { hasEntitlementModalListeners, openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
+import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import { isUltraPlanTier } from './yearEndFlagships';
 import { newTrackingId } from './pageTracking';
 import { send, slugField } from './reporting';
@@ -290,7 +291,8 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   const markPlansCheckoutReturn = useCheckoutReturnRefresh('model_hub', 'model_hub_upgrade');
   const bfPillReportedRef = useRef<string | null>(null);
   const bfPillImpressionEntryRef = useRef<{ hubId: string; entryId: string } | null>(null);
-  const showBfPill = Boolean(hub && bfActive && !isUltra && ((isShowcaseHub && promoBadgeText) || hub.kind === 'game'));
+  const isTeamNonOwner = resolveWorkspaceBillingNotice(account.account).isTeamNonOwner;
+  const showBfPill = Boolean(hub && bfActive && !isUltra && !isTeamNonOwner && ((isShowcaseHub && promoBadgeText) || hub.kind === 'game'));
   useEffect(() => {
     if (!hub || !showBfPill) { bfPillImpressionEntryRef.current = null; return; }
     if (bfPillImpressionEntryRef.current?.hubId !== hub.id) {
@@ -398,17 +400,11 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
     // Resolve NB3 against the signed-in catalog after navigation, not a guest/old-plan preview.
     const nb3Hub = cloudWeb && hub.id === 'nano-banana-3';
     const resolved = sceneDestination(destination.scene, destination, nb3Hub ? null : matched?.id ?? null);
-    const nextSeed = seed ?? (nb3Hub || (!matched && !catalog && !failed) ? {
-      modality: destination.scene.modality,
-      prompt: '',
-      preferredModel: `hub:${hub.id}`,
-      references: [],
-      source: { hubId: hub.id },
+    const keepHubHint = nb3Hub || (!matched && ((!catalog && !failed) || hasOpenDesignPreviewForHub(hub.id, catalog, destination.scene)));
+    const nextSeed = seed ?? (keepHubHint ? {
+      modality: destination.scene.modality, prompt: '', preferredModel: `hub:${hub.id}`, references: [], source: { hubId: hub.id },
     } satisfies AssetDraft : !matched && catalog ? {
-      modality: destination.scene.modality,
-      prompt: '',
-      references: [],
-      source: { hubId: hub.id },
+      modality: destination.scene.modality, prompt: '', references: [], source: { hubId: hub.id },
     } satisfies AssetDraft : undefined);
     if (onScene) onScene(resolved, nextSeed);
     else onUse();
@@ -424,10 +420,12 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
     });
     const modality = item.destination.scene.modality;
     const matched = matchHubModel(item.destination.scene);
+    const keepHubHint = (cloudWeb && hub.id === 'nano-banana-3')
+      || (!matched && ((!catalog && !failed) || hasOpenDesignPreviewForHub(hub.id, catalog, item.destination.scene)));
     const draft: AssetDraft = {
       modality,
       prompt,
-      preferredModel: cloudWeb && hub.id === 'nano-banana-3' ? `hub:${hub.id}` : matched?.id ?? (!catalog && !failed ? `hub:${hub.id}` : undefined),
+      preferredModel: keepHubHint ? `hub:${hub.id}` : matched?.id,
       shotPreferences: { aspect: aspectRatioLabel(item.aspectRatio), duration: modality === 'video' ? Math.round(item.durationSec ?? 5) : undefined },
       guideExample: {
         title: t(item.title),
@@ -506,6 +504,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   const primaryCtaText = hub.primaryCta ? t(hub.primaryCta) : t('Open in {studio}', { studio: t('Motion Studio') });
   const pricingHref = campaignPricingUrl(locale, 'opengame_model_hub_bf_pill', entryId);
   const claimBfOffer = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (isTeamNonOwner) { event.preventDefault(); return; }
     const clickedId = entryId;
     if (bfPillImpressionEntryRef.current?.hubId !== hub.id) {
       bfPillImpressionEntryRef.current = { hubId: hub.id, entryId: clickedId };
@@ -531,17 +530,12 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
       onSettings('account');
       return;
     }
-    if (cloudWeb) {
-      setPendingAttribution('subscription', 'model_hub_upgrade', entryId);
-      track('hub_availability', 'view_plans', { hookId: 'model_hub_upgrade', entryId });
-      onSettings('subscription');
-      return;
-    }
+    if (isTeamNonOwner) return;
     markPlansCheckoutReturn(entryId);
-    void openPlansDialogWith({ hookId: 'model_hub_upgrade', entryId, studioId: 'model_hub', modality: 'all' }).then(
+    void openPlansDialogWith({ hookId: 'model_hub_upgrade', entryId, studioId: 'model_hub', modality: 'all', billing: 'plan' }).then(
       () => track('hub_availability', 'view_plans', { hookId: 'model_hub_upgrade', entryId, destination: 'amr_plans' }),
       () => {
-        // The local service could not open it: fall back to Settings › Subscription, as before (no plans destination).
+        // The local service or popup could not open it: fall back to Settings › Subscription (no plans destination).
         track('hub_availability', 'view_plans', { hookId: 'model_hub_upgrade', entryId });
         setPendingAttribution('subscription', 'model_hub_upgrade', entryId);
         onSettings('subscription');
@@ -557,6 +551,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   const masonryColumns = packMasonryColumns(filteredCases, Math.min(masonryCount, Math.max(1, filteredCases.length)));
 
   const claimPromo = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (isTeamNonOwner) { event.preventDefault(); return; }
     const clickedEntryId = entryId;
     markBfPillCheckoutReturn(clickedEntryId);
     track('hub_header', 'claim_offer', {
@@ -585,7 +580,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
               <div className="om-hub-editorial-title-block">
                 <div className="om-hub-editorial-heading-row">
                   <h1>{hub.latestModel}</h1>
-                  {bfActive && !isUltra && promoBadgeText && (
+                  {bfActive && !isUltra && !isTeamNonOwner && promoBadgeText && (
                     <a
                       className="om-hub-promo-pill"
                       href={pricingHref}
@@ -1023,7 +1018,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
               const entryId = newTrackingId();
               track('hub_hero', 'sign_in', { hookId: 'model_hub_signin', entryId });
               if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-                openEntitlementModal({ mode: 'guest', hookId: 'model_hub_signin', entryId });
+                openEntitlementModal({ mode: 'guest', hookId: 'model_hub_signin', entryId }, { signInClickReported: true });
                 return;
               }
               setPendingAttribution('sign_in', 'model_hub_signin', entryId);
@@ -1086,8 +1081,8 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
               <span className="om-model-hub-path-label">{t('Recommended')}</span>
               {/* Signed-in people are never asked to sign in again; they see what their plan needs instead. */}
               <strong><RemixIcon name="account-circle-line" size={16} />{t(signedIn ? 'Use it with your OpenDesign plan' : 'Sign in and subscribe')}</strong>
-              <p>{t(signedIn ? '{model} appears here as soon as OpenDesign serves it on your plan. No API key needed.' : 'Sign in to OpenDesign with a paid plan and use {model} right away. No API key needed.', { model: hub.modelName })}</p>
-              <Button variant="ghost" className="om-button h-auto" data-primary onClick={viewPlans}>{t(signedIn ? 'View plans' : 'Sign in')}<RemixIcon name="arrow-right-line" size={16} /></Button>
+              <p>{t(signedIn && isTeamNonOwner ? 'Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.' : signedIn ? '{model} appears here as soon as OpenDesign serves it on your plan. No API key needed.' : 'Sign in to OpenDesign with a paid plan and use {model} right away. No API key needed.', { model: hub.modelName })}</p>
+              {!(signedIn && isTeamNonOwner) && <Button variant="ghost" className="om-button h-auto" data-primary onClick={viewPlans}>{t(signedIn ? 'View plans' : 'Sign in')}<RemixIcon name="arrow-right-line" size={16} /></Button>}
             </div>
             {providersEnabled && <div className="om-model-hub-path">
               <strong><RemixIcon name="plug-line" size={16} />{t('Connect your own API key')}</strong>

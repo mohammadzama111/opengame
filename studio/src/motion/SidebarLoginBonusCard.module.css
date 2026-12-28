@@ -27,15 +27,6 @@
   text-align: center;
 }
 
-.card .dismiss {
-  position: absolute;
-  inset-block-start: var(--motion-space-4);
-  inset-inline-end: var(--motion-space-4);
-  width: 24px;
-  height: 24px;
-  color: var(--motion-text);
-}
-
 .body {
   display: flex;
   flex-direction: column;
@@ -61,6 +52,10 @@
   letter-spacing: -0.015em;
   color: var(--motion-muted);
   overflow-wrap: break-word;
+}
+
+.nowrap {
+  white-space: nowrap;
 }
 
 .cta {
@@ -111,4 +106,27 @@
 .cta:disabled {
   opacity: 0.7;
   cursor: progress;
+}
+
+.dismissBtn {
+  position: absolute;
+  top: var(--motion-space-6);
+  right: var(--motion-space-6);
+  color: var(--motion-muted);
+  transition:
+    background var(--motion-duration-fast) var(--motion-ease-out),
+    color var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.dismissBtn:hover:not(:disabled) {
+  color: var(--motion-strong) !important;
+  background: light-dark(
+    color-mix(in srgb, var(--motion-text) 8%, transparent),
+    var(--motion-hover)
+  ) !important;
+}
+
+.dismissBtn:focus-visible {
+  outline: var(--motion-campaign-focus-ring);
+  outline-offset: 2px;
 }

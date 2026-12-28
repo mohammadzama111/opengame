@@ -1,10 +1,6 @@
 import { Button } from 'open-design-ui/button';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import {
-  designScenarios,
-  findDesignScenario,
-  type DesignScenarioId,
-} from '../../../shared/design-project';
+import { designScenarios, findDesignScenario, type DesignScenarioId } from '../../../shared/design-project';
 import {
   gameGenres,
   gameSettings,
@@ -38,6 +34,8 @@ import { MediaModelPopover } from '../motion/MediaModelPopover';
 import { findPreferredTemplateModel } from '../motion/creationModels';
 import { useMediaCatalog } from '../motion/useMediaCatalog';
 import { Toggle } from '../ui';
+import { useV2RouteContext } from '../router/V2RouteContext';
+import { trackDesignFormatSelect, trackDesignModuleSelect, trackImageSceneSelect } from './designModuleTracking';
 import {
   buildMediaHiddenDirective,
   migrateModelParameters,
@@ -45,10 +43,12 @@ import {
   preferredImageModelFilters,
   preferredVideoModelFilter,
   resolveEffectiveMediaModel,
+  resolveImageWireParameters,
   resolveSubmittedMediaParameters,
   type ModelFilter,
 } from './modelParams';
-import { ModelParameterPills, type ModelParamMenuKey } from './ModelParameterPills';
+import { useComposerMonetizationGates } from './useComposerMonetizationGates';
+import { ModelParameterPills, ratioPreviewBox, type ModelParamMenuKey } from './ModelParameterPills';
 import type { SuperAgentCreationModeId, SuperAgentModeSpec } from './ModeResourceShowcase';
 import { DESIGN_DECK_ITEMS, DesignDeckArtwork } from './DesignModuleDeck';
 import type { ResourceCategoryTab } from './ResourcePickerDialog';
@@ -75,7 +75,7 @@ export type VisualizationStyle = 'editorial' | 'minimal' | 'dark-terminal' | 'be
 
 const MOTION_DURATIONS = ['5s', '8s', '10s', '12s', '15s', '20s', '30s'] as const;
 
-export type MotionPresetOptions = Partial<Pick<ModeComposerOptions, 'motionAspect' | 'motionDuration'>>;
+export type MotionPresetOptions = Partial<Pick<ModeComposerOptions, 'motionAspect' | 'motionDuration' | 'motionFps' | 'motionEngine' | 'motionStyle'>>;
 
 export type ModeComposerOptions = {
   /** GUI choices confirmed by the user, including choices equal to their defaults. */
@@ -134,8 +134,8 @@ export type ModeComposerOptions = {
   // Motion Video (also supports switching directly to AI Video models like Seedance)
   motionEngine: 'motion' | 'video-model';
   motionAspect: '16:9' | '9:16' | '1:1' | '4:5';
-  motionDuration: typeof MOTION_DURATIONS[number];
-  motionFps: '30fps' | '60fps';
+  motionDuration: `${number}s`;
+  motionFps: '24fps' | '25fps' | '30fps' | '60fps';
   motionStyle: 'kinetic' | 'product' | 'editorial' | 'minimal';
 
   // Slides & Docs
@@ -584,22 +584,6 @@ export type MediaPromptExtra = {
   hasInputImage?: boolean;
   attachedImageReferences?: { assetId: string; versionId: string }[];
 };
-
-function resolveImageWireParameters(
-  imageScene: ImageDesignScene,
-  schemaFields: readonly { standardKey?: string; key: string }[],
-  submittedWire: Record<string, unknown>,
-): { hasNativeBackground: boolean; wireParameters: Record<string, unknown> } {
-  const hasNativeBackground = schemaFields.some(
-    field => field.standardKey === 'background' || field.key === 'background',
-  );
-  const wireParameters = imageScene === 'remove-background'
-    && hasNativeBackground
-    && submittedWire.background === undefined
-    ? { ...submittedWire, background: 'transparent' }
-    : submittedWire;
-  return { hasNativeBackground, wireParameters };
-}
 
 export function buildDesignHiddenDirective(
   options: ModeComposerOptions,
@@ -1226,8 +1210,7 @@ export function ModeComposerTopBar({
   options,
   attachments,
   disabled,
-  showPlayableAdSwitch = true,
-  designSlot = 'all',
+  showPlayableAdSwitch = true, designSlot = 'all', gameSlot = 'all',
   onChange,
   onCatalogModelsChange,
   onCatalogChange,
@@ -1241,8 +1224,8 @@ export function ModeComposerTopBar({
   disabled?: boolean;
   /** False on the Game Studio landing screen where new briefs use the default portrait mini-game format; shown inside active conversations. */
   showPlayableAdSwitch?: boolean;
-  /** Splits Design Studio controls into top-left inner header pill vs bottom toolbar controls. */
-  designSlot?: 'all' | 'header' | 'footer';
+  /** Splits Design/Game Studio controls into inner header pill vs bottom toolbar controls. */
+  designSlot?: 'all' | 'header' | 'footer'; gameSlot?: 'all' | 'footer';
   onChange: (patch: Partial<ModeComposerOptions>, explicitKeys?: readonly string[]) => void;
   onCatalogModelsChange?: (models: Model[]) => void;
   onCatalogChange?: (catalog: { models: Model[]; routes: GatewayStatus['routes']; providers?: GatewayStatus['providers'] }) => void;
@@ -1288,6 +1271,7 @@ export function ModeComposerTopBar({
     | null
   >(null);
   const isWebClone = modeId === 'design' && options.designFormat === 'html' && options.designScenario === 'web-clone';
+  const routeCtx = useV2RouteContext({ page: 'home', scene: 'design', studio: 'super_agent', workType: 'design' });
   const [urlDraft, setUrlDraft] = useState(options.webReferenceUrl);
   const [workdirDraft, setWorkdirDraft] = useState(options.codingWorkdir);
 
@@ -1319,6 +1303,8 @@ export function ModeComposerTopBar({
   }, [catalog, onCatalogModelsChange, onCatalogChange]);
 
   const providers = catalog?.status.providers ?? [];
+  const { modelTierFor, interceptModelSelect, resolutionGateProps } =
+    useComposerMonetizationGates({ modeId, providers, models: catalog?.models, openMenu, setOpenMenu });
 
   const getModelsFor = useMemo(() => {
     const all = catalog?.models ?? [];
@@ -1458,7 +1444,8 @@ export function ModeComposerTopBar({
         fallbackLabel={fallbackLabel}
         disabled={disabled}
         imageSettings={imageSettings && { ...imageSettings, advancedCount: imageParameters.activeAdvancedCount }}
-        onSelect={onSelect}
+        modelTier={modelTierFor}
+        onSelect={interceptModelSelect(modality, list, onSelect)}
         onOpenModelSettings={modelProvidersEnabled ? onOpenModelSettings : undefined}
       />
     );
@@ -1681,7 +1668,7 @@ export function ModeComposerTopBar({
             className="om-sa-composer-top-pill"
             aria-label={[styleTitle, ...styleParts].join(' · ')}
             data-active={styleActive || openMenu === styleMenuKey || undefined}
-            data-open={openMenu === styleMenuKey || undefined}
+            data-open={openMenu === styleMenuKey || undefined} data-style-trigger=""
             disabled={disabled}
           >
             <RemixIcon name="brush-line" size={13} />
@@ -1843,7 +1830,7 @@ export function ModeComposerTopBar({
                   aria-selected={selected}
                   data-active={selected || undefined}
                   className="om-sa-game-choice-row"
-                  onClick={() => {
+                  onClick={() => { if (!selected) trackImageSceneSelect(routeCtx, sc.id);
                     const nextFilters = preferredImageModelFilters(sc.id, hasInputImage);
                     const nextAuto = resolveEffectiveMediaModel(
                       getModelsFor('image', nextFilters),
@@ -1923,7 +1910,7 @@ export function ModeComposerTopBar({
             <span className="om-sa-popover-label">{t('Design module')}</span>
           </div>
           <div className="om-sa-game-choice-list" role="listbox" aria-label={t('Design module')}>
-            {DESIGN_DECK_ITEMS.map(sc => {
+            {DESIGN_DECK_ITEMS.map((sc, index) => {
               const selected = sc.id === 'image' ? !isHtml : isHtml && activeScenario.id === sc.id;
               return (
                 <Button
@@ -1934,7 +1921,7 @@ export function ModeComposerTopBar({
                   aria-selected={selected}
                   data-active={selected || undefined}
                   className="om-sa-game-choice-row"
-                  onClick={() => {
+                  onClick={() => { if (!selected) trackDesignModuleSelect(routeCtx, sc.id, { area: 'composer', position: index + 1 });
                     if (sc.id === 'image') onChange({ designFormat: 'image' });
                     else onChange(designScenarioOptionsPatch(sc.id), ['designScenario']);
                     setOpenMenu(null);
@@ -2002,6 +1989,7 @@ export function ModeComposerTopBar({
                     hasInputImage={hasInputImage}
                     openMenu={openMenu}
                     disabled={disabled}
+                    {...resolutionGateProps('image', effectiveImageModel)}
                     onOpenMenuChange={next => setOpenMenu(next)}
                     onChange={(nextParams, field) => onChange({ imageParams: nextParams }, field ? [`imageParams.${field}`] : [])}
                   />
@@ -2158,7 +2146,7 @@ export function ModeComposerTopBar({
                     aria-selected={selected}
                     data-active={selected || undefined}
                     className="om-sa-game-choice-row"
-                    onClick={() => {
+                    onClick={() => { if (!selected) trackDesignFormatSelect(routeCtx, item.id);
                       onChange({ designFormat: item.id });
                       setOpenMenu(null);
                     }}
@@ -2218,7 +2206,7 @@ export function ModeComposerTopBar({
                   <span className="om-sa-popover-label">{t('Design module')}</span>
                 </div>
                 <div className="om-sa-game-choice-list" role="listbox" aria-label={t('Design module')}>
-                  {designScenarios.map(sc => {
+                  {designScenarios.map((sc, index) => {
                     const selected = activeScenario.id === sc.id;
                     return (
                       <Button
@@ -2229,7 +2217,7 @@ export function ModeComposerTopBar({
                         aria-selected={selected}
                         data-active={selected || undefined}
                         className="om-sa-game-choice-row"
-                        onClick={() => {
+                        onClick={() => { if (!selected) trackDesignModuleSelect(routeCtx, sc.id, { area: 'composer', position: index + 1 });
                           onChange(designScenarioOptionsPatch(sc.id), ['designScenario']);
                           setOpenMenu(null);
                         }}
@@ -2370,94 +2358,7 @@ export function ModeComposerTopBar({
         ) : (
           <>
             {/* Pill 2: Image Scene selector */}
-            <Popover
-              open={openMenu === 'design-image-scene'}
-              onOpenChange={next => setOpenMenu(next ? 'design-image-scene' : null)}
-              side="top"
-              align="start"
-              initialFocus={false}
-              aria-label={t('Image scene')}
-              className={pickerClass}
-              trigger={
-                <Button
-                  variant="plain"
-                  type="button"
-                  className="om-sa-composer-top-pill"
-                  data-active={options.imageScene !== 'text-to-image' || openMenu === 'design-image-scene' || undefined}
-                  data-open={openMenu === 'design-image-scene' || undefined}
-                  aria-haspopup="listbox"
-                  aria-expanded={openMenu === 'design-image-scene'}
-                  disabled={disabled}
-                >
-                  <span key={activeImageScene.id} className="om-sa-pill-swap">
-                    <RemixIcon name={activeImageScene.icon} size={13} />
-                    <span className="om-sa-composer-top-pill-label">{t(activeImageScene.label)}</span>
-                  </span>
-                  <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
-                </Button>
-              }
-            >
-              <div className="om-sa-mode-menu">
-                <div className="om-sa-mode-menu-head">
-                  <span className="om-sa-popover-label">{t('Image scene')}</span>
-                </div>
-                <div className="om-sa-game-choice-list" role="listbox" aria-label={t('Image scene')}>
-                  {IMAGE_SCENE_CHOICES.map(sc => {
-                    const selected = options.imageScene === sc.id;
-                    return (
-                      <Button
-                        key={sc.id}
-                        variant="plain"
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        data-active={selected || undefined}
-                        className="om-sa-game-choice-row"
-                        onClick={() => {
-                          const nextFilters = preferredImageModelFilters(sc.id, hasInputImage);
-                          const nextAuto = resolveEffectiveMediaModel(
-                            getModelsFor('image', nextFilters),
-                            catalog?.status.routes,
-                            'image',
-                            'auto',
-                            nextFilters,
-                            providers,
-                          );
-                          const primaryNextFilter = nextFilters[0];
-                          const incompatibleExplicit = options.imageModelId !== 'auto'
-                            && Boolean(primaryNextFilter && effectiveImageModel && !primaryNextFilter(effectiveImageModel))
-                            && Boolean(nextAuto);
-                          const nextModelId = incompatibleExplicit ? 'auto' : options.imageModelId;
-                          const nextModel = nextModelId === 'auto' ? nextAuto : effectiveImageModel;
-                          if (nextModel?.id !== effectiveImageModel?.id || nextModelId !== options.imageModelId) {
-                            changeMediaSelection('image', effectiveImageModel, nextModel, {
-                              imageScene: sc.id,
-                              ...(nextModelId !== options.imageModelId ? { imageModelId: nextModelId } : {}),
-                            }, 'imageScene');
-                          } else {
-                            onChange({ imageScene: sc.id });
-                          }
-                          setOpenMenu(null);
-                        }}
-                      >
-                        <span className="om-sa-game-choice-visual" aria-hidden="true">
-                          <RemixIcon name={sc.icon} size={15} />
-                        </span>
-                        <span className="om-sa-game-choice-copy">
-                          <span className="om-sa-game-choice-title">
-                            <strong>{t(sc.label)}</strong>
-                          </span>
-                          <span>{t(sc.description)}</span>
-                        </span>
-                        <span className="om-sa-game-choice-check" aria-hidden="true">
-                          {selected && <RemixIcon name="check-line" size={15} />}
-                        </span>
-                      </Button>
-                    );
-                  })}
-                </div>
-              </div>
-            </Popover>
+            {imageSceneMenu}
 
             {/* Pill 3: Image Model */}
             {renderFloatingModelPill({
@@ -2494,6 +2395,7 @@ export function ModeComposerTopBar({
               hasInputImage={hasInputImage}
               openMenu={openMenu}
               disabled={disabled}
+              {...resolutionGateProps('image', effectiveImageModel)}
               onOpenMenuChange={next => setOpenMenu(next)}
               onChange={(nextParams, field) => onChange({ imageParams: nextParams }, field ? [`imageParams.${field}`] : [])}
             />
@@ -3022,6 +2924,7 @@ export function ModeComposerTopBar({
               hasInputImage={hasInputImage}
               openMenu={openMenu}
               disabled={disabled}
+              {...resolutionGateProps('video', effectiveVideoModel)}
               onOpenMenuChange={next => setOpenMenu(next)}
               onChange={(nextParams, field) => onChange({ videoParams: nextParams }, field ? [`videoParams.${field}`] : [])}
             />
@@ -3197,6 +3100,7 @@ export function ModeComposerTopBar({
           hasInputImage={hasInputImage}
           openMenu={openMenu}
           disabled={disabled}
+          {...resolutionGateProps('image', effectiveImageModel)}
           onOpenMenuChange={next => setOpenMenu(next)}
           onChange={(nextParams, field) => onChange({ imageParams: nextParams }, field ? [`imageParams.${field}`] : [])}
         />
@@ -3394,7 +3298,7 @@ export function ModeComposerTopBar({
   }
 
   if (modeId === 'game') {
-    const gameOrientation = effectiveGameOrientation(options);
+    const isGameFooter = gameSlot === 'footer', gameOrientation = effectiveGameOrientation(options);
     const displayedOrientation = gameOrientation ?? options.gameTemplate?.orientation ?? 'landscape';
     const isPortrait = displayedOrientation === 'portrait';
     const orientationLabel = t(isPortrait ? 'Portrait' : 'Landscape');
@@ -3435,11 +3339,11 @@ export function ModeComposerTopBar({
               type="button"
               className="om-sa-composer-top-pill"
               data-active={Boolean(selectedId) || openMenu === menuKey || undefined}
-              data-open={openMenu === menuKey || undefined}
+              data-open={openMenu === menuKey || undefined} data-ghost-trigger={isGameFooter ? '' : undefined}
               disabled={disabled}
             >
               <span key={selectedId ?? 'any'} className="om-sa-pill-swap">
-                {selectedCover ? (
+                {selectedCover && !isGameFooter ? (
                   <img className="om-sa-game-pill-thumb" data-genre-figure={menuKey === 'game-genre' || undefined} src={selectedCover} alt="" decoding="async" />
                 ) : fallbackIcon(13)}
                 <span className="om-sa-composer-top-pill-label">
@@ -3507,8 +3411,8 @@ export function ModeComposerTopBar({
     };
 
     return (
-      <div className="om-sa-composer-top-bar" role="group" aria-label={t('Game studio options')}>
-        {renderGameArtPicker({
+      <div className={isGameFooter ? 'om-sa-game-footer-controls' : 'om-sa-composer-top-bar'} role="group" aria-label={t('Game studio options')}>
+        {!isGameFooter && renderGameArtPicker({
           menuKey: 'game-genre',
           fallbackIcon: size => <RemixIcon name="stack-line" size={size} />,
           label: t('Genre'),
@@ -3554,7 +3458,7 @@ export function ModeComposerTopBar({
               type="button"
               className="om-sa-composer-top-pill"
               data-active={Boolean(gameOrientation) || openMenu === 'game-orientation' || undefined}
-              data-open={openMenu === 'game-orientation' || undefined}
+              data-open={openMenu === 'game-orientation' || undefined} data-ghost-trigger={isGameFooter ? '' : undefined}
               aria-description={t('Screen layout')}
               aria-haspopup="listbox"
               aria-expanded={openMenu === 'game-orientation'}
@@ -3702,10 +3606,45 @@ export function ModeComposerControls({
     return null;
   }
 
-  const durationLabel = (duration: string) => t('{count}s', { count: Number.parseInt(duration, 10) });
+  const durationLabel = (duration: string) => t('{count}s', { count: Number.parseFloat(duration) });
 
   const renderMotionParamsPopover = () => {
-    const motionSummary = `${options.motionAspect} · ${durationLabel(options.motionDuration)} · ${options.motionFps}`;
+    const durations = MOTION_DURATIONS.some(value => value === options.motionDuration)
+      ? MOTION_DURATIONS : [...MOTION_DURATIONS, options.motionDuration];
+    const frameRates = options.motionFps === '24fps'
+      ? ['24fps', '25fps', '30fps', '60fps'] as const
+      : ['25fps', '30fps', '60fps'] as const;
+    const parameterLabel = modeId === 'motion'
+      ? t('Parameter settings')
+      : `${options.motionAspect} · ${durationLabel(options.motionDuration)} · ${options.motionFps}`;
+    const renderChoices = <T extends string,>(
+      label: string,
+      choices: readonly T[],
+      selected: T,
+      select: (value: T) => void,
+      format: (value: T) => string = value => value,
+      ratios = false,
+    ) => (
+      <div className="om-sa-mode-field">
+        <div className="om-sa-param-field-head">
+          <span className="om-sa-popover-label">{label}</span>
+        </div>
+        <div className={`om-sa-popover-pills om-parameter-choices${ratios ? ' om-sa-ratio-pills' : ''}`}
+          role="group" aria-label={label}>
+          {choices.map(value => {
+            const box = ratios ? ratioPreviewBox(value) : null;
+            return (
+              <Button key={value} variant="plain" type="button" className="om-sa-popover-pill"
+                aria-pressed={selected === value} data-active={selected === value || undefined}
+                onClick={() => select(value)}>
+                {box && <span className="om-sa-ratio-mini" style={box} aria-hidden="true" />}
+                <span>{format(value)}</span>
+              </Button>
+            );
+          })}
+        </div>
+      </div>
+    );
     return (
       <Popover
         open={openMenu === 'params'}
@@ -3713,91 +3652,34 @@ export function ModeComposerControls({
         side="top"
         align="start"
         aria-label={t('Motion graphics parameters')}
-        className="om-sa-mode-popover"
+        className="om-sa-mode-popover om-sa-params-popover om-parameter-popover om-sa-motion-settings"
         trigger={
           <Button
             variant="plain"
             type="button"
             className="om-sa-mode-param-trigger"
+            data-motion-params={modeId === 'motion' || undefined}
             data-active={openMenu === 'params' || undefined}
             disabled={disabled}
           >
-            <RemixIcon name="movie-line" size={13} />
-            <span className="om-sa-mode-param-label">{motionSummary}</span>
-            <RemixIcon name="arrow-down-s-line" size={14} />
+            {modeId === 'motion'
+              ? <RemixIcon name="equalizer-line" size={16} />
+              : <RemixIcon name="movie-line" size={13} />}
+            <span className="om-sa-mode-param-label">{parameterLabel}</span>
+            {modeId !== 'motion' && <RemixIcon name="arrow-down-s-line" size={14} />}
           </Button>
         }
       >
         <div className="om-sa-mode-menu">
-          <div className="om-sa-mode-field">
-            <span className="om-sa-popover-label">{t('Aspect ratio')}</span>
-            <div className="om-sa-popover-pills">
-              {(['16:9', '9:16', '1:1', '4:5'] as const).map(ratio => (
-                <Button
-                  key={ratio}
-                  variant="plain"
-                  type="button"
-                  className="om-sa-popover-pill"
-                  aria-pressed={options.motionAspect === ratio}
-                  data-active={options.motionAspect === ratio || undefined}
-                  onClick={() => onChange({ motionAspect: ratio })}
-                >
-                  {ratio}
-                </Button>
-              ))}
-            </div>
+          <div className="om-sa-mode-menu-head">
+            <span className="om-sa-popover-label">{t('Parameters')}</span>
           </div>
-          <div className="om-sa-mode-field">
-            <span className="om-sa-popover-label">{t('Duration')}</span>
-            <div className="om-sa-popover-pills">
-              {MOTION_DURATIONS.map(dur => (
-                <Button
-                  key={dur}
-                  variant="plain"
-                  type="button"
-                  className="om-sa-popover-pill"
-                  aria-pressed={options.motionDuration === dur}
-                  data-active={options.motionDuration === dur || undefined}
-                  onClick={() => onChange({ motionDuration: dur })}
-                >
-                  {durationLabel(dur)}
-                </Button>
-              ))}
-            </div>
-          </div>
-          <div className="om-sa-mode-field">
-            <span className="om-sa-popover-label">{t('Frame rate & style')}</span>
-            <div className="om-sa-popover-pills">
-              {(['30fps', '60fps'] as const).map(fps => (
-                <Button
-                  key={fps}
-                  variant="plain"
-                  type="button"
-                  className="om-sa-popover-pill"
-                  aria-pressed={options.motionFps === fps}
-                  data-active={options.motionFps === fps || undefined}
-                  onClick={() => onChange({ motionFps: fps })}
-                >
-                  {fps}
-                </Button>
-              ))}
-            </div>
-            <div className="om-sa-popover-pills">
-              {(['kinetic', 'product', 'editorial', 'minimal'] as const).map(style => (
-                <Button
-                  key={style}
-                  variant="plain"
-                  type="button"
-                  className="om-sa-popover-pill"
-                  aria-pressed={options.motionStyle === style}
-                  data-active={options.motionStyle === style || undefined}
-                  onClick={() => onChange({ motionStyle: style })}
-                >
-                  {t(MOTION_STYLE_LABELS[style])}
-                </Button>
-              ))}
-            </div>
-          </div>
+          {renderChoices(t('Aspect ratio'), ['16:9', '9:16', '1:1', '4:5'] as const, options.motionAspect,
+            motionAspect => onChange({ motionAspect }), undefined, true)}
+          {renderChoices(t('Duration'), durations, options.motionDuration,
+            motionDuration => onChange({ motionDuration }), durationLabel)}
+          {renderChoices(t('Frame rate'), frameRates, options.motionFps,
+            motionFps => onChange({ motionFps }))}
         </div>
       </Popover>
     );

@@ -264,7 +264,8 @@ export function createOneTapRateLimiter(
 
 interface OneTapLifecycleOptions {
   app: Hono<AuthEnv>;
-  cache: Pick<AuthKeyValueCache, 'get' | 'del'> | undefined;
+  cache: Pick<AuthKeyValueCache, 'get' | 'del' | 'getdel'> | undefined;
+  onConfirmed: (tokenHash: string) => Promise<void>;
   authRateLimiter: WindowedRateLimiter | undefined;
   trustProxyHops: number;
   expectedOrigin: string;
@@ -317,7 +318,10 @@ export function mountOneTapLifecycleRoutes(options: OneTapLifecycleOptions): voi
       const hash = sha256Hex(value);
       const binding = await cache.get(oneTapSessionBindingCacheKey(sha256Hex(token)));
       if (binding && JSON.parse(binding).bindingHash === hash && !await isOneTapBindingRevoked(hash)) {
-        await cache.del(oneTapExplicitChallengeKey(hash));
+        // Only the request consuming the pending confirmation can grant sync quota.
+        const key = oneTapExplicitChallengeKey(hash);
+        if (await cache.getdel?.(key)) await options.onConfirmed(sha256Hex(token));
+        else await cache.del(key);
         c.header('Set-Cookie', clearCookie(cookieName, secureCookie, '/auth'));
       }
     }

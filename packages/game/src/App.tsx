@@ -20,6 +20,7 @@ import { createGameTracking } from "./host/tracking";
 import { activeGameProject } from "./host/chrome/projects";
 import { createRuntimeConfig } from "./host/api/config";
 import { createGameApi } from "./host/api";
+import { applyHostApiPrefix } from "./host/api/paths";
 import { createGameRoute, knownPage, legacyGameRedirect, navigateShell, relativeGamePath } from "./host/router/routes";
 import { useGameHost } from "./host/context";
 import { GuestSignInLayer } from "./GuestSignInLayer";
@@ -77,6 +78,8 @@ export async function mount(el: HTMLElement, ctx: MountContext): Promise<MountHa
   let host: BoundGameHost | undefined;
   let project: ReturnType<typeof activeGameProject> | undefined;
   let workspace: typeof import("./GameWorkspace") | undefined;
+  // Read the optional field without requiring a newer contracts release.
+  applyHostApiPrefix((ctx as MountContext & { apiPrefix?: unknown }).apiPrefix);
   const cleanups: Array<() => void> = [];
 
   async function dispose() {
@@ -147,7 +150,7 @@ export async function mount(el: HTMLElement, ctx: MountContext): Promise<MountHa
     const popupSignIn = await createPopupSignIn(ctx.bridge, sdk, signal);
     const account = await createGameAccount({
       session, billing, chrome, basePath, signal, billingEnabled: sdk.available("billing@1"), popupSignIn,
-      signInChrome: attempt => withInvokeOptions(sdk, { signal: AbortSignal.any([signal, attempt]) }).chrome,
+      signInChrome: attempt => withInvokeOptions(sdk, { signal: attempt }).chrome,
       billingReturn: entry.billingReturn,
       onUnavailable(kind) {
         if (feedback.unavailable) feedback.unavailable(kind);

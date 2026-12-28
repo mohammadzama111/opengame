@@ -13,6 +13,7 @@ import type { Logger } from '../infra/logger.ts';
 import { isCloudError } from '../contracts/errors.ts';
 import { isCloudBridgeEnabled, type AppConfig } from '../infra/config.ts';
 import { gatewayCallContextFromAuth, type PlatformModelGateway } from '../services/model-gateway.ts';
+import { clearMediaBalanceCircuit, type MediaBalanceCircuitRedis } from '../services/media-balance-circuit.ts';
 
 export interface AccountRoutesDeps {
   config: AppConfig;
@@ -21,6 +22,7 @@ export interface AccountRoutesDeps {
   cache?: AuthKeyValueCache;
   logger?: Logger;
   upgradeHandoffEnabled?: boolean;
+  balanceCircuitRedis?: MediaBalanceCircuitRedis;
 }
 
 /**
@@ -56,6 +58,10 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
         deps.gateway.listMediaModels(gatewayCtx, { refresh }).catch(() => null),
       ]);
 
+      if (billing && !billing.unavailable && billing.hasBalance === true) {
+        await clearMediaBalanceCircuit(auth.workspaceId, { redis: deps.balanceCircuitRedis });
+      }
+
       return c.json({
         authenticated: true,
         authMode: auth.authMode,
@@ -77,6 +83,7 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
               slug: activeWorkspace.slug,
               name: activeWorkspace.name,
               role: auth.role,
+              workspaceType: activeWorkspace.workspaceType ?? auth.workspaceType ?? 'personal',
               externalWorkspaceId: activeWorkspace.externalWorkspaceId,
             }
           : {
@@ -84,6 +91,7 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
               slug: 'workspace',
               name: 'Workspace',
               role: auth.role,
+              workspaceType: auth.workspaceType ?? 'personal',
               externalWorkspaceId: auth.externalWorkspaceId ?? null,
             },
         workspaces,

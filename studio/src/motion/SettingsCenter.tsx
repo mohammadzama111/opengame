@@ -2,7 +2,6 @@ import { BrandLogo } from '../../../packages/design-system/react/BrandLogo';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { readTrackingRuntimeConfigFromDocument } from '../../../shared/tracking-runtime-config';
-import '../../../packages/design-system/studio/mcp.css';
 import '../../../packages/design-system/studio/discovery.css';
 import { Button } from 'open-design-ui/button';
 import * as tracking from './pageTracking';
@@ -29,6 +28,7 @@ import { AgentSettings, DefaultAgentCard } from './AgentSettings';
 import { DiagnosticExport } from './DiagnosticExport';
 import { discord, feishu } from './CommunityLink';
 import { GITHUB_REPOSITORY, repositorySupportLinks } from './githubRepository';
+import { openDesignLocalizedUrl } from './navigationUrls';
 import { SettingsSurfaceBoundary } from './SettingsSurfaceBoundary';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useToast } from '../hooks/useToast';
@@ -278,7 +278,12 @@ function ResourceSettings({ about, openConnections }: { about: boolean; openConn
     });
     return () => { active = false; };
   }, [desktopApp, cloud]);
-  const links = [{ label: 'Documentation', href: `${GITHUB_REPOSITORY}/tree/main/docs`, icon: 'file-text-line' }, ...repositorySupportLinks, { label: 'View source code', href: GITHUB_REPOSITORY, icon: 'code-s-slash-line' }];
+  const links = [
+    { label: 'Documentation', href: `${GITHUB_REPOSITORY}/tree/main/docs`, icon: 'file-text-line' },
+    { label: "What's new", href: openDesignLocalizedUrl(locale, '/updates/'), icon: 'history-line' },
+    ...repositorySupportLinks,
+    { label: 'View source code', href: GITHUB_REPOSITORY, icon: 'code-s-slash-line' },
+  ];
   const updateStatusLabel =
     updater.state?.status === 'available'
       ? t('Update available: {version}', { version: updater.state.availableVersion || '' })

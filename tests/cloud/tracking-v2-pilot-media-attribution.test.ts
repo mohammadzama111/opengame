@@ -409,6 +409,172 @@ test('OPEND-7446: synchronous opendesign_capability_run failures extract selecte
   }
 });
 
+test('OPEND-7941: accurate duration_ms via remoteTaskId, 5s negative clock-skew fallback, upper clamp, save-failure preservation, and 3D multi-step isolation', () => {
+  const createdAt = 1_700_000_000_000;
+  const waitAllAt = createdAt + 183_000; // Agent coded for 3 minutes before calling wait_all.
+
+  const observedByTaskId = new Map([
+    ['amr-aud-1', { completedAtMs: createdAt + 3_200, observedAcceptedAtMs: createdAt + 100 }],
+    ['amr-aud-fail', { completedAtMs: createdAt + 2_400, observedAcceptedAtMs: createdAt + 50 }],
+    ['amr-aud-cancel', { completedAtMs: createdAt + 1_100, observedAcceptedAtMs: createdAt + 20 }],
+    // Small negative clock skew (BFF clock 1.5s behind Pilot clock): completedAtMs < createdAt by 1500ms,
+    // while same-clock BFF elapsed (completedAtMs - observedAcceptedAtMs) is 2600ms.
+    ['amr-skew-small', { completedAtMs: createdAt - 1_500, observedAcceptedAtMs: createdAt - 4_100 }],
+    // Large negative clock skew (> 5000ms) falls back to updatedAt - createdAt.
+    ['amr-skew-large', { completedAtMs: createdAt - 8_000, observedAcceptedAtMs: createdAt - 10_000 }],
+    // Positive clock skew past updatedAt clamps to updatedAt - createdAt.
+    ['amr-skew-high', { completedAtMs: createdAt + 250_000, observedAcceptedAtMs: createdAt }],
+    // 3D base step completed in 10s, while final retarget task has a distinct remoteTaskId.
+    ['amr-3d-base', { completedAtMs: createdAt + 10_000, observedAcceptedAtMs: createdAt }],
+  ]);
+
+  const events = extractPilotMediaGenerationEvents({
+    chatId: 'chat-7941',
+    turnId: 'turn-7941',
+    callId: 'wait-all-1',
+    tool: 'opendesign_job_read',
+    args: { action: 'wait_all' },
+    output: {
+      jobs: [
+        {
+          id: 'job-aud-1',
+          remoteTaskId: 'amr-aud-1',
+          modality: 'audio',
+          capabilityId: 'sound-effects',
+          state: 'completed',
+          createdAt,
+          updatedAt: waitAllAt,
+        },
+        {
+          id: 'job-aud-fail',
+          remoteTaskId: 'amr-aud-fail',
+          modality: 'audio',
+          capabilityId: 'music',
+          state: 'failed',
+          errorCode: 'provider_error',
+          error: 'Upstream audio failure',
+          createdAt,
+          updatedAt: waitAllAt,
+        },
+        {
+          id: 'job-aud-cancel',
+          remoteTaskId: 'amr-aud-cancel',
+          modality: 'audio',
+          capabilityId: 'speech',
+          state: 'cancelled',
+          createdAt,
+          updatedAt: waitAllAt,
+        },
+        {
+          id: 'job-save-fail',
+          remoteTaskId: 'amr-aud-1',
+          modality: 'audio',
+          capabilityId: 'sound-effects',
+          state: 'failed',
+          errorCode: 'media_save_failed',
+          error: 'Disk write failed',
+          createdAt,
+          updatedAt: waitAllAt,
+        },
+        {
+          id: 'job-skew-small',
+          remoteTaskId: 'amr-skew-small',
+          modality: 'image',
+          capabilityId: 'text-to-image',
+          state: 'completed',
+          createdAt,
+          updatedAt: waitAllAt,
+        },
+        {
+          id: 'job-skew-large',
+          remoteTaskId: 'amr-skew-large',
+          modality: 'image',
+          capabilityId: 'text-to-image',
+          state: 'completed',
+          createdAt,
+          updatedAt: waitAllAt,
+        },
+        {
+          id: 'job-skew-high',
+          remoteTaskId: 'amr-skew-high',
+          modality: 'image',
+          capabilityId: 'text-to-image',
+          state: 'completed',
+          createdAt,
+          updatedAt: waitAllAt,
+        },
+        {
+          id: 'job-3d-retarget',
+          remoteTaskId: 'amr-3d-retarget',
+          modality: '3d',
+          capabilityId: '3d-asset',
+          state: 'completed',
+          createdAt,
+          updatedAt: createdAt + 45_000,
+        },
+        {
+          id: 'job-direct-ts',
+          remoteTaskId: 'amr-direct-1',
+          modality: 'image',
+          capabilityId: 'text-to-image',
+          state: 'completed',
+          createdAt,
+          completedAt: createdAt + 4_500,
+          updatedAt: waitAllAt,
+        },
+      ],
+    },
+    ok: true,
+    durationMs: 500,
+    boundProjects: [],
+    activeArtifacts: [],
+    knownRemoteCompletedAtByTaskId: observedByTaskId,
+  });
+
+  const byId = new Map(events.map(ev => [ev.generationId, ev]));
+  assert.equal(byId.get('pilot:job:job-aud-1')?.durationMs, 3_200);
+  assert.equal(byId.get('pilot:job:job-aud-fail')?.durationMs, 2_400);
+  assert.equal(byId.get('pilot:job:job-aud-cancel')?.durationMs, 1_100);
+  // Save failures preserve updatedAt - createdAt rather than remote generation finish time.
+  assert.equal(byId.get('pilot:job:job-save-fail')?.failureStage, 'save');
+  assert.equal(byId.get('pilot:job:job-save-fail')?.durationMs, 183_000);
+  // Bounded <= 5s negative clock skew uses same-clock BFF elapsed (2600ms) instead of 183000ms.
+  assert.equal(byId.get('pilot:job:job-skew-small')?.durationMs, 2_600);
+  // > 5s negative skew falls back to updatedAt - createdAt.
+  assert.equal(byId.get('pilot:job:job-skew-large')?.durationMs, 183_000);
+  // Positive skew above updatedAt clamps to updatedAt - createdAt.
+  assert.equal(byId.get('pilot:job:job-skew-high')?.durationMs, 183_000);
+  // 3D retarget job is NOT contaminated by base task's completion timestamp.
+  assert.equal(byId.get('pilot:job:job-3d-retarget')?.durationMs, 45_000);
+  // Direct PR 2 completedAt on job record works cleanly.
+  assert.equal(byId.get('pilot:job:job-direct-ts')?.durationMs, 4_500);
+
+  // Outer output.taskId fallback works for single-job payload.
+  const [singleWithOuterTaskId] = extractPilotMediaGenerationEvents({
+    chatId: 'chat-7941',
+    turnId: 'turn-7941',
+    callId: 'single-1',
+    tool: 'opendesign_job_read',
+    output: {
+      taskId: 'amr-aud-1',
+      job: {
+        id: 'job-outer-task',
+        modality: 'audio',
+        capabilityId: 'sound-effects',
+        state: 'completed',
+        createdAt,
+        updatedAt: waitAllAt,
+      },
+    },
+    ok: true,
+    durationMs: 200,
+    boundProjects: [],
+    activeArtifacts: [],
+    knownRemoteCompletedAtByTaskId: observedByTaskId,
+  });
+  assert.equal(singleWithOuterTaskId?.durationMs, 3_200);
+});
+
 test('OPEND-7848: maps reference_image_read_failed to validation storage_failed infra instead of unknown_error', () => {
   for (const output of [
     { ok: false, category: 'reference_image_read_failed', error: 'Failed to read staged reference image' },
@@ -430,5 +596,98 @@ test('OPEND-7848: maps reference_image_read_failed to validation storage_failed 
     assert.equal(ev.failureStage, 'validation');
     assert.equal(ev.failureCode, 'storage_failed');
     assert.equal(ev.failureCategory, 'infra');
+  }
+});
+
+test('OPEND-8683: maps AMR #2574 signup-grant and unconfirmed media submission error codes while preserving upstream_error_code', async () => {
+  const { classifyMediaGenerationFailure } = await import('../../src/workers/media-generate-failure.ts');
+  const cases = [
+    {
+      code: 'signup_grant_unsupported_operation',
+      category: 'permission_denied',
+      error: 'Reference images require a paid plan.',
+      expectedStage: 'validation',
+      expectedCode: 'entitlement_required',
+      expectedCategory: 'user',
+    },
+    {
+      code: 'signup_grant_unavailable',
+      category: 'permission_denied',
+      error: 'Signup credit is no longer available for this image.',
+      expectedStage: 'upstream',
+      expectedCode: 'insufficient_balance',
+      expectedCategory: 'user',
+    },
+    {
+      code: 'signup_grant_required',
+      category: undefined,
+      error: 'This model requires a signup grant.',
+      expectedStage: 'upstream',
+      expectedCode: 'entitlement_required',
+      expectedCategory: 'user',
+    },
+    {
+      code: 'tier_request_kind_not_entitled',
+      category: undefined,
+      error: 'Your current plan does not include video generation.',
+      expectedStage: 'upstream',
+      expectedCode: 'entitlement_required',
+      expectedCategory: 'user',
+    },
+    {
+      code: 'workspace_task_lease_unavailable',
+      category: undefined,
+      error: 'Workspace task lease check temporarily unavailable.',
+      expectedStage: 'upstream',
+      expectedCode: 'upstream_error',
+      expectedCategory: 'infra',
+    },
+    {
+      code: 'paid_media_quote_unavailable',
+      category: undefined,
+      error: 'Could not retrieve paid media quote.',
+      expectedStage: 'upstream',
+      expectedCode: 'upstream_error',
+      expectedCategory: 'infra',
+    },
+    {
+      code: 'media_submit_unconfirmed',
+      category: undefined,
+      error: 'Media submission receipt could not be confirmed.',
+      expectedStage: 'upstream',
+      expectedCode: 'upstream_error',
+      expectedCategory: 'infra',
+    },
+  ] as const;
+
+  for (const item of cases) {
+    const [ev] = extractPilotMediaGenerationEvents({
+      chatId: 'chat-grant-8683',
+      turnId: 'turn-grant-8683',
+      callId: `call-${item.code}`,
+      tool: 'opendesign_capability_run',
+      args: { requestId: `req-${item.code}`, capabilityId: 'text-to-image', model: 'opendesign:gpt-image-2.6-flare' },
+      output: {
+        ok: false,
+        code: item.code,
+        ...(item.category ? { category: item.category } : {}),
+        error: item.error,
+      },
+      ok: false,
+      durationMs: 42,
+      boundProjects: [],
+      activeArtifacts: [],
+    });
+    assert.ok(ev, item.code);
+    assert.equal(ev.outcome, 'failure', item.code);
+    assert.equal(ev.failureStage, item.expectedStage, item.code);
+    assert.equal(ev.failureCode, item.expectedCode, item.code);
+    assert.equal(ev.failureCategory, item.expectedCategory, item.code);
+    assert.equal(ev.upstreamErrorCode, item.code, `${item.code} must preserve upstream_error_code`);
+
+    const workerMapped = classifyMediaGenerationFailure(item.code, 'upstream', false, { upstreamCode: item.code });
+    assert.equal(workerMapped.failureStage, item.expectedStage, `worker stage for ${item.code}`);
+    assert.equal(workerMapped.failureCode, item.expectedCode, `worker code for ${item.code}`);
+    assert.equal(workerMapped.failureCategory, item.expectedCategory, `worker category for ${item.code}`);
   }
 });

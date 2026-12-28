@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
+import { typeInComposer, isTemplateCatalogRequest, checkSceneFilters, checkTemplateReplacement } from './motionComposer.test-utils';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { onTestFinished, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GameCard } from '../../../shared/game-contract';
 import type { SuperAgentArtifact, SuperAgentChat, SuperAgentChatSummary, SuperAgentResourceCatalog } from '../../../shared/super-agent';
 import { createSampleResources } from './fixtures/workspaceResources';
-import { watchGameHeroCovers } from './fixtures/gameHeroCovers';
 import { NearScreenIntersectionObserver } from '../hooks/intersectionObserverTestUtils';
 import { I18nProvider } from '../i18n/I18n';
 import { ensureLocaleLoaded, translate } from '../i18n/messages';
@@ -987,51 +987,6 @@ function getComposerEditor(rootEl: ParentNode = container): HTMLElement {
   return rootEl.querySelector<HTMLElement>('.om-sa-composer .om-sa-composer-editor')!;
 }
 
-async function typeInComposer(editor: HTMLElement, text: string, options?: { clear?: boolean }) {
-  await act(async () => {
-    editor.focus();
-    await Promise.resolve();
-    if (options?.clear) {
-      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
-      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
-      await Promise.resolve();
-    }
-    // Sync happy-dom DOM selection to the end of the last paragraph/text node so Lexical's onInput matches the active node
-    const doc = editor.ownerDocument;
-    const sel = doc.getSelection();
-    if (sel) {
-      const walker = doc.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-      let lastText: Node | null = null;
-      let cur = walker.nextNode();
-      while (cur) {
-        if (!cur.parentElement?.closest('.om-sa-inline-mention')) lastText = cur;
-        cur = walker.nextNode();
-      }
-      const p = editor.querySelector('p:last-of-type') ?? editor;
-      const range = doc.createRange();
-      if (lastText) {
-        const prev = lastText.textContent ?? '';
-        lastText.textContent = `${prev}${text}`;
-        range.setStart(lastText, prev.length + text.length);
-      } else {
-        range.setStart(p, p.childNodes.length);
-      }
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      doc.dispatchEvent(new Event('selectionchange'));
-    }
-    editor.dispatchEvent(
-      new InputEvent('input', {
-        inputType: 'insertText',
-        data: text,
-        bubbles: true,
-      }),
-    );
-    await Promise.resolve();
-  });
-}
-
 it.each([
   ['Product launch film', 'Introduce our headphones in 30 seconds.', 'motion', 'motion-46f34492-8ba1-4ba5-ac6e-4b4a13c80373'],
   ['Interactive brand site', 'Replace the properties with boutique hotels.', 'design', 'velar-luxury-real-estate'],
@@ -1096,9 +1051,9 @@ it('renders Super Agent empty home with the Design Studio attachment menu and ad
   expect(container.querySelector('.om-sa-stream > .om-sa-composer-placement')).toBeNull();
   expect(container.querySelector('.om-sa-home canvas')).toBeNull();
   expect(container.querySelector('.om-sa-home')?.textContent).not.toContain('My creations');
-  expect([...container.querySelectorAll('.om-sa-starter-card strong')].map(node => node.textContent)).toEqual([
-    'One sentence.\nOne mini-game.', 'Design Studio', 'Interactive Prototype', 'HappyWan',
-    'Motion Studio', 'Product launch film', 'Video reproduction',
+  expect([...container.querySelectorAll('.om-sa-starter-card')].map(node => node.querySelector('strong')?.textContent ?? node.getAttribute('aria-label'))).toEqual([
+    'One sentence.\nOne mini-game.', 'Video reproduction', 'Design Studio', 'HappyWan',
+    'Motion Studio', 'Seedance 2.6', 'Interactive Prototype',
   ]);
 
   // No standalone Resources entry button in the stream header
@@ -1350,7 +1305,8 @@ it('shows Chinese image controls and keeps the design draft while docking the co
   const example = container.querySelector<HTMLButtonElement>('.om-sa-showcase-card')!;
   expect(example.textContent).toContain('GPT Image 2.6 · 图片');
   const composer = getComposerEditor(container);
-  expect(composer.getAttribute('data-placeholder')).toBe('描述你想生成的海报、插画、产品视觉图或参考修图需求…');
+  expect(composer.getAttribute('data-placeholder')).toMatch(/[\u3400-\u9fff]/u);
+  expect(container.querySelector('.om-sa-example-hint')?.textContent).toContain('Tab');
   await act(async () => example.click());
   expect(composer.textContent).toMatch(/[\u3400-\u9fff]/u);
   // Generic image/design template cards trigger the light sweep only, not the game Remix border glow.
@@ -1360,9 +1316,7 @@ it('shows Chinese image controls and keeps the design draft while docking the co
   const group = container.querySelector('.om-sa-mode-composer-group')!;
   const slot = group.querySelector<HTMLElement>('.om-sa-dock-slot')!;
   expect(slot.contains(composer)).toBe(true);
-  const exampleRow = slot.nextElementSibling!;
-  expect(exampleRow.querySelectorAll('.om-sa-prompt-starter-card')).toHaveLength(3);
-  expect(exampleRow.lastElementChild?.textContent).toBe('随机灵感');
+  expect(group.querySelector('.om-sa-prompt-starters')).toBeNull();
   expect(group.nextElementSibling?.querySelector('h3')?.textContent).toBe('探索模板');
   const scroll = container.querySelector<HTMLElement>('.om-sa-messages')!;
   Object.defineProperty(scroll, 'clientHeight', { value: 600 });
@@ -1502,12 +1456,41 @@ it('shows the localized Game Studio capsule with Game selected and preserves the
   expect(getComposerEditor(container).textContent).toBe(draft);
 });
 
-it('replaces only the previous Motion template prompt below the user draft without attaching either template', async () => {
+it('follows the selected Motion scene without overriding manual template browsing or the draft', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
-    if (String(input).startsWith('/motion-api/template-catalog?')) {
+    if (isTemplateCatalogRequest(input)) {
       return Response.json({ next: null, items: [
-        { id: 'product', title: 'Product reveal', description: 'Reveal the product.', styleDescription: 'Use soft light.', tags: [] },
+        { id: 'film', title: 'Launch film', uses: ['Product launch'], tags: ['Text animation'], ratio: '9:16' },
+        { id: 'mark', title: 'Logo reveal', uses: ['Brand promotion'], tags: [] },
+        { id: 'type', title: 'Type sequence', styles: ['Text animation'], tags: [] },
+        { id: 'demo', title: 'Demo', uses: ['Product demo'], tags: [] },
+        { id: 'other', title: 'Fundraising', uses: ['Fundraising'], tags: [] },
+      ] });
+    }
+    return originalFetch(input, init);
+  };
+  await act(async () => {
+    root.render(
+      <I18nProvider initialLocale="en">
+        <SuperAgentWorkspace active chatId={null} requestedMode="motion" onChatIdChange={vi.fn()}
+          onOpenDesignProject={vi.fn()} onOpenMotionProject={vi.fn()} onOpenAsset={vi.fn()}
+          onOpenBrandKit={vi.fn()} onOpenAgentSettings={vi.fn()} onOpenMcp={vi.fn()} />
+      </I18nProvider>,
+    );
+  });
+  await flush();
+  const draft = getComposerEditor();
+  await typeInComposer(draft, 'Keep the colors.');
+  await checkSceneFilters(container, draft);
+});
+
+it('replaces the Motion template chip and prompt together while preserving the user draft', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    if (isTemplateCatalogRequest(input)) {
+      return Response.json({ next: null, items: [
+        { id: 'product', kind: 'prism', title: 'Product reveal', uses: ['Product launch'], description: 'Reveal the product.', styleDescription: 'Use soft light.', tags: [] },
         { id: 'paper', title: 'Paper collage', description: 'Animate paper cutouts.', tags: [] },
       ] });
     }
@@ -1526,30 +1509,10 @@ it('replaces only the previous Motion template prompt below the user draft witho
   const draft = getComposerEditor();
   const [first, second] = container.querySelectorAll<HTMLButtonElement>('.om-sa-showcase-card');
   await typeInComposer(draft, 'Keep my brand colors.');
-  await act(async () => first.click());
-  expect(draft.querySelector('p:first-child')?.textContent).toBe('Keep my brand colors.');
-  expect(draft.textContent).toMatch(/Reveal the product\.\s*Use soft light\./);
-  for (let click = 0; click < 2; click++) {
-    await act(async () => second.click());
-    expect([...draft.querySelectorAll('p')].map(p => p.textContent)).toEqual(['Keep my brand colors.', 'Animate paper cutouts.']);
-    expect(container.querySelector('.om-sa-attachment-chip')).toBeNull();
-    expect(container.querySelector('.om-sa-showcase-card[aria-pressed]')).toBeNull();
-  }
+  await checkTemplateReplacement(container, draft, first, second);
 });
 
-it('limits Motion attachments to uploads, workspace assets and projects, and brand kits', async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const url = new URL(String(input), location.origin);
-    if (url.pathname === `${SUPER_AGENT_API}/resources`) {
-      const kind = url.searchParams.get('kind');
-      const items = kind === 'motion-project'
-        ? [{ id: 'film', kind: 'motion-project', title: 'Product teaser' }]
-        : sampleResources.items.filter(item => item.kind === kind);
-      return Response.json({ ...sampleResources, items });
-    }
-    return originalFetch(input, init);
-  };
+it('keeps the Motion media picker and parameters without a second plus button', async () => {
   await act(async () => {
     root.render(
       <I18nProvider initialLocale="en">
@@ -1560,44 +1523,22 @@ it('limits Motion attachments to uploads, workspace assets and projects, and bra
     );
   });
   await flush();
-  const plus = container.querySelector<HTMLButtonElement>('[data-mention-trigger="plus"]')!;
-  const rows = () => [...document.querySelectorAll<HTMLButtonElement>('.om-sa-mention-row')];
-  const labels = () => rows().map(row => row.querySelector('strong')?.textContent);
-  const hover = async (row: HTMLButtonElement) => {
-    await act(async () => {
-      row.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
-      row.dispatchEvent(new MouseEvent('mouseenter'));
-      row.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-    });
-  };
-  await act(async () => plus.click());
-  const actions = ['Upload files…', 'Attach folder…', 'Select from workspace', 'Brand Kits'];
-  expect(labels()).toEqual(actions);
-  expect(document.querySelector('.om-sa-mention-search')).toBeNull();
-  for (const [index, selector] of ['input[type="file"]:not([webkitdirectory])', 'input[webkitdirectory]'].entries()) {
-    const picker = container.querySelector<HTMLInputElement>(`.om-sa-composer ${selector}`)!;
-    const openPicker = vi.spyOn(picker, 'click').mockImplementation(() => {});
-    await act(async () => rows()[index].click());
-    expect(openPicker).toHaveBeenCalledOnce();
-    expect(rows()).toHaveLength(0);
-    await act(async () => plus.click());
-  }
-  await hover(rows()[2]);
-  await vi.waitFor(() => expect(labels()).toEqual([...actions, 'Hero Backdrop', 'Product teaser']));
-  await act(async () => rows()[3].click());
-  await vi.waitFor(() => expect(labels()).toEqual([...actions, 'Vercel']));
-  const search = document.querySelector<HTMLInputElement>('.om-sa-mention-menu[data-flyout] input')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Ver');
-    search.dispatchEvent(new Event('input', { bubbles: true }));
+  const panel = container.querySelector<HTMLElement>('[data-odui-component="prompt-input"]')!;
+  expect(panel.contains(getComposerEditor())).toBe(true);
+  expect(panel.querySelector('textarea')?.disabled).toBe(true);
+  expect(panel.querySelectorAll('[contenteditable="true"]')).toHaveLength(1);
+  expect(container.querySelector('[data-mention-trigger="plus"]')).toBeNull();
+  expect(container.querySelector('[data-motion-params]')).not.toBeNull();
+  const media = container.querySelector<HTMLButtonElement>('.om-sa-motion-media-add')!;
+  await act(async () => media.click());
+  await vi.waitFor(() => {
+    const menu = document.querySelector('[role="menu"]');
+    expect(menu?.textContent).toContain('Upload files');
+    expect(menu?.textContent).toContain('Add from asset library');
   });
-  expect(rows()[3].getAttribute('aria-selected')).toBe('true');
-  await vi.waitFor(() => expect(labels()).toEqual([...actions, 'Vercel']));
-  await act(async () => rows()[4].click());
-  expect(getComposerEditor().querySelector('.om-sa-inline-mention')?.textContent).toContain('Vercel');
 });
 
-it.each(['motion', 'media'] as const)('keeps the %s dropdown limited to video models and supports editable templates', async requestedMode => {
+it.each(['motion', 'media'] as const)('shows the correct %s controls and supports editable templates', async requestedMode => {
   const fallbackFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = String(input);
@@ -1647,38 +1588,26 @@ it.each(['motion', 'media'] as const)('keeps the %s dropdown limited to video mo
   const parameters = () => container.querySelector('.om-sa-mode-param-trigger')?.textContent;
 
   if (requestedMode === 'motion') {
-    expect(bar.querySelectorAll('.om-sa-composer-top-pill')).toHaveLength(1);
-    expect(engineTrigger().textContent).toContain('Motion graphics');
-    expect(parameters()).toContain('30fps');
-    await act(async () => engineTrigger().click());
-    await flush();
-    const aiVideoPill = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Generation method"] button')].find(
-      b => b.textContent?.includes('AI Video'),
-    )!;
-    expect(aiVideoPill).toBeTruthy();
-    await act(async () => aiVideoPill.click());
-    await flush();
-  }
-
-  expect(engineTrigger().textContent).toContain('AI Video');
-  const modelTrigger = () => bar.querySelectorAll<HTMLButtonElement>('.om-sa-composer-top-pill')[1];
-  const label = () => modelTrigger().querySelector('.om-sa-composer-top-pill-label')?.textContent;
-  expect(label()).toBe('Fixture Video');
-  expect(modelTrigger().hasAttribute('data-active')).toBe(true);
-  expect(modelTrigger().querySelector('.om-sa-mode-param-avatar .om-avatar')).toBeTruthy();
-
-  await act(async () => modelTrigger().click());
-  const options = [...document.querySelectorAll<HTMLButtonElement>('.om-sa-mode-model-row')];
-  expect(options.map(option => option.querySelector('strong')?.textContent)).toEqual(['Auto (Recommended)', 'Alternate Video', 'Fixture Video']);
-  expect(options[0].getAttribute('aria-selected')).toBe('true');
-
-  await act(async () => options[1].click());
-  expect(label()).toBe('Alternate Video');
-  expect(bar.textContent).toContain('5s');
-
-  if (requestedMode === 'motion') {
+    expect(bar).toBeNull();
+    expect(parameters()).toBe('Parameter settings');
     await typeInComposer(getComposerEditor(), 'Use @');
   } else {
+    expect(engineTrigger().textContent).toContain('AI Video');
+    const modelTrigger = () => bar.querySelectorAll<HTMLButtonElement>('.om-sa-composer-top-pill')[1];
+    const label = () => modelTrigger().querySelector('.om-sa-composer-top-pill-label')?.textContent;
+    expect(label()).toBe('Fixture Video');
+    expect(modelTrigger().hasAttribute('data-active')).toBe(true);
+    expect(modelTrigger().querySelector<HTMLElement>('.om-sa-mode-param-avatar [data-slot="avatar"]')?.style.width).toBe('16px');
+
+    await act(async () => modelTrigger().click());
+    const options = [...document.querySelectorAll<HTMLButtonElement>('.om-sa-mode-model-row')];
+    expect(options.map(option => option.querySelector('strong')?.textContent)).toEqual(['Auto (Recommended)', 'Alternate Video', 'Fixture Video']);
+    expect(options[0].getAttribute('aria-selected')).toBe('true');
+
+    await act(async () => options[1].click());
+    expect(label()).toBe('Alternate Video');
+    expect(bar.textContent).toContain('5s');
+
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Attach workspace resources"]')!.click());
   }
   await vi.waitFor(async () => {
@@ -1688,8 +1617,8 @@ it.each(['motion', 'media'] as const)('keeps the %s dropdown limited to video mo
   await act(async () => {
     [...document.querySelectorAll<HTMLButtonElement>('.om-sa-mention-row')].find(r => r.textContent?.includes('Editable timeline'))!.click();
   });
-  expect(engineTrigger().textContent).toContain('Motion graphics');
-  expect(parameters()).toContain('30fps');
+  if (requestedMode === 'media') expect(engineTrigger().textContent).toContain('Motion graphics');
+  expect(parameters()).toBe(requestedMode === 'motion' ? 'Parameter settings' : '16:9 · 15s · 30fps');
 });
 
 it('displays active conversation, tool steps, approvals, and multi-tab Artifact Viewer with Preview/Code switching', async () => {
@@ -3092,31 +3021,27 @@ async function renderCloudModelPicker(storedModel: string | undefined, options: 
   onTurn?: (body: unknown) => void;
   gameMode?: boolean;
   runtimesAfterChat?: boolean;
+  preview?: () => boolean;
   extraModel?: { id: string; label: string };
 } = {}) {
-  const shell = document.createElement('meta');
-  shell.name = 'openmotion-runtime';
-  shell.content = 'cloud-diskless';
+  const shell = Object.assign(document.createElement('meta'), { name: 'openmotion-runtime', content: 'cloud-diskless' });
   document.head.append(shell);
   onTestFinished(() => shell.remove());
   clearSuperAgentCache();
-  const models = [
-    { id: 'provider/a', label: 'Model A', default: true },
-    { id: 'provider/b', label: 'Model B' },
-    { id: 'provider/c', label: 'Model C' },
-    ...(options.extraModel ? [options.extraModel] : []),
-  ];
-  const agent = { id: 'pilot', label: 'Pilot', installed: true, auth: 'signed-in', models };
+  const agent = (preview = options.preview?.()) => ({
+    id: 'pilot', label: 'Pilot', installed: true, auth: 'signed-in',
+    models: [{ id: 'provider/a', label: 'Model A', default: true }, { id: 'provider/b', label: 'Model B' },
+      ...(preview ? [] : [{ id: 'provider/c', label: 'Model C' }]), ...(options.extraModel ? [options.extraModel] : [])],
+    previewModels: preview ? [{ provider: 'provider', id: 'c', label: 'Model C', minPlan: 'pro' }] : [],
+  });
   const saved = vi.fn();
   let preferenceReads = 0;
-  let chatServed = () => {};
-  const chatLoaded = new Promise<void>(resolve => { chatServed = resolve; });
+  const { promise: chatLoaded, resolve: chatServed } = Promise.withResolvers<void>();
   const fallback = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = String(input);
-    if (url.startsWith('/cloud-api/games?')) return Response.json({ games: [], counts: {}, total: 0, nextOffset: null });
-    if (url === '/cloud-api/games') return Response.json({ games: [] });
-    if (url.startsWith('/cloud-api/settings/agents')) return Response.json({ agents: [agent] });
+    if (url.split('?')[0] === '/cloud-api/games') return Response.json({ games: [], counts: {}, total: 0, nextOffset: null });
+    if (url.startsWith('/cloud-api/settings/agents')) return Response.json({ agents: [agent()] });
     // Optionally answer the runtime directory only after the routed chat has been applied.
     if (url.startsWith('/cloud-api/agent-runtimes') && options.runtimesAfterChat) {
       await chatLoaded;
@@ -3124,7 +3049,8 @@ async function renderCloudModelPicker(storedModel: string | undefined, options: 
     }
     if (url.startsWith('/cloud-api/agent-runtimes')) return Response.json({
       deploymentMode: 'cloud', localDirectAvailable: false, defaultRuntimeId: 'service:pilot',
-      runtimes: [{ id: 'service:pilot', kind: 'remote-service', name: 'Cloud', status: 'online', agents: [agent], runnableAgentIds: ['pilot'] }],
+      runtimes: [{ id: 'service:pilot', kind: 'remote-service', name: 'Cloud', status: 'online', runnableAgentIds: ['pilot'],
+        agents: [agent()] }],
     });
     if (url === `${SUPER_AGENT_API}/preferences`) {
       if (init?.method === 'PATCH') {
@@ -3156,18 +3082,41 @@ async function renderCloudModelPicker(storedModel: string | undefined, options: 
   return { saved, triggerName, preferenceReads: () => preferenceReads };
 }
 
-it('preselects the cloud model the user picked last time and saves a new pick', async () => {
-  const { saved, triggerName } = await renderCloudModelPicker('provider/b');
+it('finds a locked chat model and keeps the selected model and unsent draft when opening the upgrade gate', async () => {
+  const { closeMonetizationGate, getMonetizationGateSnapshot } = await import('../motion/monetization/monetizationGateBus');
+  onTestFinished(closeMonetizationGate);
+  const { saved, triggerName } = await renderCloudModelPicker('provider/b', { preview: () => true });
   await vi.waitFor(() => expect(triggerName()).toBe('Model B'));
-  expect(saved).not.toHaveBeenCalled();
-
+  await typeInComposer(getComposerEditor(container), 'Keep this draft');
   await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-model-trigger')!.click());
-  const option = await vi.waitFor(() => {
-    const found = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(item => item.textContent?.includes('Model C'));
-    expect(found).toBeTruthy();
-    return found!;
+  const search = document.querySelector<HTMLInputElement>('.om-sa-model-search input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'mOdEl C');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  await act(async () => option.click());
+  const rows = document.querySelectorAll<HTMLButtonElement>('.om-sa-model-row [role="option"]');
+  expect(rows).toHaveLength(1);
+  expect(rows[0].closest('[data-locked]')?.textContent).toContain('Model C');
+  await act(async () => rows[0].click());
+  expect(getMonetizationGateSnapshot()).toMatchObject({ requiredPlan: 'pro', hookId: 'model_picker_upgrade' });
+  expect(triggerName()).toBe('Model B');
+  expect(saved).not.toHaveBeenCalled();
+  expect(getComposerEditor(container).textContent).toContain('Keep this draft');
+});
+
+it.each(['focus', 'visibilitychange'])('updates the open cloud picker on %s and saves the newly unlocked pick', async event => {
+  let preview = true;
+  const { saved, triggerName } = await renderCloudModelPicker('provider/b', { preview: () => preview });
+  await vi.waitFor(() => expect(triggerName()).toBe('Model B'));
+  const open = () => act(async () => container.querySelector<HTMLButtonElement>('.om-sa-model-trigger')!.click());
+  await open();
+  await vi.waitFor(() => expect(document.querySelector('[data-locked] strong')?.textContent).toBe('Model C'));
+  preview = false;
+  await act(async () => { (event === 'focus' ? window : document).dispatchEvent(new Event(event)); });
+  const matches = () => [...document.querySelectorAll<HTMLButtonElement>('.om-sa-model-row [role="option"]')].filter(el => el.textContent?.includes('Model C'));
+  await vi.waitFor(() => expect(matches().map(el => el.closest('[data-locked]'))).toEqual([null]));
+  expect(saved).not.toHaveBeenCalled();
+  await act(async () => matches()[0].click());
   await vi.waitFor(() => expect(saved).toHaveBeenCalledExactlyOnceWith({ cloudModel: 'provider/c' }));
   expect(triggerName()).toBe('Model C');
 });
@@ -4372,7 +4321,7 @@ it('keeps multiplayer games playable in the standalone catalog and sends the gam
     // The landing has a model picker in its composer. The conversation toolbar appears when there is a task.
     expect(container.querySelector('.om-sa-stream-head')).toBeNull();
     expect(container.querySelector('.om-sa-composer .om-sa-model-trigger')).toBeTruthy();
-    expect(container.querySelector('.om-sa-mode-hero-copy h2')?.textContent).toBe('Build games. Turn play into pay.');
+    expect(container.querySelector('.om-sa-mode-hero-copy h2')?.textContent).toBe('Create and ship playable ads, all in one place');
     expect(container.querySelector('.om-sa-mode-hero-copy p')).toBeNull();
     const genreCards = [...container.querySelectorAll('.om-sa-game-genre-card')];
     expect(genreCards.length).toBe(7);
@@ -4408,7 +4357,7 @@ it('keeps multiplayer games playable in the standalone catalog and sends the gam
     expect(composerSlot.contains(composer)).toBe(true);
     expect(container.querySelector('.om-sa-stream > .om-sa-composer-placement')).toBeNull();
 
-    const topBar = container.querySelector('.om-sa-composer-top-bar')!;
+    const footerControls = container.querySelector('.om-sa-game-footer-controls')!;
     const scroller = container.querySelector<HTMLElement>('.om-sa-messages')!;
     const heroTitle = container.querySelector('.om-sa-mode-hero-copy')!;
     vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 800, 600));
@@ -4417,30 +4366,26 @@ it('keeps multiplayer games playable in the standalone catalog and sends the gam
     scroller.scrollTo = scrollToSpy;
     const shooterBadge = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-game-genre-card')]
       .find(card => card.textContent?.includes('Shooter'))!;
-    const genrePicker = topBar.querySelector<HTMLButtonElement>('.om-sa-composer-top-pill')!;
-    expect(genrePicker.textContent).toBe('Genre');
+    expect(shooterBadge.querySelector('svg')).toBeTruthy();
+    expect(container.querySelector('.om-sa-composer-top-bar')).toBeNull();
     await act(async () => {
       shooterBadge.click();
       await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)));
     });
     expect(shooterBadge.getAttribute('aria-pressed')).toBe('true');
-    // Picking a genre figure only sets the brief's genre: the template list and scroll position stay put.
+    // Picking a genre tab only sets the brief's genre: the template list and scroll position stay put.
     expect(filters.querySelector('[aria-selected="true"]')).toBe(gameTab);
     expect(scrollToSpy).not.toHaveBeenCalled();
-    expect(genrePicker.textContent).toBe('Shooter');
-    const shooterFigure = shooterBadge.querySelector('img')?.getAttribute('src');
-    expect(shooterFigure).toBeTruthy();
-    expect(genrePicker.querySelector('img')?.getAttribute('src')).toBe(shooterFigure);
     expect(composerSlot.dataset.position).toBe('inline');
-    expect(composer.textContent).toBe('A wave shooter where you defend a space station');
-    expect(composer.getAttribute('data-placeholder')).toBe('Describe the game you want to make');
+    expect(composer.textContent).toBe('');
+    expect(container.querySelector('.om-sa-composer-placeholder')?.textContent).toContain('A wave shooter where you defend a space station');
 
     const adTab = [...filters.querySelectorAll<HTMLButtonElement>('button')]
       .find(tab => tab.textContent?.startsWith('Playable ad'))!;
     const selectedShortcuts = () => container.querySelectorAll('.om-sa-game-genre-card[aria-pressed="true"]');
-    expect(container.querySelector('.om-sa-game-stage [role="radiogroup"]')).toBeNull();
-    expect(topBar.querySelector('[role="switch"]')).toBeNull();
-    const orientationTrigger = topBar.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!;
+    expect(container.querySelector('.om-sa-mode-hero [role="radiogroup"]')).toBeNull();
+    expect(footerControls.querySelector('[role="switch"]')).toBeNull();
+    const orientationTrigger = footerControls.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!;
     const orientationRatio = () => orientationTrigger.querySelector('[data-ratio]')?.getAttribute('data-ratio');
     await act(async () => adTab.click());
     expect([...selectedShortcuts()]).toEqual([shooterBadge]);
@@ -4448,18 +4393,12 @@ it('keeps multiplayer games playable in the standalone catalog and sends the gam
     expect(container.querySelectorAll('.om-sa-game-showcase-card[data-orientation="landscape"]')).toHaveLength(0);
     expect(orientationRatio()).toBe('9:16');
 
-    await act(async () => genrePicker.click());
-    const genreChoices = [...document.querySelectorAll<HTMLButtonElement>('.om-sa-game-art-option')];
-    expect(genreChoices.map(choice => choice.textContent)).toEqual(genreCards.map(card => card.textContent));
-    const racing = genreChoices.find(choice => choice.textContent === 'Racing')!;
-    await act(async () => racing.click());
-    expect(genrePicker.textContent).toBe('Racing');
+    const racingBadge = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-game-genre-card')]
+      .find(card => card.textContent?.includes('Racing'))!;
+    await act(async () => racingBadge.click());
     expect([...selectedShortcuts()].map(card => card.textContent)).toEqual(['Racing']);
-    await act(async () => genrePicker.click());
-    const clearGenre = [...document.querySelectorAll<HTMLButtonElement>('.om-sa-popover-pill')].find(btn => btn.textContent === 'Any genre')!;
-    await act(async () => clearGenre.click());
+    await act(async () => racingBadge.click());
     expect([...selectedShortcuts()]).toEqual([]);
-    expect(genrePicker.textContent).toBe('Genre');
     await act(async () => shooterBadge.click());
     expect(shooterBadge.getAttribute('aria-pressed')).toBe('true');
     await act(async () => shooterBadge.click());
@@ -4467,17 +4406,14 @@ it('keeps multiplayer games playable in the standalone catalog and sends the gam
     expect(filters.querySelector('[aria-selected="true"]')?.textContent).toContain('Playable ad');
     expect(composer.textContent).toBe('');
 
-    expect(topBar).toBeTruthy();
-    expect(topBar.parentElement).toBe(composer.closest('.om-sa-composer'));
-    expect(topBar.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(genrePicker.textContent).toBe('Genre');
-    expect(topBar.textContent).not.toContain('Shooter');
-    expect(topBar.textContent).toContain('Art style');
-    expect(topBar.textContent).toContain('Setting');
+    expect(footerControls).toBeTruthy();
+    expect(composer.closest('.om-sa-composer')?.contains(footerControls)).toBe(true);
+    expect(footerControls.textContent).toContain('Art style');
+    expect(footerControls.textContent).toContain('Setting');
     expect(orientationTrigger.textContent).toBe('Portrait');
 
     // Open Art style popover and pick Pixel art
-    const styleTrigger = [...topBar.querySelectorAll('button')].find(b => b.textContent?.includes('Art style')) as HTMLButtonElement;
+    const styleTrigger = [...footerControls.querySelectorAll('button')].find(b => b.textContent?.includes('Art style')) as HTMLButtonElement;
     await act(async () => styleTrigger.click());
     await flush();
     const pixelOption = [...document.querySelectorAll('.om-sa-game-art-option')].find(b => b.textContent?.includes('Pixel art')) as HTMLButtonElement;
@@ -4485,7 +4421,7 @@ it('keeps multiplayer games playable in the standalone catalog and sends the gam
     await act(async () => pixelOption.click());
     await flush();
 
-    const worldSettingTrigger = [...topBar.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Setting')!;
+    const worldSettingTrigger = [...footerControls.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Setting')!;
     await act(async () => worldSettingTrigger.click());
     await flush();
     const worldSettingList = document.querySelector('[role="group"][aria-label="Setting"][data-layout="list"]')!;
@@ -5545,7 +5481,6 @@ it('auto-enters Game mode when opened from Game Studio, plays games in Artifact 
   ]);
   onTestFinished(() => external.mockRestore());
   vi.stubGlobal('IntersectionObserver', NearScreenIntersectionObserver);
-  const checkHero = watchGameHeroCovers();
   onTestFinished(() => vi.unstubAllGlobals());
   const jsonResponse = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -5606,10 +5541,10 @@ it('auto-enters Game mode when opened from Game Studio, plays games in Artifact 
   expect(container.querySelector('.om-sa-stream-head')).toBeNull();
   expect(container.querySelector('.om-sa-game-search input')).toBeTruthy();
   expect(container.querySelector('.om-sa-game-sort [role="combobox"]')).toBeTruthy();
-  const landscapeTile = container.querySelector<HTMLElement>('article.om-sa-game-tile[data-orientation="landscape"]');
-  const portraitTile = container.querySelector<HTMLElement>('article.om-sa-game-tile[data-orientation="portrait"]');
-  expect(landscapeTile?.style.aspectRatio).toBe(`${16 / 9} / 1`);
-  expect(portraitTile?.style.aspectRatio).toBe(`${3 / 4} / 1`);
+  const landscapeTile = container.querySelector<HTMLElement>('article.om-sa-game-tile[data-orientation="landscape"] .om-sa-game-tile-cover');
+  const portraitTile = container.querySelector<HTMLElement>('article.om-sa-game-tile[data-orientation="portrait"] .om-sa-game-tile-cover');
+  expect(landscapeTile?.style.aspectRatio).toBe(`${16 / 10} / 1`);
+  expect(portraitTile?.style.aspectRatio).toBe(`${16 / 10} / 1`);
   expect(container.querySelector('.om-sa-game-tile-play-badge')).toBeNull();
   expect(container.querySelector('.om-sa-game-tile:not([data-playing]) .om-sa-game-tile-play-meta .om-sa-showcase-action-cue')?.textContent).toBe('Try game');
 
@@ -5644,8 +5579,8 @@ it('auto-enters Game mode when opened from Game Studio, plays games in Artifact 
   const gameInput = getComposerEditor(container);
   expect(gameInput.textContent).toBe('Make a game based on The Little Prince: Star Journey.');
   expect((container.querySelector('.om-sa-send-btn') as HTMLButtonElement).disabled).toBe(false);
-  const topBarAfterRemix = container.querySelector('.om-sa-composer-top-bar')!;
-  expect(topBarAfterRemix.querySelector('.om-sa-composer-top-pill')?.textContent).toBe('Genre');
+  const topBarAfterRemix = container.querySelector('.om-sa-game-footer-controls')!;
+  expect(topBarAfterRemix.querySelector('.om-sa-composer-top-pill')?.textContent).toBe('Art style');
   expect(topBarAfterRemix.textContent).toContain('Art style');
   expect(topBarAfterRemix.querySelector('button[aria-haspopup="listbox"] [data-ratio="9:16"]')).not.toBeNull();
   expect(topBarAfterRemix.querySelectorAll('[data-active]').length).toBe(1);
@@ -5691,7 +5626,7 @@ it('auto-enters Game mode when opened from Game Studio, plays games in Artifact 
   await flush();
 
   // Clicking a masonry card cover opens it directly in the viewer (with preconnect on focus)
-  const sampleCommunity = communityGames.find(game => game.id === 'community-tennis-go-wild')!;
+  const sampleCommunity = communityGames.find(game => game.id === 'community-turbo-kart')!;
   const communityCover = container.querySelector<HTMLButtonElement>(`.om-sa-game-tile-cover[aria-label="Try game: ${sampleCommunity.title}"]`)!;
   expect(communityCover.closest('.om-sa-game-tile')?.querySelector(`a[href="${sampleCommunity.external!.postUrl}"]`)).toBeNull();
   const origin = new URL(sampleCommunity.external!.url).origin;
@@ -5822,8 +5757,9 @@ it('auto-enters Game mode when opened from Game Studio, plays games in Artifact 
   await closeAllPreviewTabs();
   expect(container.querySelector('.om-sa-viewer')).toBeNull();
 
-  await checkHero(container);
-  expect(container.querySelector('.om-sa-mode-hero-copy h2')?.textContent).toBe('Build games. Turn play into pay.');
+  expect(container.querySelector('.om-sa-mode-showcase[data-game-layout="tabs"]')).toBeTruthy();
+  expect(container.querySelector('.om-sa-game-deck')).toBeTruthy();
+  expect(container.querySelector('.om-sa-mode-hero-copy h2')?.textContent).toBe('Create and ship playable ads, all in one place');
 
   // Random play from the primary navigation opens the right-hand viewer directly on a game from the feed pool without creating a chat,
   // and clicking "Next game" switches in-place cleanly without stacking extra tabs.
@@ -6305,8 +6241,8 @@ it('keeps the selected publication and composer remix options through a failed c
     expect(container.querySelector('.om-sa-game-remix-chip')?.textContent).toContain(localTemplate.title);
   }
 
-  // Top bar stays neutral until the user explicitly chooses overrides
-  const topBar = container.querySelector('.om-sa-composer-top-bar')!;
+  // Footer controls stay neutral until the user explicitly chooses overrides
+  const topBar = container.querySelector('.om-sa-game-footer-controls')!;
   expect(topBar.querySelectorAll('[data-active]').length).toBe(0);
 
   // Pick Art style = Pixel art and Screen layout = Portrait as remix overrides
@@ -6473,7 +6409,11 @@ it('stages an unpinned template from its tile and viewer before creating a game'
     await flush();
     expect(container.querySelector('.om-sa-game-remix-chip')).toBeNull();
 
-    await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-inspire-btn')!.click());
+    await act(async () => {
+      const ed = getComposerEditor();
+      ed.focus();
+      ed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    });
     expect(getComposerEditor().textContent?.trim()).toBeTruthy();
     expect(getComposerEditor().textContent?.trim()).not.toBe('Make a game based on Lantern Hop.');
 
@@ -6665,7 +6605,7 @@ async function sendAfterTemplateRemix(options: { pickPortrait: boolean }) {
     expect(remixBodies).toEqual([]);
 
     if (options.pickPortrait) {
-      const topBar = container.querySelector('.om-sa-composer-top-bar')!;
+      const topBar = container.querySelector('.om-sa-game-footer-controls')!;
       const layoutTrigger = topBar.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!;
       await act(async () => layoutTrigger.click());
       await flush();
@@ -6830,7 +6770,7 @@ it('forwards explicit composer parameter overrides when remixing a local built-i
     await flush();
 
     // Pick Art style = Pixel art and Screen layout = Portrait in composer before clicking Remix
-    const topBar = container.querySelector('.om-sa-composer-top-bar')!;
+    const topBar = container.querySelector('.om-sa-game-footer-controls')!;
     const styleTrigger = [...topBar.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Art style'))!;
     await act(async () => styleTrigger.click());
     await flush();
@@ -7952,9 +7892,16 @@ it('keeps one Design Studio template selected and uses only the latest pick on S
 });
 
 function expectDesignLandingModule(label: string) {
-  const selected = container.querySelectorAll('.om-sa-design-deck-card[aria-pressed="true"]');
-  expect(selected).toHaveLength(1);
-  expect(selected[0].textContent?.trim()).toBe(label);
+  const deckCards = [...container.querySelectorAll('.om-sa-design-deck-card')];
+  const isPrimaryDeckModule = deckCards.some(el => el.textContent?.trim() === label);
+  if (isPrimaryDeckModule) {
+    const selected = container.querySelectorAll('.om-sa-design-deck-card[aria-pressed="true"]');
+    expect(selected).toHaveLength(1);
+    expect(selected[0].textContent?.trim()).toBe(label);
+  } else {
+    const activeTab = container.querySelector('.om-sa-showcase-tab[aria-selected="true"]');
+    expect(activeTab?.textContent?.trim()).toContain(label);
+  }
   expect(container.querySelector('.om-sa-composer .om-sa-design-inner-head')).toBeNull();
   expect(container.querySelector('.om-sa-showcase-bar input[aria-label="Filter templates…"]')).toBeTruthy();
   expect(container.querySelector('.om-sa-showcase-bar .om-sa-showcase-more')).toBeNull();
@@ -8003,7 +7950,7 @@ it('enters Design Studio from starter card with all 8 modules, floating option p
     await act(async () => designCard.click());
     await flushMore();
 
-    // Prototype leads the module row without changing the default selection.
+    // Top 5 Design Studio modules lead the landing tab row without changing the default selection.
     expect(container.textContent).toContain('Design anything, from visuals to live HTML');
     const moduleLabels = [...container.querySelectorAll('.om-sa-design-module-card')].map(el => el.textContent?.trim());
     expect(moduleLabels).toEqual([
@@ -8011,11 +7958,7 @@ it('enters Design Studio from starter card with all 8 modules, floating option p
       'Image design',
       'Mobile App',
       'Slide deck',
-      'Website clone',
-      'Live artifact',
-      'Document',
       'Poster',
-      'WebGL',
     ]);
 
     // Default active module is Image design with integrated in-composer controls
@@ -8032,30 +7975,15 @@ it('enters Design Studio from starter card with all 8 modules, floating option p
     expect(footerControls.textContent).toContain('Text to image');
     expect(footerControls.textContent).toContain('GPT Image 1.5');
     expect(footerControls.textContent).not.toContain('Options');
-    const examples = container.querySelector('.om-sa-prompt-starters')!;
-    expect(examples.querySelectorAll('.om-sa-prompt-starter-thumb')).toHaveLength(3);
-    expect(examples.lastElementChild?.textContent).toBe('Random inspiration');
+    expect(container.querySelector('.om-sa-prompt-starters')).toBeNull();
     expect(container.querySelector('.om-sa-composer .om-sa-inspire-btn')).toBeNull();
+    expect(getComposerEditor().getAttribute('data-placeholder')).toContain('wireless speaker');
+    expect(container.querySelector('.om-sa-example-hint')?.textContent).toContain('Tab');
     expect(container.querySelector('.om-sa-showcase-tabs')?.textContent).toContain('All image scenes');
 
     const draft = getComposerEditor();
     await typeInComposer(draft, 'Use the existing palette.');
-    const idea = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('button')]
-      .find(button => button.textContent?.trim() === label)!;
-    const firstIdea = idea('Cinematic product hero');
-    const secondIdea = idea('Editorial poster artwork');
-    await act(async () => firstIdea.click());
-    const firstPrompt = draft.querySelector('p:last-of-type')?.textContent;
     expect(draft.querySelector('p:first-child')?.textContent).toBe('Use the existing palette.');
-    expect(firstPrompt).not.toBe('Use the existing palette.');
-    await act(async () => secondIdea.click());
-    expect(draft.querySelector('p:first-child')?.textContent).toBe('Use the existing palette.');
-    expect(draft.textContent).not.toContain(firstPrompt);
-    const secondPrompt = draft.querySelector('p:last-of-type')?.textContent;
-    await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-inspire-btn')!.click());
-    expect(draft.querySelector('p:first-child')?.textContent).toBe('Use the existing palette.');
-    expect(draft.querySelector('p:last-of-type')?.textContent).not.toBe(secondPrompt);
-    expect(secondIdea.hasAttribute('data-active')).toBe(false);
 
     const imageTabs = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-showcase-tab')];
     const brandTab = imageTabs.find(tab => tab.textContent?.startsWith('Brand Kits'))!;
@@ -8094,8 +8022,8 @@ it('enters Design Studio from starter card with all 8 modules, floating option p
     expectDesignLandingModule('Prototype');
     expect(container.querySelector('.om-sa-composer-send .om-sa-model-trigger')).toBe(agentPicker);
     expect(container.querySelectorAll('.om-sa-composer .om-sa-model-trigger')).toHaveLength(1);
-    expect(container.querySelector('.om-sa-prompt-starters')?.textContent).toContain('Interactive SaaS dashboard');
-    expect(container.querySelector('.om-sa-prompt-starters')?.textContent).not.toContain('Cinematic product hero');
+    expect(container.querySelector('.om-sa-prompt-starters')).toBeNull();
+    expect(getComposerEditor(container).getAttribute('data-placeholder')).toContain('AI product landing page');
     const htmlFooter = container.querySelector('.om-sa-composer .om-sa-design-footer-controls')!;
     expect(htmlFooter.textContent).not.toContain('Responsive');
     expect(htmlFooter.textContent).toContain('Style & Theme');
@@ -8104,17 +8032,16 @@ it('enters Design Studio from starter card with all 8 modules, floating option p
     expect(container.textContent).not.toContain('3D Shader Stage');
     expect(container.querySelector('.om-sa-showcase-iframe-wrap .om-design-card-thumb iframe')?.getAttribute('src')).toContain('?thumb=1');
 
-    // WebGL updates the footer, placeholder, quick ideas, and showcase cards.
-    const webglCard = [...container.querySelectorAll('.om-sa-design-module-card')].find(
-      el => el.textContent?.trim() === 'WebGL',
+    // WebGL updates the footer, placeholder, quick ideas, and showcase cards via the showcase filter tab.
+    const webglTab = [...container.querySelectorAll('.om-sa-showcase-tab')].find(
+      el => el.textContent?.trim().startsWith('WebGL'),
     ) as HTMLButtonElement;
-    await act(async () => webglCard.click());
+    await act(async () => webglTab.click());
     await flushMore();
 
     expectDesignLandingModule('WebGL');
     expect(container.querySelector('.om-sa-composer .om-sa-design-footer-controls')?.textContent).toContain('Particle field · Pointer');
     expect(getComposerEditor(container).getAttribute('data-placeholder')).toContain('WebGL');
-    expect(container.textContent).toContain('Reactive particle hero');
     expect(container.textContent).toContain('3D Shader Stage');
     expect(container.textContent).not.toContain('Fintech Interactive Landing');
 
@@ -8140,8 +8067,8 @@ it('enters Design Studio from starter card with all 8 modules, floating option p
   }
 });
 
-function expectDesignParameterChoices(panel: Element) {
-  expect(panel.classList.contains('om-parameter-popover')).toBe(true);
+function expectDesignParameterChoices(panel: Element, selector = '.om-parameter-popover') {
+  expect(panel.matches(selector)).toBe(true);
   const choices = panel.querySelectorAll('.om-sa-popover-pills');
   expect(choices.length).toBeGreaterThan(0);
   for (const group of choices) {
@@ -8180,12 +8107,19 @@ it('switches Design modules from the deck and updates the footer without a dupli
 
   const footerControls = () => container.querySelector('.om-sa-composer .om-sa-design-footer-controls')!;
   const pickModule = async (label: string) => {
-    const card = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-design-deck-card')]
+    const deckCard = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-design-deck-card')]
       .find(button => button.textContent?.trim() === label);
-    expect(card).toBeTruthy();
-    await act(async () => card!.click());
-    await flushMore();
-    expectDesignLandingModule(label);
+    if (deckCard) {
+      await act(async () => deckCard.click());
+      await flushMore();
+      expectDesignLandingModule(label);
+    } else {
+      const filterTab = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-showcase-tab')]
+        .find(button => button.textContent?.trim().startsWith(label));
+      expect(filterTab).toBeTruthy();
+      await act(async () => filterTab!.click());
+      await flushMore();
+    }
     expect(footerControls().textContent).not.toContain('Options');
     expect(footerControls().textContent).not.toContain('Reference URL');
   };
@@ -8222,7 +8156,7 @@ it('switches Design modules from the deck and updates the footer without a dupli
   // Slide deck has its own slide count and density controls.
   await pickModule('Slide deck');
   expect(container.querySelector('.om-sa-composer-send .om-sa-model-trigger')).toBeTruthy();
-  expect(container.querySelector('.om-sa-prompt-starters')?.textContent).toContain('Investor pitch deck');
+  expect(getComposerEditor(container).getAttribute('data-placeholder')).toContain('investor pitch deck');
   expect(footerControls().textContent).toContain('Slides');
   expect(footerControls().textContent).not.toContain('Responsive');
 
@@ -8549,7 +8483,9 @@ it('enables sending as the Website clone URL changes without requiring Apply or 
 
   const switchModule = async (label: string) => {
     const card = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-design-deck-card')]
-      .find(button => button.textContent?.trim() === label)!;
+      .find(button => button.textContent?.trim() === label)
+      ?? [...container.querySelectorAll<HTMLButtonElement>('.om-sa-showcase-tab')]
+        .find(button => button.textContent?.trim().startsWith(label))!;
     await act(async () => card.click());
     await flushMore();
   };
@@ -9127,7 +9063,7 @@ it('drives Image SSOT model switching, collapsible advanced parameters, paramete
   await act(async () => modelTrigger.click());
   await flush();
   const settings = document.querySelector('.om-sa-creation-settings[aria-label="Parameter settings"]')!;
-  expectDesignParameterChoices(settings);
+  expectDesignParameterChoices(settings, '.om-asset-parameters[data-slot="popover"]');
   expect(settings.querySelector('[role="listbox"] [aria-selected="true"]')).not.toBeNull();
   const choiceGroup = (label: string) => settings.querySelector<HTMLElement>(`[role="group"][aria-label="${label}"]`)!;
   const activeChoices = (label: string) => [...choiceGroup(label).querySelectorAll('[aria-pressed="true"]')]
@@ -10800,6 +10736,15 @@ it('clamps out-of-range bounded numeric SSOT parameters on blur and emits clampe
 
 it('keeps Motion graphics inside video creation and separates its templates from AI Video', async () => {
   setupDesignStudioMocks({ extraVideoAssets: 24, assetPageFailures: 1 });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    if (isTemplateCatalogRequest(input)) {
+      return Response.json({ next: null, items: [
+        { id: 'demo', title: 'Demo', kind: 'prism', brand: 'Framer', uses: ['Product demo'], tags: [] },
+      ] });
+    }
+    return originalFetch(input, init);
+  };
   const flushMore = async () => {
     await flush();
     await flush();
@@ -10827,13 +10772,8 @@ it('keeps Motion graphics inside video creation and separates its templates from
 
   expect(container.querySelector('.om-sa-stream')?.getAttribute('data-mode')).toBe('media');
   expect(container.querySelector('.om-sa-mode-breadcrumb')).toBeNull();
-  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Clear mode"]')!.click());
-  await flushMore();
 
-  // Motion graphics remains available through the engine picker in video mode.
-  expect(container.querySelector('.om-sa-starter-grid')?.textContent).not.toContain('Motion graphics');
-  await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-home [data-starter="happywan"]')!.click());
-  await flushMore();
+  // The video workspace keeps its own engine picker and discovery filters.
   await act(async () => ([...container.querySelectorAll<HTMLButtonElement>('.om-sa-composer-top-bar button')]
     .find(el => el.textContent?.includes('AI Video'))!).click());
   await flush();
@@ -10847,7 +10787,7 @@ it('keeps Motion graphics inside video creation and separates its templates from
   await flushMore();
 
   expect(container.querySelector('.om-sa-composer-top-bar')?.textContent).toContain('Motion graphics');
-  expect(container.querySelector('.om-sa-active-mode-pill')).toBeNull();
+  expect(container.querySelector('.om-sa-active-mode-pill')?.getAttribute('data-mode')).toBe('media');
   expect(container.textContent).toContain('Direct an editable Motion film');
   expect(container.querySelector('.om-sa-mode-breadcrumb')).toBeNull();
   const motionTabsText = container.querySelector('.om-sa-showcase-tabs')?.textContent ?? '';
@@ -10855,7 +10795,7 @@ it('keeps Motion graphics inside video creation and separates its templates from
   expect(motionTabsText).not.toContain('AI Video & Seedance');
   expect(motionTabsText).not.toContain('All video');
 
-  // 3) Switching Engine pill to AI Video swaps showcase to pure AI Video templates
+  expect(container.querySelector('.om-sa-motion-tab')).toBeNull();
   const engineTrigger = [...container.querySelectorAll('.om-sa-composer-top-bar button')].find(
     b => b.textContent?.includes('Motion graphics'),
   ) as HTMLButtonElement;
@@ -10878,7 +10818,7 @@ it('keeps Motion graphics inside video creation and separates its templates from
   expect(videoTabsText).not.toContain('Motion graphics');
 
   expect(container.querySelector('.om-sa-mode-breadcrumb')).toBeNull();
-  expect(container.querySelector('.om-sa-active-mode-pill')).toBeNull();
+  expect(container.querySelector('.om-sa-active-mode-pill')?.getAttribute('data-mode')).toBe('media');
 
   const assetTab = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-showcase-tab')].find(
     tab => tab.textContent?.startsWith('Workspace Assets'),
@@ -10899,6 +10839,22 @@ it('keeps Motion graphics inside video creation and separates its templates from
   await flushMore();
   expect(container.querySelector('.om-sa-showcase-grid')?.textContent).toContain('Extra Video 24');
   expect(container.querySelector('.om-sa-showcase-load-more')).toBeNull();
+
+  // HappyWan opens Motion Studio in video mode. Switching to Motion exposes its scene filters.
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Clear mode"]')!.click());
+  await flushMore();
+  expect(container.querySelector('.om-sa-starter-grid')?.textContent).not.toContain('Motion graphics');
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-home [data-starter="happywan"]')!.click());
+  await flushMore();
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-composer-top-bar button')!.click());
+  await flush();
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Generation method"] button')]
+    .find(el => el.textContent?.includes('Motion graphics'))!.click());
+  await flushMore();
+  expect(container.querySelector('.om-sa-composer-top-bar')).toBeNull();
+  expect(container.querySelector('.om-sa-active-mode-pill')).toBeNull();
+  expect(container.querySelectorAll('.om-sa-motion-tab')).toHaveLength(5);
+  expect(container.querySelectorAll('.om-sa-showcase-tab')).toHaveLength(8);
 });
 
 it('embeds Motion Studio Editor in Super Agent without remounting on revision updates and supports selection attach + open-file', async () => {
@@ -11207,7 +11163,10 @@ it('enters the Slide deck and Document modules through Design Studio', async () 
   await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-home [data-starter="design"]')!.click());
   await flushMore();
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.om-sa-design-module-card')]
-    .find(card => card.textContent?.trim() === 'Document')!.click());
+    .find(card => card.textContent?.trim() === 'Prototype')!.click());
+  await flushMore();
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('.om-sa-showcase-tab')]
+    .find(tab => tab.textContent?.trim().startsWith('Document'))!.click());
   await flushMore();
 
   expectDesignLandingModule('Document');

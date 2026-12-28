@@ -8,6 +8,7 @@ const account = vi.hoisted(() => ({
   state: 'signed-out' as string | null,
   plan: undefined as string | undefined,
   signupGrant: undefined as SignupGrant | null | undefined,
+  activeWorkspace: undefined as { id?: string; slug?: string; name?: string; role?: 'owner' | 'admin' | 'editor' | 'viewer'; workspaceType?: 'personal' | 'team' } | undefined,
   error: false,
 }));
 const defaultCatalog = vi.hoisted(() => ({
@@ -19,7 +20,7 @@ const catalogState = vi.hoisted(() => ({
   failed: false,
 }));
 vi.mock('./AccountSettings', () => ({ useAccountSummary: () => ({
-  account: account.state === null ? null : { state: account.state, plan: account.plan, signupGrant: account.signupGrant },
+  account: account.state === null ? null : { state: account.state, plan: account.plan, signupGrant: account.signupGrant, activeWorkspace: account.activeWorkspace },
   error: account.error, refresh: vi.fn(),
 }) }));
 vi.mock('./useMediaCatalog', () => ({ useMediaCatalog: () => ({ catalog: catalogState.catalog, failed: catalogState.failed, retry: () => {} }) }));
@@ -52,6 +53,7 @@ afterEach(() => {
   account.state = 'signed-out';
   account.plan = undefined;
   account.signupGrant = undefined;
+  account.activeWorkspace = undefined;
   account.error = false;
   catalogState.catalog = defaultCatalog;
   catalogState.failed = false;
@@ -833,4 +835,83 @@ it('hides the Model Hub Year-End discount pill and skips its impression for Ultr
     account.plan = prevPlan;
     vi.useRealTimers();
   }
+});
+
+it('preserves Seedance 2.6 preview selection when remixing from Model Hub in standalone signed-out mode', async () => {
+  const standaloneSignedOutCatalog = {
+    models: [
+      { id: 'atlascloud:seedance-2.0', provider: 'atlascloud', modelId: 'seedance-2.0', label: 'Seedance 2.0', modality: 'video', mode: 'text-to-video', source: 'builtin' },
+      { id: 'fal:wan-2.2', provider: 'fal', modelId: 'wan-2.2', label: 'Wan 2.2', modality: 'video', mode: 'text-to-video', source: 'builtin' },
+    ],
+    status: {
+      providers: [
+        { id: 'account', label: 'OpenDesign', configured: false, available: false },
+        { id: 'opendesign', label: 'OpenDesign Cloud', configured: false, available: false },
+        { id: 'atlascloud', label: 'Atlas Cloud', configured: false, available: false },
+        { id: 'fal', label: 'fal.ai', configured: false, available: false },
+      ],
+      routes: {},
+      agents: [],
+      capabilities: [],
+    },
+  };
+  catalogState.catalog = standaloneSignedOutCatalog;
+  const onScene = vi.fn();
+  container = document.createElement('div'); document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root!.render(
+    <I18nProvider initialLocale="en">
+      <ModelHub id="seedance-2-6" onExplore={() => {}} onProvider={() => {}} onModel={() => {}} onUse={() => {}} onScene={onScene} onSettings={() => {}} />
+    </I18nProvider>,
+  ));
+
+  // 1. Clicking Remix this preserves hub:seedance-2-6 and resolves to Seedance 2.6 preview (not Seedance 2.5).
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-hub-showcase-cta')!.click());
+  const [remixDest, remixDraft] = onScene.mock.calls[0];
+  expect(remixDest.model).toBeNull();
+  expect(remixDraft.preferredModel).toBe('hub:seedance-2-6');
+  const remixResolved = creationModels(
+    standaloneSignedOutCatalog as Parameters<typeof creationModels>[0],
+    'video',
+    remixDest.model,
+    remixDest,
+    0,
+    remixDraft.preferredModel,
+  );
+  expect(remixResolved.preferred?.id).toBe('account:doubao-seedance-2-6-261215');
+
+  // 2. Clicking the primary hub CTA also preserves hub:seedance-2-6 instead of falling back to Seedance 2.5.
+  onScene.mockClear();
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-hub-editorial-cta')!.click());
+  const [heroDest, heroDraft] = onScene.mock.calls[0];
+  expect(heroDest.model).toBeNull();
+  expect(heroDraft.preferredModel).toBe('hub:seedance-2-6');
+  const heroResolved = creationModels(
+    standaloneSignedOutCatalog as Parameters<typeof creationModels>[0],
+    'video',
+    heroDest.model,
+    heroDest,
+    0,
+    heroDraft.preferredModel,
+  );
+  expect(heroResolved.preferred?.id).toBe('account:doubao-seedance-2-6-261215');
+});
+
+it('hides the non-showcase View plans CTA for signed-in team non-owners while keeping it for owners', async () => {
+  account.state = 'signed-in';
+  account.plan = 'free';
+  account.activeWorkspace = { id: 'ws-team', slug: 'acme', name: 'Acme Design Team', role: 'editor', workspaceType: 'team' };
+  await render();
+  const teamPath = container.querySelector('.om-model-hub-path[data-recommended="true"]');
+  expect(teamPath?.textContent).toContain('Contact your workspace owner');
+  expect(teamPath?.querySelector('button')).toBeNull();
+
+  act(() => root!.unmount());
+  root = undefined;
+  container.remove();
+
+  account.activeWorkspace = { id: 'ws-personal', slug: 'personal', name: 'Personal', role: 'owner', workspaceType: 'personal' };
+  await render();
+  const ownerPath = container.querySelector('.om-model-hub-path[data-recommended="true"]');
+  expect(ownerPath?.querySelector('button')?.textContent).toContain('View plans');
 });
