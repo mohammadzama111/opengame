@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useState } from 'react';
 import { getPrivateAccountLeaveEpoch } from '../motion/swrCache';
-import { discardGuestSendDraft, guestLogoutRevision, saveGuestSendDraft } from '../utils/guestSendDraftSession';
+import { discardGuestSendDraft, guestLogoutRevision, saveGuestSendDraft, takeGuestLoginRedirect } from '../utils/guestSendDraftSession';
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { motionSkills } from '../motion/skillCatalog';
 import type { GuestDraftRestorePayload } from './instantStarterComposer';
@@ -33,27 +33,26 @@ export function useComposerDraftOwner(cloud: boolean) {
       discardGuestSendDraft();
       setEpoch(value => value + 1);
     };
-    window.addEventListener('pageshow', reconcile);
-    window.addEventListener('storage', reconcile);
-    document.addEventListener('visibilitychange', reconcile);
-    return () => {
-      window.removeEventListener('pageshow', reconcile);
-      window.removeEventListener('storage', reconcile);
-      document.removeEventListener('visibilitychange', reconcile);
-    };
+    const controller = new AbortController();
+    window.addEventListener('pageshow', reconcile, { signal: controller.signal });
+    window.addEventListener('storage', reconcile, { signal: controller.signal });
+    document.addEventListener('visibilitychange', reconcile, { signal: controller.signal });
+    return () => controller.abort();
   }, [cloud, leaveEpoch]);
   // Hydration and balance refreshes preserve the editor. Leaving a verified account retires it.
   return cloud ? `cloud:${leaveEpoch}:${epoch}` : 'local';
 }
 
 // Sidebar sign-in and full-page fallbacks can leave without invoking the composer's Send handler.
-// In-place sign-in keeps the live editor. A redirect started by Send already has a richer backup.
-export function useGuestDraftOnPageHide(enabled: boolean, getDraft: () => GuestSendDraft, cloneUrl: string, draftOwner?: string) {
+// Read the latest editor on departure, unless this same login has a richer Send handoff.
+export function useGuestDraftOnPageHide(enabled: boolean, getDraft: (entryId?: string) => GuestSendDraft, cloneUrl: string, draftOwner?: string) {
   const leaveEpoch = getPrivateAccountLeaveEpoch();
   const save = useEffectEvent(() => {
     if (!enabled || leaveEpoch !== getPrivateAccountLeaveEpoch()) return;
-    const draft = getDraft();
-    if (hasGuestDraft(draft, cloneUrl)) return saveGuestSendDraft(draft, { onlyIfEmpty: true });
+    const login = takeGuestLoginRedirect();
+    if (!login) return;
+    const draft = getDraft(login.entryId);
+    if (hasGuestDraft(draft, cloneUrl)) return saveGuestSendDraft(draft);
   });
   useEffect(() => {
     if (!enabled) return;

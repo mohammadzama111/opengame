@@ -11,6 +11,7 @@ import { isBrowserTrackingSuppressed } from './tracking';
 import { appendV2AuthHandoffParams } from './trackingV2';
 import { hostedPopupApi } from '../utils/hostedPopup';
 import { hasEntitlementModalListeners, openEntitlementModal } from './entitlementModalBus';
+import { armGuestLoginRedirect } from '../utils/guestSendDraftSession';
 import { publicUrl } from '../utils/publicBase';
 
 export function buildLoginUrl(
@@ -47,6 +48,17 @@ export function buildLoginUrl(
   return publicUrl(`/auth/login?${params.toString()}`);
 }
 
+// Building an attribution URL or opening a popup does not mean the current page is leaving.
+export function redirectToAccountLogin(url: string, entryId?: string, signal?: AbortSignal) {
+  const cancel = armGuestLoginRedirect(entryId, signal);
+  try {
+    window.location.assign(publicUrl(url));
+  } catch (error) {
+    cancel();
+    throw error;
+  }
+}
+
 export async function startAccountLogin(attribution: EntryAttribution & { workType?: string }): Promise<AccountSummary | undefined> {
   if (attribution.hookId !== 'studio_generate') clearGuestStudioAutoSubmit();
   const returnTo = currentReturnToPath();
@@ -67,7 +79,7 @@ export async function startAccountLogin(attribution: EntryAttribution & { workTy
     }, { signInClickReported: true });
     return;
   }
-  window.location.assign(publicUrl(buildLoginUrl(returnTo, attribution)));
+  redirectToAccountLogin(buildLoginUrl(returnTo, attribution), attribution.entryId);
 }
 
 /** Create is the default workspace. Keep the offer off existing chats and editor modes. */

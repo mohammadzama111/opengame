@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { installPublicBaseRouting } from './publicBase';
-import { claimGuestSendDraft, discardGuestSendDraft, takeGuestSendDraft } from './guestSendDraftSession';
+import { discardGuestSendDraft, takeGuestSendDraft } from './guestSendDraftSession';
 import entrySource from '../startStudio.ts?raw';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPublicBase, renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
 import {
   DRAFT_CARRY_COLLECTOR_SOURCE,
@@ -527,7 +527,7 @@ it.each(['account', 'workspace', 'unknown source', 'missing storage', 'after cla
     expect(result.status).toBe('applied');
     if (boundary !== 'after claim') expect.soft(result.written).not.toContain(GUEST);
     else expect(result.written).toContain(GUEST);
-    claimGuestSendDraft();
+    applyDraftCarry({ now: NOW });
     if (boundary === 'after claim') local().setItem(SCOPE, 'user-2:workspace-1');
     expect(takeGuestSendDraft()).toBeNull();
     expect(session().getItem(GUEST)).toBeNull();
@@ -547,7 +547,7 @@ it.each([true, false])('restores the same account after /studio/design is canoni
     expect(applyDraftCarry({ now: NOW }).written).toContain(GUEST);
     expect(location.pathname).toBe('/studio/design/');
     expect(location.hash).toBe('');
-    claimGuestSendDraft();
+    applyDraftCarry({ now: NOW });
     expect(takeGuestSendDraft()).toMatchObject(draft);
     expect(takeGuestSendDraft()).toBeNull();
   } finally {
@@ -561,9 +561,38 @@ it.each([ACCOUNT, 'user-2:workspace-1'])('waits for the live account before expo
   host.sessionStorage.setItem(GUEST, JSON.stringify(designDraft()));
   land('/studio/design' + draftCarryFragment(collectDraftCarry(host, { expectedScope: ACCOUNT })));
   expect(applyDraftCarry({ now: NOW }).written).toContain(GUEST);
-  claimGuestSendDraft();
+  applyDraftCarry({ now: NOW });
   expect(takeGuestSendDraft(null)).toBeNull();
   local().setItem(SCOPE, ACCOUNT);
   expect(takeGuestSendDraft(liveScope)?.text).toBe(liveScope === ACCOUNT ? 'Guest brief' : undefined);
   expect(takeGuestSendDraft(ACCOUNT)).toBeNull();
+});
+
+it.each(['/design', '/studio/design'])('retains an oversized guest draft on the original host for %s', returnTo => {
+  const host = oldHost();
+  host.localStorage.setItem(SCOPE, ACCOUNT);
+  host.localStorage.setItem(HOME, 'Small draft');
+  const raw = JSON.stringify({ ...designDraft(), returnTo, text: 'x'.repeat(DRAFT_CARRY_MAX_BYTES) });
+  host.sessionStorage.setItem(GUEST, raw);
+  const collection = collectDraftCarry(host, { expectedScope: ACCOUNT });
+  expect(collection.droppedKeys).toContain(GUEST);
+  expect(decodeDraftCarry(collection.value)!.drafts[GUEST]).toBeUndefined();
+  expect(host.sessionStorage.getItem(GUEST) === raw).toBe(true);
+});
+
+it.each(['/design', '/studio/design'])('survives two real boot imports before an editor mounts at %s', async path => {
+  if (path.startsWith('/studio/')) addMeta();
+  land(path);
+  const draft = designDraft();
+  const raw = JSON.stringify(draft);
+  session().setItem(GUEST, raw);
+  for (let i = 0; i < 2; i++) {
+    vi.resetModules();
+    await import('../draftCarryBoot');
+    expect(session().getItem(GUEST)).toBe(raw);
+  }
+  const { takeGuestSendDraft: take } = await import('./guestSendDraftSession');
+  expect(take()).toMatchObject(draft);
+  expect(session().getItem(GUEST)).toBeNull();
+  expect(take()).toBeNull();
 });

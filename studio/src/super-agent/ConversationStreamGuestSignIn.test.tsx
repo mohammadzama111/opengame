@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PENDING_DRAFT_TTL_MS } from '../../../shared/draft-carry';
 import { DEFAULT_MODE_COMPOSER_OPTIONS } from './ModeComposerControls';
 import { guestAttachments } from './guestSendDraft';
-import { claimGuestSendDraft, guestLogoutRevision, saveGuestSendDraft, takeGuestSendDraft } from '../utils/guestSendDraftSession';
+import { armGuestLoginRedirect, guestLogoutRevision, saveGuestSendDraft, takeGuestSendDraft } from '../utils/guestSendDraftSession';
 import { setPrivateSwrIdentity } from '../motion/swrCache';
 import { dispatchCloudSignOutAccountChanged } from '../utils/cloudRuntime';
 import { NearScreenIntersectionObserver } from '../hooks/intersectionObserverTestUtils';
@@ -28,7 +28,7 @@ vi.mock('../utils/cloudRuntime', async importOriginal => ({
   useIsKnownCloudGuest: () => cloudState.guest,
 }));
 
-const startAccountLogin = vi.hoisted(() => vi.fn(async () => undefined));
+const startAccountLogin = vi.hoisted(() => vi.fn(async ({ entryId }: { entryId?: string }) => leaveForLogin(entryId)));
 vi.mock('../motion/accountLogin', () => ({ startAccountLogin }));
 
 vi.mock('../motion/tracking', () => ({ trackMotion: vi.fn(async () => 'queued') }));
@@ -39,6 +39,11 @@ vi.mock('../motion/trackingV2', async importOriginal => ({
 }));
 
 const DRAFT_KEY = 'om:sa-guest-send-draft';
+
+function leaveForLogin(entryId = 'sidebar') {
+  armGuestLoginRedirect(entryId);
+  document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
+}
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 let seedId = 1;
@@ -160,7 +165,7 @@ it.each(['', '/studio'])('keeps only the official Brand Kit for the first manual
       { ...kit, id: 'catalog:  ' }, { ...kit, id: 'personal' },
     ] });
     await flush();
-    document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
+    leaveForLogin();
     const backup = JSON.parse(readStorage('session', DRAFT_KEY)!);
     expect(backup.attachments).toEqual([kit]);
     expect(backup.returnTo).toBe('/design');
@@ -197,7 +202,7 @@ it.each(['in place', 'full page'])('keeps explicit Motion settings and waits for
     act(() => option.click());
   }
   act(toggle);
-  if (flow === 'full page') document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
+  if (flow === 'full page') leaveForLogin();
   expect(guest.onSend).not.toHaveBeenCalled();
   cloudState.guest = false;
   const signedIn = render(undefined, undefined, { ...signedInSelection, mode: 'motion', key: flow === 'in place' ? 1 : 2 });
@@ -220,8 +225,7 @@ it.each(['in place', 'full page'])('keeps explicit Motion settings and waits for
 it('restores only explicitly selected Motion parameters when the prompt is empty', async () => {
   const guest = render(undefined, undefined, { mode: 'motion', key: 1 });
   await flush();
-  const leave = () => document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
-  leave();
+  leaveForLogin();
   expect(readStorage('session', DRAFT_KEY)).toBeNull();
   const toggle = () => container!.querySelector<HTMLButtonElement>('.om-sa-mode-param-trigger')!.click();
   act(toggle);
@@ -231,7 +235,7 @@ it('restores only explicitly selected Motion parameters when the prompt is empty
     act(() => option.click());
   }
   act(toggle);
-  leave();
+  leaveForLogin();
   expect(guest.onSend).not.toHaveBeenCalled();
   expect(JSON.parse(readStorage('session', DRAFT_KEY)!)).toMatchObject({
     text: '', modeOptions: { motionAspect: '9:16', motionDuration: '30s' },
@@ -292,9 +296,8 @@ it('keeps a valid backup for its original route through an unrelated composer mo
 
 it('preserves a newer edit when a valid pagehide backup arrives late', async () => {
   render('Earlier message', undefined, { mode: null, key: 1 });
-  document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
+  leaveForLogin();
   expect(JSON.parse(readStorage('session', DRAFT_KEY)!).text).toBe('Earlier message');
-  claimGuestSendDraft();
   render('Latest edit', undefined, { mode: null, key: 1 });
   cloudState.guest = false;
   const signedIn = render(undefined, undefined, { mode: null, key: 1 });
@@ -425,7 +428,7 @@ it('puts the saved prompt back once and forgets it', async () => {
 it('keeps a live standalone prompt when embedded login completes in place', async () => {
   render('Live prompt', undefined, { key: 1 });
   await flush();
-  writeStorage('session', DRAFT_KEY, JSON.stringify({ text: 'Redirect backup' }));
+  saveGuestSendDraft({ text: 'Redirect backup' });
   cloudState.guest = false;
   const { onSend } = render(undefined, undefined, { key: 1 });
   await flush();
@@ -440,7 +443,7 @@ it('keeps a newer prompt when the shell recovers a redirect draft after mount', 
   try {
     render('New prompt while reconnecting', undefined, { key: 1 });
     await flush();
-    writeStorage('session', DRAFT_KEY, JSON.stringify({ text: 'Older redirect prompt' }));
+    saveGuestSendDraft({ text: 'Older redirect prompt' });
     ready.mockReturnValue(true);
     const { onSend } = render(undefined, undefined, { key: 1 });
     await flush();
@@ -450,6 +453,24 @@ it('keeps a newer prompt when the shell recovers a redirect draft after mount', 
     expect(onSend).not.toHaveBeenCalled();
   } finally {
     ready.mockRestore();
+  }
+});
+
+it.each(['/design', '/studio/design'])('protects newer text from a late instant preview on %s', async path => {
+  const original = location.href;
+  try {
+    history.replaceState(null, '', path);
+    render('New design', undefined, { key: 1, mode: 'design' });
+    await flush();
+    saveGuestSendDraft({ text: 'Old preview', instantHandoffRestore: true, hiddenInstructions: 'Old context' });
+    cloudState.guest = false;
+    const { onSend } = render(undefined, undefined, { key: 1, mode: 'design' });
+    await flush();
+    expect(container!.querySelector('.om-sa-composer-editor')?.textContent).toBe('New design');
+    expect(readStorage('session', DRAFT_KEY)).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+  } finally {
+    history.replaceState(null, '', original);
   }
 });
 
@@ -522,14 +543,17 @@ it('opens the guest onboarding modal instead of redirecting directly when the mo
     expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
     expect(modalRequests[0].preferPopup).toBeFalsy();
     expect(modalRequests[0].onAuthSuccess).toBeUndefined();
-    // The confirmation persists the draft just before document navigation.
+    // Confirmation alone does not leave the page.
     await act(async () => { modalRequests[0].onBeforeAuthRedirect?.(); });
+    expect(readStorage('session', DRAFT_KEY)).toBeNull();
+    leaveForLogin(modalRequests[0].entryId);
     expect(JSON.parse(sessionStorage.getItem(DRAFT_KEY)!)).toMatchObject({
       text: 'Build a cozy island farming game',
     });
     expect(JSON.parse(sessionStorage.getItem(DRAFT_KEY)!).autoSend).toBeUndefined();
 
-    // Dismissing the modal clears the pending redirect draft while keeping the typed prompt in the composer.
+    // A restored page keeps its live editor and discards this departure's backup.
+    document.body.dispatchEvent(new PageTransitionEvent('pageshow', { bubbles: true, persisted: true }));
     await act(async () => { modalRequests[0].onAuthCancel?.(); });
     expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
     expect(container!.textContent).toContain('Build a cozy island farming game');
@@ -699,6 +723,7 @@ it.each(['popup', 'redirect'])('keeps the Motion prompt after %s sign-in and wai
     expect(requests[0]).toMatchObject({ mode: 'guest', preferPopup: true });
     if (flow === 'redirect') {
       requests[0].onBeforeAuthRedirect?.();
+      leaveForLogin(requests[0].entryId);
       expect(JSON.parse(readStorage('session', DRAFT_KEY)!)).toMatchObject({ text: prompt, modeId: 'motion' });
     }
 
@@ -728,6 +753,7 @@ it('opens media sign-in in place and preserves the template model if sign-in red
     expect(modalRequests[0]).toMatchObject({ mode: 'guest', hookId: 'studio_generate', preferPopup: true });
     expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
     modalRequests[0].onBeforeAuthRedirect?.();
+    leaveForLogin(modalRequests[0].entryId);
     expect(JSON.parse(sessionStorage.getItem(DRAFT_KEY)!)).toMatchObject({
       text: expect.stringContaining('a young witch'),
       modeId: 'design',
@@ -739,7 +765,7 @@ it('opens media sign-in in place and preserves the template model if sign-in red
 });
 
 it.each(['sign-out', 'switch', 'other route', 'expired', 'future', 'missing time', 'normal'])(
-  'limits a claimed guest draft to its original sign-in return (%s)',
+  'keeps a guest draft until a matching editor or an account boundary (%s)',
   boundary => {
     const original = location.href;
     const now = Date.now();
@@ -751,15 +777,17 @@ it.each(['sign-out', 'switch', 'other route', 'expired', 'future', 'missing time
       writeStorage('session', DRAFT_KEY, JSON.stringify({
         text: 'My draft', returnTo: '/design', savedAt, logoutRevision: guestLogoutRevision(),
       }));
-      claimGuestSendDraft();
-      if (boundary === 'other route') expect(readStorage('session', DRAFT_KEY)).toContain('My draft');
-      else expect(readStorage('session', DRAFT_KEY)).toBeNull();
       setPrivateSwrIdentity({ userId: 'first' });
-      expect(readStorage('session', DRAFT_KEY)).toBeNull();
+      expect(readStorage('session', DRAFT_KEY)).toContain('My draft');
+      if (boundary === 'other route') {
+        expect(takeGuestSendDraft()).toBeNull();
+        expect(readStorage('session', DRAFT_KEY)).toContain('My draft');
+      }
       if (boundary === 'sign-out') dispatchCloudSignOutAccountChanged();
       if (boundary === 'switch') setPrivateSwrIdentity({ userId: 'second' });
       history.replaceState(null, '', '/design');
-      expect(takeGuestSendDraft()?.text).toBe(boundary === 'normal' ? 'My draft' : undefined);
+      expect(takeGuestSendDraft()?.text).toBe(boundary === 'normal' || boundary === 'other route' ? 'My draft' : undefined);
+      expect(readStorage('session', DRAFT_KEY)).toBeNull();
       expect(takeGuestSendDraft()).toBeNull();
     } finally {
       setPrivateSwrIdentity(null);

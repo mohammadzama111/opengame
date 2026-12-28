@@ -163,12 +163,11 @@ export const DRAFT_CARRY_COLLECTOR_SOURCE = `function collectOgCarry(win, option
   var revision = read('localStorage', ${JSON.stringify(STUDIO_LOGOUT_REVISION)});
   var owner = read('sessionStorage', ${JSON.stringify(STUDIO_DRAFT_OWNER_KEY)});
   var matchesAccount = !scope || !opts.expectedScope || scope === opts.expectedScope;
-  // A guest backup belongs to one trip. Validate and consume it here, before leaving this origin.
+  // Consume only an accepted entry. An oversized draft stays intact on the original host.
   var guestKey = ${JSON.stringify(CARRY_GUEST_SEND_DRAFT_KEY)};
   var guest = json(read('sessionStorage', guestKey));
   if (guest !== null) {
     try {
-      win.sessionStorage.removeItem(guestKey);
       var draft = JSON.parse(guest);
       // A first visit can lack a cached scope. Only the verified handoff can supply it in that case.
       var guestScope = opts.expectedScope || scope;
@@ -176,8 +175,11 @@ export const DRAFT_CARRY_COLLECTOR_SOURCE = `function collectOgCarry(win, option
         if (!scope) draft.sourceScope = guestScope;
         delete draft.logoutRevision;
         add(guestKey, JSON.stringify(draft));
+        if (drafts[guestKey]) win.sessionStorage.removeItem(guestKey);
+      } else {
+        win.sessionStorage.removeItem(guestKey);
       }
-    } catch (e) { /* Skip a backup that cannot be consumed. */ }
+    } catch (e) { delete drafts[guestKey]; }
   }
   if (matchesAccount && owner === JSON.stringify([scope, scope, revision])) {
     add(${JSON.stringify(CARRY_STUDIO_DRAFTS_KEY)}, json(read('sessionStorage', ${JSON.stringify(CARRY_STUDIO_DRAFTS_KEY)})));

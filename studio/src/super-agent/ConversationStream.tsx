@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom';
 import { useGameDraftGuard, useGameDraftReady, useGameSessionRetry } from '../gameHostBoundary/availability';
 import { gameFetch } from '../gameHostBoundary/api';
 import { getGameRoot } from '../gameHostBoundary/chrome';
-import { captureStorageScope } from '../gameHostBoundary/storage';
+import { captureStorageScope, storageLifetime } from '../gameHostBoundary/storage';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
@@ -1331,9 +1331,8 @@ export function ConversationStream({
   const signInToSend = !sessionRetry && cloudGuest && !editingQueuedId && !instantStarterMatch;
   const canSubmit = !sessionRetry && hasDraft && !signInToSend && !waitingForBriefRuntime && !sending && !effectivePendingSubmission && !uploading && !stopping && !scaffoldingGame && !hasPendingApproval && !loading && (Boolean(editingQueuedId) || Boolean(instantStarterMatch) || isInstantPreviewMode || runnableEngines.length > 0);
   const [startingSignIn, setStartingSignIn] = useState(false);
-  const cloudGuestRef = useRef(cloudGuest);
-  cloudGuestRef.current = cloudGuest;
-  const guestSignInIntentRef = useRef<string | null>(null);
+  const guestSignInIntentRef = useRef<{ entryId: string; identity: string; draft: GuestSendDraft } | null>(null);
+  const [instantReturn, setInstantReturn] = useState<{ draft: GuestSendDraft; owner?: string } | null>(null);
   const guestResources = useMemo(() => guestAttachments(attachments), [attachments]);
   const getGuestDraft = (): GuestSendDraft => ({
     text,
@@ -1346,10 +1345,13 @@ export function ConversationStream({
     ...(activeMode || gameTemplate ? { modeOptions } : {}),
     ...(appliedMoneyDefaultPortraitRef.current ? { appliedMoneyDefaultPortrait: true } : {}),
   });
-  useGuestDraftOnPageHide(active && cloudGuest && !chat, getGuestDraft, cloneUrl, draftOwner);
   const guestDraftIdentity = JSON.stringify([effectiveScopeKey, text, activeMode?.id, guestResources.map(resourceKey), modeOptions.gameTemplate?.id, starterTemplate?.id, cloneUrl]);
   const guestDraftIdentityRef = useRef(guestDraftIdentity);
   guestDraftIdentityRef.current = guestDraftIdentity;
+  useGuestDraftOnPageHide(active && cloudGuest && (!chat || isInstantPreviewMode), entryId => {
+    const intent = guestSignInIntentRef.current;
+    return intent && intent.entryId === entryId && intent.identity === guestDraftIdentity ? intent.draft : getGuestDraft();
+  }, cloneUrl, draftOwner);
   const pickerStudioId = resolvePickerStudioId(requestedMode, chat);
   const applyRestoredGuestDraft = (saved: GuestSendDraft) => {
     const restoredHidden = saved.hiddenInstructions?.trim();
@@ -1390,46 +1392,35 @@ export function ConversationStream({
       ...getGuestDraft(),
       text: effectiveDraftText, example: !resolvedInstantHandoff && Boolean(text.trim()) && exampleDraftRef.current?.text === text,
       gameTemplate: effectiveGameTemplate, ...(instantTemplateAttachment ? { templateAttachment: instantTemplateAttachment } : {}),
-      ...(resolvedInstantHandoff ? { instantHandoffRestore: true } : {}),
       ...(resolvedInstantHandoff?.contextInstructions ? { hiddenInstructions: resolvedInstantHandoff.contextInstructions } : {}),
       ...(resolvedInstantHandoff?.supportsChoiceCard ? { supportsChoiceCard: true } : {}),
       modeId: effectiveModeIdForDraft,
       ...(activeMode || effectiveGameTemplate || resolvedInstantHandoff?.projectTemplate ? { modeOptions: effectiveModeOptionsForDraft } : {}),
     };
-    let cancelBackup: (() => void) | undefined;
-    const saveRedirectDraft = () => {
-      if (hasGuestDraft(draft, cloneUrl)) cancelBackup = saveGuestSendDraft(draft);
-    };
+    const intent = { entryId, identity: guestDraftIdentity, draft };
+    guestSignInIntentRef.current = intent;
+    const isCurrentDraft = () => mountedRef.current && activeRef.current && guestSignInIntentRef.current === intent && guestDraftIdentityRef.current === guestDraftIdentity;
     if (pickerEntryId || mediaDraft || hasEntitlementModalListeners()) {
-      guestSignInIntentRef.current = entryId;
-      const isCurrentDraft = () => mountedRef.current && activeRef.current && guestSignInIntentRef.current === entryId && guestDraftIdentityRef.current === guestDraftIdentity;
       openEntitlementModal({
         mode: 'guest', hookId, entryId,
         ...(pickerEntryId ? { signInClickTracked: true, preferPopup: true } : mediaDraft ? { preferPopup: true } : {}),
         returnTo: currentReturnToPath(), ...(modalAttribution ? { attribution: modalAttribution } : {}),
-        onBeforeAuthRedirect: () => { if (isCurrentDraft()) saveRedirectDraft(); },
-        ...(resolvedInstantHandoff ? {
-          onAuthSuccess: () => {
-            if (!mountedRef.current || !activeRef.current || guestSignInIntentRef.current !== entryId) return;
-            guestSignInIntentRef.current = null;
-            if (cloudGuestRef.current) { saveRedirectDraft(); return; }
-            cancelBackup?.();
-            applyRestoredGuestDraft(draft);
-          },
-        } : {}),
-        onAuthCancel: () => {
-          if (guestSignInIntentRef.current === entryId) guestSignInIntentRef.current = null;
-          cancelBackup?.();
+        // The mounted Game host captures its own pending intent synchronously, without browser navigation.
+        onBeforeAuthRedirect: () => {
+          if (storageLifetime() && isCurrentDraft() && hasGuestDraft(draft, cloneUrl)) saveGuestSendDraft(draft);
         },
+        ...(resolvedInstantHandoff ? { onAuthSuccess: () => {
+          if (isCurrentDraft()) setInstantReturn({ draft, owner: draftOwner });
+        } } : {}),
+        onAuthCancel: () => { if (guestSignInIntentRef.current === intent) guestSignInIntentRef.current = null; },
       });
       return;
     }
-    saveRedirectDraft();
     setStartingSignIn(true);
     try {
       await startAccountLogin({ hookId, entryId, ...(studioId ? { studioId } : {}), ...(instantTracking?.workType && instantTracking.workType !== 'none' ? { workType: instantTracking.workType } : {}) });
     } catch {
-      cancelBackup?.();
+      if (guestSignInIntentRef.current === intent) guestSignInIntentRef.current = null;
       const message = t('Could not update account');
       if (onNotify) onNotify(message, 'error'); else onError(message);
     } finally {
@@ -1637,30 +1628,26 @@ export function ConversationStream({
     restoredStudioRef.current = false;
   });
 
-  // Back from the sign-in page started by the send button: put the guest's draft back once (OPEND-6277),
-  // with its picked template and, for a prefilled "make a game based on …", the same replaceable example.
-  // Authentication only restores the draft. The next Send must be an explicit user action.
-  // A hosted redirect can mount before the account summary arrives. Wait for the owner
-  // reset before consuming the draft. A confirmed guest can also return after cancellation.
+  // Wait for the outgoing preview's editor reset and account hydration before taking a backup.
+  const changingChat = prevChatIdRef.current !== chat?.id;
   const { account: liveAccount } = useAccountSummary({ eager: false, enabled: false });
   const liveScope = !liveAccount && !cloudGuest ? null
     : liveAccount?.state === 'signed-in' && liveAccount.userId && liveAccount.activeWorkspace?.id
       ? `${liveAccount.userId}:${liveAccount.activeWorkspace.id}` : '';
   const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
   useEffect(() => {
-    if (!active || awaitingCloudIdentity || isInstantPreviewMode) return;
-    const saved = takeGuestSendDraft(liveScope);
+    if (!active || awaitingCloudIdentity || changingChat || chat || routedChatId) return;
+    const saved = instantReturn && instantReturn.owner === draftOwner ? instantReturn.draft : takeGuestSendDraft(liveScope);
+    if (instantReturn) setInstantReturn(null);
     if (!saved) return;
-    // A prompt or template handed to this composer now is newer than the one saved before signing in.
-    // On in-place sign-in, preserve the live editor (including inline mentions and undo history) rather than
-    // overwriting it with the plain-text redirect backup.
+    // Live text and selections take precedence over both ordinary drafts and instant previews.
     const liveSnap = composerRef.current?.getSnapshot();
     const hasLiveDraft = Boolean(
       text.trim() || liveSnap?.text.trim() || liveSnap?.mentions.length || attachmentsRef.current.length || modeOptionsRef.current.gameTemplate
       || editedOptionKeys.current.size
       || selectedStarterId || (activeMode?.id === 'design' && designReferenceUrl(modeOptionsRef.current)),
     );
-    if (chat?.messages.length || draftSeed || gameTemplateSeed || (saved.instantHandoffRestore !== true && (hasLiveDraft || (gameDraftReady && hasDraft)))) return;
+    if (draftSeed || gameTemplateSeed || hasLiveDraft || (gameDraftReady && hasDraft)) return;
     applyRestoredGuestDraft({ example: false, gameTemplate: null, ...saved });
     const picked = saved.gameTemplate && !saved.gameTemplate.multiplayer ? saved.gameTemplate : null;
     const restoredWorkId = picked ? sanitizeV2EntityId(picked.id) : undefined;
@@ -1671,7 +1658,7 @@ export function ConversationStream({
       }, { viewKey: `guest_draft_resumed:${restoredWorkId ?? saved.modeId ?? 'default'}`, studio: picked ? 'game' : routeCtx.studio });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- embedded sign-in changes guest state without remounting
-  }, [active, cloudGuest, awaitingCloudIdentity, gameDraftReady, isInstantPreviewMode, liveScope, effectiveScopeKey]);
+  }, [active, cloudGuest, awaitingCloudIdentity, gameDraftReady, changingChat, chat, routedChatId, liveScope, effectiveScopeKey, draftOwner, instantReturn]);
 
   const isExplicitProjectTemplate = (item: SuperAgentResourceAttachment) =>
     item.kind === 'design-template' || item.kind === 'motion-template';

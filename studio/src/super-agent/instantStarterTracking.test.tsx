@@ -266,7 +266,7 @@ describe('instant starter Tracking v2 funnel', () => {
     }
   });
 
-  it('keeps om:sa-guest-send-draft intact while instant preview is mounted and restores it once preview clears after sign-in', async () => {
+  it.each(['popup', 'redirect'])('preserves instant context across %s and waits for preview teardown', async flow => {
     const promptText = getHomePlaceholderPrompts('en')[0];
     const match = resolveInstantStarterMatch({ text: promptText, studio: 'default', locale: 'en' })!;
     const previewChat = buildInstantStarterChatSnapshot({
@@ -305,10 +305,21 @@ describe('instant starter Tracking v2 funnel', () => {
       await flush();
 
       expect(modalRequests).toHaveLength(1);
-      // Simulate post-popup auth where cloudGuest flips false BEFORE instant preview finishes clearing.
-      modalRequests[0]!.onAuthSuccess?.();
+      if (flow === 'redirect') {
+        const { armGuestLoginRedirect } = await import('../utils/guestSendDraftSession');
+        modalRequests[0]!.onBeforeAuthRedirect?.();
+        armGuestLoginRedirect(modalRequests[0]!.entryId);
+        document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
+      } else {
+        await act(async () => { await modalRequests[0]!.onAuthSuccess?.(); });
+      }
       const rawBeforeClear = safeSessionStorage()?.getItem('om:sa-guest-send-draft');
-      expect(rawBeforeClear).toBeTruthy();
+      if (flow === 'redirect') {
+        expect(rawBeforeClear).toBeTruthy();
+        expect(JSON.parse(rawBeforeClear!)).toMatchObject({
+          text: 'Make the second one', hiddenInstructions: '1. Option A\n2. Option B\n3. Option C', supportsChoiceCard: true,
+        });
+      } else expect(rawBeforeClear).toBeNull();
 
       cloudState.guest = false;
       renderStream({ chat: previewChat });

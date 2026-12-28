@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readStorage, writeStorage } from '../gameHostBoundary/storage';
+import { armGuestLoginRedirect } from '../utils/guestSendDraftSession';
 import { typeInComposer, isTemplateCatalogRequest, checkSceneFilters, checkTemplateReplacement } from './motionComposer.test-utils';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -628,24 +630,27 @@ it('recovers the Agent preview independently of the open conversation', async ()
   expect(getComposerEditor(container)).toBe(editor);
 });
 
-it('keeps unedited starter prompt, parked studio drafts, and guest draft across embedded/popup/stale-scope auth hydration', async () => {
+function guestLoginFixture() {
   setCachedCloudDisklessMode(true);
   setCloudAuthHint('guest');
-  // Seed a stale expired scope in localStorage to verify unverified cold-tab scope clearing does not wipe a guest draft.
-  localStorage.setItem('om:swr:v1:private-scope', 'expired:workspace');
   const modal = vi.fn();
   const unsubscribe = subscribeEntitlementModal(modal);
   const draftKey = 'om:sa-guest-send-draft';
   onTestFinished(() => {
     unsubscribe();
-    sessionStorage.removeItem(draftKey);
-    localStorage.removeItem('om:swr:v1:private-scope');
+    writeStorage('session', draftKey, null);
     setCloudAuthHint(null);
     setCachedCloudDisklessMode(null);
     setPrivateSwrIdentity(null);
     clearSuperAgentCache();
   });
+  return { modal, draftKey };
+}
 
+it('keeps unedited starter prompt, parked studio drafts, and guest draft across embedded/popup/stale-scope auth hydration', async () => {
+  const { modal, draftKey } = guestLoginFixture();
+  writeStorage('local', 'om:swr:v1:private-scope', 'expired:workspace');
+  onTestFinished(() => writeStorage('local', 'om:swr:v1:private-scope', null));
   const changeChat = vi.fn();
   await renderNewConversation(null, changeChat);
   // Click an unedited Create starter card ("Product launch film").
@@ -660,7 +665,7 @@ it('keeps unedited starter prompt, parked studio drafts, and guest draft across 
   await act(async () => { setPrivateSwrIdentity(null); });
   expect(getComposerEditor(container).textContent).toBe(starterText);
 
-  // Guest clicks Send -> embedded sign-in writes GUEST_SEND_DRAFT_KEY and signs in in place.
+  // Embedded sign-in stays on the page and keeps the live editor.
   await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.click());
   modal.mock.calls[0][0].onBeforeAuthRedirect();
   const fallback = globalThis.fetch;
@@ -674,7 +679,7 @@ it('keeps unedited starter prompt, parked studio drafts, and guest draft across 
     setCloudAuthHint('authenticated');
     setPrivateSwrIdentity({ userId: 'signed-in', workspaceId: 'ws-1' });
   });
-  expect(sessionStorage.getItem(draftKey)).toBeNull();
+  expect(readStorage('session', draftKey)).toBeNull();
   expect(getComposerEditor(container).textContent).toBe(starterText);
   expect(container.querySelector('.om-sa-template-chip')?.textContent).toContain('Product launch film');
   expect(container.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.disabled).toBe(false);
@@ -787,21 +792,8 @@ it('clears an active Create starter template when the user explicitly attaches a
 });
 
 it.each(['embedded', 'hosted'])('keeps the guest prompt through %s sign-in and refresh, then clears it on account switch', async method => {
-  setCachedCloudDisklessMode(true);
-  setCloudAuthHint('guest');
+  const { modal, draftKey } = guestLoginFixture();
   setPrivateSwrIdentity(null);
-  const modal = vi.fn();
-  const unsubscribe = subscribeEntitlementModal(modal);
-  const draftKey = 'om:sa-guest-send-draft';
-  onTestFinished(() => {
-    unsubscribe();
-    sessionStorage.removeItem(draftKey);
-    setCloudAuthHint(null);
-    setCachedCloudDisklessMode(null);
-    setPrivateSwrIdentity(null);
-    clearSuperAgentCache();
-  });
-
   const changeChat = vi.fn();
   await renderNewConversation(null, changeChat);
   const prompt = 'Build a canyon glider race.';
@@ -809,13 +801,18 @@ it.each(['embedded', 'hosted'])('keeps the guest prompt through %s sign-in and r
   await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.click());
   modal.mock.calls[0][0].onBeforeAuthRedirect();
   if (method === 'hosted') {
+    armGuestLoginRedirect(modal.mock.calls[0][0].entryId);
+    document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
     // The return page may mount before the first account summary has resolved.
     await act(async () => root.render(null));
     setCloudAuthHint('unknown');
     await renderNewConversation(null, changeChat);
     expect(getComposerEditor(container).textContent).toBe('');
+    expect(JSON.parse(readStorage('session', draftKey)!)).toMatchObject({ text: prompt });
+  } else {
+    expect(readStorage('session', draftKey)).toBeNull();
+    expect(getComposerEditor(container).textContent).toBe(prompt);
   }
-  expect(JSON.parse(sessionStorage.getItem(draftKey)!)).toMatchObject({ text: prompt });
 
   // The model picker verifies the signed-in account again on the refresh notification.
   const fallback = globalThis.fetch;
@@ -829,7 +826,7 @@ it.each(['embedded', 'hosted'])('keeps the guest prompt through %s sign-in and r
     setCloudAuthHint('authenticated');
     setPrivateSwrIdentity({ userId: 'first', workspaceId: 'workspace' });
   });
-  expect(sessionStorage.getItem(draftKey)).toBeNull();
+  expect(readStorage('session', draftKey)).toBeNull();
   expect(getComposerEditor(container).textContent).toBe(prompt);
   await act(async () => { window.dispatchEvent(new Event('motion:account-changed')); });
   await flush();

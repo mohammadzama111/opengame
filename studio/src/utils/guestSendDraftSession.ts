@@ -14,7 +14,30 @@ export type GuestDraftReturn = Partial<GuestSendDraft> & {
   sourceScope?: string;
 };
 
-let pendingReturn: GuestDraftReturn | null = null;
+// Arm only the next full-page login. A popup, URL construction or ordinary departure never arms it.
+let redirect: { entryId?: string; path: string; controller: AbortController } | undefined;
+
+export function armGuestLoginRedirect(entryId?: string, signal?: AbortSignal) {
+  redirect?.controller.abort();
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  redirect = { entryId, path: currentReturnToPath(), controller };
+  const options = { signal: controller.signal, once: true };
+  for (const event of ['pageshow', 'popstate', 'pointerdown', 'keydown']) window.addEventListener(event, cancel, options);
+  signal?.addEventListener('abort', cancel, options);
+  const timer = window.setTimeout(cancel, 30_000);
+  controller.signal.addEventListener('abort', () => {
+    window.clearTimeout(timer);
+    redirect = undefined;
+  }, { once: true });
+  return cancel;
+}
+
+export function takeGuestLoginRedirect() {
+  const intent = redirect;
+  intent?.controller.abort();
+  return intent && intent.path === currentReturnToPath() ? intent : undefined;
+}
 
 export function guestLogoutRevision() {
   // The mounted Game host already binds its pending intent to the session owner.
@@ -26,14 +49,13 @@ export function guestLogoutRevision() {
 }
 
 // Call immediately before redirecting. The cancellation callback only removes this exact backup.
-export function saveGuestSendDraft(draft: Partial<GuestSendDraft> & { text: string }, options?: { onlyIfEmpty: boolean }) {
+export function saveGuestSendDraft(draft: Partial<GuestSendDraft> & { text: string }) {
   const serialized = JSON.stringify({
     ...draft,
     ...(draft.modeOptions?.codingWorkdir ? { modeOptions: { ...draft.modeOptions, codingWorkdir: '' } } : {}),
     savedAt: Date.now(), returnTo: currentReturnToPath(), logoutRevision: guestLogoutRevision(),
   });
   try {
-    if (options?.onlyIfEmpty && readStorage('session', GUEST_SEND_DRAFT_KEY) !== null) return;
     writeStorage('session', GUEST_SEND_DRAFT_KEY, serialized);
   } catch {
     // fail-open: a blocked store must not prevent sign-in.
@@ -52,7 +74,7 @@ function matchesGuestRoute(returnTo: string): boolean {
   if (matchesAuthReturnPath(returnTo)) return true;
   // Public routing can append a single trailing slash when removing the carry fragment.
   const path = returnTo.split(/[?#]/, 1)[0];
-  if (path.length < 2 || path.startsWith('//')) return false;
+  if (path.length < 2) return false;
   const alternate = path.endsWith('/') ? path.slice(0, -1) : path + '/';
   return matchesAuthReturnPath(alternate + returnTo.slice(path.length));
 }
@@ -65,63 +87,39 @@ function validReturn(draft: GuestDraftReturn | null): draft is GuestDraftReturn 
     && (draft.logoutRevision ?? null) === guestLogoutRevision();
 }
 
-// Claim once before lazy routes mount. An unrelated composer cannot consume another page's draft.
-export function claimGuestSendDraft(signingIn = false) {
+// Keep the session entry intact through boot, lazy route loading and account hydration.
+// Only the active composer takes it. A newer live edit also retires the obsolete backup.
+export function takeGuestSendDraft(liveScope?: string | null): GuestDraftReturn | null {
   try {
     const raw = readStorage('session', GUEST_SEND_DRAFT_KEY);
-    if (raw !== null) pendingReturn = null;
-    const draft = raw === null ? pendingReturn : JSON.parse(raw) as GuestDraftReturn;
-    if (!validReturn(draft)) {
-      if (raw !== null) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
-      pendingReturn = null;
-      return;
-    }
-    if (!matchesGuestRoute(draft.returnTo)) {
-      // Keep a different page's backup across reloads. A login elsewhere cannot establish
-      // ownership of an anonymous draft from an interrupted sign-in.
-      if (signingIn && !draft.sourceScope) discardGuestSendDraft();
-      return;
-    }
-    if (raw !== null) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
-    pendingReturn = draft;
-  } catch {
-    // fail-open: ignore an unreadable backup without interrupting account setup.
-    discardGuestSendDraft();
-  }
-}
-
-export function takeGuestSendDraft(liveScope?: string | null): GuestDraftReturn | null {
-  claimGuestSendDraft();
-  const draft = pendingReturn;
-  if (!draft) return null;
-  if (draft.sourceScope !== undefined) {
-    try {
+    if (!raw) return null;
+    const draft = JSON.parse(raw) as GuestDraftReturn;
+    if (!validReturn(draft)) return discardGuestSendDraft();
+    if (draft.sourceScope !== undefined) {
       const current = readStorage('local', CARRY_PRIVATE_SCOPE_KEY);
-      // A cold shell may still be fetching the account. A mismatched owner is never pending.
-      if (liveScope === null && (!current || current === draft.sourceScope)) return null;
-      if (!current || current !== draft.sourceScope || (liveScope !== undefined && liveScope !== current)) {
-        pendingReturn = null;
-        return null;
-      }
-    } catch {
-      // fail-open: the editor remains empty if the destination account cannot be verified.
-      pendingReturn = null;
-      return null;
+      if (current && current !== draft.sourceScope) return discardGuestSendDraft();
+      if (liveScope === null) return null;
+      if (current !== draft.sourceScope || (liveScope !== undefined && liveScope !== current)) return discardGuestSendDraft();
     }
+    if (!matchesGuestRoute(draft.returnTo)) return null;
+    writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
+    return draft;
+  } catch {
+    // fail-open: a broken store cannot block sign-in or expose an unverified draft.
+    return discardGuestSendDraft();
   }
-  if (!matchesGuestRoute(draft.returnTo)) return null;
-  pendingReturn = null;
-  return draft;
 }
 
 export function discardGuestSendDraft() {
-  pendingReturn = null;
   try { writeStorage('session', GUEST_SEND_DRAFT_KEY, null); } catch {
     // fail-open: a blocked session store must not interrupt account teardown.
   }
+  return null;
 }
 
 subscribePrivateStorageInvalidation(leavingAccount => {
-  if (leavingAccount) discardGuestSendDraft();
-  else claimGuestSendDraft(true);
+  if (leavingAccount) {
+    redirect?.controller.abort();
+    discardGuestSendDraft();
+  }
 });

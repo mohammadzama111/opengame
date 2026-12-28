@@ -1,7 +1,7 @@
 import type { AuthProviders } from './EmbeddedAuthForm';
 import { claimHostedPopup, hostedPopupApi } from '../utils/hostedPopup';
 import { hostedPopupClient, signInAttribution, socialProviders, type Provider } from '../api/hostedPopup';
-import { buildLoginUrl } from './accountLogin';
+import { buildLoginUrl, redirectToAccountLogin } from './accountLogin';
 import { cancelAuthPendingIntent } from './authRecoveryStore';
 import { markOdSilentSignInResolved, odSilentSignInFrame, silentSignInFrameUrl } from './odSilentSignIn';
 import { createAuthPopupAttemptId, openAuthPopup } from './popupAuth';
@@ -47,7 +47,7 @@ export function beginStudioLogin(options: Options) {
     const login = new URL(buildLoginUrl(options.returnTo, attribution), location.origin);
     // An interrupted email exchange must never silently adopt a different browser account.
     if (emailSelected) login.searchParams.set('prompt', 'login');
-    window.location.assign(login.href);
+    redirectToAccountLogin(login.href, attribution.entryId);
   };
   try {
     if (!api) throw new Error('Login unavailable');

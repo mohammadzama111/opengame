@@ -24,7 +24,7 @@ import { ProviderNetworkError } from '../api/hostedPopup';
 import { directEmail } from '../api/directEmail';
 import { isCurrentPrivateStorageEpoch } from './swrCache';
 import { beginStudioLogin } from './hostedPopupLogin';
-import { publicUrl } from '../utils/publicBase';
+import { redirectToAccountLogin } from './accountLogin';
 
 // Keep every direct sign-in control inside the same private surface.
 const directCaptureAttributes = hostedPopupApi ? {
@@ -310,7 +310,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
     // a saved authoring draft. In that case the player can repeat the click on return.
     saveInteraction();
     // The hosted login route independently invalidates the embedded and One Tap attempts.
-    window.location.assign(publicUrl(buildLoginUrl(returnTo, { hookId: props.hookId, entryId: props.entryId })));
+    redirectToAccountLogin(buildLoginUrl(returnTo, { hookId: props.hookId, entryId: props.entryId }), props.entryId);
   };
   const authenticated = async (options: { viaGoogle?: boolean } = {}) => {
     if (closed.current || committed.current) return;

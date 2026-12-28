@@ -3,7 +3,7 @@ import { OpenDesignLoadingMark } from '../components/ui/OpenDesignLoadingMark';
 import { useI18n } from '../i18n/I18n';
 import { motionLaneEnabled } from '../utils/motionLane';
 import { isDesktopApp } from '../utils/platformHost';
-import { publicUrl } from '../utils/publicBase';
+import { redirectToAccountLogin } from './accountLogin';
 import { buildLoginUrl, probeHostedAccountAfterSignIn, syncHostedAccountAfterSignIn } from './AccountSettings';
 import { clearAuthPendingDraft, isHomeBriefDraftAction, readAuthPendingDraft, saveAuthPendingDraft, type AuthPendingDraft } from './authRecoveryStore';
 import { templateTrackingIds } from './entitlementAttribution';
@@ -160,7 +160,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
   const redirectForSignIn = (url: string, invokedFromEffect: boolean) => {
     showRedirectingOverlay(invokedFromEffect);
     try {
-      window.location.assign(publicUrl(url));
+      redirectToAccountLogin(url, entryId, controller.signal);
     } catch {
       hideRedirectingOverlay();
       onFailure(SIGN_IN_FAILED_MESSAGE);
