@@ -104,7 +104,7 @@ it('serves Studio, Motion, assets and OIDC on one prefix and keeps legacy respon
 it('signs the public billing destination and measures its full length', () => {
   const req = new Request('https://app.example.test/auth/upgrade-handoff', { headers });
   for (const [input, expected] of [
-    ['/motion', '/motion/'],
+    ['/motion', '/motion'],
     ['/studios/game', '/game/'],
     ['/studios/game/play/a', '/game/play/a'],
     ['/editor/b', '/editor/b'],
@@ -213,7 +213,7 @@ it('validates every exact origin and selects one for documents, login and billin
     assert.doesNotMatch(login.headers.get('set-cookie')!, /domain=/i);
     const req = new Request('https://gateway.example.test/auth/upgrade-handoff', { headers: selected });
     assert.equal(publicBillingReturn(settings, req, origin + '/studio/motion?task=t'),
-      origin + '/studio/motion/?task=t&billingReturn=1');
+      origin + '/studio/motion?task=t&billingReturn=1');
     const foreign = origin === other ? MERGED_ORIGIN : other;
     assert.equal(publicBillingReturn(settings, req, foreign + '/studio/motion'),
       origin + '/studio/settings/subscription?billingReturn=1');

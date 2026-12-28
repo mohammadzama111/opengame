@@ -238,9 +238,15 @@ export function publicServerPath(path: string, base: PublicBase): string {
     ) {
       return path;
     }
-    return relative ? base.pagePrefix + mergedStudioPath(relative) : path;
+    if (relativePathname.startsWith('/studios/') || /^\/mcp-setup\/?$/.test(relativePathname)) {
+      return base.pagePrefix + mergedStudioPath(relative);
+    }
+    return path;
   }
-  return toPublic(mergedStudioPath(path), base);
+  if (pathname.startsWith('/studios/') || /^\/mcp-setup\/?$/.test(pathname)) {
+    return toPublic(mergedStudioPath(path), base);
+  }
+  return toPublic(path, base);
 }
 
 /** Redirect or link target as the merged host's browser must see it; foreign and relative targets stay unchanged. */
