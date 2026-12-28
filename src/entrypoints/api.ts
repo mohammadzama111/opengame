@@ -1504,6 +1504,7 @@ function createCloudMediaJobsPort(deps: {
     });
     parameters = runMediaGenerationPreflight({
       modelForValidation, matchedCatalogModel, catalogModels, parameters, prompt, resolvedRefs,
+      ...(caller === 'external_client' || caller === 'own_agent' ? { toolRequest: { capabilityId } } : {}),
       requireSignupGrant: grantOnly, signupGrantModelIds,
       signup: activeGrantRule && { rule: activeGrantRule, consoleUrl: deps.consoleUrl },
       tracking: {

@@ -1,3 +1,4 @@
+import { publishedImageProfiles } from '../../shared/generation-options.ts';
 import type { Model } from '../../shared/gateway.ts';
 
 export type ImageProfileEntry = { aspect_ratio: string; resolution: string };
@@ -56,47 +57,12 @@ export function parseImagePixelSize(size: string): { width: number; height: numb
   };
 }
 
-function parseEnvelope(raw: unknown): ImageProfileEnvelope | undefined {
-  if (!isRecord(raw) || !Array.isArray(raw.profiles)) return undefined;
-  const profiles: ImageProfileEntry[] = [];
-  for (const item of raw.profiles) {
-    if (!isRecord(item)) continue;
-    const aspect_ratio = nonEmptyString(item.aspect_ratio);
-    const resolution = nonEmptyString(item.resolution);
-    if (aspect_ratio && resolution) profiles.push({ aspect_ratio, resolution });
-  }
-  if (profiles.length === 0) return undefined;
-
-  let defaultProfile: ImageProfileEntry | undefined;
-  if (isRecord(raw.default)) {
-    const ar = nonEmptyString(raw.default.aspect_ratio);
-    const res = nonEmptyString(raw.default.resolution);
-    if (ar && res) {
-      defaultProfile = profiles.find((p) => p.aspect_ratio === ar && p.resolution === res);
-    }
-  }
-
-  let legacyAliases: Record<string, ImageProfileEntry> | undefined;
-  if (isRecord(raw.legacyAliases)) {
-    const mapped: Record<string, ImageProfileEntry> = {};
-    for (const [token, target] of Object.entries(raw.legacyAliases)) {
-      if (!token.trim() || !isRecord(target)) continue;
-      const ar = nonEmptyString(target.aspect_ratio);
-      const res = nonEmptyString(target.resolution);
-      if (ar && res) mapped[token.trim().toLowerCase().replace('×', 'x')] = { aspect_ratio: ar, resolution: res };
-    }
-    if (Object.keys(mapped).length > 0) legacyAliases = mapped;
-  }
-
-  return { profiles, defaultProfile, legacyAliases };
-}
-
-/** Extract the live model's published image profile envelope for generation or edit operations. */
 export function readImageProfileEnvelope(model: Model, hasInputs = false): ImageProfileEnvelope | undefined {
-  const rawProfiles = model.nativeOptions?.profiles;
-  if (!isRecord(rawProfiles)) return undefined;
-  const primary = hasInputs ? parseEnvelope(rawProfiles.edits) : parseEnvelope(rawProfiles.generations);
-  return primary ?? parseEnvelope(rawProfiles.generations) ?? parseEnvelope(rawProfiles.edits);
+  const envelope = publishedImageProfiles(model, hasInputs);
+  if (!envelope) return undefined;
+  const legacyAliases = Object.fromEntries(Object.entries(envelope.legacyAliases ?? {})
+    .map(([key, profile]) => [key.trim().toLowerCase().replace('×', 'x'), profile]));
+  return { profiles: envelope.profiles, defaultProfile: envelope.default, legacyAliases };
 }
 
 function matchSupportedAspectRatio(entries: readonly ImageProfileEntry[], parsed: { width: number; height: number; ratio: string }): string | undefined {
