@@ -25,7 +25,6 @@ import {
   buildSessionActions,
   buildSessionLinks,
   buildWorkerHiddenInstructions,
-  mapArtifactsForMessage,
   resolveSessionTarget,
   toolMemoryDelete,
   toolMemoryList,
@@ -134,16 +133,18 @@ export async function dispatchWorkerTask(
             chatId: settled.chatId,
             platform: source.platform,
           });
-          await deps.store.appendMessage(owner, {
-            role: 'event',
-            title: built.title,
-            text: built.summary,
-            source: { kind: 'worker', workerChatId: settled.chatId },
-            links: built.links,
-            artifacts: built.artifacts,
-            actions: built.actions,
-            activeWorkerChatId: settled.chatId,
-          });
+          if (built.status !== 'in_progress') {
+            await deps.store.appendMessage(owner, {
+              role: 'event',
+              title: built.title,
+              text: built.summary,
+              source: { kind: 'worker', workerChatId: settled.chatId },
+              links: built.links,
+              artifacts: built.artifacts,
+              actions: built.actions,
+              activeWorkerChatId: settled.chatId,
+            });
+          }
           deps.scheduleAutoCompaction(owner, options.model);
           return built;
         });
@@ -210,8 +211,10 @@ export async function dispatchWorkerTask(
     ? await toolSessionsSend(ctx, { chatId: targetChatId, ...sharedRunOpts })
     : await toolSessionsCreateAndRun(ctx, { title: titleText, ...sharedRunOpts });
   const built = buildSettledWorkerPayload(deps.publicOrigin, titleText, res.data);
-  const assistantText = res.data.assistantText
-    || (res.data.error ? `Task error: ${res.data.error}` : targetChatId ? `Continued session (${res.data.state}).` : `Started a new task (${res.data.state}).`);
+  const assistantText = res.data.state === 'running'
+    ? built.summary
+    : (res.data.assistantText
+      || (res.data.error ? `Task error: ${res.data.error}` : targetChatId ? `Continued session (${res.data.state}).` : `Started a new task (${res.data.state}).`));
   await deps.store.upsertActivity(owner, {
     id: activityId,
     kind: 'task',
@@ -222,7 +225,7 @@ export async function dispatchWorkerTask(
     platform: source.platform,
   });
   return {
-    mode: 'completed',
+    mode: res.data.state === 'running' ? 'started_in_background' : 'completed',
     chatId: res.data.chatId,
     state: res.data.state,
     title: titleText,
@@ -348,17 +351,17 @@ export async function executeIntent(
         persona: profile.persona,
       });
       toolCalls.push(sendRes.toolCall);
-      workerResult = sendRes.data;
+      const builtUse = buildSettledWorkerPayload(deps.publicOrigin, target.title, sendRes.data);
+      workerResult = builtUse.workerResult;
       activeWorkerChatId = sendRes.data.chatId;
-      title = target.title;
-      text = sendRes.data.assistantText
-        || (sendRes.data.error ? `Task error: ${sendRes.data.error}` : `Continued session (${sendRes.data.state}).`);
-      artifacts = mapArtifactsForMessage(sendRes.data.artifacts, text);
-      links = buildSessionLinks(sendRes.data.chatId, deps.publicOrigin, artifacts);
-      const hasDeployable = artifacts.some(
-        (a) => (a.kind === 'game-project' || a.kind === 'design-project' || a.kind === 'motion-project') && Boolean(a.projectId),
-      );
-      actions = buildSessionActions(sendRes.data.chatId, sendRes.data.state, sendRes.data.approvals, hasDeployable);
+      title = sendRes.data.state === 'running' ? builtUse.title : target.title;
+      text = sendRes.data.state === 'running'
+        ? builtUse.summary
+        : (sendRes.data.assistantText
+          || (sendRes.data.error ? `Task error: ${sendRes.data.error}` : `Continued session (${sendRes.data.state}).`));
+      artifacts = builtUse.artifacts;
+      links = builtUse.links;
+      actions = builtUse.actions;
     } else {
       await deps.store.updateProfile(owner, { activeWorkerChatId: target.chatId });
       activeWorkerChatId = target.chatId;

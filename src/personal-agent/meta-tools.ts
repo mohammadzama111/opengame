@@ -8,6 +8,7 @@
  */
 import { apiUrl } from '../../shared/api-paths.ts';
 import type { ChannelPlatform } from '../../shared/channels.ts';
+import { collapseSupersededMotionExports } from '../channels/artifact-helpers.ts';
 import type {
   ManagedSessionDetail,
   ManagedSessionSummary,
@@ -156,20 +157,21 @@ export function mapArtifactsForMessage(
   textFallback?: string,
 ): PersonalAgentArtifactItem[] {
   const result: PersonalAgentArtifactItem[] = [];
-  const seen = new Set<string>();
+  const seenIndex = new Map<string, number>();
 
-  for (const art of artifacts ?? []) {
+  for (const art of collapseSupersededMotionExports(artifacts ?? [])) {
     const assetUrls = resolveAssetMediaUrls(art.assetId, art.versionId);
     const previewUrl = art.previewUrl ?? assetUrls.previewUrl ?? art.url;
     const downloadUrl = art.downloadUrl ?? assetUrls.downloadUrl ?? (art.kind === 'motion-export' ? art.url : undefined);
-    const dedupKey = art.assetId && art.versionId
-      ? `${art.assetId}:${art.versionId}`
-      : art.projectId
-        ? `${art.kind}:${art.projectId}`
-        : art.id || `${art.kind}:${previewUrl || downloadUrl || art.url || ''}`;
-    if (!dedupKey || seen.has(dedupKey)) continue;
-    seen.add(dedupKey);
-    result.push({
+    const dedupKey = art.kind === 'motion-export' && art.projectId
+      ? `${art.kind}:${art.projectId}`
+      : art.assetId && art.versionId
+        ? `${art.assetId}:${art.versionId}`
+        : art.projectId
+          ? `${art.kind}:${art.projectId}`
+          : art.id || `${art.kind}:${previewUrl || downloadUrl || art.url || ''}`;
+    if (!dedupKey) continue;
+    const mapped: PersonalAgentArtifactItem = {
       id: art.id || dedupKey,
       kind: art.kind,
       ...(art.title ? { title: art.title } : {}),
@@ -183,13 +185,23 @@ export function mapArtifactsForMessage(
       ...(art.url ? { url: art.url } : {}),
       ...(previewUrl ? { previewUrl } : {}),
       ...(downloadUrl ? { downloadUrl } : {}),
-    });
+    };
+    const existingIdx = seenIndex.get(dedupKey);
+    if (existingIdx !== undefined) {
+      // Keep the latest revision when a project or export is updated during the same turn.
+      if (art.projectId) {
+        result[existingIdx] = mapped;
+      }
+      continue;
+    }
+    seenIndex.set(dedupKey, result.length);
+    result.push(mapped);
   }
 
   for (const extra of extractAssetArtifactsFromText(textFallback)) {
     const key = extra.assetId && extra.versionId ? `${extra.assetId}:${extra.versionId}` : extra.id;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seenIndex.has(key)) continue;
+    seenIndex.set(key, result.length);
     result.push(extra);
   }
 
@@ -219,7 +231,7 @@ export function buildSessionLinks(
     links.push({ label, url, ...(internalPath ? { internalPath } : {}) });
   };
 
-  for (const art of artifacts ?? []) {
+  for (const art of collapseSupersededMotionExports(artifacts ?? [])) {
     if (art.kind === 'game-project' && art.projectId) {
       const path = `/studios/game?game=${encodeURIComponent(art.projectId)}`;
       add(art.title ? `Play ${art.title}` : PA_LABELS.linkGameStudio, `${base}${path}`, path);

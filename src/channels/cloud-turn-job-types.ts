@@ -110,7 +110,7 @@ export type TurnJobPayload =
 
 const SYNC_JOB_POLL_MS = 40;
 export const SYNC_JOB_TIMEOUT_MS = 30_000;
-export const DEFAULT_ASYNC_JOB_WATCH_TIMEOUT_MS = 15 * 60_000;
+export const DEFAULT_ASYNC_JOB_WATCH_TIMEOUT_MS = 65 * 60_000;
 export const ASYNC_JOB_POLL_INTERVAL_MS = 120;
 
 export function watchAsyncTurnJob(
@@ -145,6 +145,20 @@ export function watchAsyncTurnJob(
   const tick = async () => {
     if (stopped) return;
     if (Date.now() >= deadline) {
+      const latest = await turnJobs.getJob?.(jobId).catch(() => {
+        // fail-open: fall back to timeout failure when job state cannot be read.
+        return null;
+      });
+      if (latest?.status === 'running' || latest?.status === 'queued') {
+        await finish({
+          chatId: fallbackChatId,
+          state: 'running',
+          assistantText: '',
+          artifacts: [],
+          approvals: [],
+        });
+        return;
+      }
       await finish({
         chatId: fallbackChatId,
         state: 'failed',

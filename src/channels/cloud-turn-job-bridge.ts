@@ -432,15 +432,19 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
   ): Promise<ChannelSuperAgentTurnResult> => {
     if (initial.state !== 'running') return initial;
     const deadline = Date.now() + DEFAULT_ASYNC_JOB_WATCH_TIMEOUT_MS;
+    let lastSeen = initial;
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, ASYNC_JOB_POLL_INTERVAL_MS));
       await Promise.resolve(heartbeat?.()).catch(() => {
         // fail-open: heartbeat renewal is best-effort while polling the worker chat.
       });
       const current = await runner.getChat(owner, initial.chatId);
-      if (current && current.state !== 'running') return current;
+      if (current) {
+        lastSeen = current;
+        if (current.state !== 'running') return current;
+      }
     }
-    throw new Error(`Timed out waiting for channel turn ${initial.chatId}`);
+    return lastSeen;
   };
 
   return async (job: CloudTurnJob) => {
@@ -509,38 +513,38 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
       switch (payload.kind) {
         case 'run_turn': {
           await turnJobs.heartbeat(job.id);
-          const initial = await runner.runTurn(payload.owner, {
-            channelId: payload.input.channelId,
-            chatId: payload.input.chatId,
-            title: payload.input.title,
-            text: payload.input.text,
-            hiddenInstructions: payload.input.hiddenInstructions,
-            requestId: payload.input.requestId,
-            model: payload.input.model,
-            paidGenerationPolicy: payload.input.paidGenerationPolicy,
-            ...(payload.input.attachments?.length ? { attachments: payload.input.attachments } : {}),
-          });
           const heartbeatTimer = setInterval(() => {
             void Promise.resolve(turnJobs.heartbeat?.(job.id)).catch(() => {
               // fail-open: heartbeat renewal is best-effort while the turn runs.
             });
           }, 15_000);
           (heartbeatTimer as unknown as { unref?: () => void }).unref?.();
-          if (inboundCtx && initial.chatId && initial.state === 'running') {
-            await routerDeps.store.upsertSession({
-              channelId: job.channelId,
-              externalThreadKey: inboundCtx.threadKey,
-              externalChatId: inboundCtx.chatId,
-              externalSenderId: inboundCtx.senderId,
-              externalSenderName: inboundCtx.senderName ?? null,
-              superAgentChatId: initial.chatId,
-              contextMeta: sanitizeSessionContextMeta(inboundCtx.contextMeta),
-            }).catch(() => {
-              // fail-open: session pointer persistence must not cancel the worker turn.
-            });
-          }
           let result: ChannelSuperAgentTurnResult;
           try {
+            const initial = await runner.runTurn(payload.owner, {
+              channelId: payload.input.channelId,
+              chatId: payload.input.chatId,
+              title: payload.input.title,
+              text: payload.input.text,
+              hiddenInstructions: payload.input.hiddenInstructions,
+              requestId: payload.input.requestId,
+              model: payload.input.model,
+              paidGenerationPolicy: payload.input.paidGenerationPolicy,
+              ...(payload.input.attachments?.length ? { attachments: payload.input.attachments } : {}),
+            });
+            if (inboundCtx && initial.chatId && initial.state === 'running') {
+              await routerDeps.store.upsertSession({
+                channelId: job.channelId,
+                externalThreadKey: inboundCtx.threadKey,
+                externalChatId: inboundCtx.chatId,
+                externalSenderId: inboundCtx.senderId,
+                externalSenderName: inboundCtx.senderName ?? null,
+                superAgentChatId: initial.chatId,
+                contextMeta: sanitizeSessionContextMeta(inboundCtx.contextMeta),
+              }).catch(() => {
+                // fail-open: session pointer persistence must not cancel the worker turn.
+              });
+            }
             result = await waitForTerminalTurn(payload.owner, initial, async () => {
               await turnJobs.heartbeat?.(job.id);
             });

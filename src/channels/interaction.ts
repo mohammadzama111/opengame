@@ -540,6 +540,7 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
       if (dryRun) return;
       if (sendingInitialCard) await sendingInitialCard;
 
+      const isNonTerminalWorking = finalOutbound.cardTone === 'working';
       const tone = finalOutbound.cardTone && finalOutbound.cardTone !== 'working' && finalOutbound.cardTone !== 'info'
         ? finalOutbound.cardTone
         : (finishOpts?.tone ?? 'done');
@@ -567,7 +568,7 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
             isZh,
             assistantName,
           });
-          if (finishOpts?.superseded) {
+          if (finishOpts?.superseded && !isNonTerminalWorking) {
             await adapter.updateMessage!(channel, progressMessageId, supersededCard, fetchImpl).catch(() => {
               /* fail-open: superseded progress card update is non-blocking before posting final card */
             });
@@ -579,9 +580,11 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
             } catch {
               const sendRes = await adapter.sendMessage(channel, payload, fetchImpl);
               if (sendRes?.deliveryStage === 'provider_accepted') recordedStatus = 'accepted';
-              await adapter.updateMessage!(channel, progressMessageId, supersededCard, fetchImpl).catch(() => {
-                /* fail-open: best-effort placeholder closure after fallback send */
-              });
+              if (!isNonTerminalWorking) {
+                await adapter.updateMessage!(channel, progressMessageId, supersededCard, fetchImpl).catch(() => {
+                  /* fail-open: best-effort placeholder closure after fallback send */
+                });
+              }
             }
           }
           markProgressMessageFinalized(progressMessageId);
@@ -595,7 +598,9 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
         await onOutboundRecorded?.(payload, 'failed', errMsg);
       }
 
-      await swapReaction(tone);
+      if (!isNonTerminalWorking) {
+        await swapReaction(tone);
+      }
     },
 
     async fail(errorOrPayload: string | OutboundChannelMessage): Promise<void> {
