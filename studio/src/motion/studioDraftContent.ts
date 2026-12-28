@@ -40,6 +40,12 @@ export function hasSkillBriefContent(brief: SkillParameters) {
   return Boolean(brief.subject.trim() || brief.style.trim() || brief.reference);
 }
 
+/** Add content picked by the app without hiding text the user has not sent yet. */
+export function addPrefill(draft: AssetDraft, changes: Partial<AssetDraft>): AssetDraft {
+  const next = { ...draft, ...changes };
+  return isUnsent(draft) ? next : asPrefilled(next);
+}
+
 export function hasUnsentStudioDrafts(drafts: Map<string, AssetDraft>, libraryMounted: boolean) {
   for (const draft of drafts.values()) if (isUnsent(draft)) return true;
   // Match CreativeWorkspace restoration: the live draft wins, even when empty.

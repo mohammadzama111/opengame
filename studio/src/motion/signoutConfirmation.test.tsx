@@ -660,6 +660,14 @@ it.each(changeCases)('checks an extracted last frame (edited=$edited, settings=$
   await expectSignout(settings, edited);
 });
 
+it.each([false, true])('keeps guarding typed text after a last frame is added (settings=%s)', async settings => {
+  await type(await mount(editors[4]));
+  await click(await find('button', 'Generations'));
+  await click(await element('[aria-label="Continue from last frame"]'));
+  await waitFor(() => readPersistedStudioDrafts<{ references: unknown[] }>()['cinema/text-to-video']?.references.length, 'first frame');
+  await expectSignout(settings, true);
+});
+
 it.each([false, true])('clears explicit keys with unavailable model parameters (settings=%s)', async settings => {
   setPrivateSwrIdentity({ userId: 'ada', workspaceId: 'ws' });
   const key = 'cinema/text-to-video';

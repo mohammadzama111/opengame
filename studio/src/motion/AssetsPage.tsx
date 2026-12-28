@@ -1,6 +1,6 @@
 import { Badge } from 'open-design-ui-studio/badge';
 import { RiAddLine, RiDeleteBinLine, RiFolderOpenLine, RiLoginBoxLine, RiUpload2Line } from 'open-design-ui-studio/icons';
-import { asPrefilled, recordSubmission, useAssetDraftContent } from './studioDraftContent';
+import { addPrefill, asPrefilled, recordSubmission, useAssetDraftContent } from './studioDraftContent';
 import { useHubModelMatch } from './useHubModelMatch';
 import { hasUnseenJobOutput } from './unseenJobOutput';
 import { communityDraftSource } from './seedanceTracking';
@@ -903,7 +903,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       };
       if (studio?.destination.scene.modality === 'video') {
         if (selected) closePreview();
-        setDraft(current => asPrefilled({ ...current, modality: 'video', references: [firstFrameItem] }));
+        setDraft(current => addPrefill(current, { modality: 'video', references: [firstFrameItem] }));
         setMobileView('create');
       } else if (studio?.useAsFirstFrame) {
         if (selected) closePreview();
