@@ -737,8 +737,9 @@ it.each(['text-only', 'reference-only', 'one-reference'] as const)('guards %s si
     await act(async () => root.render(<AssetComposer {...props}
       draft={{ modality: 'image', model: base.id, prompt: 'Restore draft', references }}
       studio={{ destination, remember: vi.fn(), chooseModel: vi.fn(), catalog: { catalog, failed: false, retry: vi.fn() } }} />));
+    await openImageSettings();
+    expect(imageOptions('Output count')).toHaveLength(0);
     if (mode === 'reference-only') {
-      await openImageSettings();
       const quality = imageOptions('Quality');
       expect(quality.find(el => el.textContent === 'medium')).toBeTruthy();
       expect(quality.find(el => el.textContent === 'medium')?.dataset.locked).not.toBe('true');
