@@ -13,11 +13,22 @@ export interface CloudToolbarMenuProps {
 
 export interface CloudToolbarPopoverProps extends CloudToolbarMenuProps {
   open: boolean;
+  tooltip?: string;
 }
 
 type CloudFieldInputProps = Omit<ComponentPropsWithoutRef<'input'>, 'size' | 'prefix' | 'children'> & {
   appearance?: 'boxed' | 'embedded';
 };
+
+export interface CloudCodeEditorProps {
+  value: string;
+  filePath: string;
+  readOnly: boolean;
+  ariaLabel: string;
+  className?: string;
+  onChange: (value: string) => void;
+  onSave: () => void;
+}
 
 // The host owns floating layers, including their portal target and keyboard behavior.
 const ToolbarControls = createContext<{
@@ -50,6 +61,7 @@ const ToolbarControls = createContext<{
   Tooltip: ComponentType<{
     label: string;
     side: 'bottom' | 'left';
+    disabled?: boolean;
     wrap?: boolean;
     children: ReactElement<{ 'aria-describedby'?: string }>;
   }>;
@@ -71,6 +83,7 @@ const ToolbarControls = createContext<{
     'aria-label'?: string;
     'aria-current'?: boolean;
   }>;
+  CodeEditor?: ComponentType<CloudCodeEditorProps>;
 } | null>(null);
 export const CloudToolbarProvider = ToolbarControls.Provider;
 

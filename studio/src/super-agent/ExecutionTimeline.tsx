@@ -72,6 +72,7 @@ import { InlineMentionChip } from './MentionNode';
 import { ResourceThumbImage, resourceIcon, resourceImagePreviewUrl, resourceKey } from './ResourcePickerDialog';
 import { SimpleMarkdown } from './SimpleMarkdown';
 import { PreviewLink, PreviewLinkContext } from './PreviewLink';
+import { collectTvAssetProjectCandidates } from './tvCanvasCompanion';
 import { taptapStoreImages } from './gamePublish/taptapStoreImages';
 import { InlineTuningCard } from './InlineTuningCard';
 import { TvAdaptationCard } from './TvAdaptationCard';
@@ -83,6 +84,7 @@ import {
   type TvStageQuoteCardData,
 } from './tvStageQuote';
 import { ChoiceCard, type SuperAgentChoiceCardDraft, type SuperAgentChoiceCardSubmit } from './ChoiceCard';
+import { TurnResendButton } from './TurnResendButton';
 import { canExpandQuickHeroTurn } from './marketingKitExpand';
 import { formatElapsedDuration, formatWorkingDuration, useLiveElapsedMs } from './timelineDuration';
 import type { SuperAgentTuningCard } from '../../../shared/game-tuning';
@@ -2442,6 +2444,7 @@ export function ExecutionTimeline({
   activeViewerArtifactId = null,
   failedExportIds,
   onOpenArtifactId,
+  onOpenMediaArtifact,
   onFocusTvCanvasNodes,
   onContinueTvWorkflow,
   onAdjustTvQuote,
@@ -2469,10 +2472,7 @@ export function ExecutionTimeline({
   onSubmitChoiceCard,
   onChoiceCardDraftChange,
   agentRecovery,
-  onSignInAgent,
-  onSwitchAgent,
-  onRetryTurn,
-  renderTurnFooter,
+  onSignInAgent, onSwitchAgent, onRetryTurn, onResendTurn, renderTurnFooter,
 }: {
   chat: SuperAgentChat;
   busy: boolean;
@@ -2484,6 +2484,7 @@ export function ExecutionTimeline({
   activeViewerArtifactId?: string | null;
   failedExportIds?: ReadonlySet<string>;
   onOpenArtifactId: (artifactId: string) => void;
+  onOpenMediaArtifact?: (artifact: SuperAgentArtifact, gallery?: readonly SuperAgentArtifact[]) => void;
   onFocusTvCanvasNodes?: (payload: TvStageQuoteFocusPayload) => void;
   onAdjustTvQuote?: (draft: string) => void;
   onContinueTvWorkflow?: (prompt: string, hiddenInstructions?: string) => void;
@@ -2512,9 +2513,9 @@ export function ExecutionTimeline({
   onChoiceCardDraftChange?: (draft: SuperAgentChoiceCardDraft | null) => void;
   /** Recovery details for a turn that failed because the local Agent is not signed in (errorCode AUTH_ERROR). */
   agentRecovery?: SuperAgentAuthRecovery;
-  onSignInAgent?: () => void;
-  onSwitchAgent?: (engineId: string) => void;
+  onSignInAgent?: () => void; onSwitchAgent?: (engineId: string) => void;
   onRetryTurn?: () => void | boolean | Promise<unknown>;
+  onResendTurn?: (userMessage: SuperAgentMessage) => void | boolean | Promise<unknown>;
   renderTurnFooter?: (turnIndex: number, isLastTurn: boolean) => ReactNode;
 }) {
   const { t, locale } = useI18n();
@@ -2684,8 +2685,18 @@ export function ExecutionTimeline({
         : '',
   ].filter(Boolean).join(' · ');
 
+  const primaryTvCandidate = collectTvAssetProjectCandidates(chat.artifacts, chat.activeArtifactId)[0];
+  const primaryTvProjectId = primaryTvCandidate?.projectId;
+  const primaryTvWorkspaceId = primaryTvCandidate?.workspaceId;
+
   return (
-    <PreviewLinkContext.Provider value={{ chatId: chat.id, onNotify }}>
+    <PreviewLinkContext.Provider value={{
+      chatId: chat.id,
+      onNotify,
+      ...(primaryTvProjectId ? { tvProjectId: primaryTvProjectId } : {}),
+      ...(primaryTvWorkspaceId ? { tvWorkspaceId: primaryTvWorkspaceId } : {}),
+      ...(onOpenMediaArtifact ? { onOpenMediaArtifact } : {}),
+    }}>
     <div className="om-sa-message-list">
       {turns.map((turn, idx) => {
         const isLastTurn = idx === turns.length - 1;
@@ -3087,6 +3098,7 @@ export function ExecutionTimeline({
                                 {activeRating === 'negative' ? <RiThumbDownFill size={13} /> : <RiThumbDownLine size={13} />}
                               </Button>
                             </Tooltip>
+                            <TurnResendButton userMessage={turn.user} disabled={busy || sending || Boolean(continueDisabled)} onResendTurn={onResendTurn} />
                           </div>
                         </div>
 
@@ -4015,7 +4027,7 @@ export function GateActionCard({
           : t('Pro or above');
     const tierTitle = isUltraUpgrade ? t('Upgrade to OpenDesign Ultra') : t(meta.title);
     const tierDescription = isUltraUpgrade
-      ? t('Unlock 8K output, up to 100 parallel builds, highest priority queue, and up to $8,000/mo quota pool. I’ll continue automatically after upgrade.')
+      ? t('Unlock 4K output, up to 100 parallel builds, highest priority queue, and up to $8,000/mo quota pool. I’ll continue automatically after upgrade.')
       : t(meta.description);
     const tierTag = isAlreadyUltra ? planDisplay : isUltraUpgrade ? 'Max → Ultra' : (showCampaignPromo ? t('60% OFF') : meta.tag);
     const tierCta = isAlreadyUltra ? t('More plans') : isUltraUpgrade ? t('Upgrade to Ultra') : ctaLabel;
@@ -4063,7 +4075,7 @@ export function GateActionCard({
             {isUltraUpgrade && (
               <div className="om-sa-action-card-kv">
                 <span>{t('Ultra perks')}</span>
-                <strong>{t('8K · up to 100 concurrency · up to $8,000/mo')}</strong>
+                <strong>{t('4K · up to 100 concurrency · up to $8,000/mo')}</strong>
               </div>
             )}
             <div className="om-sa-action-card-kv">

@@ -17,12 +17,12 @@ import {
 import type { DesignCloudProjectController, DesignCloudSessionState } from '../providers/design-cloud-controller';
 import { navigate as navigateCloud } from '../router';
 import {
-  exportProjectAsBrowserPdf,
-  exportProjectAsBrowserPptx,
   exportProjectAsPrintPdf,
   isExportAbortError,
   type CloudBrowserExportProgress,
 } from '../runtime/cloud-export';
+import { runCloudBrowserExport } from '../runtime/cloud-export-image';
+import { useBrowserFullscreen } from './cloud/useBrowserFullscreen';
 import { sourceLooksLikeExportableDeck } from '../runtime/speaker-notes';
 import { CloudDocument, type CloudLocateRequest } from './cloud/CloudDocument';
 import { CloudDesignFilesView } from './cloud/CloudDesignFilesView';
@@ -142,6 +142,7 @@ export function CloudFileViewer(props: CloudEditorProps) {
   const [fullscreen, setFullscreen] = useState(false);
   const embedded = companion && !fullscreen;
   const editorRef = useRef<HTMLElement>(null);
+  const browserFullscreen = useBrowserFullscreen(editorRef, true);
   const [panel, setPanel] = useState<CloudPanel | undefined>(commentsOpen ? 'comments' : undefined);
   const [canvasCommentHost, setCanvasCommentHost] = useState<HTMLElement | null>(null);
   const [focusedCommentId, setFocusedCommentId] = useState<string | null>(null);
@@ -445,27 +446,15 @@ export function CloudFileViewer(props: CloudEditorProps) {
       exportAbortRef.current = abortController;
       setExportProgress({ done: 0, total: 1, phase: 'loading' });
       try {
-        if (format === 'pdf') {
-          await exportProjectAsBrowserPdf({
-            client,
-            projectId,
-            filePath,
-            versionId,
-            fallbackTitle: project.title,
-            signal: abortController.signal,
-            onProgress: setExportProgress,
-          });
-        } else {
-          await exportProjectAsBrowserPptx({
-            client,
-            projectId,
-            filePath,
-            versionId,
-            fallbackTitle: project.title,
-            signal: abortController.signal,
-            onProgress: setExportProgress,
-          });
-        }
+        await runCloudBrowserExport(format, {
+          client,
+          projectId,
+          filePath,
+          versionId,
+          fallbackTitle: project.title,
+          signal: abortController.signal,
+          onProgress: setExportProgress,
+        });
       } finally {
         if (exportAbortRef.current === abortController) {
           exportAbortRef.current = null;
@@ -529,6 +518,8 @@ export function CloudFileViewer(props: CloudEditorProps) {
       onFilesOpenChange={setFileDrawer}
       embedded={embedded}
       companion={companion}
+      browserFullscreen={browserFullscreen.active}
+      onToggleBrowserFullscreen={browserFullscreen.toggle}
       theme={host?.theme ?? (companion ? snapshotTheme : undefined)}
       onToggleFullscreen={companion ? toggleFullscreen : undefined}
       onReload={() => { if (!controller.mutating) onReload(); }}

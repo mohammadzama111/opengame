@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { designRoutes } from '../../../shared/design-project';
+import { PUBLIC_BASE_META_NAME, resetPublicBaseCache } from '../../../shared/public-base';
 import type { SuperAgentArtifact } from '../../../shared/super-agent';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
@@ -14,6 +15,7 @@ import { persistGameCopy, resetGameSkinsForTest } from '../motion/game/gameSkins
 import { bundledGames, communityGames, gameApi } from '../motion/game/gameCatalog';
 import {
   ArtifactDeliverableCard,
+  appendDownloadParam,
   artifactDeliverableMeta,
   clearCachedCloudDesignPreviewUrlsForTest,
 } from './ArtifactDeliverableCard';
@@ -31,6 +33,8 @@ async function flush() {
 }
 
 afterEach(() => {
+  document.querySelector(`meta[name="${PUBLIC_BASE_META_NAME}"]`)?.remove();
+  resetPublicBaseCache();
   setCachedCloudDisklessMode(null);
   setCloudFeatureOverridesForTest(null);
   clearCachedCloudDesignPreviewUrlsForTest();
@@ -1234,7 +1238,7 @@ describe('ArtifactDeliverableCard', () => {
     container.remove();
   });
 
-  it('aligns OpenDesign Cloud card export menu with top-right CloudExportMenu (HTML, ZIP, PDF, Print/Vector PDF, PPTX)', async () => {
+  it('aligns OpenDesign Cloud card export menu with top-right CloudExportMenu (HTML, ZIP, PNG, JPG, PDF, Print/Vector PDF, PPTX)', async () => {
     setCachedCloudDisklessMode(true);
     setCloudFeatureOverridesForTest({ opendesignCloud: true });
 
@@ -1250,13 +1254,7 @@ describe('ArtifactDeliverableCard', () => {
     };
     const { container: deckContainer, root: deckRoot } = renderCard(deckArtifact);
     const deckMenu = await openDesignExportMenu(deckContainer);
-    expect(deckMenu.items.map(item => item.textContent?.trim())).toEqual([
-      'Export HTML',
-      'Export ZIP',
-      'Export PDF',
-      'Print / Vector PDF',
-      'Export PPTX',
-    ]);
+    expect(deckMenu.items.map(item => item.textContent?.trim())).toEqual(['Export HTML', 'Export ZIP', 'Export PNG', 'Export JPG', 'Export PDF', 'Print / Vector PDF', 'Export PPTX']);
     const deckPptx = deckMenu.items.find(item => item.dataset.testid === 'card-cloud-export-pptx')!;
     expect(deckPptx.getAttribute('aria-disabled')).not.toBe('true');
     act(() => deckRoot.unmount());
@@ -1287,13 +1285,7 @@ describe('ArtifactDeliverableCard', () => {
     const { container: webContainer, root: webRoot } = renderCard(webArtifact);
     const webMenu = await openDesignExportMenu(webContainer);
     await flush();
-    expect(webMenu.items.map(item => item.textContent?.trim())).toEqual([
-      'Export HTML',
-      'Export ZIP',
-      'Export PDF',
-      'Print / Vector PDF',
-      'Export PPTX',
-    ]);
+    expect(webMenu.items.map(item => item.textContent?.trim())).toEqual(['Export HTML', 'Export ZIP', 'Export PNG', 'Export JPG', 'Export PDF', 'Print / Vector PDF', 'Export PPTX']);
     const webPptx = webMenu.items.find(item => item.dataset.testid === 'card-cloud-export-pptx')!;
     expect(webPptx.getAttribute('aria-disabled')).toBe('true');
     expect(readProjectFileText).toHaveBeenCalledWith('d-od-web', 'index.html', expect.objectContaining({ signal: expect.any(AbortSignal) }));
@@ -2280,6 +2272,83 @@ describe('ArtifactDeliverableCard', () => {
       expect(nextIframe).toBe(initialIframe);
       expect(nextIframe.getAttribute('src')).toContain(firstUrl);
       expect(thumb.getAttribute('data-loaded')).toBe('true');
+
+      act(() => root.unmount());
+      container.remove();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('plays and downloads an opendesign_present TV asset-video deliverable card on merged site (/studio/_api/site) without corrupting /api/opentv/ or query params', async () => {
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', PUBLIC_BASE_META_NAME);
+    meta.setAttribute('content', '/studio');
+    meta.setAttribute('data-origin', 'https://open-design.ai');
+    meta.setAttribute('data-api', '/studio/_api/site');
+    meta.setAttribute('data-auth', '/studio/_api/game');
+    meta.setAttribute('data-assets', '/studio-assets/game/build-1');
+    document.head.appendChild(meta);
+    resetPublicBaseCache();
+
+    const stitchedMp4 = 'fed0f7b2-d02b-421a-8ce3-4907f99498e6.mp4';
+    const expectedMediaUrl = `/studio/_api/site/api/opentv/assets/tv-proj-1/${stitchedMp4}/file`;
+    const expectedDownloadUrl = `${expectedMediaUrl}?download=1&filename=ep2.mp4`;
+
+    // appendDownloadParam must not mangle an existing ?download=1&filename=... query string
+    expect(appendDownloadParam(`/api/opentv/assets/tv-proj-1/${stitchedMp4}/file?download=1&filename=ep2.mp4`)).toBe(
+      `/api/opentv/assets/tv-proj-1/${stitchedMp4}/file?download=1&filename=ep2.mp4`,
+    );
+
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(new Uint8Array([0, 1, 2]), {
+        status: 200,
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Disposition': 'attachment; filename="ep2.mp4"',
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-tv-mp4');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const tvVideoArtifact: SuperAgentArtifact = {
+      id: `tv-asset:tv-proj-1:${stitchedMp4}`,
+      kind: 'asset-video',
+      title: 'EP2 Final Cut',
+      projectId: 'tv-proj-1',
+      url: `/api/opentv/assets/tv-proj-1/${stitchedMp4}/file`,
+      downloadUrl: `/api/opentv/assets/tv-proj-1/${stitchedMp4}/file?download=1&filename=ep2.mp4`,
+      createdAt: 1,
+      updatedAt: 2,
+    };
+
+    try {
+      const { container, root, onNotify } = renderCard(tvVideoArtifact, { layout: 'hero' });
+      await flush();
+
+      // Hero stage video must use merged-site apiPath, NOT /motion-api/opentv/...
+      const stageVideo = container.querySelector<HTMLVideoElement>('video.om-sa-deliverable-stage-img');
+      expect(stageVideo?.getAttribute('src')).toBe(expectedMediaUrl);
+
+      // Clicking Play opens MediaPreviewLightbox with the normalized merged-site URL
+      const playButton = container.querySelector<HTMLButtonElement>('.om-sa-deliverable-btn[data-primary]')!;
+      await act(async () => playButton.click());
+      await flush();
+
+      const lightboxVideo = document.querySelector<HTMLVideoElement>('video.om-sa-lightbox-video');
+      expect(lightboxVideo?.getAttribute('src')).toBe(expectedMediaUrl);
+
+      // Clicking Download fetches the merged-site downloadUrl with ?download=1&filename=ep2.mp4 intact
+      const downloadButton = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-deliverable-btn')]
+        .find(b => b.textContent?.includes('Download'))!;
+      await act(async () => downloadButton.click());
+      await flush();
+
+      expect(fetchSpy).toHaveBeenCalledWith(expectedDownloadUrl);
+      expect(createUrlSpy).toHaveBeenCalled();
+      expect(onNotify).toHaveBeenCalledWith('Downloaded ep2.mp4', 'info');
 
       act(() => root.unmount());
       container.remove();

@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +16,7 @@ import { I18nProvider } from '../i18n/I18n';
 import { invalidateGatewayCache } from '../motion/gatewayClient';
 import { dispatchPrivateAccountChanged } from '../motion/swrCache';
 import { WorkflowAppPage } from './WorkflowAppPage';
+import { parseScriptFileLocally } from './workflowAppsClient';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -659,5 +663,232 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     expect(row('Wan 2.7 Live')).not.toContain('$');
     const footerBtn = dialog.querySelector('.od-wa-modal-ft button')!;
     expect(footerBtn.textContent?.trim()).toBe('Close');
+  });
+
+  it('reserves --stage-inset clearance on .od-wa-page so floating collapsed/top-right Studio bars never overlap the workbench topbar', () => {
+    const css = readFileSync(path.resolve(__dirname, 'workflowApps.css'), 'utf8');
+    expect(css).toMatch(/\.od-wa-page\s*\{[^}]*box-sizing:\s*border-box;[^}]*padding-block-start:\s*var\(--stage-inset,\s*0px\);/);
+  });
+
+  it('parses large deflated DOCX files without stream backpressure deadlock and handles line breaks, entities, and error cases', async () => {
+    function buildMinimalZip(entries: readonly { name: string; data: Uint8Array; method?: 0 | 8 }[]): Uint8Array {
+      const localParts: Uint8Array[] = [];
+      const centralParts: Uint8Array[] = [];
+      let offset = 0;
+
+      for (const entry of entries) {
+        const nameBytes = new TextEncoder().encode(entry.name);
+        const method = entry.method ?? 8;
+        const compressed = method === 8 ? new Uint8Array(deflateRawSync(entry.data)) : entry.data;
+
+        const local = new Uint8Array(30 + nameBytes.length + compressed.length);
+        const lv = new DataView(local.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(8, method, true);
+        lv.setUint32(18, compressed.length, true);
+        lv.setUint32(22, entry.data.length, true);
+        lv.setUint16(26, nameBytes.length, true);
+        local.set(nameBytes, 30);
+        local.set(compressed, 30 + nameBytes.length);
+        localParts.push(local);
+
+        const central = new Uint8Array(46 + nameBytes.length);
+        const cv = new DataView(central.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(10, method, true);
+        cv.setUint32(20, compressed.length, true);
+        cv.setUint32(24, entry.data.length, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint32(42, offset, true);
+        central.set(nameBytes, 46);
+        centralParts.push(central);
+
+        offset += local.length;
+      }
+
+      const cdSize = centralParts.reduce((sum, part) => sum + part.length, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, entries.length, true);
+      ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, offset, true);
+
+      const total = offset + cdSize + eocd.length;
+      const out = new Uint8Array(total);
+      let cursor = 0;
+      for (const part of [...localParts, ...centralParts, eocd]) {
+        out.set(part, cursor);
+        cursor += part.length;
+      }
+      return out;
+    }
+
+    // >250 KB uncompressed XML with distinct content triggers >64 KB deflate output chunks.
+    const bodyParagraphs: string[] = [
+      '<w:p><w:r><w:t>Host: Line 1</w:t><w:br/><w:t>Guest: &#x4e2d;&#x6587; &amp; Ready</w:t></w:r></w:p>',
+    ];
+    for (let i = 0; i < 2500; i += 1) {
+      bodyParagraphs.push(
+        `<w:p><w:r><w:t>Turn ${i}: Dialogue payload ${i.toString(36)} value ${(i * 7919) % 10000}</w:t></w:r></w:p>`,
+      );
+    }
+    const largeXml = `<?xml version="1.0" encoding="UTF-8"?><w:document><w:body>${bodyParagraphs.join('')}</w:body></w:document>`;
+    const zipBytes = buildMinimalZip([
+      { name: 'word/Document.xml', data: new TextEncoder().encode(largeXml), method: 8 },
+    ]);
+    const docxFile = new File([zipBytes], 'campaign-batch.docx', {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+
+    const parsed = await parseScriptFileLocally(docxFile);
+    expect(parsed.title).toBe('campaign-batch');
+    expect(parsed.script).toContain('Host: Line 1\nGuest: \u4e2d\u6587 & Ready');
+    expect(parsed.script).toContain('Turn 2499:');
+
+    const oleDoc = new File([new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0])], 'legacy.doc');
+    await expect(parseScriptFileLocally(oleDoc)).rejects.toThrow(/Legacy \.doc file/);
+
+    const emptyDocxBytes = buildMinimalZip([
+      { name: 'word/document.xml', data: new TextEncoder().encode('<w:document><w:body><w:p/></w:body></w:document>'), method: 0 },
+    ]);
+    const emptyDocx = new File([emptyDocxBytes], 'blank.docx');
+    await expect(parseScriptFileLocally(emptyDocx)).rejects.toThrow(/No readable script text/);
+
+    // UTF-16LE BOM plain text support
+    const utf16Text = 'Hero: Hello';
+    const utf16Bytes = new Uint8Array(2 + utf16Text.length * 2);
+    utf16Bytes[0] = 0xff;
+    utf16Bytes[1] = 0xfe;
+    for (let i = 0; i < utf16Text.length; i += 1) {
+      utf16Bytes[2 + i * 2] = utf16Text.charCodeAt(i);
+    }
+    const utf16File = new File([utf16Bytes], 'utf16-script.txt', { type: 'text/plain' });
+    const parsedUtf16 = await parseScriptFileLocally(utf16File);
+    expect(parsedUtf16).toEqual({ title: 'utf16-script', script: 'Hero: Hello' });
+  });
+
+  it('sends confirmed account and workspace headers and preserves scripts without retrying on 409 session conflict (OPEND-9002)', async () => {
+    let conflictMode: 'owner' | 'workspace' = 'owner';
+    const { requests } = await renderWorkbench([], (url) => {
+      if (url === dramaRunsPath) {
+        if (conflictMode === 'owner') {
+          return Response.json(
+            {
+              code: 'DRAFT_OWNER_MISMATCH',
+              error: 'The signed-in account changed.',
+              current: { user: 'user-2', workspace: 'ws-1', label: 'bob@example.com' },
+            },
+            { status: 409 },
+          );
+        }
+        return Response.json(
+          {
+            code: 'DRAFT_WORKSPACE_MISMATCH',
+            error: 'Your workspace changed.',
+            current: { user: 'user-1', workspace: 'ws-2', label: 'alice@example.com' },
+          },
+          { status: 409 },
+        );
+      }
+      return undefined;
+    });
+
+    const intake = container.querySelector('section[aria-label="Script Intake"]')!;
+    const editor = intake.querySelector('textarea')!;
+    const dialogue = 'Host: Do not lose this script on account switch.';
+    await enterDialogue(editor, dialogue);
+
+    requests.mockClear();
+    await act(async () => button('Generate turnarounds & queue').click());
+
+    const postCalls = requests.mock.calls.filter(([url, init]) => url === dramaRunsPath && init?.method === 'POST');
+    expect(postCalls).toHaveLength(1);
+    const headers = postCalls[0]?.[1]?.headers as Record<string, string>;
+    expect(headers['x-studio-draft-state']).toBe('owned');
+    expect(headers['x-studio-draft-user-id']).toBe('user-1');
+    expect(headers['x-studio-draft-workspace-id']).toBe('ws-1');
+
+    // Script draft stays intact, queue stays closed, and localized conflict toast is shown without auto-retry.
+    expect(editor.value).toBe(dialogue);
+    expect(queue()).toBeNull();
+    expect(document.body.textContent).toContain('Account switched to bob@example.com. Refresh the page before submitting; your scripts have been kept.');
+
+    // Workspace switch 409 also preserves scripts and shows workspace refresh toast without retrying.
+    conflictMode = 'workspace';
+    requests.mockClear();
+    await act(async () => button('Generate turnarounds & queue').click());
+
+    const wsPostCalls = requests.mock.calls.filter(([url, init]) => url === dramaRunsPath && init?.method === 'POST');
+    expect(wsPostCalls).toHaveLength(1);
+    expect(editor.value).toBe(dialogue);
+    expect(document.body.textContent).toContain('Your workspace changed. Refresh the page before submitting; your scripts have been kept.');
+  });
+
+  it('keeps draft session owner pinned across cross-tab account refresh so old drafts are not billed to the new account (OPEND-9002)', async () => {
+    let activeUser = 'user-1';
+    const { requests } = await renderWorkbench([], (url) => {
+      if (url === workflowAppsApiPath('/drama-ad/bootstrap')) {
+        return Response.json({
+          bootstrap: {
+            workspaceId: 'ws-1',
+            userId: activeUser,
+            role: 'owner',
+            concurrencyLimit: 3,
+            activeRuns: 0,
+            todayCompleted: 0,
+            modelPresets: DRAMA_AD_MODEL_PRESETS,
+          },
+        });
+      }
+      if (url === dramaRunsPath) {
+        return undefined;
+      }
+      return undefined;
+    });
+
+    const intake = container.querySelector('section[aria-label="Script Intake"]')!;
+    const editor = intake.querySelector('textarea')!;
+    const dialogue = 'Host: Authored while signed in as user-1.';
+    await enterDialogue(editor, dialogue);
+
+    // Simulate cross-tab account switch: another tab signs in as user-2 and triggers a workspace reload.
+    activeUser = 'user-2';
+    await act(async () => {
+      dispatchPrivateAccountChanged();
+      await Promise.resolve();
+    });
+
+    // Confirm bootstrap refreshed to user-2 in the background.
+    expect(
+      requests.mock.calls.filter(([url]) => url === workflowAppsApiPath('/drama-ad/bootstrap')).length,
+    ).toBeGreaterThanOrEqual(2);
+
+    // Submitting the still-authored draft must keep sending user-1 as the draft owner, never user-2.
+    requests.mockClear();
+    await act(async () => button('Generate turnarounds & queue').click());
+
+    const postCalls = requests.mock.calls.filter(([url, init]) => url === dramaRunsPath && init?.method === 'POST');
+    expect(postCalls).toHaveLength(1);
+    const headers = postCalls[0]?.[1]?.headers as Record<string, string>;
+    expect(headers['x-studio-draft-state']).toBe('owned');
+    expect(headers['x-studio-draft-user-id']).toBe('user-1');
+    expect(headers['x-studio-draft-workspace-id']).toBe('ws-1');
+
+    // Clearing the draft releases the old owner pin so a brand-new script authored under user-2 binds to user-2.
+    await enterDialogue(editor, '');
+    await enterDialogue(editor, 'Host: Brand-new script under user-2.');
+    requests.mockClear();
+    await act(async () => button('Generate turnarounds & queue').click());
+
+    const freshPostCalls = requests.mock.calls.filter(([url, init]) => url === dramaRunsPath && init?.method === 'POST');
+    expect(freshPostCalls).toHaveLength(1);
+    const freshHeaders = freshPostCalls[0]?.[1]?.headers as Record<string, string>;
+    expect(freshHeaders['x-studio-draft-user-id']).toBe('user-2');
+    expect(freshHeaders['x-studio-draft-workspace-id']).toBe('ws-1');
   });
 });
