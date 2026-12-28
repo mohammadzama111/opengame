@@ -26,17 +26,26 @@ Author, adapt, edit, and export editable multi-scene motion videos and motion-gr
 2. **Respect spend boundaries:** When the user asks for pure code / procedural motion or forbids paid media generation, execute **zero** paid image/video/audio generation calls.
 3. **Verify before export & delivery:**
    - Inspect project structure, asset references, font availability, audio sync, safe zones, and frame layout before requesting export.
-   - Request MP4 export, wait for completion via read-only status polling, and present the playable preview and download result. Never claim playback smoothness, audio quality, or visual polish without real observed evidence.
-   - **Cloud archive & cross-project reuse:** Completed cloud Motion exports are automatically saved to workspace Assets (`source="render"`) in the background with automatic retries (inspect `job.archive` on the export job if needed; do not invoke manual save/retry actions from the agent). To reuse a previously rendered video in another Motion project, list rendered assets (`source="render"`) via the workspace asset read tool and import the chosen asset into the target project via the workspace asset import action (`projectId`, optional `versionId`).
+   - Stop at the requested stage for plans, drafts, editor previews, unchanged template openings and reviews. For final video delivery or an explicit MP4 request, check for a completed or pending export matching the verified revision and settings. Request one only if needed. Wait via read-only status checks, verify the file and playback, then present the result and download. Never claim playback smoothness, audio quality, or visual polish without real observed evidence.
+   - **Cross-project reuse:** Completed cloud Motion exports archive automatically with background retries. Check `job.archive` if needed and leave save retries to the host. When reusing a render, find it in workspace assets (`source="render"`) and import the selected version into the target Motion project using the host’s import contract.
 
 ## 3. Hard pre-read triggers for Tier-3 references (20% specialized branches)
 
-Read the matching reference **before authoring** whenever a condition below applies (read multiple in parallel when needed):
+Read each applicable guide before the corresponding step. Reuse complete guides in context and load independent ones in parallel.
 
 | Trigger condition | Mandatory reference to read first |
 | --- | --- |
 | Original film choreography, kinetic motion phrases, sound narrative, or storyboard examples | [Action Script](references/action-script.md), [Motion Craft](references/motion-craft.md), [Motion Phrases](references/motion-phrases.md), [Sound Narrative](references/sound-narrative.md), [Director Examples](references/examples.md) |
-| Scoped edit, audio/asset swap, or troubleshooting on an existing motion project | [Production Workflow](references/workflow-production.md), [Scoped Editing](references/edit.md), [Decisions](references/decisions.md) |
-| Browsing or adapting an editable video template | [Template-to-Video Workflow](references/workflow-template.md), [Templates Reference](references/templates.md), [Template Adaptation](references/adaptation.md), [Template Recipes](references/recipes.md) |
+| Existing project edits, troubleshooting, preview or export | [Production Workflow](references/workflow-production.md) |
+| Changing existing content, including audio or asset swaps | [Scoped Editing](references/edit.md) |
+| Material and motion pairing, timing or cross-scene continuity | [Decisions](references/decisions.md) |
+| Browsing, selecting or using a template | [Templates Reference](references/templates.md) |
+| Opening or adapting a selected template | [Template-to-Video Workflow](references/workflow-template.md) |
+| Mapping a multi-section outline or cutting a partial template preview | [Template Adaptation](references/adaptation.md) |
+| Developing a story outline for a template | [Template Recipes](references/recipes.md) |
 | Recreating a reference MP4/Reels video into an editable film | [Recreate Workflow](references/workflow-recreate.md), [Reference Video Analysis](references/reference-video.md) |
-| Kinetic typography, custom fonts, audio mixing, visual review, or export verification | [Typography](references/typography.md), [Fonts](references/fonts.md), [Sound](references/sound.md), [Review Checklist](references/review.md), [Verification](references/verification.md) |
+| Kinetic typography, font changes, text hierarchy or type review | [Typography](references/typography.md) |
+| Font selection or custom font setup | [Fonts](references/fonts.md) |
+| Audio editing, mixing or sync checks | [Sound](references/sound.md) |
+| Visual review or final film delivery | [Review Checklist](references/review.md) |
+| Export or delivery verification | [Verification](references/verification.md) |

@@ -45,7 +45,7 @@ Build responsive, genuinely interactive HTML/CSS/JS prototypes, brand websites, 
 
 ## 3. Hard pre-read triggers for Tier-3 references (20% specialized branches)
 
-Read the matching reference **before authoring** whenever a condition below applies:
+Before authoring, read all guides that apply to the affected UI, including shared components. Reuse complete guides in context and load independent ones in parallel.
 
 | Trigger condition | Mandatory reference to read first |
 | --- | --- |
@@ -55,5 +55,9 @@ Read the matching reference **before authoring** whenever a condition below appl
 | Print-ready report, spec, or `@media print` PDF document | [Document Guide](references/document.md) |
 | Rebuilding a website from a reference URL or screenshots | [Website Clone Guide](references/web-clone.md) |
 | Real-time WebGL2 shader / canvas interactive demo | [WebGL2 Guide](references/webgl.md) |
-| Forms, accessibility, motion polish, anti-template craft, or RTL/BiDi layouts | [Form Validation](references/form-validation.md), [Accessibility Baseline](references/accessibility-baseline.md), [Animation Discipline](references/animation-discipline.md), [Anti-AI-Slop](references/anti-ai-slop.md), [RTL & BiDi](references/rtl-and-bidi.md) |
+| Forms and field errors | [Form Validation](references/form-validation.md) |
+| Interactive controls, keyboard navigation or accessibility work | [Accessibility Baseline](references/accessibility-baseline.md) |
+| Transitions or animation | [Animation Discipline](references/animation-discipline.md) |
+| Visual design or anti-template review | [Anti-AI-Slop](references/anti-ai-slop.md) |
+| Right-to-left layouts or mixed text directions | [RTL & BiDi](references/rtl-and-bidi.md) |
 | Iterating on user preview comment pins / region annotations | [Iterating from Annotations](references/iterate-annotations.md) |

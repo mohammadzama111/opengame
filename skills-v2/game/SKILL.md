@@ -27,7 +27,7 @@ Build, iterate, and verify playable HTML5 browser games using the active host's 
 ## 2. Core 0-to-1 & iteration workflow (80% path)
 
 1. **Create or inspect & open waiting stage immediately:** If no game project is currently mounted in the conversation, create and mount a real game project first—never write game files into a conversation outputs folder (`_outputs`) or pass an outputs folder ID as the game `projectId`. Read project metadata and existing files in the mounted workspace before writing. For edits to an existing game or its cover, reuse that project. Use the tuning action to read or commit changes to `tuning.json`. For new builds or substantive gameplay edits, set project status to `"building"` right away so the waiting preview opens immediately. Keep `index.html` at the project root, reference all local assets via relative URLs (zero external unverified CDN scripts), and place generated or imported media under `assets/`.
-2. **Discover live media capabilities & launch reusable assets concurrently (skip on pure-code / minimal fast-path):** Unless the user requested pure-code output, asked for a minimal/single-file/fast procedural game, or paid generation is forbidden, discover live image, audio (`music`, `sound-effects`, `speech`), video, and 3D capabilities/models first (using dry-run quotes when needed), then concurrently submit independent reusable assets with stable unique request IDs targeting `assets/` (reusing a request ID only on an identical retry). Never run paid image generation solely to produce `assets/cover.png`—capture the cover from the live rendered game in step 7.
+2. **Plan only missing media:** Reuse suitable project assets. Skip paid discovery and generation on the no-spend, pure-code or minimal fast path. Otherwise discover live capabilities and models for the needed modalities before generation. Reuse matching results within the turn and quote when needed. Submit independent assets concurrently under `assets/` with unique request IDs (reuse only on identical retries). Never run paid image generation solely to produce `assets/cover.png`—capture the cover from the live rendered game in step 7.
 3. **Build the playable loop in parallel while media generates:** While submitted media jobs run in the background, author responsive controls, clear objective, immediate hit/score feedback, win/loss state, clean restart, and local auto-save when progression is requested.
 4. **Await media in batch & wire completed files:** Wait for submitted media jobs together in batch (`wait_all`) rather than polling one-by-one; cancel or resume/retry-save without re-billing when recovering. Never treat queued or running jobs as completed assets. Wire completed `./assets/...` files cleanly and confirm every referenced asset exists on disk.
 5. **Expose deterministic self-test hook:** Every new or gameplay-modified game MUST expose `window.__omGame.runSelfTests()` returning a non-empty map of named `{ pass: boolean, detail?: string }` checks covering startup/ready state, core input/rule transitions, win/loss/restart, and finite state (zero `NaN`, zero console errors).
@@ -44,7 +44,7 @@ Build, iterate, and verify playable HTML5 browser games using the active host's 
 
 ## 3. Hard pre-read triggers for Tier-3 references (20% specialized branches)
 
-Read the matching reference **before authoring** whenever a condition below applies (read multiple in parallel when needed):
+Before authoring, read all guides that apply to the work and its dependencies. Reuse complete guides in context and load independent ones in parallel.
 
 | Trigger condition | Mandatory reference to read first |
 | --- | --- |
@@ -53,8 +53,17 @@ Read the matching reference **before authoring** whenever a condition below appl
 | 9:16 portrait minigame (WeChat/Douyin/mobile single-thumb) | [Portrait Minigames](references/game-portrait-minigame.md) |
 | 9:16 Playable Ad (instant hook, CTA end-card, ad-network constraints) | [Playable Ads](references/game-playable-ad.md) |
 | In-game ads, rewarded video, or cross-platform Game SDK integration | [Game SDK Integration](references/game-sdk.md) |
-| 3D game, skeletal characters, camera/movement/combat feel (3C) | [3D Animation](references/game-3d-animation.md), [3C Modules](references/game-3c-modules.md), [Model Sourcing](references/game-model-sourcing.md) |
-| Deep 2D sprite animation, procedural motion, textures, or art stylization | [2D Animation](references/game-2d-animation.md), [Procedural Animation](references/game-procedural-animation.md), [Textures](references/game-textures.md), [Stylization](references/game-stylization.md) |
-| Game feel polish (hitstop, juice, tuning parameters) or custom audio design | [Feel & Craft](references/game-feel-craft.md), [Game Audio](references/game-audio.md), [Design System](references/game-design-system.md) |
-| Complex genre architecture (roguelike deckbuilder, auto-battler, simulation, deterministic `logic.js`) | [Genres](references/game-genres.md), [Game Brief](references/game-brief.md), [Game Flow](references/game-flow.md) |
+| 3D game or skeletal characters, before asset planning | [3D Animation](references/game-3d-animation.md) |
+| Camera, movement or combat controls | [3C Modules](references/game-3c-modules.md) |
+| Sourcing library assets or importing models | [Model Sourcing](references/game-model-sourcing.md) |
+| Detailed 2D sprite animation or generated sprite sheets | [2D Animation](references/game-2d-animation.md) |
+| Procedural creature rigs | [Procedural Animation](references/game-procedural-animation.md) |
+| Tileable textures or PBR maps | [Textures](references/game-textures.md) |
+| Art direction across multiple assets | [Stylization](references/game-stylization.md) |
+| Game feel, hitstop, input or tuning polish | [Feel & Craft](references/game-feel-craft.md) |
+| Custom game audio design or edits | [Game Audio](references/game-audio.md) |
+| Diagnosing complex progression or economy problems | [Design System](references/game-design-system.md) |
+| Complex genre mechanics or balance | [Genres](references/game-genres.md) |
+| Full production brief for a complex build | [Game Brief](references/game-brief.md) |
+| Complex project architecture, runtime kits or deterministic `logic.js` integration | [Game Flow](references/game-flow.md) |
 | Strict acceptance checklist, verification gates, or pre-delivery quality audit | [Game Gates](references/game-gates.md), [Review Rubric](references/review-rubric.md) |
