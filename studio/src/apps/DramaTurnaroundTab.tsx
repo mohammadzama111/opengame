@@ -10,7 +10,7 @@ import { Tab, Tabs, TabsList } from '../components/ui/Tabs';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import {
-  CAST_QUICK_CHIPS, clampPercent, fmtUsd, getRunStatusLabel, getRunStepLabel, mediaStageLabel, statusTagClass,
+  CAST_QUICK_CHIPS, clampPercent, dramaJobError, fmtUsd, getRunStatusLabel, getRunStepLabel, mediaStageLabel, statusTagClass,
 } from './dramaAdHelpers';
 import { DramaResilientImage } from './DramaResilientImage';
 
@@ -103,9 +103,9 @@ export function DramaTurnaroundTab({
               </span>
               <div className="od-wa-stage-empty-desc">
                 {runError ||
-                  selectedRun.state.turnaround?.error ||
+                  dramaJobError(turnaround?.error, t) ||
                   t('Current step: {step}. Persisted on server; closing this page will not interrupt the run.', {
-                    step: getRunStepLabel(selectedRun.currentStep, t),
+                    step: getRunStepLabel(selectedRun, t),
                   })}
               </div>
             </div>
