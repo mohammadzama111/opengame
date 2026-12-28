@@ -10,6 +10,7 @@ import {
   type DesignScenarioId,
 } from '../../../shared/design-project';
 import { rankSearchResults } from '../../../shared/fuzzy-search';
+import { MenuPanel } from '../components/ui/MenuPanel';
 import { useI18n } from '../i18n/I18n';
 import type { V2FilterCategory } from '../../../tracking/v2/enums.ts';
 import './designProjectListToolbar.css';
@@ -198,7 +199,7 @@ export function DesignProjectListToolbar({
             } />
             <Popover.Portal>
               <Popover.Positioner side="bottom" align="start" sideOffset={6} className="z-150">
-                <Popover.Popup className="om-design-popover om-design-filter-popover" role="menu" aria-label={t('Filter by source')}>
+                <Popover.Popup render={<MenuPanel />} initialFocus={false} className="om-design-filter-popover" role="menu" aria-label={t('Filter by source')}>
                   {DESIGN_SOURCE_OPTIONS.map(opt => (
                     <Button
                       key={opt.id}
@@ -237,7 +238,7 @@ export function DesignProjectListToolbar({
             } />
             <Popover.Portal>
               <Popover.Positioner side="bottom" align="start" sideOffset={6} className="z-150">
-                <Popover.Popup className="om-design-popover om-design-filter-popover" role="menu" aria-label={t('Sort projects')}>
+                <Popover.Popup render={<MenuPanel />} initialFocus={false} className="om-design-filter-popover" role="menu" aria-label={t('Sort projects')}>
                   {DESIGN_SORT_OPTIONS.map(opt => (
                     <Button
                       key={opt.id}

@@ -72,9 +72,7 @@
 }
 
 .om-design-filter-popover {
-  min-width: 184px;
-  padding: var(--motion-space-6);
-  gap: 2px;
+  --studio-menu-min-width: 184px;
 }
 
 .om-design-popover-option {
