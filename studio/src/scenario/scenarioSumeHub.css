@@ -55,7 +55,6 @@
 :where([data-motion-ui][data-theme="dark"], [data-motion-ui][data-motion-studio]:not([data-theme="paper"]))
   .om-app-shell-body:has(.om-ads-framer-hub[data-active="true"]) .om-app-sidebar-slot {
   background: var(--motion-mcp-stage-pill-bg);
-  border-right-color: transparent;
 }
 
 :where([data-motion-ui][data-theme="dark"], [data-motion-ui][data-motion-studio]:not([data-theme="paper"]))

@@ -218,6 +218,7 @@ describe('useSidebarHoverPill', () => {
     const appSidebarCss = readFileSync(path.resolve(import.meta.dirname, 'appSidebar.css'), 'utf8');
     const motionCss = readFileSync(path.resolve(import.meta.dirname, 'appSidebarMotion.css'), 'utf8');
     const sumeHubCss = readFileSync(path.resolve(import.meta.dirname, '../scenario/scenarioSumeHub.css'), 'utf8');
+    const adsCinemaCss = readFileSync(path.resolve(import.meta.dirname, '../scenario/scenarioAdsCinema.css'), 'utf8');
 
     expect(appSidebarCss).toContain('--om-sidebar-row-hover-bg:');
     expect(appSidebarCss).toContain('--om-sidebar-row-active-bg:');
@@ -226,5 +227,7 @@ describe('useSidebarHoverPill', () => {
     expect(motionCss).toContain('background: inherit;');
     expect(motionCss).not.toContain('background: var(--design-shell);');
     expect(sumeHubCss).not.toContain('.om-app-sidebar-item[data-active="true"]');
+    expect(sumeHubCss).not.toContain('border-right-color: transparent;');
+    expect(adsCinemaCss).not.toContain('border-right-color: transparent;');
   });
 });
