@@ -379,7 +379,7 @@ export function createPgWorkflowAppsStore(pool: Pool): WorkflowAppsStore {
         params.push(patch.currentStep);
       }
       if (patch.input !== undefined) {
-        sets.push(`input_json = $${idx++}`);
+        sets.push(`input = $${idx++}`);
         params.push(JSON.stringify(patch.input));
       }
       if (patch.state !== undefined) {

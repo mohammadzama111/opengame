@@ -49,12 +49,15 @@ export function DramaAdStage({
     prevStatusRef.current = run.status;
     prevStepRef.current = run.currentStep;
 
+    const wasActiveShots = prevStep === 'shots' && (prevStatus === 'running' || prevStatus === 'queued');
+    const isActiveShots = run.currentStep === 'shots' && (run.status === 'running' || run.status === 'queued');
+
     if (prevStatus !== 'awaiting_confirmation' && run.status === 'awaiting_confirmation') {
       setTab('turnaround');
     } else if (prevStatus !== 'succeeded' && run.status === 'succeeded' && run.state.outputs.final) {
       setTab('delivery');
       setDeliverMode('final');
-    } else if (prevStep !== 'shots' && run.currentStep === 'shots' && run.status === 'running') {
+    } else if (!wasActiveShots && isActiveShots) {
       setTab('shots');
     }
   }, [run.status, run.currentStep, run.state.outputs.final]);

@@ -13,7 +13,7 @@ import {
 } from '@open-design/cloud-amr-kit';
 import { WORKFLOW_APPS_API_PREFIX, WORKFLOW_APPS_UI_PREFIX } from '@open-design/workflow-apps-contracts';
 import { createWorkflowAppsHttpApp } from '../src/app.ts';
-import { createMemoryWorkflowAppsStore } from '../src/db/store.ts';
+import { createMemoryWorkflowAppsStore, createPgWorkflowAppsStore } from '../src/db/store.ts';
 import { createReadinessProbes } from '../src/health.ts';
 import { buildSafeMediaEnv, buildSubtitleBurnCommand, createStandaloneStitcher, pickCjkFontFamily } from '../src/media/stitcher.ts';
 import { StandaloneWorkflowRunner } from '../src/orchestrator/runner.ts';
@@ -381,5 +381,57 @@ describe('workflow-apps-api standalone end-to-end lifecycle & UI hosting', () =>
     // RFC 5987 Content-Disposition keeps HTTP headers ASCII-safe for non-ASCII titles
     const disposition = buildAttachmentDisposition('\u5e7f\u544a\u811a\u672c_01.zip');
     assert.match(disposition, /^attachment; filename="[A-Za-z0-9_.-]+"; filename\*=UTF-8''/);
+  });
+
+  it('persists updated input into the PG input column (never input_json) on shot reroll', async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const nowIso = new Date().toISOString();
+    const baseRow = {
+      run_id: 'run_pg_1',
+      batch_id: 'batch_pg_1',
+      app_slug: 'drama-ad',
+      workspace_id: 'ws_pg',
+      user_id: 'user_pg',
+      title: 'PG Reroll Test',
+      mode: 'confirm_turnaround',
+      status: 'succeeded',
+      current_step: 'done',
+      input: { title: 'PG Reroll Test', script: 'Host: hi', videoModel: 'magi-2' },
+      state: { steps: [], outputs: {}, traces: [] },
+      error_message: null,
+      credits_charged: 0,
+      created_at_ms: Date.now(),
+      updated_at_ms: Date.now(),
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    const fakePool = {
+      async query(sql: string, params: unknown[] = []) {
+        queries.push({ sql, params });
+        if (/^SELECT\b/i.test(sql.trim())) {
+          return { rows: [baseRow], rowCount: 1 };
+        }
+        return {
+          rows: [{ ...baseRow, status: 'queued', current_step: 'shots', input: { ...baseRow.input, videoModel: 'seedance-2.6' } }],
+          rowCount: 1,
+        };
+      },
+    } as unknown as Parameters<typeof createPgWorkflowAppsStore>[0];
+
+    const pgStore = createPgWorkflowAppsStore(fakePool);
+    const updated = await pgStore.mutateRunForRequeue(
+      { workspaceId: 'ws_pg', userId: 'user_pg' },
+      'drama-ad',
+      'run_pg_1',
+      'shots',
+      (run) => run.state,
+      (run) => ({ ...run.input, videoModel: 'seedance-2.6' }),
+    );
+    assert.ok(updated);
+    assert.equal(updated.input.videoModel, 'seedance-2.6');
+    const updateQuery = queries.find((q) => /^UPDATE workflow_app_runs SET/i.test(q.sql.trim()));
+    assert.ok(updateQuery, 'Expected UPDATE workflow_app_runs query');
+    assert.match(updateQuery.sql, /\binput = \$\d+/);
+    assert.doesNotMatch(updateQuery.sql, /\binput_json\b/);
   });
 });
