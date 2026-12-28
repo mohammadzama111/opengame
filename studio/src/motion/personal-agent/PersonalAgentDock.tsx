@@ -104,11 +104,12 @@ export function PersonalAgentDock({
   const [promptIndex, setPromptIndex] = useState(0);
   const composerLocked = authRequired || authPending;
   const taskStudio = resolveActiveStudioContext({ activeChatIntent: activeSession?.intent })
+    ?? activeSession?.projectKind
     ?? activeSession?.latestProjectKind;
   const openTaskLabel = taskStudio === 'design' ? t('Open task in Design')
     : taskStudio === 'game' ? t('Open task in Games')
     : taskStudio === 'motion' ? t('Open task in Motion')
-    : t('Open task workspace');
+    : t('Open task chat');
 
   useEffect(() => {
     if (composerLocked || !isEmpty || composerFocused || composerText.length > 0) return;

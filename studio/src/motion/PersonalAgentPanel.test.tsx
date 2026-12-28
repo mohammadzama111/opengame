@@ -203,6 +203,76 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     expect(filter.isConnected).toBe(false);
   });
 
+  it.each([
+    [{ projectKind: 'design' }, '前往设计工作室'],
+    [{ latestProjectKind: 'game' }, '前往游戏工作室'],
+    [{ intent: 'video' }, '前往 Motion 工作室'],
+    [{}, '打开任务对话'],
+  ] as const)('labels the task destination for %o', async (metadata, label) => {
+    const snapshot = makeSnapshot();
+    Object.assign(snapshot.sessions[0]!, metadata);
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(snapshot)));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('.om-pa-status-pill-open')?.textContent).toContain(label);
+  });
+
+  it.each([
+    ['idle', 0, 'Ready'],
+    ['running', 0, 'Working…'],
+    ['waiting', 0, 'Waiting'],
+    ['waiting', 1, 'Waiting for approval'],
+    ['failed', 0, 'Failed'],
+  ] as const)('keeps the task title in the composer when Odi is %s with %i approvals', async (state, pending, status) => {
+    const snapshot = makeSnapshot();
+    const session = snapshot.sessions[0]!;
+    session.state = state;
+    session.pendingApprovalCount = pending;
+    snapshot.workspaceSummary.pendingApprovals = pending;
+    snapshot.workspaceSummary.runningSessions = Number(state === 'running');
+    snapshot.activities = [];
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(snapshot)));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="en"><PersonalAgentPanel channels={[]} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('.om-pa-identity-meta')?.textContent).toBe(status);
+    expect(container.querySelector('.om-pa-status-pill-title')?.textContent).toBe(session.title);
+  });
+
+  it('offers continuation only for other tasks and moves the action when focus changes', async () => {
+    const snapshot = makeSnapshot();
+    const current = snapshot.messages[0]!;
+    current.actions = [{ id: 'focus-1', chatId: 'chat_active_1', kind: 'focus', label: 'Continue here' }];
+    snapshot.messages.push({
+      ...current, id: 'msg_other', text: 'Other task',
+      actions: [
+        { id: 'focus-2', chatId: 'other', kind: 'focus', label: 'Continue here' },
+        { id: 'open-2', chatId: 'other', kind: 'open', label: 'View task' },
+      ],
+    });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/sessions/other/action') && JSON.parse(String(init?.body)).action === 'focus') {
+        snapshot.profile.activeWorkerChatId = 'other';
+      }
+      return jsonResponse(snapshot);
+    }));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    const row = (id: string) => container.querySelector(`[data-message-id="${id}"] .om-pa-action-row`);
+    expect(row(current.id)).toBeNull();
+    const resume = row('msg_other')!.querySelector<HTMLButtonElement>('button')!;
+    expect(resume.textContent).toBe('继续此任务');
+    await act(async () => resume.click());
+    await flushMicrotasks();
+    expect(row(current.id)?.textContent).toBe('继续此任务');
+    expect(row('msg_other')?.textContent).toBe('查看任务');
+  });
+
   it('names the destination and only deletes a saved memory after confirmation', async () => {
     const snapshot = makeSnapshot();
     snapshot.sessions[0]!.intent = 'design';
@@ -218,7 +288,7 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
       root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>);
     });
     await flushMicrotasks();
-    expect(container.querySelector('.om-pa-status-pill-open')?.textContent).toContain('在设计中打开');
+    expect(container.querySelector('.om-pa-status-pill-open')?.textContent).toContain('前往设计工作室');
     await act(async () => container.querySelector<HTMLButtonElement>('.om-pa-drawer-trigger-wrap button')!.click());
     await act(async () => container.querySelectorAll<HTMLButtonElement>('.om-pa-drawer-tab')[2]!.click());
     const remove = container.querySelector<HTMLButtonElement>('.om-pa-memory-item button')!;

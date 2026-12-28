@@ -386,7 +386,7 @@
 .om-pa-msg-stage {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
+  gap: var(--motion-space-8);
   width: 100%;
   min-width: 0;
 }
@@ -444,6 +444,10 @@
 
 .om-pa-msg:has(.om-sa-md-table-wrap, .om-pa-artifacts) {
   width: 100%;
+}
+
+.om-pa-msg[data-role='assistant'] {
+  padding-inline-start: 0;
 }
 
 .om-pa-msg[data-role='assistant'][data-grouped-prev='true'],
@@ -980,7 +984,7 @@
   background: color-mix(in srgb, var(--motion-text) 14%, transparent);
 }
 
-:root[data-motion-ui][data-motion-studio] .om-pa-action-btn:disabled:not([data-active='true']) {
+:root[data-motion-ui][data-motion-studio] .om-pa-action-btn:disabled {
   opacity: 0.48;
   cursor: default;
 }
@@ -1003,14 +1007,6 @@
 :root[data-motion-ui][data-motion-studio] .om-pa-action-btn[data-tone='danger']:hover:not(:disabled) {
   background: color-mix(in srgb, var(--motion-danger) 22%, transparent);
   color: var(--motion-danger);
-}
-
-:root[data-motion-ui][data-motion-studio] .om-pa-action-btn[data-active='true'],
-:root[data-motion-ui][data-motion-studio] .om-pa-action-btn[data-active='true']:disabled {
-  background: color-mix(in srgb, var(--motion-success) 14%, transparent);
-  color: var(--motion-success);
-  opacity: 1;
-  cursor: default;
 }
 
 /* Calm empty state directly under floating Dot anchor */
