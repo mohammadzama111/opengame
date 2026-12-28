@@ -1,5 +1,6 @@
+import { uploadDramaReference } from './uploadDramaReference';
+import { useDramaScene } from './useDramaScene';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { assetVersion } from '../../../shared/asset-library';
 import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import {
   BUILTIN_WORKFLOW_APPS,
@@ -10,15 +11,12 @@ import {
   type WorkflowAppRunMode,
   type WorkflowAppRunRecord,
 } from '../../../shared/workflow-apps';
-import { inferUploadMimeType } from '../hooks/cloudDirectUpload';
 import { useToast } from '../hooks/useToast';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { useI18n } from '../i18n/I18n';
 import { useAccountSummary } from '../motion/AccountSettings';
 import { useOptionalWorkspaceChrome } from '../motion/WorkspaceFrame';
 import { startAccountLogin } from '../motion/accountLogin';
-import { uploadLibraryAsset } from '../motion/assetClient';
-import { AssetUploadError } from '../motion/assetUploadError';
 import { useCloudWebMode } from '../motion/entitlementModalBus';
 import { newTrackingId } from '../motion/reporting';
 import { isPrivateAccountSignOutDispatch, subscribePrivateAccountChanged, subscribePrivateStorageInvalidation } from '../motion/swrCache';
@@ -26,22 +24,24 @@ import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { isCloudSignOutDispatch } from '../utils/cloudRuntime';
 import {
   analyzeDraft,
+  analyzeDraftsForVideoModel,
   clipSummary,
-  CLONE_PERSONA_POOL,
-  CLONE_SCENE_POOL,
   DEFAULT_SLUG,
   dramaVideoWarning,
+  draftRunItem,
   estimateDraftBatch,
+  INITIAL_WORKFLOW_RUNS_LIMIT,
+  shouldReloadWorkbenchOnAuth,
   productPhotoWarning,
   runPricingPreset,
   turnaroundUnitUsd,
-  type DraftProductPhoto,
   type DraftScriptItem,
   type PlannedDraft,
   type DramaAdDeliverMode,
   type DramaAdQueueFilter,
   type DramaAdStageTab,
 } from './dramaAdHelpers';
+import { scriptImportErrorMessage } from './workflowAppErrors';
 import { useDramaAdModels } from './useDramaAdModels';
 import { useDramaClipRecovery } from './useDramaClipRecovery';
 import { useWorkflowAppActionError, useWorkflowAppSessionOwners } from './useWorkflowAppSessionOwners';
@@ -56,13 +56,8 @@ import {
   listWorkflowAppRuns,
   listWorkflowApps,
   rerollWorkflowAppCast,
-  stageDramaProductPhoto,
   submitWorkflowAppBatch,
 } from './workflowAppsClient';
-
-function isValidProductPhoto(mimeType: string, sizeBytes: number) {
-  return sizeBytes > 0 && sizeBytes <= 10 * 1024 * 1024 && ['image/jpeg', 'image/png', 'image/webp'].includes(mimeType);
-}
 
 export function useWorkflowAppWorkbench(slug?: string | null) {
   const { t } = useI18n();
@@ -111,8 +106,8 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
 
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [cloneCount, setCloneCount] = useState<number>(5);
-  const [cloneScenes, setCloneScenes] = useState<string[]>([...CLONE_SCENE_POOL]);
-  const [clonePersonas, setClonePersonas] = useState<string[]>([...CLONE_PERSONA_POOL]);
+  const [cloneScenes, setCloneScenes] = useState<string[]>([]);
+  const [clonePersonas, setClonePersonas] = useState<string[]>([]);
 
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportIncludes, setExportIncludes] = useState<string[]>(['clean', 'raw_clips', 'subs', 'film', 'cast']);
@@ -146,13 +141,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     [apps, activeSlug],
   );
   const maxShots = activeApp.config.dramaAd?.shotCount;
-  const drafts = useMemo(
+  const baseDrafts = useMemo(
     () => draftInputs.map((draft) => analyzeDraft(draft, maxShots, adaptationNote)),
     [draftInputs, maxShots, adaptationNote],
-  );
-  const activeDraft = useMemo(
-    () => drafts.find((item) => item.id === activeDraftId) ?? drafts[0] ?? null,
-    [drafts, activeDraftId],
   );
   const selectedRun = useMemo(
     () => runs.find((r) => r.runId === selectedRunId) ?? runs[0] ?? null,
@@ -170,9 +161,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
         setAuthRequired(true);
         return;
       }
-      showToast(error instanceof Error ? error.message : String(error));
+      reportActionError(error);
     }
-  }, [showToast]);
+  }, [reportActionError]);
 
   const refreshBootstrap = useCallback(async () => {
     const version = ++bootstrapVersion.current;
@@ -188,7 +179,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   const pollRuns = useCallback(async () => {
     const version = ++refreshVersion.current;
     try {
-      const list = await listWorkflowAppRuns(activeSlug, { limit: 100, scope: queueScope });
+      const list = await listWorkflowAppRuns(activeSlug, { limit: INITIAL_WORKFLOW_RUNS_LIMIT, scope: queueScope });
       if (version !== refreshVersion.current) return;
       setAuthRequired(false);
       setRuns(list);
@@ -199,9 +190,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
         setAuthRequired(true);
         return;
       }
-      showToast(error instanceof Error ? error.message : String(error));
+      reportActionError(error);
     }
-  }, [activeSlug, queueScope, showToast]);
+  }, [activeSlug, queueScope, reportActionError]);
 
   const reloadWorkspace = useCallback(
     (force = false) => {
@@ -242,32 +233,36 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   }, [pollRuns]);
 
   const signedInIdentity = account?.state === 'signed-in'
-    ? `${account.userId ?? account.user?.email ?? 'signed-in'}:${account.activeWorkspace?.id ?? ''}`
-    : null;
-  const prevSignedInIdentityRef = useRef<string | null>(signedInIdentity);
+    ? `${account.userId ?? account.user?.email ?? 'signed-in'}:${account.activeWorkspace?.id ?? ''}` : null;
+  const accountState = account?.state;
+  const prevAuthRef = useRef<{ identity: string | null; state: typeof accountState }>({ identity: signedInIdentity, state: accountState });
   const lastAuthRecoveryIdentityRef = useRef<string | null>(null);
+  const bootstrapIdentityRef = useRef<string | null>(null);
+  bootstrapIdentityRef.current = bootstrap?.userId ? `${bootstrap.userId}:${bootstrap.workspaceId ?? ''}` : null;
 
   useEffect(() => {
-    const prev = prevSignedInIdentityRef.current;
-    prevSignedInIdentityRef.current = signedInIdentity;
-    if (!signedInIdentity) {
-      lastAuthRecoveryIdentityRef.current = null;
-      return;
-    }
-    const newlySignedIn = prev !== signedInIdentity;
-    const recoveringBanner = authRequired && lastAuthRecoveryIdentityRef.current !== signedInIdentity;
-    if (newlySignedIn || recoveringBanner) {
-      lastAuthRecoveryIdentityRef.current = signedInIdentity;
-      setAuthRequired(false);
-      // An in-flight focus refresh may still belong to the guest.
-      void reloadWorkspace(newlySignedIn);
-    }
-  }, [signedInIdentity, authRequired, reloadWorkspace]);
+    const prev = prevAuthRef.current;
+    prevAuthRef.current = { identity: signedInIdentity, state: accountState };
+    if (!signedInIdentity) { lastAuthRecoveryIdentityRef.current = null; return; }
+    const decision = shouldReloadWorkbenchOnAuth({
+      prevIdentity: prev.identity, nextIdentity: signedInIdentity, prevAccountState: prev.state,
+      authRequired, lastRecoveryIdentity: lastAuthRecoveryIdentityRef.current, bootstrapIdentity: bootstrapIdentityRef.current,
+    });
+    if (!decision.reload) return;
+    lastAuthRecoveryIdentityRef.current = signedInIdentity;
+    setAuthRequired(false);
+    void reloadWorkspace(decision.force);
+  }, [signedInIdentity, accountState, authRequired, reloadWorkspace]);
 
   useEffect(() => subscribePrivateStorageInvalidation((leavingAccount) => {
     if (!leavingAccount) return;
     setLightboxUrl(null);
-    setDrafts((prev) => prev.map((d) => d.productPhoto ? { ...d, productPhoto: { status: 'failed' } } : d));
+    setDrafts(prev => prev.map(d => ({
+      ...d,
+      productPhoto: d.productPhoto && { status: 'failed' },
+      scenePhoto: (d.scenePhoto || d.sceneJob) && { status: 'failed' },
+      sceneJob: undefined,
+    })));
   }), []);
 
   useEffect(() => subscribePrivateAccountChanged(() => {
@@ -377,17 +372,37 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     }
   };
 
-  const selectedDrafts = useMemo(() => drafts.filter((d) => d.selected && d.script.trim()), [drafts]);
-  const selectedClips = useMemo(() => selectedDrafts.flatMap((draft) => draft.plan.shots), [selectedDrafts]);
+  const baseSelectedDrafts = useMemo(() => baseDrafts.filter((d) => d.selected && d.script.trim()), [baseDrafts]);
+  const baseSelectedClips = useMemo(() => baseSelectedDrafts.flatMap((draft) => draft.plan.shots), [baseSelectedDrafts]);
   // Reopening a run after refresh may leave the editor empty. Keep the
   // default retry model compatible with its saved timeline in that case.
-  const modelClips = stageOpen && !selectedDrafts.length && selectedRun?.state.plan?.sourceTimeline
-    ? selectedRun.state.shots ?? selectedClips : selectedClips;
-  const models = useDramaAdModels(account, bootstrap?.modelPresets, modelClips);
-  const batchWarning = productPhotoWarning(selectedDrafts, models.selectedImageModel, models.selectedVideoModel, t)
-    ?? (selectedDrafts.length ? dramaVideoWarning(models.selectedVideoModel, selectedClips, t) : undefined);
-  const selectedShotCounts = useMemo(() => selectedDrafts.map((d) => d.plan.shots.length), [selectedDrafts]);
+  const modelClips = stageOpen && !baseSelectedDrafts.length && selectedRun?.state.plan?.sourceTimeline
+    ? selectedRun.state.shots ?? baseSelectedClips : baseSelectedClips;
+  const selectedRatios = useMemo(() => {
+    if (!baseSelectedDrafts.length) {
+      const active = draftInputs.find(item => item.id === activeDraftId);
+      return [active?.aspectRatio ?? '9:16'] as const;
+    }
+    return [...new Set(baseSelectedDrafts.map(draft => draft.aspectRatio ?? '9:16'))];
+  }, [baseSelectedDrafts, draftInputs, activeDraftId]);
+  const runRatio = stageOpen && selectedRun ? selectedRun.input.aspectRatio ?? '9:16' : undefined;
+  const modelRatios = useMemo(() => runRatio && !baseSelectedDrafts.length ? [runRatio] : selectedRatios,
+    [runRatio, baseSelectedDrafts.length, selectedRatios]);
+  const models = useDramaAdModels(account?.state === 'signed-in', bootstrap?.modelPresets, modelClips, modelRatios, runRatio);
   const selectedPreset = models.pricingRows.find((row) => row.isSelected)?.preset;
+  const pricedModel = selectedPreset && !models.modelCheckWarning ? models.selectedVideoModel : undefined;
+  const drafts = useMemo(
+    () => analyzeDraftsForVideoModel(draftInputs, baseDrafts, pricedModel, maxShots, adaptationNote),
+    [draftInputs, baseDrafts, pricedModel, maxShots, adaptationNote],
+  );
+  const activeDraft = useMemo(() => drafts.find((item) => item.id === activeDraftId) ?? drafts[0] ?? null, [drafts, activeDraftId]);
+  const selectedDrafts = useMemo(() => drafts.filter((d) => d.selected && d.script.trim()), [drafts]);
+  const selectedClips = useMemo(() => selectedDrafts.flatMap((draft) => draft.plan.shots), [selectedDrafts]);
+  const batchWarning = selectedDrafts.length ? models.modelCheckWarning
+    ?? productPhotoWarning(selectedDrafts, models.selectedImageModel, models.selectedVideoModel, t)
+    ?? dramaVideoWarning(models.selectedVideoModel, selectedClips, t, models.alternativeVideoModels.filter(model =>
+      !productPhotoWarning(selectedDrafts, models.selectedImageModel, model, t)), selectedRatios) : undefined;
+  const selectedShotCounts = useMemo(() => selectedDrafts.map((d) => d.plan.shots.length), [selectedDrafts]);
   const castUnitUsd = turnaroundUnitUsd(selectedPreset, bootstrap?.modelPresets);
   const castEstimateUsd = castUnitUsd === undefined ? undefined : selectedDrafts.length * castUnitUsd;
   const liveEstimate = selectedPreset ? estimateDraftBatch(selectedPreset, selectedShotCounts, runMode) : null;
@@ -435,7 +450,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     const parsed: DraftScriptItem[] = [];
     for (const file of fileArray) {
       try {
-        const scripts = await importScriptsLocally(file);
+        const scripts = await importScriptsLocally(file, t('Untitled Script'));
         for (const script of scripts) {
           parsed.push({
             id: `draft_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -444,17 +459,18 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
           });
         }
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error), 'error', 'feedback');
+        showToast(scriptImportErrorMessage(error, file.name, t), 'error', 'feedback');
       }
     }
     if (parsed.length > 0) {
       setDrafts((prev) => {
         // The first imported script replaces the empty editor, including during an upload.
         const empty = prev.find((draft) => draft.id === 'initial' && !draft.title && !draft.script
-          && (!draft.productPhoto || activeDraft?.id === draft.id));
+          && ((!draft.productPhoto && !draft.scenePhoto && !draft.sceneJob) || activeDraft?.id === draft.id));
         return [
           ...prev.filter((draft) => draft !== empty),
-          { ...parsed[0], productPhoto: empty?.productPhoto },
+          { ...parsed[0], aspectRatio: empty?.aspectRatio, productPhoto: empty?.productPhoto,
+            scenePhoto: empty?.scenePhoto, sceneJob: empty?.sceneJob },
           ...parsed.slice(1),
         ];
       });
@@ -469,7 +485,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     setActiveDraftId(next.id);
   };
 
-  const updateActiveDraft = (patch: Partial<Pick<DraftScriptItem, 'title' | 'script' | 'timingMode'>>) => {
+  const updateActiveDraft = (patch: Partial<Pick<DraftScriptItem, 'title' | 'script' | 'timingMode' | 'aspectRatio'>>) => {
     if (!activeDraft) return;
     setDrafts((prev) => prev.map((d) => (d.id === activeDraft.id ? { ...d, ...patch } : d)));
   };
@@ -477,58 +493,36 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   const removeActiveDraft = () => {
     if (!activeDraft) return;
     if (activeDraft.productPhoto?.status === 'uploading') activeDraft.productPhoto.controller.abort();
+    if (activeDraft.scenePhoto?.status === 'uploading') activeDraft.scenePhoto.controller.abort();
+    if (activeDraft.sceneJob?.status === 'generating') activeDraft.sceneJob.controller.abort();
     const next = draftInputs.find((d) => d.id !== activeDraft.id);
     setDrafts((prev) => prev.filter((d) => d.id !== activeDraft.id));
     setActiveDraftId(next?.id ?? '');
   };
 
   const triggerSignIn = useCallback((hookId: 'header_signin' | 'studio_generate' = 'header_signin') => {
-    void startAccountLogin({ hookId, entryId: newTrackingId() }).catch((err) => {
-      showToast(err instanceof Error ? err.message : String(err));
+    void startAccountLogin({ hookId, entryId: newTrackingId() }).catch(() => {
+      showToast(t('Sign-in failed. Choose another sign-in method or try again.'), 'error', 'feedback');
     });
-  }, [showToast]);
+  }, [showToast, t]);
 
-  const handleProductPhoto = async (files: readonly File[] | null) => {
+  const handleProductPhoto = async (files: readonly File[] | null, key: 'productPhoto' | 'scenePhoto' = 'productPhoto') => {
     if (!activeDraft || submitting || files?.length === 0) return;
     if (files && authRequired) {
       triggerSignIn('studio_generate');
       return;
     }
-    if (activeDraft.productPhoto?.status === 'uploading') activeDraft.productPhoto.controller.abort();
-    const file = files?.[0];
-    const valid = files?.length === 1 && file && isValidProductPhoto(inferUploadMimeType(file), file.size);
-    const photo: DraftProductPhoto | undefined = !file ? undefined : valid
-      ? { status: 'uploading', controller: new AbortController() }
-      : { status: 'invalid' };
-    setDrafts((prev) => prev.map((d) => d.id === activeDraft.id ? { ...d, productPhoto: photo } : d));
-    if (!file || photo?.status !== 'uploading') return;
-
-    // Match this specific upload even if the editor switched scripts, replaced the photo or removed it.
-    const finish = (result: DraftProductPhoto) => {
-      setDrafts((prev) => prev.map((d) => d.productPhoto === photo ? { ...d, productPhoto: result } : d));
-    };
-    try {
-      const asset = await uploadLibraryAsset(file, {
-        signal: photo.controller.signal,
-        stageFallback: stageDramaProductPhoto,
-      });
-      const version = assetVersion(asset);
-      if (asset.modality !== 'image' || !version || !isValidProductPhoto(version.mimeType, version.bytes)) {
-        finish({ status: 'invalid' });
-        return;
-      }
-      finish({
-        status: 'ready',
-        name: file.name,
-        mimeType: version.mimeType,
-        sizeBytes: version.bytes,
-        reference: { assetId: asset.id, versionId: asset.currentVersionId },
-      });
-    } catch (error) {
-      if (error instanceof AssetUploadError && error.reason) finish({ status: 'invalid' });
-      else finish({ status: 'failed', name: file.name, unconfirmed: error instanceof AssetUploadError && error.outcome === 'unknown' });
-    }
+    if (key === 'scenePhoto' && activeDraft.sceneJob) return;
+    const current = activeDraft[key];
+    if (current?.status === 'uploading') current.controller.abort();
+    await uploadDramaReference(files, key, activeDraft.id, setDrafts);
   };
+
+  const scene = useDramaScene({
+    activeDraft, setDrafts, authRequired, submitting, owner: dramaDraftSessionOwner, models,
+    hasSceneJobs: draftInputs.some(d => d.sceneJob?.status === 'generating'),
+    triggerSignIn, reportActionError, castUnitUsd,
+  });
 
   const handleSubmitDramaBatch = async () => {
     if (authRequired) {
@@ -543,7 +537,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
       showToast(batchWarning);
       return;
     }
-    if (models.selectedImageModel && models.catalogProviders.length > 0 && !isModelRunnableOnProvider(models.selectedImageModel, models.catalogProviders)) {
+    if (models.selectedImageModel && models.catalogProviders.length > 0 && !models.liveImageModels.some(model => model.id === models.selectedImageModel?.id)) {
       models.openLockedModelGate(models.selectedImageModel, 'image');
       return;
     }
@@ -562,13 +556,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
       const res = await submitWorkflowAppBatch(activeSlug, {
         ...generation,
         mode: runMode,
-        items: selectedDrafts.map((d) => ({
-          ...generation,
-          title: draftTitle(d),
-          script: d.script,
-          timingMode: d.timingMode,
-          ...(d.productPhoto?.status === 'ready' ? { productReference: d.productPhoto.reference } : {}),
-        })),
+        items: selectedDrafts.map(d => ({ ...generation, ...draftRunItem(d, draftTitle(d), generation.videoModel) })),
       }, dramaDraftSessionOwner);
       applyRunChanges(res.runs, 'insert');
       setQueueOpen(true);
@@ -627,7 +615,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
 
   const handleBatchApprove = async () => {
     try {
-      const res = await approveWorkflowAppRunsBatch(activeSlug, undefined, queueActionSessionOwner);
+      const ids = runs.filter(r => r.status === 'awaiting_confirmation').map(r => r.runId);
+      if (!ids.length) return;
+      const res = await approveWorkflowAppRunsBatch(activeSlug, ids, queueActionSessionOwner);
       if (res.approvedCount > 0) {
         applyRunChanges(res.runs);
         notify(t('Approved {count} turnaround(s) and queued video generation.', { count: res.approvedCount }));
@@ -663,12 +653,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
       const res = await cloneWorkflowAppVariants(
         activeSlug,
         selectedRun.runId,
-        {
-          count: cloneCount,
-          scenes: cloneScenes.length > 0 ? cloneScenes : [...CLONE_SCENE_POOL],
-          personas: clonePersonas.length > 0 ? clonePersonas : [...CLONE_PERSONA_POOL],
-          mode: 'auto',
-        },
+        { count: cloneCount, scenes: cloneScenes, personas: clonePersonas, mode: 'auto' },
         runActionSessionOwner,
       );
       applyRunChanges(res.runs, 'insert');
@@ -781,6 +766,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     removeActiveDraft,
     handleFilesSelected,
     handleProductPhoto,
+    scene,
     triggerSignIn,
     handleSubmitDramaBatch,
     handleSubmitSchemaForm,

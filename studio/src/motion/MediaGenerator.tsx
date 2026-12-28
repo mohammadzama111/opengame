@@ -3,8 +3,8 @@ import { InputNumber } from 'open-design-ui/input-number';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18n';
 import { usePlayerStore } from '../player/store/playerStore';
-import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import { gatewayRequest, generateAsset, loadGateway, type GatewayStatus, type Model, type GenerationJob, type Modality } from './gatewayClient';
+import { isModelRunnableOnProvider, requiresImageSignupGrant } from '../../../shared/gateway';
 import { generationOptions, resolveGenerationParameters, usesInputImageRatio, validateGenerationOptions } from '../../../shared/generation-options';
 import { applyVideoDisplayedDefaults, assertRetryEpoch, isAbortError, resolveMediaGeneratorVideoControls, resolveRetryVideoParameters, resolveVideoSubmissionParameters } from './videoSubmissionDefaults';
 import { peekCachedGateway } from './gatewayCache';
@@ -17,8 +17,6 @@ import { StudioToastViewport } from '../components/StudioToastViewport';
 import { isStudioSaveErrorAlreadyToasted } from '../utils/studioSaveDiagnostics';
 import { TimelineMediaActionError, timelineMediaActionOutcome } from '../utils/timelineMediaActionError';
 import { handleMonetizationGateError } from './monetization/monetizationGateBus';
-import { FailureCardGateButton } from './monetization/FailureCardGateButton';
-import { ConcurrencyQueueUpgradeBar } from './monetization/ConcurrencyQueueUpgradeBar';
 import { MediaModelPopover } from './MediaModelPopover';
 import { useMediaModelTierGate } from './ModelPickerMenu';
 import { StudioFreeGateCard } from './monetization/StudioFreeGateCard';
@@ -149,7 +147,12 @@ export function MediaGenerator({ request, onClose, onSettings }: { request: Medi
     return () => { active = false; clearInterval(timer); };
   }, [projectId, request]);
   const choices = data?.models.filter(m => m.modality === mediaKind && (!editing || m.supportsImageReference) && (kind !== 'voice' || m.mode === 'text-to-speech') && (kind !== 'music' || m.mode !== 'text-to-speech')) ?? [];
-  const available = (model: Model) => isModelRunnableOnProvider(model, data?.status.providers ?? []);
+  const available = (model: Model) => {
+    const provider = data?.status.providers.find(p => p.id === model.provider);
+    // Timeline edits use project paths and cannot pin a workspace signup grant.
+    return Boolean(provider && isModelRunnableOnProvider(model, [provider])
+      && (model.modality !== 'image' || !requiresImageSignupGrant(model, provider)));
+  };
   const configuredDefault = editing ? choices.find(m => m.id === data?.status.routes[mediaKind])?.id : data?.status.routes[mediaKind];
   const model = selected ? choices.find(m => m.id === selected) : configuredDefault ? choices.find(m => m.id === configuredDefault) : choices.find(available);
   let parsedExtra: Record<string, unknown> | undefined;
@@ -180,7 +183,7 @@ export function MediaGenerator({ request, onClose, onSettings }: { request: Medi
   const selectedProvider = model ? data?.status.providers.find(p => p.id === model.provider) : undefined;
   const accountNotIncluded = Boolean(
     selectedProvider
-      ? selectedProvider.id === 'account' && selectedProvider.available && selectedProvider.mediaEntitlement === 'not-included'
+      ? selectedProvider.id === 'account' && selectedProvider.available && selectedProvider.mediaEntitlement === 'not-included' && model && !available(model)
       : !choices.some(available) && accountProvider?.available && accountProvider.mediaEntitlement === 'not-included',
   );
   const supportsShape = model && (model.provider !== 'fal' || model.modelId.startsWith('fal-ai/flux/') || model.modelId === 'fal-ai/wan/v2.2-a14b/text-to-video');
@@ -193,7 +196,7 @@ export function MediaGenerator({ request, onClose, onSettings }: { request: Medi
       });
       return;
     }
-    if (!model) return;
+    if (!model || (model.modality === 'image' && !available(model))) return;
     setBusy(true); setError('');
     try {
       const submitEpoch = getPrivateCacheEpoch();
@@ -382,32 +385,11 @@ export function MediaGenerator({ request, onClose, onSettings }: { request: Medi
         onSettings();
       }}>{t('Connect a provider to generate this media')}</Button>
     )}
-    {visibleJobs.length > 0 && (
-      <ConcurrencyQueueUpgradeBar
-        jobs={visibleJobs.map(job => ({
-          state: job.state,
-          phase: job.phase,
-          queueReason: job.queueReason,
-          concurrencyLimit: job.concurrencyLimit,
-          provider: job.model.provider,
-        }))}
-        pageName="studio"
-        studioId="motion"
-      />
-    )}
     {visibleJobs.length > 0 && <div className="motion-generation-results" aria-live="polite">{visibleJobs.slice(0, 8).map(job => <article key={job.id}>
       <div className="motion-media-row"><span title={job.prompt}>{job.model.label} <small>{t(job.state === 'queued' && job.queueReason === 'concurrency_limit' ? 'Queued · waiting for slot…' : job.state === 'queued' && job.phase === 'queued_busy' ? 'Service busy · retrying automatically…' : job.state)}</small></span>{['queued', 'running'].includes(job.state) && <Button variant="plain" disabled={cancelling.includes(job.id)} aria-busy={cancelling.includes(job.id)} onClick={() => void cancel(job)}>{t('Cancel')}</Button>}</div>
       {job.error && (
         <>
           <p className="motion-media-error">{t(job.error)}</p>
-          <FailureCardGateButton
-            job={job}
-            pageName="studio"
-            studioId="motion"
-            fallbackModality={mediaKind}
-            className="motion-media-connect"
-            onRetryJob={retryFailedJob}
-          />
         </>
       )}
       {job.assets.map(asset => <div className="motion-generated-asset" key={asset.path}>

@@ -369,3 +369,40 @@ test('browser canvas discards prose in legacy error codes', async () => {
   assert.equal(response.status, 200);
   assert.match(await response.text(), /GENERATION_FAILED/);
 });
+
+test('batchCount=2 PUT rejects stale revisions, missing takes and deletion while generation is running', async () => {
+  const takes = [{ id: 'first' }, { id: 'second', outputAssets: [{ id: 'second' }] }];
+  const node = { id: 'image', data: { batchCount: 2, takes, takeHistory: takes } };
+  let running = true;
+  let writes = 0;
+  const query = async (sql: string, args: unknown[] = []) => {
+    if (sql.includes('FROM tv_projects')) return { rows: [{ owner_member_id: 'm' }] };
+    if (sql.includes('FROM tv_canvases')) {
+      assert.match(sql, /FOR UPDATE/);
+      return { rows: [{ graph: { nodes: [node] }, revision: '3' }] };
+    }
+    if (sql.includes('FROM tv_jobs')) return { rows: running ? [{}] : [] };
+    if (sql.includes('UPDATE tv_canvases')) {
+      writes++;
+      assert.equal(args[3], '3');
+      return { rows: [{ id: 'c', graph: args[4], revision: '4' }] };
+    }
+    return { rows: [] };
+  };
+  const pool = { query, connect: async () => ({ query, release() {} }) } as unknown as Pool;
+  const app = mountApp(pool, () => ({
+    appUserId: 'u', workspaceId: 'ws', workspaceType: 'personal', memberId: 'm', role: 'member', writable: true,
+  }));
+  const save = (revision: string, nodes: unknown[], deletedNodeIds?: string[]) =>
+    app.request('/projects/p/canvases/c', { method: 'PUT', body: JSON.stringify({ revision, graph: { nodes }, deletedNodeIds }) });
+  assert.equal((await save('2', [], ['image'])).status, 409);
+  assert.equal((await save('3', [{ ...node, data: { takes: takes.slice(0, 1) } }])).status, 409);
+  const stripped = takes.map(({ id }) => ({ id }));
+  assert.equal((await save('3', [{ ...node, data: { takes: stripped, takeHistory: stripped } }])).status, 409);
+  assert.equal((await save('3', [], ['image'])).status, 409);
+  running = false;
+  assert.equal((await save('3', [])).status, 409);
+  assert.equal(writes, 0);
+  assert.equal((await save('3', [], ['image'])).status, 200);
+  assert.equal(writes, 1);
+});

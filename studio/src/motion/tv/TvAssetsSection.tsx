@@ -218,10 +218,10 @@ export function useMyTvWorkspace(
       setState({ scopeVersion, projects: [], assets: [], error: false });
       return;
     }
+    if (!validWs) return;
     const controller = new AbortController();
     let cancelled = false;
-    const headers: Record<string, string> = { Accept: 'application/json' };
-    if (validWs) headers[OPENTV_WORKSPACE_HEADER] = validWs;
+    const headers = { Accept: 'application/json', [OPENTV_WORKSPACE_HEADER]: validWs };
 
     const load = async () => {
       try {

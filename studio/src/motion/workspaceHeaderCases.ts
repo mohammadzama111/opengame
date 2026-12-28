@@ -105,7 +105,7 @@ export function registerWorkspaceHeaderCases(getFixture: () => HeaderFixture) {
     return observers;
   }
 
-  it('distinguishes the third studio after switching from desktop to the drawer', async () => {
+  it('distinguishes the fourth studio after switching from desktop to the drawer', async () => {
     const { mount, click } = getFixture();
     const observers = observeRail();
     const tracking = await import('./trackingV2');
@@ -128,16 +128,16 @@ export function registerWorkspaceHeaderCases(getFixture: () => HeaderFixture) {
     const expand = [...document.querySelectorAll<HTMLButtonElement>('button.om-app-sidebar-item')]
       .find(node => node.querySelector('.om-app-sidebar-item-label')?.textContent === 'Studios')!;
     if (expand.getAttribute('aria-expanded') === 'false') await act(async () => expand.click());
-    const drawer = document.querySelectorAll('.om-app-sidebar-subitem-wrap .om-app-sidebar-subitem')[2]!;
+    const drawer = document.querySelectorAll('.om-app-sidebar-subitem-wrap .om-app-sidebar-subitem')[3]!;
     observers.get(drawer)!(1);
-    const keys = view.mock.calls.filter(([props]) => props.element === 'nav_studio' && props.position === 3)
+    const keys = view.mock.calls.filter(([props]) => props.element === 'nav_studio' && props.position === 4)
       .map(([, ctx]) => ctx?.viewKey);
-    expect(keys).toEqual(['nav_studio_3_design', 'nav_studio_3_motion']);
+    expect(keys).toEqual(['nav_studio_4_design', 'nav_studio_4_game']);
   });
 
   it.each([
-    [1280, 'Short Drama Studio', 'tv', 'nav_studio', 4, false],
-    [700, 'Short Drama Studio', 'tv', 'nav_studio', 4, false],
+    [1280, 'Film & Drama', 'tv', 'nav_studio', 2, false],
+    [700, 'Film & Drama', 'tv', 'nav_studio', 2, false],
     [700, 'Nano Banana 3', 'nano3', 'open_external', 1, false],
     [700, 'HappyWan', 'happywan', 'open_external', 2, true],
   ] as const)('attributes visible rail impressions and clicks for %s px / %s (case %#)', async (width, label, target, element, position, middle) => {

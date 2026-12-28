@@ -7,7 +7,7 @@ export interface CloudWorkspaceSummary {
   name: string;
   role: 'owner' | 'admin' | 'editor' | 'viewer';
   externalWorkspaceId?: string | null;
-  workspaceType?: 'personal' | 'team';
+  workspaceType?: 'personal' | 'team' | 'none' | string;
   lifecycleState?: string;
   effectiveWriteAccess?: 'writable' | 'read_only' | 'unknown';
   memberCount?: number | null;
@@ -61,6 +61,7 @@ export interface CloudSummaryApiResponse {
     hasWalletBalance?: boolean;
     signupGrant?: unknown;
     signupGrantUsage?: unknown;
+    imageResolutionLimits?: unknown;
     balanceUsd?: number | null;
     billingInterval?: 'month' | 'year';
     unavailable?: boolean;
@@ -73,6 +74,7 @@ export interface CloudSummaryApiResponse {
   // Legacy AccountSummary fields (accepted for mocked unit tests)
   state?: AccountSummary['state'];
   signupGrantUsage?: unknown;
+  imageResolutionLimits?: unknown;
   plan?: string;
   balance?: string | number | null;
   billingInterval?: AccountSummary['billingInterval'];

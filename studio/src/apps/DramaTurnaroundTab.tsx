@@ -10,9 +10,9 @@ import { Tab, Tabs, TabsList } from '../components/ui/Tabs';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import {
-  CAST_QUICK_CHIPS, clampPercent, fmtUsd, getRunStatusLabel, getRunStepLabel, mediaStageLabel, statusTagClass,
+  CAST_QUICK_CHIPS, clampPercent, dramaJobError, fmtUsd, getRunStatusLabel, getRunStepLabel, mediaStageLabel, statusTagClass,
 } from './dramaAdHelpers';
-import { DramaResilientImage } from './DramaResilientImage';
+import { TurnaroundImage, useImageReview } from './TurnaroundImage';
 
 interface TurnaroundProps {
   readonly selectedRun: WorkflowAppRunRecord;
@@ -38,7 +38,9 @@ export function DramaTurnaroundTab({
   const { t } = useI18n();
   const { turnaround, shots = [], plan } = selectedRun.state;
   const activeCastVersions = turnaround?.versions ?? [];
-  const activeCastDisplayUrl = activeCastVersions.find(v => v.version === viewingCastVersion)?.url || turnaround?.url;
+  const { blocked } = useImageReview();
+  const historical = viewingCastVersion !== null && viewingCastVersion !== turnaround?.version;
+  const sheet = historical ? activeCastVersions.find(v => v.version === viewingCastVersion) : turnaround;
   const turnaroundPct = clampPercent(turnaround?.progress);
   const hasRealTurnaroundPct = turnaroundPct !== null && turnaroundPct > 0;
   const videoEstimate = selectedRunPreset
@@ -88,14 +90,8 @@ export function DramaTurnaroundTab({
         </div>
 
         <div className="od-wa-cinema-viewport">
-          {activeCastDisplayUrl ? (
-            <DramaResilientImage
-              src={activeCastDisplayUrl}
-              alt={t('Character turnaround')}
-              className="od-wa-cast-img"
-              thumbnailSpec="w960_webp"
-              onClick={() => onOpenLightbox(activeCastDisplayUrl)}
-            />
+          {historical || selectedRun.status === 'awaiting_confirmation' || turnaround?.status === 'succeeded' || turnaround?.url ? (
+            <TurnaroundImage run={selectedRun} sheet={sheet} version={sheet?.version} onZoom={onOpenLightbox} />
           ) : selectedRun.status === 'failed' || selectedRun.status === 'cancelled' ? (
             <div className="od-wa-stage-empty">
               <span className={statusTagClass(selectedRun.status)}>
@@ -103,9 +99,9 @@ export function DramaTurnaroundTab({
               </span>
               <div className="od-wa-stage-empty-desc">
                 {runError ||
-                  selectedRun.state.turnaround?.error ||
+                  dramaJobError(turnaround?.error, t) ||
                   t('Current step: {step}. Persisted on server; closing this page will not interrupt the run.', {
-                    step: getRunStepLabel(selectedRun.currentStep, t),
+                    step: getRunStepLabel(selectedRun, t),
                   })}
               </div>
             </div>
@@ -138,6 +134,22 @@ export function DramaTurnaroundTab({
             </div>
           )}
         </div>
+        {selectedRun.status === 'awaiting_confirmation' && (
+          <Button
+            variant="primary"
+            size="lg"
+            type="button"
+            className="od-wa-cta-full od-wa-render-button"
+            icon={<RemixIcon name="check-line" size={15} />}
+            disabled={historical || blocked(selectedRun)}
+            onClick={() => onConfirmRun(selectedRun)}
+          >
+            <span className="od-wa-render-label">
+              <span>{t('Confirm & render')}</span>
+              <span className="od-wa-mono">{[selectedRun.input.aspectRatio ?? '9:16', summary, videoEstimate].filter(Boolean).join(' · ')}</span>
+            </span>
+          </Button>
+        )}
       </div>
 
       <div className="od-wa-tray-grid">
@@ -216,21 +228,6 @@ export function DramaTurnaroundTab({
               {t('Reroll')}
             </Button>
           </div>
-          {selectedRun.status === 'awaiting_confirmation' && (
-            <Button
-              variant="primary"
-              size="lg"
-              type="button"
-              className="od-wa-cta-full od-wa-render-button"
-              icon={<RemixIcon name="check-line" size={15} />}
-              onClick={() => onConfirmRun(selectedRun)}
-            >
-              <span className="od-wa-render-label">
-                <span>{t('Confirm & render')}</span>
-                <span className="od-wa-mono">{[summary, videoEstimate].filter(Boolean).join(' · ')}</span>
-              </span>
-            </Button>
-          )}
         </div>
       </div>
     </>

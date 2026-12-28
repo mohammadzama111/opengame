@@ -1,4 +1,7 @@
 import { pauseSeconds, speechUnits, type SpeechUnit as Unit } from './drama-ad-speech.ts';
+import {
+  dialogueSubject, dramaCastMembers, dramaLineBreak, isDramaDirection, isWrappedNote, splitDialogueRow, unwrapDialogueRow,
+} from './drama-ad-cues.ts';
 
 /** Deterministic dialogue timing shared by the Studio preview and AMR planner. */
 type Line = { speaker: string; text: string; startSec: number; offscreen?: true };
@@ -24,9 +27,8 @@ const SECTION = /^(?:[（(]\s*\d+\s*[)）]|第\s*\d+\s*段)\s*(\d+(?:\.\d+)?)\s*
 // Accept an explicit total when there are no numbered sections. Only whole
 // header lines qualify, so a price or duration mentioned in speech is untouched.
 const TOTAL = /^(?:(?:预估|预计|建议)?(?:总|视频|成片|脚本)?时长|(?:total\s+)?duration)\s*[:：]?\s*约?\s*(\d+(?:\.\d+)?)\s*(?:秒|s|sec(?:onds?)?)$/iu;
-const META = /^(?:画面(?:描述)?|场景|镜头|动作|音效|字幕|背景音乐|标题|脚本|时间|scene|camera|sfx|music|title|action)\s*\d*$/iu;
-const SPEECH_CUE = /(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$/u;
-const ACTION = /(?<=.)(?:身穿|穿着|西装|手持|拿着|看向|望向|面向|转向|跑向|走向|走进|从侧面|[红黄蓝绿白黑紫灰橙棕粉]色|[，,])/u;
+const SPEECH_CUE = /(?:大声|轻声|小声|高声|笑着|哭着|生气地|急忙|激动地|接着|继续)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$/u;
+const ACTION = /(?:身穿|穿着|手持|拿着|看向|望向|面向|转向|跑向|走向|走进|[，,])/u;
 
 function matchSectionHeader(line: string) {
   return SECTION.exec(line.replace(/([)）]|段)\s*[:：]\s*/u, '$1'));
@@ -43,7 +45,10 @@ export function isDramaVoiceOnly(prefix: string): boolean {
 /** Extract the subject of a speech cue, never the person being addressed. */
 export function dramaSpeakerName(prefix: string): string {
   const cue = prefix.trim();
-  const subject = speakerSubject(cue);
+  // An entire parenthesized voice label is itself the cue, not an annotation.
+  const voice = /^[（(]([^（）()]+)[）)]$/u.exec(cue)?.[1].trim();
+  if (voice && VOICE_OVER.test(voice)) return voice;
+  const subject = dialogueSubject(cue, speakerSubject);
   // A narrator with a direction or a speech verb is still the entire subject.
   if (VOICE_OVER.test(subject) || !OFFSCREEN_PREFIX.test(cue)) return subject;
   return speakerSubject(cue.replace(OFFSCREEN_PREFIX, ''));
@@ -52,12 +57,22 @@ export function dramaSpeakerName(prefix: string): string {
 function speakerSubject(prefix: string): string {
   const label = prefix.trim().replace(/^[【[]|[】\]]$/gu, '').replace(/[（(][^（）()]*[）)]/gu, '').trim();
   if (VOICE_OVER.test(label)) return label;
-  if (META.test(label) || /^(?:https?|[0-9]+)$/iu.test(label)) return '';
+  if (isDramaDirection(label) || /^(?:https?|[0-9]+)$/iu.test(label)) return '';
   const subject = label.replace(SPEECH_CUE, '').replace(/\s+(?:says?|said|asks?|asked)(?:\s+to\s+.+)?$/iu, '');
   let name = subject.split(ACTION, 1)[0];
   if (subject !== label) name = name.replace(/(?<=.)(?:对着?|跟|向着?|冲着).+$/u, '');
-  name = name.trim().replace(/^([男女]生)路人$/u, '$1');
+  name = name.trim();
   return /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'’_-]{0,23}$/u.test(name) ? name : '';
+}
+
+/** A missing name must not discard an otherwise well-formed dialogue turn.
+ * The internal index distinguishes pauses and continuations, never cast members. */
+export function dialogueTurn(cue: string, text: string, turn: number, mode?: DramaTimelineMode) {
+  const legacy = mode === 'legacy';
+  const name = legacy ? speakerSubject(cue) : dramaSpeakerName(cue);
+  const speaker = name || (legacy || mode === 'smart-v1' ? '' : `#${turn + 1}`);
+  const voice = legacy ? OFFSCREEN_CUE.test(cue) || VOICE_OVER.test(speaker) : isDramaVoiceOnly(cue);
+  return { speaker, text, ...(voice && { offscreen: true as const }) };
 }
 
 type Section = { seconds: number; units: Unit[]; visual?: boolean };
@@ -66,7 +81,7 @@ function speechSeconds(units: Unit[]): number {
 }
 
 // Prefer a change of speaker, then a clause boundary near the target time.
-function cutIndex(units: Unit[], remaining: number, target: number, smart: boolean): number {
+function cutIndex(units: Unit[], remaining: number, target: number, smart: boolean, clipCap = 10): number {
   let best = 1;
   let bestCost = Infinity;
   let elapsed = 0;
@@ -76,7 +91,7 @@ function cutIndex(units: Unit[], remaining: number, target: number, smart: boole
     // Allow about two seconds of imbalance to finish a clause before cutting.
     const penalty = unit.turn !== units[i].turn ? 0 : /[。！？、，；,.!?;…]/u.test(unit.text) ? 0.4 : 2.5;
     // Avoid saving a clause at the cost of overloading a later clip.
-    const ceiling = Math.max(10, target);
+    const ceiling = Math.max(clipCap, target);
     const excess = Math.max(0, elapsed - ceiling, target * (remaining + 1) - elapsed - remaining * ceiling);
     const cost = Math.abs(target - elapsed) + penalty + (smart ? 3 * excess : 0);
     if (cost < bestCost) {
@@ -101,6 +116,12 @@ function timedLines(units: Unit[], durationSec: number): Line[] {
     elapsed += unit.seconds;
   }
   return lines;
+}
+
+/** A saved source clip is at most 10s. Both parts need at least 4s on the template timeline. */
+export function validDramaRetryCut(firstSec: number, totalSec = 10): boolean {
+  return Number.isInteger(totalSec) && totalSec <= 10 && Number.isInteger(firstSec) &&
+    firstSec >= 4 && totalSec - firstSec >= 4;
 }
 
 /** Re-time an existing shot for two provider clips without changing the saved plan. */
@@ -154,15 +175,21 @@ export function splitDramaDialogue(lines: readonly Line[], totalSec: number, fir
   return [timedLines(units.slice(0, cut), firstSec), timedLines(units.slice(cut), secondSec)];
 }
 
-function schedule(section: Section, sectionIndex?: number, smart = false): Shot[] {
+function fitSecondsToClipCap(seconds: number, clipCap: number): number {
+  const minForCount = Math.ceil(seconds / clipCap) * 4;
+  return Math.max(4, seconds, minForCount);
+}
+
+function schedule(section: Section, sectionIndex?: number, smart = false, clipCap = 10): Shot[] {
   const shots: Shot[] = [];
   let { seconds, units } = section;
-  for (let count = Math.ceil(seconds / 10); count > 0; count--) {
+  if (clipCap < 10) seconds = fitSecondsToClipCap(seconds, clipCap);
+  for (let count = Math.ceil(seconds / clipCap); count > 0; count--) {
     const total = speechSeconds(units);
-    const cut = count === 1 ? units.length : cutIndex(units, count - 1, total / count, smart);
+    const cut = count === 1 ? units.length : cutIndex(units, count - 1, total / count, smart, clipCap);
     const spoken = units.slice(0, cut);
     const ideal = units.length >= count ? Math.round(seconds * speechSeconds(spoken) / total) : Math.round(seconds / count);
-    const durationSec = Math.max(4, seconds - 10 * (count - 1), Math.min(10, seconds - 4 * (count - 1), ideal));
+    const durationSec = Math.max(4, seconds - clipCap * (count - 1), Math.min(clipCap, seconds - 4 * (count - 1), ideal));
     shots.push({ durationSec, lines: timedLines(spoken, durationSec), ...(sectionIndex && { sectionIndex }) });
     units = units.slice(cut);
     seconds -= durationSec;
@@ -172,44 +199,57 @@ function schedule(section: Section, sectionIndex?: number, smart = false): Shot[
 
 // The script suggests pacing. Leave room for staging and a final reaction,
 // retaining modest extra time for a gesture but never padding an entire ad.
-function suggestedSeconds(section: Section, final: boolean, brisk: boolean): number {
-  if (!section.units.length) return Math.min(10, Math.max(4, Math.round(section.seconds)));
+function suggestedSeconds(section: Section, final: boolean, brisk: boolean, clipCap = 10): number {
+  if (!section.units.length) return Math.min(clipCap, Math.max(4, Math.round(section.seconds)));
   const staging = (section.visual ? 0.5 : 0.25) + (final ? (brisk ? 0.25 : 0.5) : 0);
   const minimum = Math.max(4, Math.ceil(speechSeconds(section.units) + staging - 1e-6));
-  if (brisk) return minimum;
+  if (brisk) return clipCap < 10 ? fitSecondsToClipCap(minimum, clipCap) : minimum;
   const suggested = Math.round(section.seconds);
-  return suggested >= minimum && suggested <= minimum + 2 && suggested <= Math.ceil(minimum / 10) * 10
+  const chosen = suggested >= minimum && suggested <= minimum + 2 && suggested <= Math.ceil(minimum / clipCap) * clipCap
     ? suggested : minimum;
+  return clipCap < 10 ? fitSecondsToClipCap(chosen, clipCap) : chosen;
 }
 
-function planNaturalShots(plan: DramaScriptPlan, units: Unit[], sections: Section[], limit: number, brisk: boolean): Shot[] {
+function planNaturalShots(
+  plan: DramaScriptPlan,
+  units: Unit[],
+  sections: Section[],
+  limit: number,
+  brisk: boolean,
+  clipCap = 10,
+): Shot[] {
+  const effectiveLimit = clipCap < 10 ? Math.min(12, Math.max(limit, Math.ceil((limit * 10) / clipCap))) : limit;
   const structured = sections.find(section => section.units.length)?.units[0] === units[0] &&
     sections.every(section => section.units.length || section.visual);
   if (structured) {
     const parts = sections.map((section, i) => ({
-      units: section.units, seconds: suggestedSeconds(section, i === sections.length - 1, brisk),
+      units: section.units, seconds: suggestedSeconds(section, i === sections.length - 1, brisk, clipCap),
     }));
-    const count = parts.reduce((sum, part) => sum + Math.ceil(part.seconds / 10), 0);
-    if (count <= limit) return parts.flatMap((part, i) => schedule(part, i + 1, true));
+    const count = parts.reduce((sum, part) => sum + Math.ceil(part.seconds / clipCap), 0);
+    if (count <= effectiveLimit) return parts.flatMap((part, i) => schedule(part, i + 1, true, clipCap));
     plan.warnings.push('overflow');
   } else if (sections.length && !plan.warnings.includes('timing')) {
     plan.warnings.push('timing');
   }
-  const seconds = suggestedSeconds({ seconds: 0, units }, true, brisk);
-  if (seconds > limit * 10) {
+  const seconds = suggestedSeconds({ seconds: 0, units }, true, brisk, clipCap);
+  if (seconds > effectiveLimit * clipCap) {
     if (!plan.warnings.includes('overflow')) plan.warnings.push('overflow');
     plan.warnings.push('dense');
   }
-  return schedule({ seconds: Math.min(seconds, limit * 10), units }, undefined, true);
+  return schedule({ seconds: Math.min(seconds, effectiveLimit * clipCap), units }, undefined, true, clipCap);
 }
 
 export function planDramaScript(
   script: string,
   maxShots = 6,
   mode?: DramaTimelineMode,
+  maxClipSec?: number,
 ): DramaScriptPlan {
   const smart = mode !== 'legacy';
   const current = smart && mode !== 'smart-v1';
+  const clipCap = typeof maxClipSec === 'number' && Number.isFinite(maxClipSec)
+    ? Math.max(4, Math.min(10, Math.floor(maxClipSec)))
+    : 10;
   const plan: DramaScriptPlan = {
     timingMode: 'smart', canUseOriginal: false, roles: [], turns: 0, warnings: [], shots: [],
   };
@@ -218,8 +258,8 @@ export function planDramaScript(
   const units: Unit[] = [];
   let unparsed = false;
   let totalHint: number | undefined;
-  for (const raw of script.split(/\r\n?|\n/u)) {
-    const line = raw.trim();
+  for (const raw of script.split(current ? dramaLineBreak : /\r\n?|\n/u)) {
+    const line = unwrapDialogueRow(raw.trim());
     if (!line) continue;
     const total = current && TOTAL.exec(line);
     if (total) {
@@ -241,26 +281,28 @@ export function planDramaScript(
       continue;
     }
     const section = sections.at(-1);
-    if (/^[（(][^（）()]*[）)]$/u.test(line)) {
+    if (current ? isWrappedNote(line) : /^[（(][^（）()]*[）)]$/u.test(line)) {
       if (section) section.visual = true;
       continue;
     }
-    const match = /^([^：:]{1,64})[:：]\s*(.+)$/u.exec(line);
-    if (match && META.test(match[1].trim())) {
+    // Keep the original delimiter and cue length for persisted v1 timings.
+    const legacy = !current && /^([^：:]{1,64})[:：]\s*(.+)$/u.exec(line);
+    const row = current ? splitDialogueRow(line) : legacy && { cue: legacy[1], text: legacy[2] };
+    if (row && isDramaDirection(row.cue)) {
       if (section) section.visual = true;
       continue;
     }
-    const speaker = match && (smart ? dramaSpeakerName(match[1]) : speakerSubject(match[1]));
-    if (!match || !speaker) {
+    const turn = row && dialogueTurn(row.cue, row.text, plan.turns, mode);
+    if (!turn || !turn.speaker) {
       unparsed = true;
       continue;
     }
-    const words = speechUnits(plan.turns, speaker, match[2], smart);
+    const { speaker, offscreen } = turn;
+    const words = speechUnits(plan.turns, speaker, turn.text, smart);
     if (!words.length) unparsed = true;
     plan.turns++;
-    const offscreen = smart ? isDramaVoiceOnly(match[1]) : OFFSCREEN_CUE.test(match[1]) || VOICE_OVER.test(speaker);
-    if (!offscreen && !plan.roles.includes(speaker)) {
-      plan.roles.push(speaker);
+    if (!offscreen) {
+      for (const name of dramaCastMembers(speaker)) if (!plan.roles.includes(name)) plan.roles.push(name);
     }
     const previous = (section?.units ?? units).at(-1);
     if (smart && previous && previous.speaker !== speaker) {
@@ -309,7 +351,7 @@ export function planDramaScript(
       // Sections reference these same units. Preserve their boundaries when possible.
       for (const unit of units) unit.seconds = unit.adSeconds;
     }
-    plan.shots = planNaturalShots(plan, units, sections, limit, current);
+    plan.shots = planNaturalShots(plan, units, sections, limit, current, clipCap);
     return plan;
   }
   // Retain the original scheduling and token weights for persisted plans.

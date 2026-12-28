@@ -40,7 +40,7 @@ import { useCheckoutReturnRefresh } from '../motion/entitlementAttribution';
 import { WorkspaceBreadcrumb, isSeedanceFromCreate } from '../motion/WorkspaceBreadcrumb';
 import type { WorkspaceChrome } from '../motion/WorkspaceChromeContext';
 import { motionStudioEntry, type ExploreFilters, type SettingsSection, type StudioRouteFlags, type WorkspacePage, type WorkspacePagePatch } from '../motion/workspacePageRouting';
-import { resolveGameStudioLaunchPatch, resolveViewportBackStudioName, resolveViewportChatIdChangePatch, resolveViewportModeChange } from './routeViewportRouting';
+import { resolveGameStudioLaunchPatch, resolveViewportBackStudioName, resolveViewportModeChange, useStableSuperAgentChatIdChange } from './routeViewportRouting';
 import { gameShellEnabled } from '../utils/gameShell';
 import type { ProviderSetupEntry } from '../../../shared/workspace-url';
 import type { FableAgentSelectionMatch } from '../motion/model-hubs/fableCollection';
@@ -66,11 +66,19 @@ import { KeepAliveSlot } from './KeepAliveOutlet';
 import { useWorkspaceKeepAlive } from './useKeepAliveRetain';
 import { RouteLoadingFallback, RouteSurface, RouteViewportSettings } from './RouteViewportSettings';
 import { resolveActiveWorkspaceRoute } from './routeRegistry';
+import type { ProductDomain } from '@openmotion/observability/browser';
 import { useCloudFeatureEnabled, useExternalAgentSetupAvailable } from '../utils/cloudFeatures';
 import { GameBuildReadyNotice } from '../super-agent/GameBuildReadyNotice';
 
+function studioProductDomain(studioId: string | undefined): ProductDomain {
+  if (studioId === 'design') return 'design';
+  if (studioId === 'game') return 'game';
+  if (studioId === 'tv') return 'opentv';
+  return 'media';
+}
 export type RouteViewportProps = {
   page: WorkspacePage;
+  routeTransitionPending?: boolean;
   projectId?: string;
   source: WorkspaceSource | null;
   fromExplore: boolean;
@@ -121,6 +129,7 @@ export type RouteViewportProps = {
 
 export function RouteViewport({
   page,
+  routeTransitionPending = false,
   projectId,
   source,
   fromExplore,
@@ -286,6 +295,31 @@ export function RouteViewport({
   }), [accountEpoch]);
   const designProjectCompanionActive = Boolean(designStudioCloudActive && page.designProject);
   const unifiedSuperAgentActive = superAgentActive || gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive;
+  const handleSuperAgentChatIdChange = useStableSuperAgentChatIdChange({
+    navigatePage, page, studioRouteFlags, lastExplore,
+    isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive,
+  });
+  const exploreActive = page.explore && !templatesPage;
+  const assetsActive = assetsOpen && !settings && !templatesPage;
+  const hostedSharedDomain: ProductDomain = gameStudioActive
+    ? 'game'
+    : designStudioCloudActive
+      ? 'design'
+      : tvCanvasCompanionActive
+        ? 'opentv'
+        : 'agent';
+  const sharedDomainRef = useRef<ProductDomain>('agent');
+  if (unifiedSuperAgentActive) sharedDomainRef.current = hostedSharedDomain;
+  const sharedBoundaryDomain = unifiedSuperAgentActive ? hostedSharedDomain : sharedDomainRef.current;
+  const sharedHiddenRouteTemplate = !unifiedSuperAgentActive
+    ? sharedBoundaryDomain === 'game'
+      ? '/studios/game'
+      : sharedBoundaryDomain === 'design'
+        ? '/design'
+        : sharedBoundaryDomain === 'opentv'
+          ? '/studios/tv'
+          : '/agent'
+    : undefined;
   const designWorkflowEntry = page.scenarioEntry === 'design';
   const mcpPage = settings === 'mcp' && (
     <LazyMcpConnectionPage
@@ -318,9 +352,9 @@ export function RouteViewport({
   return (
     <>
     <Suspense fallback={<RouteLoadingFallback />}>
-      {page.notFound && !templatesPage && <RouteSurface><LazyNotFoundPage onExplore={openHome} /></RouteSurface>}
-      <KeepAliveSlot routeId="explore" active={page.explore && !templatesPage} visited={keepAliveVisited} keepMounted={page.explore} suspendWhenHidden className="om-explore-host">
-        <RouteSurface>
+      {page.notFound && !templatesPage && <RouteSurface surface="not_found"><LazyNotFoundPage onExplore={openHome} /></RouteSurface>}
+      <KeepAliveSlot routeId="explore" active={exploreActive} visited={keepAliveVisited} keepMounted={page.explore} suspendWhenHidden className="om-explore-host">
+        <RouteSurface surface="explore" keepAlive domain="platform" routeTemplate={!exploreActive ? '/explore' : undefined}>
           <LazyExploreStudios
             campaign={exploreCampaign}
             viewStateRef={exploreViewStateRef}
@@ -384,7 +418,7 @@ export function RouteViewport({
 
       {((workflowsEnabled && page.scenarioHub) || adsStudioActive) && !templatesPage && !settings && (
         <div className="om-explore-host om-route-surface">
-          <RouteSurface>
+          <RouteSurface surface="scenario_hub">
             <LazyScenarioHub
               key={adsStudioActive ? `ads-${accountEpoch}` : 'workflows'}
               draft={adsStudioActive ? adsDraft : undefined}
@@ -405,7 +439,7 @@ export function RouteViewport({
 
       {workflowsEnabled && page.scenario && !templatesPage && !settings && (
         <div className={`om-assets-host om-scenario-host${designWorkflowEntry ? '' : ' om-route-surface'}`} style={{ padding: 0 }}>
-          <RouteSurface>
+          <RouteSurface surface="scenario">
             <LazyScenarioWorkspace
               key={designWorkflowEntry ? `${page.scenario}:design` : page.scenario}
               scenarioId={page.scenario}
@@ -474,7 +508,7 @@ export function RouteViewport({
 
       {page.cinemaLanding && !templatesPage && !settings && (
         <div className="om-explore-host om-route-surface">
-          <RouteSurface>
+          <RouteSurface surface="cinema">
             <LazyCinemaStudioPage
               onStart={() => openStudioFromPage(mediaEditorDestination('text-to-video'))}
               onTemplate={(template, position) => {
@@ -502,7 +536,7 @@ export function RouteViewport({
 
       {motionTemplatesOpen && (
         <div className="om-explore-host om-route-surface">
-          <RouteSurface>
+          <RouteSurface surface="motion">
             <LazyMotionStudioPage
               active={!connectionsOpen}
               onOpenEditor={openMotionEditor}
@@ -517,7 +551,7 @@ export function RouteViewport({
 
       {page.modelHub && (gameStudioEnabled || page.modelHub !== 'fable-5-2') && !templatesPage && (
         <div className="om-explore-host om-route-surface">
-          <RouteSurface>
+          <RouteSurface surface="model_hub">
             <LazyModelHub
               id={page.modelHub}
               hasProject={Boolean(projectId)}
@@ -548,7 +582,7 @@ export function RouteViewport({
 
       {page.modelOverview && !templatesPage && (
         <div className="om-explore-host om-route-surface">
-          <RouteSurface>
+          <RouteSurface surface="model_overview">
             <LazyModelOverview
               id={page.modelOverview}
               source={source}
@@ -579,7 +613,7 @@ export function RouteViewport({
 
       {page.studio && (openAdsEnabled || page.studio.studio.id !== 'ads') && (gameStudioEnabled || page.studio.studio.id !== 'game') && (
         <div className="om-workspace-layer" hidden={templatesPage} aria-hidden={templatesPage} inert={templatesPage}>
-          <RouteSurface>
+          <RouteSurface surface="creative_studio" domain={studioProductDomain(page.studio?.studio.id)}>
             <LazyCreativeWorkspace
               onOpenBrandKit={hostChrome && brandKitEnabled ? () => openSettings('brand-kit') : undefined}
               soundTab={page.soundTab ?? null}
@@ -643,7 +677,7 @@ export function RouteViewport({
 
       {designStudioEnabled && page.designScene && !templatesPage && !designStudioCloudActive && (
         <div className="om-assets-host om-route-surface" style={{ padding: 0 }}>
-          <RouteSurface>
+          <RouteSurface surface="design">
             {page.designProject ? (
               <LazyDesignProjectEditor
                 projectId={page.designProject}
@@ -670,7 +704,7 @@ export function RouteViewport({
 
       {page.workflowApps && !templatesPage && (
         <div className="om-assets-host om-route-surface" style={{ padding: 0 }}>
-          <RouteSurface>
+          <RouteSurface surface="apps">
             <LazyWorkflowAppPage
               slug={page.workflowAppSlug}
               onSelectApp={nextSlug => navigatePage({ workflowApps: true, workflowAppSlug: nextSlug, templates: false })}
@@ -683,16 +717,17 @@ export function RouteViewport({
       <KeepAliveSlot
         key={assetLibraryEpoch}
         routeId="assets"
-        active={assetsOpen && !settings && !templatesPage}
+        active={assetsActive}
         visited={keepAliveVisited}
         className="om-assets-host"
       >
-        <RouteSurface>
+        <RouteSurface surface="assets" keepAlive domain="platform" routeTemplate={!assetsActive ? '/assets' : undefined}>
           <LazyAssetsPage
             hasProject={Boolean(projectId)}
-            active={assetsOpen && !settings && !templatesPage}
+            active={assetsActive}
             onKeepAliveStateChange={setAssetsRetained}
-            routeId={page.assetId} routeVersion={page.assetVersion}
+            routeId={page.assetId}
+            routeVersion={page.assetVersion}
             onAssetRoute={selectAssetRoute}
             onOpenStudio={openStudioFromPage}
             requestedTab={libraryTabRequest}
@@ -709,9 +744,10 @@ export function RouteViewport({
         visited={keepAliveVisited}
         className="om-super-agent-host"
       >
-        <RouteSurface>
+        <RouteSurface surface="agent" keepAlive domain={sharedBoundaryDomain} routeTemplate={sharedHiddenRouteTemplate}>
           <LazySuperAgentWorkspace
             active={unifiedSuperAgentActive}
+            handoffDeferred={routeTransitionPending}
             onKeepAliveStateChange={setAgentRetained}
             chatId={gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive ? null : page.superAgentChat}
             homeVisit={agentHomeVisit}
@@ -751,12 +787,7 @@ export function RouteViewport({
               const { patch, replace } = resolveViewportModeChange({ mode, designModule, page, studioRouteFlags, isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive, lastExplore });
               navigatePage(patch, replace);
             }}
-            onChatIdChange={(chat, replace, mode) => {
-              navigatePage(
-                resolveViewportChatIdChangePatch({ chat, mode, page, studioRouteFlags, isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive, lastExplore }),
-                replace,
-              );
-            }}
+            onChatIdChange={handleSuperAgentChatIdChange}
             onOpenDesignProject={id => navigatePage({ designScene: 'projects', designProject: id, templates: false })}
             onOpenMotionProject={id => { void openMotionProject(id); }}
             onOpenMotionEditor={openMotionEditor}
@@ -799,7 +830,7 @@ export function RouteViewport({
         visited={keepAliveVisited}
         className="om-tv-studio-host"
       >
-        <RouteSurface>
+        <RouteSurface surface="tv" keepAlive domain="opentv" routeTemplate={!tvStudioActive ? '/studios/tv' : undefined}>
           <LazyTvStudioPage
             active={tvStudioActive}
             subPath={tvCanvasCompanionActive ? '/' : (page.tvPath ?? null)}
@@ -960,7 +991,7 @@ export function RouteViewport({
         !settings &&
         !templatesPage && (
           <div className="om-skills-host om-route-surface">
-            <RouteSurface>
+            <RouteSurface surface="skills">
               <LazySkillsPage
                 previewsEnabled={!connectionsOpen}
                 briefs={skillBriefs.current}
@@ -981,7 +1012,7 @@ export function RouteViewport({
 
       {page.plugins && !settings && !templatesPage && (
         <div className="om-skills-host om-route-surface">
-          <RouteSurface>
+          <RouteSurface surface="plugins">
             <LazyPluginsPage
               previewsEnabled={!connectionsOpen}
               skillId={page.skill}
@@ -994,7 +1025,7 @@ export function RouteViewport({
         </div>
       )}
 
-      {standaloneMcp && !templatesPage && <SettingsSurfaceBoundary>{mcpPage}</SettingsSurfaceBoundary>}
+      {standaloneMcp && !templatesPage && <SettingsSurfaceBoundary surface="mcp">{mcpPage}</SettingsSurfaceBoundary>}
 
       <RouteViewportSettings
         visibleSettings={visibleSettings}

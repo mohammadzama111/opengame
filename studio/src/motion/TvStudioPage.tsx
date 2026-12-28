@@ -105,8 +105,10 @@ export function TvStudioPage({
   }, []);
 
   useEffect(
-    () => bindTvHostSync(() => frameRef.current, locale, activeWorkspaceId, activeWriteAccess, hostAgentModels, isSignedOutGuest),
-    [locale, activeWorkspaceId, activeWriteAccess, hostAgentModels, isSignedOutGuest],
+    () => bindTvHostSync(() => frameRef.current, locale, activeWorkspaceId, activeWriteAccess, {
+      visible: active, agentModels: hostAgentModels, guest: isSignedOutGuest,
+    }),
+    [active, locale, activeWorkspaceId, activeWriteAccess, hostAgentModels, isSignedOutGuest],
   );
 
   // Exit any open project/canvas from the old workspace when the host switches workspaces.

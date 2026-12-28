@@ -1,3 +1,4 @@
+import { useCallback, useRef } from 'react';
 import type { SuperAgentDesignModuleId } from '../../../shared/super-agent';
 import type { Translate } from '../i18n/I18n';
 import { resolveAgentModeRoutePatch, resolveStudioEntryPatch, type StudioRouteFlags } from '../motion/studioEntryRouting';
@@ -80,4 +81,37 @@ export function resolveViewportChatIdChangePatch(params: {
     preserveDocumentState: true,
     exploreFilters: lastExplore,
   });
+}
+
+/**
+ * Returns a referentially stable `onChatIdChange` handler for `SuperAgentWorkspace` so
+ * urgent parent renders during route transitions do not trigger premature deferred-handoff consumption.
+ */
+export function useStableSuperAgentChatIdChange(params: {
+  navigatePage: (patch: WorkspacePagePatch, replace?: boolean, mode?: 'from-page' | 'keep') => void;
+  page: WorkspacePage;
+  studioRouteFlags: StudioRouteFlags;
+  isSpecialtyLanding: boolean;
+  lastExplore: ExploreFilters;
+}): (chat: string | null, replace?: boolean, mode?: SuperAgentRouteMode | null) => void {
+  const latestRef = useRef(params);
+  latestRef.current = params;
+  const { navigatePage } = params;
+  return useCallback(
+    (chat: string | null, replace?: boolean, mode?: SuperAgentRouteMode | null) => {
+      const current = latestRef.current;
+      navigatePage(
+        resolveViewportChatIdChangePatch({
+          chat,
+          mode,
+          page: current.page,
+          studioRouteFlags: current.studioRouteFlags,
+          isSpecialtyLanding: current.isSpecialtyLanding,
+          lastExplore: current.lastExplore,
+        }),
+        replace,
+      );
+    },
+    [navigatePage],
+  );
 }

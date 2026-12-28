@@ -2,7 +2,7 @@ import type { useFileManager } from "../hooks/useFileManager";
 import { useContext, useMemo, type ReactNode } from "react";
 import { createStableContext } from "../utils/hmrStableContext";
 
-type FileManagerValue = ReturnType<typeof useFileManager>;
+type FileManagerValue = Omit<ReturnType<typeof useFileManager>, "sourceConflictRef">;
 
 const FileManagerContext = createStableContext<FileManagerValue | null>("FileManagerContext", null);
 

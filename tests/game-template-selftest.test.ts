@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GameError, GameProjects, normalizeSelfTestAssertions } from '../game-projects.ts';
+import { GameError, GameProjects, normalizeSelfTestAssertions, runGameSelfTests } from '../game-projects.ts';
 
 const templates = fileURLToPath(new URL('../templates/games/', import.meta.url));
 const checkpoints = {
@@ -40,6 +40,34 @@ test('Strict self-test reports reject absent, malformed and false results with r
   }
 });
 
+test('Self-test hook errors are diagnostics, but a broken browser cannot report a strict check result', async t => {
+  const hook = { runSelfTests() { throw new Error('score check failed'); } };
+  Object.assign(globalThis, { window: { __omGame: hook } });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  const page = { evaluate: async (fn: (strict: boolean) => unknown, strict: boolean) => fn(strict) };
+  const report = await runGameSelfTests(page as any, true);
+  const [check] = normalizeSelfTestAssertions(report, true);
+  assert.equal(check.passed, false);
+  assert.match(check.reason!, /score check failed/);
+
+  const disconnected = { evaluate: async () => { throw new Error('Protocol error: target closed'); } };
+  await assert.rejects(runGameSelfTests(disconnected, true), {
+    code: 'GAME_BROWSER_EXECUTION_FAILED', status: 500, applied: false,
+  });
+  assert.deepEqual(await runGameSelfTests(disconnected, false), { __error: 'Error: Protocol error: target closed' });
+});
+
+test('The game hook deadline is a failed check, distinct from a browser command timeout', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = runGameSelfTests({ evaluate: () => new Promise<never>(() => {}) }, true);
+  t.mock.timers.tick(10_000);
+  const [check] = normalizeSelfTestAssertions(await pending, true);
+  assert.equal(check.passed, false);
+  assert.match(check.reason!, /runSelfTests.*timed out/);
+  const browser = { evaluate: async () => { throw new Error('Protocol timeout'); } };
+  await assert.rejects(runGameSelfTests(browser, true), { code: 'GAME_BROWSER_EXECUTION_FAILED' });
+});
+
 test('Authoring requires a passing playtest for the current source revision', async t => {
   const workspace = await mkdtemp(path.join(tmpdir(), 'opengame-self-test-gate-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
@@ -57,9 +85,9 @@ test('Authoring requires a passing playtest for the current source revision', as
   await service.playtest(game.id, requireSelfTests);
 
   browser.mock.mockImplementationOnce(async () => {
-    throw new GameError('selfTest:score failed', 422, 'GAME_SELF_TEST_FAILED', false);
+    throw new GameError('selfTest:score failed: GAME_BROWSER_LAUNCH_FAILED', 422, 'GAME_SELF_TEST_FAILED', false);
   });
-  await assert.rejects(service.playtest(game.id, requireSelfTests), { code: 'GAME_SELF_TEST_FAILED' });
+  await assert.rejects(service.playtest(game.id, requireSelfTests), { code: 'GAME_SELF_TEST_FAILED', status: 422, applied: false });
   await assert.rejects(reopened.status(game.id, 'ready'), { code: 'GAME_SELF_TEST_FAILED' });
 
   await service.playtest(game.id, requireSelfTests);
@@ -71,8 +99,18 @@ test('Authoring requires a passing playtest for the current source revision', as
     await writeGame('<canvas width="800"></canvas>');
     return report;
   });
-  await assert.rejects(service.playtest(game.id, requireSelfTests), { code: 'GAME_SELF_TEST_FAILED' });
-  await assert.rejects(reopened.status(game.id, 'ready'), { code: 'GAME_SELF_TEST_FAILED' });
+  const conflict = { code: 'VERSION_CONFLICT', status: 409, applied: false };
+  await assert.rejects(service.playtest(game.id, requireSelfTests), conflict);
+  await assert.rejects(reopened.status(game.id, 'ready'), { code: 'GAME_SELF_TEST_FAILED', status: 409 });
+
+  // A newer passing check supersedes this one even without a source edit.
+  browser.mock.mockImplementationOnce(async () => {
+    await reopened.playtest(game.id, requireSelfTests);
+    return report;
+  });
+  t.mock.method(reopened as any, 'runBrowser', async () => report);
+  await assert.rejects(service.playtest(game.id, requireSelfTests), conflict);
+  assert.equal((await reopened.status(game.id, 'ready')).status, 'ready');
 });
 
 test('Self-reported validate(selfTestReport) cannot bypass the local authoring self-test gate', async t => {

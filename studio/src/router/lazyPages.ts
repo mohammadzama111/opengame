@@ -50,7 +50,7 @@ export const LAZY_PAGE_I18N_MANIFEST: Record<typeof LAZY_PAGE_MODULE_PATHS[numbe
   'opendesign/OpenDesignStudioSurface.tsx': ['design', 'super-agent'],
   'scenario/ScenarioHub.tsx': ['scenario'],
   'scenario/ScenarioWorkspace.tsx': ['scenario', 'assets'],
-  'apps/WorkflowAppPage.tsx': ['assets', 'super-agent'],
+  'apps/WorkflowAppPage.tsx': ['assets'],
   'motion/game/GameStudio.tsx': ['game', 'super-agent'],
   'motion/TvStudioPage.tsx': [],
   'motion/AssetsPage.tsx': ['assets', 'game', 'super-agent'],

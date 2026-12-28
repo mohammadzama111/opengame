@@ -1,6 +1,7 @@
-import { dramaSpeakerName, isDramaVoiceOnly, planDramaScript } from '../../shared/drama-ad-timeline.ts';
+import { directorReadings, directorSlots, withDirectorVoices } from './workflow-app-drama-casting.ts';
+import { planDramaScript } from '../../shared/drama-ad-timeline.ts';
 import { commercePlanner } from './workflow-app-drama-template.ts';
-import { setTimeout as delay } from 'node:timers/promises';
+import { formatPilotFailureMessage, runStoryboardTurn } from './workflow-app-pilot-turn.ts';
 import type {
   WorkflowAppDramaAdConfig,
   WorkflowAppDramaPlan,
@@ -15,7 +16,6 @@ import {
   detectDramaScriptLanguage,
   dialogueFromBeatLines,
   estimateNaturalShotDurationSec,
-  extractSoftRoleRoster,
   loadDramaAdDirectorSkill,
   normalizeBeatLines,
 } from './workflow-app-drama-director.ts';
@@ -34,17 +34,7 @@ interface PilotListedModel {
   readonly default?: boolean;
 }
 
-interface PilotHistoryItem {
-  readonly type?: string;
-  readonly text?: string;
-}
-
-export class WorkflowAppLeaseLostError extends Error {
-  constructor() {
-    super('Workflow run lease lost or run cancelled during LLM script planning');
-    this.name = 'WorkflowAppLeaseLostError';
-  }
-}
+export { WorkflowAppLeaseLostError } from './workflow-app-pilot-turn.ts';
 
 export interface PilotWorkflowAppLlmDeps {
   readonly config: Pick<AppConfig, 'PILOT_URLS'> & Parameters<typeof amrPilotAuthFromConfig>[0];
@@ -139,6 +129,7 @@ export function normalizeParsedDramaPlan(
     readonly title: string;
     readonly script?: string;
     readonly timingMode?: WorkflowAppDramaPlan['timingMode'];
+    readonly maxClipSec?: number;
     readonly config: WorkflowAppDramaAdConfig;
   },
   modelUsed?: string,
@@ -151,13 +142,36 @@ export function normalizeParsedDramaPlan(
   const lang = detectDramaScriptLanguage(
     [input.script ?? '', input.title, cleanString(parsed.continuityNote, 400)].join('\n'),
   );
+  const clipCap = typeof input.maxClipSec === 'number' && Number.isFinite(input.maxClipSec)
+    ? Math.max(4, Math.min(10, Math.floor(input.maxClipSec)))
+    : 10;
   const maxShots = Math.max(1, Math.min(12, input.config.shotCount || 6));
-  const timeline = planDramaScript(input.script ?? '', maxShots, input.timingMode);
+  const preview = planDramaScript(input.script ?? '', maxShots, input.timingMode, input.maxClipSec);
+  // The director sees the full script. A speaker cue can be an alias, a
+  // location or a shared line, and a voice can also appear in a silent shot.
+  const rawCharacters = Array.isArray(parsed.characters) ? parsed.characters : [];
+  const characters: WorkflowAppPlanCharacter[] = rawCharacters
+    .filter(raw => raw && typeof raw === 'object' && raw.voiceOnly !== true)
+    .map((raw) => {
+      const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+      return {
+        name: cleanString(item.name, 80),
+        appearance: cleanString(item.appearance, 400),
+        wardrobe: cleanString(item.wardrobe, 300),
+      };
+    })
+    .filter((ch) => ch.name && (ch.appearance || ch.wardrobe))
+    .filter((ch, i, all) => all.findIndex((item) => item.name === ch.name) === i);
+
+  const names = characters.map(ch => ch.name);
+  const voiceReadings = directorReadings(input.script ?? '', preview, rawBeats, names, lang === 'zh');
+  const timeline = withDirectorVoices(preview, voiceReadings);
+  const effectiveMaxShots = clipCap < 10 ? Math.min(12, Math.max(maxShots, timeline.shots.length)) : maxShots;
   const locked = timeline.shots.length > 0;
   if (locked && rawBeats.length !== timeline.shots.length) {
     throw new Error(`Storyboard must match all ${timeline.shots.length} scheduled shots. Please retry planning.`);
   }
-  const beats: WorkflowAppPlanBeat[] = rawBeats.slice(0, maxShots).map((raw, idx) => {
+  const beats: WorkflowAppPlanBeat[] = rawBeats.slice(0, effectiveMaxShots).map((raw, idx) => {
     const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
     const scheduled = timeline.shots[idx];
     const cameraDirection = cleanString(item.camera, 800);
@@ -172,12 +186,15 @@ export function normalizeParsedDramaPlan(
           ? Math.round(item.duration)
           : input.config.shotDurationSec;
     const rawDialogue = cleanString(item.dialogue, 800);
-    const provisionalDur = Math.max(4, Math.min(10, rawDur));
-    const lines = scheduled?.lines ?? normalizeBeatLines(item.lines, provisionalDur, rawDialogue);
+    const provisionalDur = Math.max(4, Math.min(clipCap, rawDur));
+    const lines = scheduled?.lines ?? normalizeBeatLines(item.lines, provisionalDur, rawDialogue, names);
     const dialogue = scheduled ? dialogueFromBeatLines(lines) : rawDialogue || dialogueFromBeatLines(lines);
-    const durationSec = scheduled?.durationSec ?? estimateNaturalShotDurationSec(
-      { lines, dialogue, requestedDurationSec: provisionalDur },
-      lang,
+    const durationSec = scheduled?.durationSec ?? Math.min(
+      clipCap,
+      estimateNaturalShotDurationSec(
+        { lines, dialogue, requestedDurationSec: provisionalDur },
+        lang,
+      ),
     );
     const camera = cameraDirection || `Shot ${idx + 1}`;
     const action = cleanString(item.action, 500) || dialogue || `Shot ${idx + 1}`;
@@ -195,45 +212,20 @@ export function normalizeParsedDramaPlan(
     };
   });
 
-  const rawCharacters = Array.isArray(parsed.characters) ? parsed.characters : [];
-  const roster = extractSoftRoleRoster(input.script ?? '');
-  const voiceOnly = new Set(roster.filter((role) => role.voiceOnly).map((role) => role.name));
-  const characters: WorkflowAppPlanCharacter[] = rawCharacters
-    .slice(0, 8)
-    .map((raw) => {
-      const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-      const label = cleanString(item.name, 80);
-      return {
-        name: dramaSpeakerName(label) || label,
-        appearance: cleanString(item.appearance, 400),
-        wardrobe: cleanString(item.wardrobe, 300),
-      };
-    })
-    .filter((ch) => ch.name && !voiceOnly.has(ch.name) && !isDramaVoiceOnly(ch.name) && (ch.appearance || ch.wardrobe))
-    .filter((ch, i, all) => all.findIndex((item) => item.name === ch.name) === i);
-  if (locked && timeline.roles.some((role) => !characters.some((ch) => ch.name === role))) {
-    throw new Error('Storyboard is missing a speaking character from the script. Please retry planning.');
-  }
-
   const title = cleanString(parsed.title, 200) || input.title;
-  const visualStyle = cleanString(parsed.visualStyle, 400) || 'Cinematic 9:16 vertical short drama';
+  const visualStyle = cleanString(parsed.visualStyle, 400) || `Cinematic ${input.config.aspectRatio} short drama`;
   const productProp = cleanString(parsed.productProp, 400) || undefined;
   const turnaroundPrompt =
     cleanString(parsed.turnaroundPrompt, 2400) || cleanString(parsed.cast, 2400) || undefined;
   if (characters.length === 0 && !turnaroundPrompt) {
     throw new Error('LLM script planner returned neither character descriptions nor a turnaround prompt');
   }
-  const continuity =
-    cleanString(parsed.continuityNote, 1200) ||
-    cleanString(parsed.continuity, 1200) ||
-    (characters.length > 0
-      ? `Cast: ${characters.map((c) => `${c.name}(${[c.appearance, c.wardrobe].filter(Boolean).join('; ')})`).join('; ')}`
-      : visualStyle);
-  const missingCast = characters.filter((ch) => !continuity.includes(ch.name));
-  const castLabel = loadDramaAdDirectorSkill().meta[lang === 'zh' ? 'zh' : 'en'].castLabel;
-  const continuityNote = missingCast.length
-    ? `${continuity}\n${castLabel}: ${missingCast.map((ch) => ch.name).join(', ')}`
-    : continuity;
+  let continuityNote = cleanString(parsed.continuityNote, 1200) || cleanString(parsed.continuity, 1200);
+  if (!continuityNote && characters.length > 0) {
+    const label = loadDramaAdDirectorSkill().meta[lang === 'zh' ? 'zh' : 'en'].castLabel;
+    const cast = characters.map((c) => [c.name, c.appearance, c.wardrobe].filter(Boolean).join(' — '));
+    continuityNote = `${label}: ${cast.join('; ')}`;
+  }
   const lockedKeywords = Array.isArray(parsed.lockedKeywords)
     ? parsed.lockedKeywords
         .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
@@ -245,12 +237,13 @@ export function normalizeParsedDramaPlan(
   return {
     title,
     visualStyle,
-    continuityNote,
+    continuityNote: continuityNote || visualStyle,
     ...(productProp ? { productProp } : {}),
     ...(turnaroundPrompt ? { turnaroundPrompt } : {}),
     ...(lockedKeywords.length > 0 ? { lockedKeywords } : {}),
     ...(modelUsed ? { modelUsed } : {}),
-    ...dramaPlanTiming(timeline),
+    ...dramaPlanTiming(timeline, input.maxClipSec),
+    ...(voiceReadings && { voiceReadings }),
     characters,
     beats,
     srt: rawSrt || buildSrtFromBeats(beats, lockedKeywords),
@@ -262,8 +255,10 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
   const skill = loadDramaAdDirectorSkill();
   const customPrompt = input.config.systemPrompt.trim();
   const scriptLang = detectDramaScriptLanguage(input.script || input.title);
-  const candidateRoster = extractSoftRoleRoster(input.script);
-  const timeline = planDramaScript(input.script, maxShots, input.timingMode);
+  const timeline = planDramaScript(input.script, maxShots, input.timingMode, input.maxClipSec);
+  const clipCap = typeof input.maxClipSec === 'number' && Number.isFinite(input.maxClipSec)
+    ? Math.max(4, Math.min(10, Math.floor(input.maxClipSec)))
+    : 10;
   const locked = timeline.shots.length > 0;
   const timingDirection = dramaPlannerTimingDirection(timeline);
   const instructions = [
@@ -282,6 +277,7 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
   const text = [
     'Analyze the following script and return ONLY one valid JSON object matching the schema below (no markdown fences, no extra prose).',
     langDirective,
+    'Use the entire original script to resolve the cast. Distinguish the speaker from locations, action, listeners and offscreen sounds. Apply production notes to the scene and wardrobe, never as dialogue.',
     timingDirection,
     '',
     'Input metadata JSON:',
@@ -289,16 +285,15 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
       {
         title: input.title,
         aspectRatio: input.config.aspectRatio,
-        maxShots,
+        maxShots: Math.max(maxShots, timeline.shots.length),
         timingMode: timeline.timingMode,
         ...(locked ? {
-          requiredOnScreenSpeakers: timeline.roles,
-          lockedTimeline: timeline.shots.map((shot, i) => ({ index: i + 1, ...shot })),
+          lockedTimeline: directorSlots(timeline),
           requiredBeatCount: timeline.shots.length,
           plannedTotalSec: timeline.shots.reduce((sum, shot) => sum + shot.durationSec, 0),
-        } : { preferredDurationPerShotSec: '4-10 (adapt flexibly to dialogue length so no line is rushed or cut off)' }),
-        ...(candidateRoster.length > 0 ? { advisoryRoleRoster: candidateRoster } : {}),
+        } : { preferredDurationPerShotSec: `4-${clipCap} (adapt flexibly to dialogue length so no line is rushed or cut off)` }),
         ...(input.hasProductReference ? { hasProductReference: true } : {}),
+        ...(input.hasSceneReference && { environment: 'A fixed location image accompanies the video shots. Preserve the set layout, entrances, light and spatial continuity across camera angles. Omit invented background changes.' }),
         ...(input.adaptationNote?.trim() ? { adaptationDirection: input.adaptationNote.trim() } : {}),
       },
       null,
@@ -309,7 +304,7 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
     input.script,
     '',
     ...(locked ? [
-      'Return exactly one visual beat per lockedTimeline index in order. Use the scheduled durations and speaker changes. Local timestamps start again at 0 in each beat. Do not return dialogue, lines, subtitles or duration. Use every requiredOnScreenSpeakers name exactly in characters.',
+      'Return exactly one visual beat per lockedTimeline index in order. Use the scheduled durations and speaker changes. Local timestamps start again at 0 in each beat. Do not return dialogue, lines, subtitles or duration.',
     ] : []),
     'Required JSON schema:',
     JSON.stringify(
@@ -317,18 +312,18 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
         title: 'Short catchy title in the script language',
         visualStyle: 'Visual medium, art style & lighting strictly faithful to the script genre',
         continuityNote:
-          'Shared continuity bible reused verbatim on EVERY video shot (in the script language): map each character to Reference Image 1 (explicitly note multi-angle views are the same single character, not clones), lock shared setting, left/right blocking, eyeline axis, key light direction, key prop/product appearance, AND each speaking character (and narrator if any) fixed voice profile (gender, age, pitch, tone, cadence). Mention ambient room tone and Foley SFX, no background music.',
+          'Shared continuity bible reused verbatim on EVERY video shot (in the script language): map each character to Reference Image 1 (explicitly note multi-angle views are the same single character, not clones), include only stable facts about setting, axis, light and voice profiles. Keep product names, appearance, ownership and reveals out of this field. Describe them only in shots where they are visible. Use location sound without background music.',
         productProp: 'List ALL key physical items actually shown in any shot including the last shot, separated by semicolons. Give color and shape. For real goods include the package front and contents. For services never invent packaging. Use an empty string when none appear.',
         lockedKeywords: ['Exact brand names, promo phrases, or prices from the script'],
         characters: [
           {
-            name: 'Short character name ONLY (never action clauses; keep in script language)',
+            name: 'Short canonical name of a visible character, including silent participants. Omit purely offscreen voices.',
             appearance: 'Specific species/age/face/hair/fur/expression matching the script',
             wardrobe: 'Specific costume/outfit/shoes matching the script genre',
           },
         ],
         turnaroundPrompt:
-          'One rich visual prompt (in the script language) for a single seamless 3:2 studio/neutral-backdrop character turnaround reference sheet depicting EVERY main on-screen character in full-body front, strict 90-degree side, and back views grouped cleanly with identical outfit & shoes, with each productProp item separately displayed in a lower band even if held in hand. NEVER invent unrelated clothing or skincare/cosmetic jars. Strictly NO grid lines, NO borders, NO titles, NO character-name text labels, NO speech bubbles, NO watermarks.',
+          'One rich visual prompt (in the script language) for a single seamless 3:2 studio/neutral-backdrop character turnaround reference sheet depicting EVERY main on-screen character in full-body front, strict 90-degree side, and back views grouped cleanly with identical outfit & shoes, with each productProp item separately displayed in a lower band without showing later reveals in poses. Keep wardrobe and objects faithful to the script. Strictly NO grid lines, NO borders, NO titles, NO character-name text labels, NO speech bubbles, NO watermarks.',
         beats: [
           {
             index: 1,
@@ -336,11 +331,14 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
             camera:
               '2-4 timed actionable camera beats inside this shot duration (e.g. 0-2s ... 2-5s ... 5-7s ...) with action within 0.5s, shot-reverse-shot eyelines, expressive close-up reactions, causal prop/product macro when relevant, and concrete Foley SFX cues. Do NOT repeat dialogue text verbatim here; never show the turnaround reference sheet or on-screen text.',
             action: 'Concise beat action summary',
-            ...(locked ? {} : {
+            ...(locked ? {
+              voices: [{ id: '1.1', speaker: 'Canonical speaker or group from the full script', delivery: 'on' }],
+            } : {
               dialogue: 'Verbatim dialogue line(s) spoken during this shot (empty string if purely visual silent beat)',
               lines: [
                 {
                   speaker: 'Short character name (or narrator/VO)',
+                  offscreen: false,
                   text: 'Exact verbatim spoken line without altering words, brands, or prices',
                   startSec: 0.1,
                 },
@@ -356,24 +354,6 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
     ),
   ].join('\n');
   return { instructions, text };
-}
-
-function formatPilotFailureMessage(code: string | undefined, fallback: string): string {
-  switch (code) {
-    case 'quota_exceeded':
-    case 'insufficient_balance':
-      return 'Insufficient balance to analyze the script with LLM. Please top up credits and retry.';
-    case 'model_not_entitled':
-      return 'Current workspace plan does not include an eligible text LLM model for script planning.';
-    case 'unauthorized':
-    case 'workspace_forbidden':
-    case 'ticket_expired':
-      return 'Workspace authorization failed while calling text LLM for script planning.';
-    case 'rate_limited':
-      return 'Text LLM is temporarily rate-limited. Please retry in a moment.';
-    default:
-      return fallback;
-  }
 }
 
 async function resolveAmrIdentityForActor(
@@ -407,11 +387,6 @@ export function createPilotWorkflowAppLlmPort(deps: PilotWorkflowAppLlmDeps): Wo
   }
 
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const pollInitialMs = deps.pollInitialMs ?? 400;
-  const pollMaxMs = deps.pollMaxMs ?? 2_000;
-  const heartbeatIntervalMs = deps.heartbeatIntervalMs ?? 5_000;
-  const timeoutMs = deps.timeoutMs ?? 90_000;
-
   async function cancelPilotTurn(baseUrl: string, sessionId: string, token: string, requestId: string): Promise<void> {
     await pilotJson(baseUrl, `/v1/sessions/${encodeURIComponent(sessionId)}/cancel`, token, {
       method: 'POST',
@@ -459,6 +434,7 @@ export function createPilotWorkflowAppLlmPort(deps: PilotWorkflowAppLlmDeps): Wo
       err.code = response.status === 402 ? 'quota_exceeded' : code;
       throw err;
     }
+    if (!parsed && !init?.body) throw new Error('Invalid Pilot response');
     return (parsed ?? {}) as T;
   }
 
@@ -513,102 +489,32 @@ export function createPilotWorkflowAppLlmPort(deps: PilotWorkflowAppLlmDeps): Wo
           throw new Error('Pilot did not return a sessionId for script planning');
         }
 
-        await pilotJson<{ commandId?: string }>(
-          activeBaseUrl,
-          `/v1/sessions/${encodeURIComponent(sessionId)}/inputs`,
-          token,
-          {
+        const path = `/v1/sessions/${encodeURIComponent(sessionId)}`;
+        const rawText = await runStoryboardTurn({
+          requestId: turnReqId,
+          onHeartbeat: input.onHeartbeat,
+          pollInitialMs: deps.pollInitialMs,
+          pollMaxMs: deps.pollMaxMs,
+          heartbeatIntervalMs: deps.heartbeatIntervalMs,
+          timeoutMs: deps.timeoutMs,
+          logger: deps.logger,
+          submit: timeoutMs => pilotJson(activeBaseUrl, `${path}/inputs`, token, {
             method: 'POST',
-            body: {
-              text,
-              requestId: turnReqId,
-              mediaPolicy: { version: 1, mode: 'forbid' },
-            },
-          },
-        );
-
-        const deadline = Date.now() + timeoutMs;
-        let pollMs = pollInitialMs;
-        let lastHeartbeat = Date.now();
-        let consecutivePollErrors = 0;
-        let turnSettled = false;
-        try {
-          for (;;) {
-            if (Date.now() > deadline) {
-              throw new Error('Script analysis timed out waiting for LLM response');
-            }
-            if (input.onHeartbeat && Date.now() - lastHeartbeat >= heartbeatIntervalMs) {
-              const stillOwned = await input.onHeartbeat();
-              lastHeartbeat = Date.now();
-              if (stillOwned === false) {
-                throw new WorkflowAppLeaseLostError();
-              }
-            }
-            let status: {
-              state?: string;
-              reason?: string | null;
-              error?: { code?: string; message?: string };
-            };
-            try {
-              status = await pilotJson(
-                activeBaseUrl,
-                `/v1/sessions/${encodeURIComponent(sessionId)}/inputs?${new URLSearchParams({ requestId: turnReqId })}`,
-                token,
-              );
-              consecutivePollErrors = 0;
-            } catch (error) {
-              const errStatus = (error as { status?: number })?.status;
-              const retryable = errStatus === undefined || errStatus >= 500 || errStatus === 429;
-              if (!retryable || ++consecutivePollErrors > 3) throw error;
-              await delay(pollMs);
-              pollMs = Math.min(pollMaxMs, Math.round(pollMs * 1.6));
-              continue;
-            }
-            if (status.state === 'completed') {
-              turnSettled = true;
-              break;
-            }
-            if (status.state === 'failed' || status.state === 'cancelled') {
-              turnSettled = true;
-              const failureCode = status.error?.code ?? status.reason ?? undefined;
-              throw new Error(
-                formatPilotFailureMessage(
-                  failureCode,
-                  status.error?.message || status.reason || `Script analysis ${status.state}`,
-                ),
-              );
-            }
-            if (status.state !== 'queued' && status.state !== 'processing') {
-              throw new Error(`Script analysis returned unexpected state: ${String(status.state ?? 'unknown')}`);
-            }
-            await delay(pollMs);
-            pollMs = Math.min(pollMaxMs, Math.round(pollMs * 1.6));
-          }
-        } catch (error) {
-          if (!turnSettled) {
-            await cancelPilotTurn(activeBaseUrl, sessionId, token, input.requestId);
-          }
-          throw error;
-        }
-
-        const history = await pilotJson<{ items?: PilotHistoryItem[] }>(
-          activeBaseUrl,
-          `/v1/sessions/${encodeURIComponent(sessionId)}/history?limit=50`,
-          token,
-        );
-        const assistantTexts = (history.items ?? [])
-          .filter((item) => item.type === 'assistant' && typeof item.text === 'string' && item.text.trim().length > 0)
-          .map((item) => item.text!.trim());
-        const rawText = assistantTexts[assistantTexts.length - 1];
-        if (!rawText) {
-          throw new Error('LLM script planner returned an empty response');
-        }
+            body: { text, requestId: turnReqId, mediaPolicy: { version: 1, mode: 'forbid' } },
+            timeoutMs,
+          }),
+          status: timeoutMs => pilotJson(
+            activeBaseUrl, `${path}/inputs?${new URLSearchParams({ requestId: turnReqId })}`, token, { timeoutMs },
+          ),
+          history: timeoutMs => pilotJson(activeBaseUrl, `${path}/history?limit=50`, token, { timeoutMs }),
+          cancel: () => cancelPilotTurn(activeBaseUrl, sessionId, token, input.requestId),
+        });
         const parsedJson = extractJsonObjectFromText(rawText);
         if (!parsedJson) {
           deps.logger?.warn('Pilot LLM returned non-JSON storyboard response', {
             requestId: input.requestId,
             model: `${selectedModel.provider}/${selectedModel.id}`,
-            preview: rawText.slice(0, 200),
+            length: rawText.length,
           });
           throw new Error('LLM script planner returned invalid JSON storyboard output');
         }

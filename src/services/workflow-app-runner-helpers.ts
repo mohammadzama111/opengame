@@ -1,9 +1,11 @@
 import type { commerceSchedule } from '../../shared/drama-ad-template.ts';
-import { planDramaScript, type DramaScriptPlan } from '../../shared/drama-ad-timeline.ts';
+import { dramaLineBreak, splitDialogueRow } from '../../shared/drama-ad-cues.ts';
+import { isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan } from '../../shared/drama-ad-timeline.ts';
 import { timedCaptionCues } from './workflow-app-captions.ts';
-import { dialogueFromBeatLines, extractSoftRoleRoster, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
+import { dialogueFromBeatLines, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
 import {
   BUILTIN_WORKFLOW_APPS,
+  extractDramaScriptSpeakers,
   workflowAppsApiPath,
   type WorkflowAppAtomicTrace,
   type WorkflowAppDefinition,
@@ -65,8 +67,8 @@ export function buildDramaAdTurnaroundPrompt(input: {
     ].filter(Boolean).join('\n');
   }
   const props = turnaroundProps(plan);
-  // The film style may contain the portrait video ratio, which conflicts with the landscape sheet.
-  const style = plan.visualStyle.replace(/(?:竖屏\s*)?9[:：]16(?:\s*vertical)?/gi, '').trim();
+  // The film and the cast sheet have independent canvases.
+  const style = plan.visualStyle.replace(/(?:(?:竖屏|横屏|vertical|landscape)\s*)?(?:9[:：]16|16[:：]9)(?:\s*(?:vertical|landscape))?/gi, '').trim();
   const fallback = input.hasProductReference
     ? '3:2 studio reference sheet on a clean neutral backdrop.'
     : input.config.turnaroundPromptPrefix;
@@ -118,6 +120,8 @@ export interface WorkflowAppLlmPlanInput {
   readonly title: string;
   readonly script: string;
   readonly timingMode?: WorkflowAppDramaPlan['timingMode'];
+  readonly maxClipSec?: number;
+  readonly hasSceneReference?: boolean;
   readonly hasProductReference?: boolean;
   readonly adaptationNote?: string;
   readonly config: WorkflowAppDramaAdConfig;
@@ -218,11 +222,15 @@ export function buildSrtFromBeats(beats: readonly WorkflowAppPlanBeat[], lockedK
   return `${blocks.join('\n\n')}\n`;
 }
 
-export function dramaPlanTiming(timeline: DramaScriptPlan) {
+export function dramaPlanTiming(timeline: DramaScriptPlan, maxClipSec?: number) {
+  const clipCap = typeof maxClipSec === 'number' && Number.isFinite(maxClipSec) && maxClipSec >= 4 && maxClipSec < 10
+    ? Math.floor(maxClipSec)
+    : undefined;
   return {
     timingVersion: 2 as const,
     timingMode: timeline.timingMode,
     ...(timeline.shots.length ? { sourceTimeline: true as const } : {}),
+    ...(clipCap && timeline.timingMode === 'smart' ? { maxClipSec: clipCap } : {}),
   };
 }
 
@@ -242,34 +250,31 @@ export function compileDramaAdPlanFallback(input: {
   title: string;
   script: string;
   timingMode?: WorkflowAppDramaPlan['timingMode'];
+  maxClipSec?: number;
   adaptationNote?: string;
   config: WorkflowAppDramaAdConfig;
 }): WorkflowAppDramaPlan {
   const maxShots = Math.max(1, Math.min(12, input.config.shotCount || 6));
-  const timeline = planDramaScript(input.script, maxShots, input.timingMode);
-  const characters: WorkflowAppPlanCharacter[] = extractSoftRoleRoster(input.script)
-    .filter((role) => !role.voiceOnly)
-    .map(({ name }) => ({
+  const timeline = planDramaScript(input.script, maxShots, input.timingMode, input.maxClipSec);
+  // The offline planner has no director. Preserve addressees in its local preview.
+  const roles = new Set(input.script.split(dramaLineBreak).flatMap(raw => {
+    const row = splitDialogueRow(raw);
+    if (!row || isDramaTimingHeader(raw.trim()) || isDramaVoiceOnly(row.cue)) return [];
+    return extractDramaScriptSpeakers(row.cue);
+  }));
+  const characters: WorkflowAppPlanCharacter[] = [...roles].slice(0, 10)
+    .map(name => ({
       name,
       appearance: `Distinctive appearance faithful to character "${name}" in the story`,
       wardrobe: `Story-appropriate costume and styling matching "${name}"`,
     }));
-  const cameraPresets = [
-    'Medium close-up establishing frame with gentle push-in',
-    'Shot-reverse-shot medium frame with natural handheld energy',
-    'Shallow-depth close-up capturing expressive facial reaction',
-    'Medium two-shot showing character interaction and key story prop',
-    'Dynamic reaction close-up with snappy narrative pacing',
-    'Closing medium-wide story payoff frame with smooth pull-back',
-  ];
-
   const noteSuffix = input.adaptationNote?.trim() ? ` Adaptation note: ${input.adaptationNote.trim()}.` : '';
   const castSummary = characters.map((c) => `${c.name}(${c.appearance}, ${c.wardrobe})`).join('; ');
   const shots = timeline.shots.length ? timeline.shots : [{
     durationSec: input.config.shotDurationSec, lines: [],
   }];
   const beats: WorkflowAppPlanBeat[] = shots.map((shot, idx) => {
-    const camera = cameraPresets[idx % cameraPresets.length];
+    const camera = `Shot ${idx + 1}`;
     const action = timeline.shots.length ? camera : input.script;
     return {
       index: idx + 1,
@@ -282,25 +287,14 @@ export function compileDramaAdPlanFallback(input: {
     };
   });
 
-  const lockedKeywords = Array.from(
-    new Set(
-      (input.script.match(/(?:\$\d+(?:\.\d{1,2})?|\d+(?:\.\d+)?%|\b(?:non-fried|crispy|free|direct|zero)\b)/gi) ?? [])
-        .map((token) => token.trim())
-        .filter(Boolean),
-    ),
-  ).slice(0, 6);
-
   return {
     title: input.title,
-    visualStyle: input.adaptationNote?.trim()
-      ? `Story-faithful vertical short drama (${input.adaptationNote.trim()})`
-      : 'Story-faithful vertical short drama (9:16)',
+    visualStyle: `Story-faithful ${input.config.aspectRatio} short drama${noteSuffix}`,
     continuityNote: `Cast: ${castSummary}. Original dialogue & promo terms strictly locked.`,
-    lockedKeywords,
-    ...dramaPlanTiming(timeline),
+    ...dramaPlanTiming(timeline, input.maxClipSec),
     characters,
     beats,
-    srt: buildSrtFromBeats(beats, lockedKeywords),
+    srt: buildSrtFromBeats(beats),
   };
 }
 
@@ -323,7 +317,12 @@ export function createDefaultWorkflowAppLlmPort(
         return compileDramaAdPlanFallback(input);
       }
       try {
-        const timeline = planDramaScript(input.script, Math.max(1, Math.min(12, input.config.shotCount || 6)), input.timingMode);
+        const timeline = planDramaScript(
+          input.script,
+          Math.max(1, Math.min(12, input.config.shotCount || 6)),
+          input.timingMode,
+          input.maxClipSec,
+        );
         const endpoint = apiUrl.endsWith('/chat/completions')
           ? apiUrl
           : `${apiUrl.replace(/\/+$/, '')}/chat/completions`;
@@ -400,10 +399,10 @@ export function createDefaultWorkflowAppLlmPort(
             : compileDramaAdPlanFallback(input).characters;
         return {
           title: String(parsed.title || input.title),
-          visualStyle: String(parsed.visualStyle || '9:16 vertical short drama'),
+          visualStyle: String(parsed.visualStyle || `${input.config.aspectRatio} short drama`),
           characters,
           beats,
-          ...dramaPlanTiming(timeline),
+          ...dramaPlanTiming(timeline, input.maxClipSec),
           srt: !timeline.shots.length && typeof parsed.srt === 'string' && parsed.srt.trim() ? parsed.srt : buildSrtFromBeats(beats),
         };
       } catch (error) {
@@ -431,7 +430,7 @@ export function buildInitialWorkflowRunState(
         kind: 'checkpoint',
         status: mode === 'confirm_turnaround' ? 'pending' : 'skipped',
       },
-      { id: 'shots', label: 'Generate 6 vertical video shots', kind: 'video', status: 'pending' },
+      { id: 'shots', label: 'Generate video shots', kind: 'video', status: 'pending' },
       { id: 'stitch', label: 'FFmpeg stitch & burned subtitles', kind: 'stitch', status: 'pending' },
     ];
     return { steps, outputs: {}, traces: [] };
@@ -452,6 +451,7 @@ export interface ParsedMediaJobResult {
   readonly state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   readonly progress?: number;
   readonly stage?: string;
+  readonly queueReason?: 'concurrency_limit' | 'server_busy';
   readonly assetId?: string;
   readonly versionId?: string;
   readonly error?: string;
@@ -481,17 +481,29 @@ export function parseMediaJobPayload(raw: Record<string, unknown>): ParsedMediaJ
       : typeof job.phase === 'string' && job.phase.trim()
         ? job.phase.trim()
         : undefined;
+  const queueReason: ParsedMediaJobResult['queueReason'] =
+    job.queueReason === 'concurrency_limit' || job.queueReason === 'server_busy'
+      ? job.queueReason
+      : rawStage === 'queued_concurrency'
+        ? 'concurrency_limit'
+        : undefined;
+  const normalizedStage =
+    state === 'queued' && queueReason === 'concurrency_limit'
+      ? 'queued_concurrency'
+      : rawStage;
   const progress =
     state === 'completed' ? 100 : state === 'failed' || state === 'cancelled' ? 0 : rawProgress;
   const outcomeUnknown = state === 'failed' &&
     (job.errorCode === 'request_state_unknown' || job.errorCode === 'media_execution_unknown');
-  const stage = outcomeUnknown ? 'request_state_unknown' : state === 'queued' || state === 'running' ? rawStage : state;
+  const stage = outcomeUnknown ? 'request_state_unknown' : state === 'queued' || state === 'running' ? normalizedStage : state;
   let assetId = typeof job.assetId === 'string' && job.assetId ? job.assetId : undefined;
   let versionId = typeof job.versionId === 'string' && job.versionId ? job.versionId : undefined;
-  if ((!assetId || !versionId) && Array.isArray(job.libraryAssets) && job.libraryAssets.length > 0) {
-    const first = job.libraryAssets[0] as Record<string, unknown>;
-    if (typeof first.assetId === 'string') assetId = first.assetId;
-    if (typeof first.versionId === 'string') versionId = first.versionId;
+  if ((!assetId?.trim() || !versionId?.trim()) && Array.isArray(job.libraryAssets)) {
+    // A version belongs to its own asset; never combine two partial receipts.
+    const first = job.libraryAssets.find(entry =>
+      typeof entry?.assetId === 'string' && entry.assetId.trim() &&
+      typeof entry.versionId === 'string' && entry.versionId.trim());
+    if (first) ({ assetId, versionId } = first);
   }
   const error =
     typeof job.error === 'string' && job.error
@@ -499,7 +511,34 @@ export function parseMediaJobPayload(raw: Record<string, unknown>): ParsedMediaJ
       : typeof job.errorMessage === 'string' && job.errorMessage
         ? job.errorMessage
         : undefined;
-  return { jobId, state, progress, stage, assetId, versionId, error };
+  return {
+    jobId,
+    state,
+    progress,
+    stage,
+    ...(queueReason ? { queueReason } : {}),
+    assetId,
+    versionId,
+    error,
+  };
+}
+
+export function parseTurnaroundJob(
+  raw: Record<string, unknown>, previous?: WorkflowAppRunState['turnaround'],
+): ParsedMediaJobResult {
+  const job = parseMediaJobPayload(raw);
+  if (job.state === 'failed' || job.state === 'cancelled') return job;
+  if (job.state === 'completed' && job.assetId?.trim() && job.versionId?.trim()) return job;
+  const receipt = previous?.mediaJobId || job.jobId.trim();
+  // A completed job may precede its library receipt. Only recheck the original order once.
+  if (receipt && previous?.stage !== 'awaiting_confirmation') {
+    if (job.state !== 'completed') return job;
+    return { ...job, state: 'running', stage: 'awaiting_confirmation', progress: 99 };
+  }
+  return {
+    ...job, state: 'failed', stage: 'failed', progress: 0,
+    error: 'The turnaround image is unavailable. No video was submitted.',
+  };
 }
 
 export function upsertStep(

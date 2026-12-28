@@ -140,12 +140,13 @@ function makeDualSessionResponse(activeWorkspaceId: string, includeTeam = true, 
 }
 
 function mountEditorToolbar({
-  locale = 'zh-CN', visibility = 'team', workspaceType = 'team', manage = true,
+  locale = 'zh-CN', visibility = 'team', workspaceType = 'team', manage = true, previewTools = false,
 }: {
   locale?: 'zh-CN' | 'en';
   visibility?: DesignProjectDetail['visibility'];
   workspaceType?: 'team' | 'personal';
   manage?: boolean;
+  previewTools?: boolean;
 } = {}) {
   const client = createDesignCloudClient('team', undefined, 'owner');
   const project: DesignProjectDetail = {
@@ -174,7 +175,12 @@ function mountEditorToolbar({
   const onVisibilityChange = vi.fn();
   function Editor() {
     const comments = useCloudComments(undefined);
-    return <CloudStudio companion embedded cloud={{ client, project, workspaceType, onVisibilityChange, onForkSuccess: vi.fn() }}
+    return <CloudStudio companion embedded
+      {...(previewTools && {
+        onFilesViewChange: vi.fn(), onViewportChange: vi.fn(), onZoomChange: vi.fn(),
+        onCaptureScreenshot: vi.fn(), onToggleBrowserFullscreen: vi.fn(),
+      })}
+      cloud={{ client, project, workspaceType, onVisibilityChange, onForkSuccess: vi.fn() }}
       comments={comments} state={state} manifest={project.filesManifest} path={project.entryPath}
       versionMenu={{ controller: { listVersions }, versionId: version.version_id, onSelect }}
       exportMenu={{ items: cloudExportMenuItems(project.capabilities), onOpenChange, onExport }}
@@ -1388,7 +1394,8 @@ it.each([{ workspaceType: 'personal' as const, manage: true }, { workspaceType: 
 );
 
 describe('OPEND-8341 Embedded CloudStudio responsive toolbar compaction', () => {
-  it('keeps visibility in Share and shows an icon-only export trigger below 740px', async () => {
+  it('compacts the full preview toolbar as a 1280px split view narrows and restores Share on resize', async () => {
+    vi.stubGlobal('innerWidth', 1280);
     let observedWidth = 960;
     const resizeCallbacks: Array<(entries: ResizeObserverEntry[], observer: ResizeObserver) => void> = [];
     vi.stubGlobal('ResizeObserver', class FakeResizeObserver {
@@ -1409,7 +1416,8 @@ describe('OPEND-8341 Embedded CloudStudio responsive toolbar compaction', () => 
     });
 
     try {
-      const { header } = mountEditorToolbar();
+      const { header } = mountEditorToolbar({ previewTools: true });
+      expect(header.querySelector('[data-testid="cloud-preview-zoom"]')).not.toBeNull();
       expect(header.getAttribute('data-compact')).toBeNull();
       expect(header.querySelector('button[role="switch"]')).toBeNull();
       expect(header.querySelector('button[aria-label="导出"]')).not.toBeNull();
@@ -1420,7 +1428,7 @@ describe('OPEND-8341 Embedded CloudStudio responsive toolbar compaction', () => 
       const full = header.querySelector<HTMLButtonElement>('button[aria-label="导出"]')!;
       expect(full.textContent).toBe('导出');
       const downloadIcon = full.querySelector('svg')!.innerHTML;
-      observedWidth = 640;
+      observedWidth = window.innerWidth / 2;
       await act(async () => { for (const cb of resizeCallbacks) cb([], {} as ResizeObserver); });
       expect(header.getAttribute('data-tight')).toBe('true');
       const compact = header.querySelector<HTMLButtonElement>('button[aria-label="导出"]')!;
@@ -1442,18 +1450,21 @@ describe('OPEND-8341 Embedded CloudStudio responsive toolbar compaction', () => 
       await flushUi();
       expect(document.querySelector('[data-testid="cloud-export-html"]')).not.toBeNull();
 
-      // ODC-66/174: at 1280px split pane widths (~640px), mode tabs collapse to icon-only with Studio tooltips (no native title)
-      // so Share stays unclipped with text; below 540px, Share also compacts to icon-only while preserving its accessible label.
+      // A 1280px viewport leaves 640px for an even split, and less with the sidebar open.
       const previewTab = header.querySelector<HTMLButtonElement>('[role="tab"][aria-label="预览"]')!;
       expect(previewTab.textContent).toBe('');
       expect(previewTab.getAttribute('title')).toBeNull();
       const shareAt640 = header.querySelector<HTMLButtonElement>('button[aria-label="分享"]')!;
       expect(shareAt640.textContent).toBe('分享');
 
-      observedWidth = 500;
-      await act(async () => { for (const cb of resizeCallbacks) cb([], {} as ResizeObserver); });
-      const shareAt500 = header.querySelector<HTMLButtonElement>('button[aria-label="分享"]')!;
-      expect(shareAt500.textContent).toBe('');
+      for (const width of [580, 540, 500, 640]) {
+        observedWidth = width;
+        await act(async () => { for (const cb of resizeCallbacks) cb([], {} as ResizeObserver); });
+        const share = header.querySelector<HTMLButtonElement>('button[aria-label="分享"]')!;
+        expect(share.textContent).toBe(width === 640 ? '分享' : '');
+        expect(share.querySelector('svg')).not.toBeNull();
+        expect(share.disabled).toBe(false);
+      }
     } finally {
       rectSpy.mockRestore();
     }
@@ -1506,7 +1517,7 @@ describe('OPEND-8241 Design controller save failure scoping against stale retrie
     try {
       await controller.initialize();
       controller.setDirty(true);
-      await expect(controller.saveSnapshot({ source: 'visual', summary: 'edit 1', puts: [] })).rejects.toThrow();
+      await expect(controller.saveSnapshot({ source: 'visual', summary: 'edit 1', puts: [{ path: 'index.html', content: 'edit' }] })).rejects.toThrow();
       expect(track).toHaveBeenCalledWith('editor_save_failed', expect.objectContaining({
         studio: 'design', save_mode: 'visual', status_code: 503, error_code: 'SERVER_ERROR', unsaved_changes_lost: false,
       }));
@@ -1517,7 +1528,7 @@ describe('OPEND-8241 Design controller save failure scoping against stale retrie
       expect(controller.getLastSaveFailure()).toBeNull();
 
       // An in-flight retry must not expose a stale failure until it actually fails.
-      const pendingRetry = controller.saveSnapshot({ source: 'visual', summary: 'edit 2', puts: [] });
+      const pendingRetry = controller.saveSnapshot({ source: 'visual', summary: 'edit 2', puts: [{ path: 'index.html', content: 'edit' }] });
       expect(controller.mutating).toBe(true);
       expect(controller.getLastSaveFailure()).toBeNull();
       rejectRetry(new DesignCloudApiError(502, 'BAD_GATEWAY', 'Bad gateway', true, false));
@@ -1527,6 +1538,41 @@ describe('OPEND-8241 Design controller save failure scoping against stale retrie
       // Explicit discard clears the failure cleanly.
       controller.setDirty(false);
       expect(controller.getLastSaveFailure()).toBeNull();
+
+      controller.setDirty(true);
+      const draft = { source: 'manual' as const, puts: [{ path: 'index.html', content: 'edit' }] };
+      const unavailable = new DesignCloudApiError(503, 'DOWN', 'Unavailable', true, false);
+      for (const error of [new DOMException('cancelled', 'AbortError'),
+        new DesignCloudApiError(503, 'APPLIED', 'Already applied', false, true)]) {
+        track.mockClear();
+        saveSnapshot.mockRejectedValueOnce(error);
+        await expect(controller.saveSnapshot(draft)).rejects.toBe(error);
+        expect(controller.getLastSaveFailure(true)).toBeNull();
+        expect(track).not.toHaveBeenCalled();
+      }
+      saveSnapshot.mockRejectedValueOnce(unavailable);
+      await expect(controller.saveSnapshot({ source: 'manual', deletes: ['other.html'] })).rejects.toBe(unavailable);
+      expect(controller.getLastSaveFailure(true)).toBeNull();
+
+      // A failed source save cannot be paired with dirty notes, or vice versa.
+      controller.setDirty(false);
+      saveSnapshot.mockRejectedValueOnce(unavailable);
+      await expect(controller.saveSnapshot(draft)).rejects.toBe(unavailable);
+      expect(controller.getLastSaveFailure(true)).toBeNull();
+      const notes = { ...draft, source: 'visual' as const, telemetrySaveMode: 'manual' as const };
+      controller.setDirty(true);
+      saveSnapshot.mockRejectedValueOnce(unavailable);
+      await expect(controller.saveSnapshot(notes)).rejects.toBe(unavailable);
+      expect(controller.getLastSaveFailure(false)).toBeNull();
+      expect(controller.getLastSaveFailure(true)?.saveMode).toBe('manual');
+      controller.noteDraftChanged();
+      expect(controller.getLastSaveFailure(true)).toBeNull();
+      saveSnapshot.mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }));
+      const stale = controller.saveSnapshot(notes);
+      controller.noteDraftChanged();
+      rejectRetry(unavailable);
+      await expect(stale).rejects.toBe(unavailable);
+      expect(controller.getLastSaveFailure(true)).toBeNull();
     } finally {
       controller.dispose();
       installWorkbenchHost(previousHost as unknown as WorkbenchHost);
@@ -1664,9 +1710,13 @@ describe('OPEND-8241 Design controller save failure scoping against stale retrie
         studio: 'design', save_mode: 'manual', status_code: 503, error_code: 'SERVER_ERROR', unsaved_changes_lost: true,
       }));
 
+      firePageHide(false);
+      expect(track.mock.calls.filter(([, payload]) => payload.unsaved_changes_lost)).toHaveLength(1);
       await act(async () => { first.root.unmount(); });
       first.container.remove();
       activeRoots.pop();
+      firePageHide(false);
+      expect(track.mock.calls.filter(([, payload]) => payload.unsaved_changes_lost)).toHaveLength(1);
 
       // 2. Reverting speaker notes back to saved text clears the manual save failure so permanent pagehide emits nothing.
       track.mockClear();

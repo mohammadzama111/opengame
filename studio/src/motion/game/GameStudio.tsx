@@ -27,6 +27,7 @@ import { useDeferredIframeSource } from '../../utils/useDeferredIframeSource';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { openEntitlementModal, useCloudWebMode, type EntitlementHookId } from '../entitlementModalBus';
 import { currentReturnToPath } from '../authRecoveryStore';
+import { usePendingGameRemix, type CloudGameSignInModalRequest } from './usePendingGameRemix';
 import { markHostedAccountSignedOut, upgradePlan, useAccountSignIn, useAccountSummary } from '../AccountSettings';
 import { ProjectPresenceBar, ProjectVisibilityControl } from '../ProjectCollabControls';
 import {
@@ -715,30 +716,16 @@ export function GameStudio({
     () => (chrome?.openSubscriptionSettings ?? chrome?.openAccountSettings ?? chrome?.openModelSettings)?.(),
     [chrome],
   );
+  const openCloudGameSignInModalRef = useRef<((request: CloudGameSignInModalRequest) => void) | null>(null);
   const requestSignIn = useCallback((request: Omit<GameAuthRequest, 'reauth'> & { reauth?: boolean }) => {
     const safeGameId = safeGameAttributionId(request.gameId);
     if (safeGameId) rememberActiveTemplateAttribution({ gameId: safeGameId, hookOrigin: request.hookId });
-    if (cloud) {
-      openEntitlementModal({
-        mode: 'guest', hookId: request.hookId, returnTo: currentReturnToPath(), preferPopup: true,
-        attribution: gameStudioAttribution(safeGameId),
-        ...(request.onSignedIn ? { onAuthSuccess: async () => { if (studioMountedRef.current) await request.onSignedIn?.(); } } : {}),
-      });
-      return;
-    }
+    if (cloud) { openCloudGameSignInModalRef.current?.({ ...request, safeGameId }); return; }
     setAuthRequest({ ...request, reauth: request.reauth ?? account?.state === 'reauth-required' });
   }, [account?.state, cloud]);
-
-  // Handles HTTP 401/402/403 auth & entitlement errors returned by Cloud/gateway proxies on /motion-api/games/*.
   const handleActionError = useCallback((
     error: unknown,
-    options: {
-      action: GameAuthAction;
-      modality?: 'all' | 'video';
-      gameId?: string;
-      workGameId?: string;
-      onRetry?: () => void | Promise<unknown>;
-    },
+    options: { action: GameAuthAction; modality?: 'all' | 'video'; gameId?: string; workGameId?: string; onRetry?: () => void | Promise<unknown> },
   ): boolean => {
     const safeGameId = safeGameAttributionId(options.gameId);
     const safeWorkGameId = safeGameAttributionId(options.workGameId);
@@ -859,6 +846,11 @@ export function GameStudio({
     ? applyCloudInteractionPatches([rawOpened], cloudInteractions)[0]!
     : rawOpened;
   const openedId = opened?.id, openedSource = opened?.source, openedRemixOf = opened?.remixOf;
+  const { openCloudGameSignInModal } = usePendingGameRemix({
+    cloud, deferred, guestNeedsSignIn, signedIn: account?.state === 'signed-in',
+    opened, all, externalPlayableGames, studioMountedRef, remix,
+  });
+  openCloudGameSignInModalRef.current = openCloudGameSignInModal;
   useEffect(() => { syncOpenedGameAttribution(openedId, openedSource, openedRemixOf); }, [openedId, openedSource, openedRemixOf]);
   useEffect(() => {
     if (
@@ -1027,7 +1019,7 @@ export function GameStudio({
       </div>;
 
   return <div className="om-game-studio">
-    <SectionErrorBoundary resetKey={openId}><GameSidebar games={mine} openId={openId} onOpen={game => open(game, 'game_sidebar')} /></SectionErrorBoundary>
+    <SectionErrorBoundary section="game-sidebar" resetKey={openId}><GameSidebar games={mine} openId={openId} onOpen={game => open(game, 'game_sidebar')} /></SectionErrorBoundary>
     <div className="om-game-main">
     <div ref={root} className="om-game-scroll">
     <div className="om-game-page">
@@ -1105,7 +1097,7 @@ export function GameStudio({
         {offline && <Alert variant="neutral" compact className="om-game-note w-full">{t('Showing the built-in games. Your games appear once the local game service is running.')}</Alert>}
         {rows.filter(row => row.games.length || row.id === 'all').map(row => <section key={row.id} className="om-game-row" aria-label={row.title}>
           {row.id !== 'featured' && <header><h2 className="om-subtitle"><RemixIcon name={row.icon} size={16} />{row.title}</h2></header>}
-          <SectionErrorBoundary resetKey={category}>
+          <SectionErrorBoundary section="game-grid" resetKey={category}>
             {row.games.length ? <GameMasonry trialPlayer="studio" games={row.games} active={!opened} minColumn={280} render={renderGameTile} />
               : searchQuery.trim() ? (
                 <div className="om-game-search-recovery" data-fallback-kind={searchOutcome.fallbackKind}>
@@ -1452,9 +1444,6 @@ function GameProject({
   const trailerStep = trailer ? trailerStepLabel(trailer) : null;
   const trailerReady = trailersEnabled && trailer?.status === 'ready' && Boolean(trailer.videoUrl);
   const canTrailer = trailersEnabled && playable && !game.external && !offline;
-  const trailerFailureGate = trailer?.status === 'failed'
-    ? detectGameMonetizationGate({ message: trailer.error }, 'video')
-    : null;
   const status = statusLabel(game);
   useEffect(() => {
     if (!playable) return;
@@ -1753,33 +1742,9 @@ function GameProject({
               <Button size="sm" variant="ghost" className="om-button h-auto" onClick={() => void startTrailer(true)}><RiRefreshLine size={15} />{t('Regenerate')}</Button>
             </span></>
           : <Button size="sm" variant="ghost" className="om-button h-auto om-game-trailer-cta" onClick={() => void startTrailer(false)}><RiFilmLine size={16} />{t('Create trailer')}</Button>}
-        {trailer?.status === 'failed' && <>
+        {trailer?.status === 'failed' && (
           <p className="om-game-trailer-error">{t('The trailer could not be made: {reason}', { reason: trailer.error ?? '' })}</p>
-          {trailerFailureGate && (
-            <Button size="sm"
-              variant="ghost"
-              type="button"
-              className="om-button h-auto"
-              onClick={() => {
-                const entryId = newCampaignEntryId();
-                const safeAttributedGameId = attributedGameIdFor(game);
-                trackV2ElementClicked(
-                  { page: 'studio', area: 'entitlement_gate', element: 'recharge', hook_id: 'insufficient_balance_gate', entry_id: entryId, work_id: sanitizeV2EntityId(game.id) },
-                  { studio: 'game', workType: 'game' },
-                );
-                reportEntitlementGateClick('creative_studio', 'open_pricing', 'failure_card_topup', {
-                  entry_id: entryId, studio_id: 'game', modality: 'video', ...(safeAttributedGameId ? { game_id: safeAttributedGameId } : {}),
-                });
-                openMonetizationGate({
-                  ...trailerFailureGate, entryId, hookId: 'failure_card_topup', subGate: 'failure_topup',
-                  ...(safeAttributedGameId ? { gameId: safeAttributedGameId } : {}), onRecovered: () => startTrailer(true),
-                });
-              }}
-            >
-              {t('Top up or upgrade')}
-            </Button>
-          )}
-        </>}
+        )}
       </div>}
       {playable && !game.external && !mine && <footer className="om-game-actions" role="toolbar" aria-label={t('Game actions')}>
         {!game.multiplayer && <Button size="sm" variant="ghost" className="om-button h-auto" data-primary onClick={() => onRemix()}><RiAddLine size={16} />{t('Remix', undefined, 'game')}</Button>}
@@ -1898,7 +1863,7 @@ function GameProject({
             </div>
           : url ? (
             !mine && onFeedNext && onFeedPrevious ? (
-              <SectionErrorBoundary resetKey={gameFrameKey}>
+              <SectionErrorBoundary section="game-feed-stage" resetKey={gameFrameKey}>
                 <GameFeedStage
                   game={game}
                   previousGame={feedPreviousGame}

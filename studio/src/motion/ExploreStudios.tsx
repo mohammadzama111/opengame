@@ -739,13 +739,13 @@ function ExploreStudiosView({ pathname, ...props }: ExploreProps & { pathname: s
   const feed = showingCommunity && (
     <main className="om-explore" data-home-community>
       {workspaceRail && props.active && headerHost ? createPortal(backButton, headerHost) : backButton}
-      <SectionErrorBoundary resetKey={locale}><Suspense fallback={null}><HomeCommunity footer={footer} onOpenGame={id => openGame(id)} onOpenAgent={() => props.onBuildGameInSuperAgent ? props.onBuildGameInSuperAgent() : openGame()} /></Suspense></SectionErrorBoundary>
+      <SectionErrorBoundary section="explore-home-community" resetKey={locale}><Suspense fallback={null}><HomeCommunity footer={footer} onOpenGame={id => openGame(id)} onOpenAgent={() => props.onBuildGameInSuperAgent ? props.onBuildGameInSuperAgent() : openGame()} /></Suspense></SectionErrorBoundary>
     </main>
   );
   // Keep the scrolled News shelf mounted only when Community was opened from it.
   if (showingCommunity && !newsSource.current) return feed;
   const landing = <main ref={landingScrollRef} className="om-explore" hidden={showingCommunity} data-home-landing={isExploreHome || undefined} {...resolveExploreVisualAttrs(isExploreHome && !showingCommunity, prismLoaded, locale)}>
-    {isExploreHome && <SectionErrorBoundary resetKey={locale}><Suspense fallback={<div data-home-landing-placeholder="true" style={{ minHeight: '960px' }} aria-hidden="true" />}><HomeLanding showCampaignHero={showBlackFridayHero} modelsFirst={showHotGames} exploreConfig={exploreConfig} active={props.active} onExpireCampaign={expireHeroCampaign}
+    {isExploreHome && <SectionErrorBoundary section="explore-home-landing" resetKey={locale}><Suspense fallback={<div data-home-landing-placeholder="true" style={{ minHeight: '960px' }} aria-hidden="true" />}><HomeLanding showCampaignHero={showBlackFridayHero} modelsFirst={showHotGames} exploreConfig={exploreConfig} active={props.active} onExpireCampaign={expireHeroCampaign}
       onMarkGridCheckoutReturn={props.onMarkGridCheckoutReturn}
       onOpenModelHub={props.onModelHub} onOpenModel={target => props.onNavigate(target)}
       afterModelsSlot={showEditorialPicks ? (
@@ -758,29 +758,29 @@ function ExploreStudiosView({ pathname, ...props }: ExploreProps & { pathname: s
       ) : undefined}
       onOpenAgent={() => props.onOpenAgent ? props.onOpenAgent() : props.onBuildGameInSuperAgent?.()} /></Suspense></SectionErrorBoundary>}
     {isExploreHome ? <div className="om-discovery-page om-home-templates" ref={homeTemplatesRoot}>
-      {showFableBanner && <SectionErrorBoundary resetKey={locale}>
+      {showFableBanner && <SectionErrorBoundary section="explore-fable-games" resetKey={locale}>
         <ExploreFableGames bannerConfig={fableBannerConfig} onOpenGame={id => openGame(id)} onOpenCollection={props.onModelHub} />
       </SectionErrorBoundary>}
-      {gamesEnabled && <SectionErrorBoundary resetKey={locale}>
+      {gamesEnabled && <SectionErrorBoundary section="explore-home-game-shelf" resetKey={locale}>
         <HomeGameShelf active={props.active} leaderboardConfig={leaderboardConfig} onOpenGame={id => openGame(id)} onOpenAll={() => openGame(undefined, 'templates')} />
       </SectionErrorBoundary>}
-      {showSeedanceBanner && <SectionErrorBoundary>
+      {showSeedanceBanner && <SectionErrorBoundary section="explore-seedance-banner">
         <ExploreSeedanceBanner bannerConfig={seedanceBannerConfig} onNavigate={props.onNavigate} onOpenCollection={props.onModelHub} />
       </SectionErrorBoundary>}
-      <SectionErrorBoundary resetKey={locale}>
+      <SectionErrorBoundary section="explore-motion-template-shelf" resetKey={locale}>
         <MotionTemplateShelf root={homeTemplatesRoot} active={props.active} maxItems={8} onOpenSkill={props.onSkill} tracking={{ page: 'explore', area: 'explore_feed' }} />
       </SectionErrorBoundary>
       {props.onSelectDesignScene && props.onOpenDesignProject && (
         <Suspense fallback={null}>
-          <SectionErrorBoundary resetKey={locale}>
+          <SectionErrorBoundary section="explore-home-design-shelf" resetKey={locale}>
             <HomeDesignShelf active={props.active} onSelectDesignScene={props.onSelectDesignScene} onOpenProject={props.onOpenDesignProject} />
           </SectionErrorBoundary>
         </Suspense>
       )}
-      <SectionErrorBoundary resetKey={locale}>
+      <SectionErrorBoundary section="explore-skills-shelf" resetKey={locale}>
         <ExploreSkillsShelf home onSkill={props.onSkill} viewStateRef={props.viewStateRef} />
       </SectionErrorBoundary>
-      {gamesEnabled && <SectionErrorBoundary resetKey={locale}>
+      {gamesEnabled && <SectionErrorBoundary section="explore-home-news" resetKey={locale}>
         <DeferredNewsColumn onOpen={() => openGame(undefined, 'news')} onViewAll={openNews} />
       </SectionErrorBoundary>}
     </div> :     <div className="om-discovery-page">
@@ -788,7 +788,7 @@ function ExploreStudiosView({ pathname, ...props }: ExploreProps & { pathname: s
         {!showBlackFridayHero && <h1 className="om-explore-title">{t(!community && props.filters.medium ? mediaLabels[props.filters.medium] : 'Explore')}</h1>}
       </header>
       <div className="om-explore-sections" data-explore-home={isExploreHome}>
-        <SectionErrorBoundary key={locale + '/' + (community?.id ?? '')} resetKey={props.filters.medium}>
+        <SectionErrorBoundary section="explore-collection" key={locale + '/' + (community?.id ?? '')} resetKey={props.filters.medium}>
           <ExploreCollection firstPages={firstPages} community={community} blackFridayHero={showBlackFridayHero} {...props} />
         </SectionErrorBoundary>
       </div>

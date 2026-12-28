@@ -903,7 +903,11 @@ const CanvasInner: React.FC = () => {
       );
       if (structuralChanges.length === 0) return;
 
-      const nextRf = applyNodeChanges(structuralChanges, rfNodes);
+      // A worker refresh or another edit can land between render and drag
+      // delivery. Apply the delta to the live graph, never to a rendered list.
+      const live = useAppStore.getState().getActiveCanvas();
+      if (!live || live.id !== canvas?.id || live.projectId !== canvas.projectId) return;
+      const nextRf = applyNodeChanges<Node<CanvasNodeData>>(structuralChanges, live.nodes);
       const shouldPersist = structuralChanges.some(
         (c) =>
           (c.type === 'position' && c.dragging === false) ||
@@ -918,7 +922,7 @@ const CanvasInner: React.FC = () => {
       }));
       setNodes(mapped, shouldPersist);
     },
-    [canvasNodes, rfNodes, setNodes, setSelectedNodeIds],
+    [canvas, canvasNodes, setNodes, setSelectedNodeIds],
   );
 
   const handleEdgesChange = useCallback(
@@ -940,6 +944,7 @@ const CanvasInner: React.FC = () => {
 
       const otherChanges = changes.filter((c) => c.type !== 'select' && c.type !== 'remove');
       if (otherChanges.length === 0) return;
+      if (useAppStore.getState().getActiveCanvas()?.edges !== canvasEdges) return;
       const existingById = new Map(canvasEdges.map((e) => [e.id, e]));
       const nextRf = applyEdgeChanges(otherChanges, rfEdges);
       const mapped: CanvasEdge[] = nextRf.map((e) => {
@@ -1293,7 +1298,7 @@ const CanvasInner: React.FC = () => {
   }, [pushHistorySnapshot]);
 
   const handleAutoLayout = useCallback(() => {
-    if (canvasNodes.length === 0) return;
+    if (!canvasNodes.length || useAppStore.getState().getActiveCanvas()?.nodes !== canvasNodes) return;
     const beforePositions: Record<string, { x: number; y: number }> = {};
     for (const node of canvasNodes) {
       beforePositions[node.id] = finitePosition(node.position);
@@ -1317,6 +1322,7 @@ const CanvasInner: React.FC = () => {
       setLayoutUndoSnapshot(null);
       return;
     }
+    if (useAppStore.getState().getActiveCanvas()?.nodes !== canvasNodes) return;
     const { positions } = layoutUndoSnapshot;
     const restored = canvasNodes.map((node) => {
       const prev = positions[node.id];
@@ -1995,7 +2001,9 @@ const CanvasInner: React.FC = () => {
     dimsTick,
     measuredRef,
     reactFlow,
-    setNodes,
+    setNodes: useCallback((nodes, persist, recordHistory) => {
+      if (useAppStore.getState().getActiveCanvas() === canvas) setNodes(nodes, persist, recordHistory);
+    }, [canvas, setNodes]),
     dismissCanvasMenus,
     onAutoLayout: handleAutoLayout,
     isModalOpen,
