@@ -125,6 +125,34 @@ export function getAmrImageReferenceCap(modelId: unknown): number | undefined {
   return Object.hasOwn(AMR_IMAGE_REFERENCE_CAPS, modelId) ? AMR_IMAGE_REFERENCE_CAPS[modelId] : undefined;
 }
 
+/** Edit-capable image models accept references; video models with input images accept a first frame. */
+export function amrInputCapabilities(row: Record<string, unknown>, provider: 'opendesign' | 'account' = 'opendesign'): Partial<Model> {
+  const capabilities = row.capabilities && typeof row.capabilities === 'object' && !Array.isArray(row.capabilities) ? row.capabilities as Record<string, unknown> : undefined;
+  if (!capabilities) return {};
+  if (row.kind === 'image' && capabilities.max_input_images === 0) {
+    return {
+      nativeOptions: capabilities,
+      maxInputImages: 0,
+      ...(provider === 'opendesign' || capabilities.edits === true ? { supportsImageReference: false } : {}),
+    };
+  }
+  const max = Number.isInteger(capabilities.max_input_images) && (capabilities.max_input_images as number) > 0 ? capabilities.max_input_images as number : undefined;
+  if (row.kind === 'image' && capabilities.edits === true) {
+    const cap = max ?? (provider === 'opendesign' ? getAmrImageReferenceCap(row.model) ?? 1 : undefined);
+    return { nativeOptions: capabilities, supportsImageReference: true, ...(cap !== undefined ? { maxInputImages: cap } : {}) };
+  }
+  if (row.kind === 'video' && max) return { nativeOptions: capabilities, maxInputImages: max };
+  return { nativeOptions: capabilities, ...(provider === 'opendesign' && row.kind === 'image' && capabilities.edits === false ? { supportsImageReference: false } : {}) };
+}
+
+// OPEND-9705: Pilot validates a narrower Flare quality enum than some AMR catalogs.
+export const FLARE_TOOL_QUALITIES = ['low', 'medium'] as const;
+
+export function isFlareImage(model: Model): boolean {
+  return model.modality === 'image' && ['opendesign', 'account'].includes(model.provider)
+    && model.modelId === 'gpt-image-2.6-flare';
+}
+
 // ── 3. Video Missing-Field Fallbacks ─────────────────────────────────────────
 
 /**

@@ -30,7 +30,7 @@ export const ACCOUNT_OFFER: AccountOffer | null = {
   startsAt: '2026-11-19T00:00:00Z',
 };
 
-export const DEFAULT_CONSOLE_URL = 'https://open-design.ai';
+export const DEFAULT_CONSOLE_URL = 'https://open-design.ai/cloud';
 
 function subscriptionHandoff(baseOrigin: string): URL {
   const handoff = new URL('/auth/upgrade-handoff', baseOrigin);
@@ -98,11 +98,19 @@ export interface HostedSubscriptionAccount {
   appUserId?: string | null;
   consoleUrl?: string | null;
   activeWorkspace?: {
-    externalWorkspaceId?: string | null;
-    workspaceType?: 'personal' | 'team';
-    role?: 'owner' | 'admin' | 'editor' | 'viewer';
+    id?: string;
     name?: string;
+    role?: 'owner' | 'admin' | 'editor' | 'viewer';
+    workspaceType?: string | null;
+    externalWorkspaceId?: string | null;
   } | null;
+  workspaces?: Array<{
+    id?: string;
+    name?: string;
+    role?: 'owner' | 'admin' | 'editor' | 'viewer';
+    workspaceType?: string | null;
+    externalWorkspaceId?: string | null;
+  }>;
 }
 
 let hostedSubscriptionAccount: HostedSubscriptionAccount | null = null;

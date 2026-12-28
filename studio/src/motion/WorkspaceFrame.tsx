@@ -1,11 +1,14 @@
 import { WorkspaceSidebar } from './WorkspaceSidebar';
 import { captureReturnFocusTarget, focusReturnTarget, type ReturnFocusTarget } from './exploreViewState';
-import { useStudioDraftBoundary } from './useStudioDraftBoundary';
+import { RouteLoadingFallback } from '../router/RouteViewportSettings';
+import { beginGuestAction, verifyGuestLoginReturn } from './guestAction';
+import { useGuestLoginReturn, useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { preloadWorkspaceSurface } from './workspacePreload';
 import { motionLaneEnabled } from '../utils/motionLane';
 import { useNb3GiftJobRefresh } from './nb3GiftRefresh';
 import { queueSuperAgentHandoff } from './superAgentHandoff';
 import { type SuperAgentHandoffPayload } from '../../../shared/capability-hub';
+import { parseTvStudioWorkspaceSubPath } from '../../../shared/tv-studio-host';
 import { AuthRecoveryNotice } from './authRecovery';
 import { hostedPopupApi } from '../utils/hostedPopup';
 import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch, subscribePrivateStorageInvalidation } from './swrCache';
@@ -86,7 +89,7 @@ import { StudioToastViewport } from '../components/StudioToastViewport';
 import { clickMethod, trackStudioClick } from './editorTracking';
 import { reportCreativePageView } from './exploreTracking';
 import type { ScenarioId } from '../../../shared/scenarios';
-import { isWorkspacePageOpen, resolveNavTrackingPage, resolveRouteArrival, resolveV2PageArrival, resolveWorkspaceRouteRedirect, routeArrivalTarget } from '../router/routeRegistry';
+import { isWorkspacePageOpen, resolveNavTrackingPage, resolveRouteArrival, resolveV2PageArrival, resolveWorkspaceRouteDomain, resolveWorkspaceRouteRedirect, routeArrivalTarget } from '../router/routeRegistry';
 import { V2RouteContext, type V2RouteContextValue } from '../router/V2RouteContext';
 import { RouteViewport } from '../router/RouteViewport';
 import { OverlayLayer } from '../router/OverlayLayer';
@@ -123,14 +126,8 @@ type WorkspaceFrameProps = {
 
 export function WorkspaceFrame(props: WorkspaceFrameProps) {
   const inRouter = useInRouterContext();
-  if (!inRouter) {
-    return (
-      <StudioRouterProvider>
-        <WorkspaceFrameInner {...props} />
-      </StudioRouterProvider>
-    );
-  }
-  return <WorkspaceFrameInner {...props} />;
+  const frame = <WorkspaceFrameInner {...props} />;
+  return inRouter ? frame : <StudioRouterProvider>{frame}</StudioRouterProvider>;
 }
 
 function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blocked = false, message = '', saveState = '', onLibraryClose, onNavigate, onInvalidProject }: WorkspaceFrameProps) {
@@ -143,7 +140,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const workflowsEnabled = useCloudFeatureEnabled('workflows');
   const openAdsEnabled = useCloudFeatureEnabled('openAds');
   const designStudioEnabled = useCloudFeatureEnabled('designStudio');
-  const opendesignCloudEnabled = cloudDiskless && useCloudFeatureEnabled('opendesignCloud');
+  const opendesignCloudEnabled = cloudDiskless && isCloudFeatureEnabled('opendesignCloud', cloudDiskless);
   const brandKitEnabled = useCloudFeatureEnabled('brandKit');
   const soundEffectsEnabled = useCloudFeatureEnabled('soundEffects');
   const routerLocation = useLocation();
@@ -371,36 +368,55 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const closeBfBanner = useCallback(() => { dismissBannerToday(); setBfBannerShown(false); }, [setBfBannerShown]);
   const expireBfBanner = useCallback(() => setBfBannerShown(false), [setBfBannerShown]);
   const [projectQuery, setProjectQuery] = useState('');
-  useEffect(() => {
+  useLayoutEffect(() => {
     const activePage = settings
       ? `settings:${settings}`
       : assetsOpen
         ? 'assets'
         : skillsOpen
           ? 'skills'
-          : templatesPage
-            ? 'templates'
-            : page.notFound
-              ? 'not_found'
-              : page.motion
-              ? 'motion'
-              : page.explore
-                ? 'explore'
-                : page.modelOverview
-                  ? 'model_overview'
-                  : page.modelHub
-                    ? 'model_hub'
-                    : page.designScene
-                      ? 'design_scene'
-                      : page.studio || page.shortDrama
-                        ? 'creative_studio'
-                        : 'editor';
+          : page.plugins
+            ? 'plugins'
+            : templatesPage
+              ? 'templates'
+              : page.notFound
+                ? 'not_found'
+                : page.specialty?.id === 'tv'
+                  ? 'tv'
+                  : page.specialty?.id === 'game'
+                    ? 'game'
+                    : page.superAgent
+                      ? 'agent'
+                      : page.scenario
+                        ? `scenario:${page.scenario}`
+                        : page.scenarioHub
+                          ? 'scenario_hub'
+                          : page.workflowApps
+                            ? 'apps'
+                            : page.cinemaLanding
+                              ? 'cinema'
+                            : page.motion
+                              ? 'motion'
+                              : page.explore
+                                ? 'explore'
+                                : page.modelOverview
+                                  ? 'model_overview'
+                                  : page.modelHub
+                                    ? 'model_hub'
+                                    : page.designScene
+                                      ? 'design_scene'
+                                      : page.shortDrama
+                                        ? 'short_drama'
+                                        : page.studio
+                                          ? 'creative_studio'
+                                          : 'editor';
     setObservabilityContext({
       projectId: projectId ?? null,
       sessionId: sessionId ?? null,
       page: activePage,
+      domain: resolveWorkspaceRouteDomain(page, { templatesPage, standaloneMcp }),
     });
-  }, [projectId, sessionId, settings, assetsOpen, skillsOpen, templatesPage, page.notFound, page.motion, page.explore, page.modelOverview, page.modelHub, page.designScene, page.studio, page.shortDrama]);
+  }, [projectId, sessionId, page, templatesPage, standaloneMcp]);
   const editorActive = editorRoute && !connectionsOpen;
   const mobileEditorGate = phone && mobileViewport && editorRoute && !hostChrome;
   const desktopEditorVisible = editorRoute && !mobileEditorGate;
@@ -494,7 +510,11 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     return () => window.removeEventListener(MAGI2_MODAL_OPEN_EVENT, update);
   }, []);
   const [sourceUpdateAnchor, setSourceUpdateAnchor] = useState<HTMLElement | null>(null);
-  const { account: hostedAccount, refresh: refreshHostedAccount } = useAccountSummary({ eager: false });
+  const checkingLogin = useGuestLoginReturn();
+  const { account: hostedAccount, error: accountError, refresh: refreshHostedAccount } = useAccountSummary({ eager: checkingLogin });
+  useEffect(() => {
+    if (checkingLogin && (hostedAccount || accountError)) void verifyGuestLoginReturn(accountError ? null : hostedAccount);
+  }, [checkingLogin, hostedAccount, accountError]);
   useNb3GiftJobRefresh(cloudWeb && hostedAccount?.state === 'signed-in', refreshHostedAccount);
   const guestMode = cloudWeb && Boolean(workspace.authRequired);
   useEffect(() => {
@@ -555,12 +575,13 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       });
       return;
     }
-    persistDraft();
-    const loginUrl = buildLoginUrl(returnTo, intent.signInClickTracked && intent.entryId ? { hookId, entryId: intent.entryId } : reportSignInClick(hookId, 'entitlement_gate'));
+    const saved = persistDraft();
+    const attribution = intent.signInClickTracked && intent.entryId ? { hookId, entryId: intent.entryId } : reportSignInClick(hookId, 'entitlement_gate');
+    if (saved.action === 'create_brief') beginGuestAction(saved.idempotencyKey, attribution.entryId);
+    const loginUrl = buildLoginUrl(returnTo, attribution);
     void navigateToHostedLogin(loginUrl, { returnTo, hookId, action: intent.action });
   }, [cloudWeb]);
   const resumePendingDraft = useCallback(async (draft: AuthPendingDraft): Promise<boolean> => {
-    // Home drafts are restored by the original composer, never replayed.
     if (isHomeBriefDraftAction(draft.action)) return false;
     if (draft.action === 'game_reaction' || draft.action === 'game_favorite') {
       const GAME_INTERACTION_RESUME_TTL_MS = 5 * 60_000;
@@ -641,7 +662,6 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   useEffect(() => {
     const pending = readAuthPendingDraft();
     if (!pending?.autoResume) return;
-    // Home brief composers and GameStudio remix consume their own pending drafts once mounted & signed in.
     if (isHomeBriefDraftAction(pending.action) || pending.action === 'remix_game') return;
     const isGameDraft = pending.action === 'game_reaction' || pending.action === 'game_favorite';
     const hostedSignedOut =
@@ -1202,7 +1222,11 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const navStandaloneMcp = navPage.settings === 'mcp' && !navPage.mcpInSettings;
   const navSettings = navTemplatesPage || navStandaloneMcp ? null : navPage.settings;
   const navSuperAgentActive = navPage.superAgent && !navSettings && !navTemplatesPage;
-  const helpInSidebar = navPage.workflowApps || (narrow && (navSuperAgentActive || (!navSettings && !navTemplatesPage && navPage.specialty?.id === 'game')));
+  // The embedded TV hub owns the bottom-right Help button. Project canvases open in Agent.
+  const tvHubActive = opentvCloudEnabled && navPage.specialty?.id === 'tv'
+    && !navPage.skills && !navPage.settings && !navTemplatesPage && !parseTvStudioWorkspaceSubPath(navPage.tvPath);
+  const helpInSidebar = navPage.workflowApps || tvHubActive
+    || (narrow && (navSuperAgentActive || (!navSettings && !navTemplatesPage && navPage.specialty?.id === 'game')));
   const navCurrentPage = navTemplatesPage || navPage.explore || ((Boolean(navPage.modelHub) || Boolean(navPage.modelOverview)) && !navSettings) || (navPage.skills && !navSettings) ? 'explore' : navStandaloneMcp ? 'mcp' : (navPage.plugins && !navSettings) ? 'plugins' : navSuperAgentActive ? 'agent' : null;
   const navEditorRoute = !navStandaloneMcp && !navSettings && !isWorkspacePageOpen(navPage, navTemplatesPage);
   const navEditorActive = navEditorRoute && !navConnectionsOpen;
@@ -1533,7 +1557,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         </div>
       ) : null}>
       <MediaTabsHost.Provider value={mediaTabsHost}>
-      <RouteViewport
+      {checkingLogin ? <RouteLoadingFallback /> : <RouteViewport
         page={page}
         projectId={projectId}
         source={source}
@@ -1578,7 +1602,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         returnToExplore={returnToExplore}
         returnToSuperAgent={returnToSuperAgent}
         selectAssetRoute={selectAssetRoute}
-      />
+      />}
       </MediaTabsHost.Provider>
       </SessionActionsContext.Provider>
       <OverlayLayer {...overlaySharedProps} placement="in-workspace" />

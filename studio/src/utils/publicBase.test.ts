@@ -95,6 +95,8 @@ describe('with the public base element', () => {
       expect(location.href).toBe(origin + target);
       expect(publicUrl(studioHref(target))).toBe(target);
     }
+    expect(publicUrl('/studios/tv/projects/p1/canvas/c1?mode=edit#sec')).toBe('/studio/tv/projects/p1/canvas/c1?mode=edit#sec');
+    expect(studioHref('/studio/tv/projects/p1/canvas/c1?mode=edit#sec')).toBe('/studios/tv/projects/p1/canvas/c1?mode=edit#sec');
     expect(publicUrl('/mcp-setup?client=cursor')).toBe('/studio/mcp/?client=cursor');
     expect(studioHref('/studio/mcp/?client=cursor')).toBe('/mcp-setup?client=cursor');
     expect(publicUrl('/mcp')).toBe('/studio/_api/site/mcp');
@@ -136,7 +138,7 @@ describe('with the public base element', () => {
   });
 
   it('leaves same-origin public-site pages outside the Studio routes at the root', () => {
-    for (const value of ['/pricing/', '/about/', '/terms', '/privacy', '/zh/pricing', '/careers?team=design', `${origin}/pricing/`, `${origin}/about/`]) {
+    for (const value of ['/pricing', '/pricing/', '/pricing/team', '/about/', '/terms', '/privacy', '/zh/pricing', '/zh-cn/pricing', '/zh-cn/pricing/team', '/ja/pricing/', '/pt-br/pricing', '/careers?team=design', `${origin}/pricing/`, `${origin}/pricing/team`, `${origin}/ja/pricing/`, `${origin}/about/`]) {
       expect(publicUrl(value)).toBe(value);
     }
     expect(publicUrl(`${origin}/explore`)).toBe(`${origin}/studio/explore`);

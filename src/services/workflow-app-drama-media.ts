@@ -74,30 +74,36 @@ export async function advanceDramaShots(
   // locked line a second time or leave a partially submitted, mistimed batch.
   const submissions = existingShots.map((shot) => {
     if (shot.mediaJobId || shot.status !== 'pending' || shot.stage === 'recovery_only') return undefined;
-    const targetSec = currentPlan.sourceTimeline ? shot.durationSec : estimateNaturalShotDurationSec(
+    const fixedTiming = currentPlan.sourceTimeline || shot.promptEdited;
+    const targetSec = fixedTiming ? shot.durationSec : estimateNaturalShotDurationSec(
       { lines: shot.lines, dialogue: shot.dialogue, requestedDurationSec: shot.durationSec },
       scriptLang,
       currentPlan.timingVersion ?? 1,
     );
     const duration = snapVideoDurationToModel(targetSec, matchedVideoModel, turnaroundRef.length > 0);
-    if (currentPlan.sourceTimeline && duration.effectiveSec !== targetSec) {
+    if (!duration || (fixedTiming && duration.effectiveSec !== targetSec)) {
       throw new Error(`The selected model cannot render shot ${shot.index} at ${targetSec}s. Choose a model supporting the script timing.`);
     }
-    const references = product && !currentPlan.templateId
-      ? [...turnaroundRef, { ...product, role: 'reference' as const }]
-      : turnaroundRef;
+    const scene = run.input.sceneReference;
+    const references = [
+      ...turnaroundRef,
+      ...(product && !currentPlan.templateId ? [{ ...product, role: 'reference' as const }] : []),
+      ...(scene ? [{ ...scene, role: 'reference' as const }] : []),
+    ];
     const fittedLines =
-      !currentPlan.sourceTimeline && shot.lines?.length && duration.effectiveSec !== shot.durationSec
+      !fixedTiming && shot.lines?.length && duration.effectiveSec !== shot.durationSec
         ? fitBeatLinesToDuration(shot.lines, shot.durationSec, duration.effectiveSec)
         : undefined;
     const prompt = compileDramaAdVideoPrompt({
       plan: currentPlan,
+      aspectRatio,
       shot: fittedLines ? { ...shot, durationSec: duration.effectiveSec, lines: fittedLines } : shot,
       script: run.input.script,
       feedback: turnaroundFeedback,
       hasProductReference,
+      sceneReferenceIndex: scene ? references.length : undefined,
     });
-    return { ...duration, fittedLines, paramDuration: duration.paramDuration ?? (currentPlan.templateId ? targetSec : undefined), prompt, references };
+    return { ...duration, fittedLines, paramDuration: duration.paramDuration ?? (currentPlan.templateId || shot.promptEdited ? targetSec : undefined), prompt, references };
   });
   const updatedShots: WorkflowAppShotState[] = [];
   let traces = state.traces;
@@ -154,7 +160,7 @@ export async function advanceDramaShots(
           name: `${run.title} - ${shot.label} v${shotVersion}`,
           parameters: videoParams,
           ...(references.length > 0 ? { references } : {}),
-        }, currentPlan.templateId ? { preserveVideoParameters: true } : undefined),
+        }, currentPlan.templateId || shot.promptEdited || aspectRatio === '16:9' ? { preserveVideoParameters: true } : undefined),
       );
       if (result.state === 'queued' || result.state === 'running') {
         newActiveClips += 1;

@@ -4381,7 +4381,7 @@ button.om-sa-stream-title:hover:not(:disabled) {
   padding: 2px var(--motion-space-6);
 }
 
-.om-sa-image-checkerboard {
+.om-sa-image-viewport {
   flex: 1 1 auto;
   width: 100%;
   min-height: 0;
@@ -4392,15 +4392,14 @@ button.om-sa-stream-title:hover:not(:disabled) {
   padding: var(--motion-space-16);
   border-radius: var(--motion-radius-md);
   border: 1px solid var(--motion-border-subtle);
-  background-color: var(--motion-panel);
-  background-image: repeating-conic-gradient(var(--motion-inset) 0% 25%, var(--motion-panel) 0% 50%);
-  background-size: 20px 20px;
+  background: var(--motion-panel);
 }
 
-.om-sa-image-checkerboard img {
+.om-sa-image-viewport > img {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+  box-shadow: var(--motion-shadow-sm);
   transform-origin: center;
   transition: transform var(--motion-duration-fast) var(--motion-ease-out);
 }

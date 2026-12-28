@@ -1,6 +1,6 @@
 import { isCloudWebMode } from './entitlementModalBus';
 import { generationOptions } from '../../../shared/generation-options';
-import { hasFreeWalletMediaAccess, isModelRunnableOnProvider, type Model, type ProviderState } from '../../../shared/gateway';
+import { hasFreeWalletMediaAccess, isModelRunnableOnProvider, requiresImageSignupGrant, type Model, type ProviderState } from '../../../shared/gateway';
 import { providerRegistry, registeredProvider } from '../../../shared/provider-registry';
 import { openDesignImageReferenceCap, openDesignModelLabel, openDesignModels } from '../../../shared/opendesign-models';
 import { openDesignVideoModels, videoModelBadge, videoModelLabel } from '../../../shared/video-features';
@@ -225,4 +225,20 @@ export function generationMenuModels(models: Model[], providers: ProviderState[]
     const ready = family.variants.find(model => isModelRunnableOnProvider(model, providers));
     return { ...family, representative: ready ?? account, ready: Boolean(ready) };
   });
+}
+
+export function isModelFreeEntitled(model: Model, providers: readonly ProviderState[]): boolean {
+  if (!isModelRunnableOnProvider(model, providers)) return false;
+  const provider = providers.find(item => item.id === model.provider);
+  return provider?.mediaEntitlement === 'included' || Boolean(provider?.entitledModelIds?.includes(model.id));
+}
+
+// Scenario and timeline cannot pin grant funding. Only fall back to plan badges for legacy catalogs.
+export function scopedImageAccess(model: Model, providers: readonly ProviderState[]): boolean | undefined {
+  if (model.modality !== 'image' || model.provider !== 'opendesign' || model.source !== 'live') return undefined;
+  const provider = providers.find(item => item.id === model.provider);
+  if (provider?.mediaEntitlement !== 'included' && provider?.mediaEntitlement !== 'not-included') return undefined;
+  if (provider.signupGrantOnlyModelIds === undefined && model.imageAccess === undefined
+    && !provider.entitledModelIds?.includes(model.id)) return undefined;
+  return isModelRunnableOnProvider(model, providers) && !requiresImageSignupGrant(model, provider);
 }

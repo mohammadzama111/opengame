@@ -8,6 +8,7 @@ import { SESSION_COOKIE_NAME, createBrowserSession } from '../../src/auth/index.
 import { AmrIdentityClient } from '../../src/auth/amr-identity.ts';
 import { OpenDesignModelGateway } from '../../src/services/opendesign-adapter.ts';
 import { generateDeterministicPng } from '../../src/services/mock-model-adapter.ts';
+import { clearMediaBalanceCircuit, isMediaBalanceCircuitOpen, tripMediaBalanceCircuit } from '../../src/services/media-balance-circuit.ts';
 import { processMediaGenerateJob } from '../../src/workers/media-generate.ts';
 import { accountPaths, phaseOneCallPath } from '../../gateway/account-paths.ts';
 import { registerAuthCacheCases } from './auth-cache-api-cases.ts';
@@ -55,16 +56,19 @@ function registerSignupGrantCases(createApiFixture: typeof createFixture, logger
     const enqueue = t.mock.method(queues, 'enqueueMediaGenerate', async () => undefined);
     const models = await gateway.listMediaModels({ workspaceId });
     t.mock.method(gateway, 'listMediaModels', async () => models.map(m => ({ ...m, source: 'live', maxInputImages: 1 })));
+    let imageToImage = false;
     let exhausted = false;
     let included = false;
+    let hasWalletBalance = false;
     let reads = 0;
     Object.assign(gateway, { getBillingSummary: async () => {
       reads++;
       return {
-        plan: included ? 'plus' : 'free', mediaEntitlement: included ? 'included' : 'not-included', hasBalance: !exhausted,
+        plan: included ? 'plus' : 'free', mediaEntitlement: included ? 'included' : 'not-included', hasBalance: hasWalletBalance || !exhausted, hasWalletBalance,
         signupGrantUsage: {
           enabled: true, defaultImageModelId: 'mock-image-1',
           models: [{ publicModelId: 'mock-image-1', requestKind: 'image_generations',
+            ...(imageToImage ? { imageToImage, maxInputImages: 1, maxOutputImages: 1 } : {}),
             parameters: { size: { defaultValue: '1K', allowedValues: ['1K'] } },
           }],
           status: exhausted ? 'exhausted' : 'active', balanceUsd: exhausted ? '0' : '0.02', expiresAt: null,
@@ -120,9 +124,11 @@ function registerSignupGrantCases(createApiFixture: typeof createFixture, logger
     assert.match(ordinary.content[0].text, /size: 1K .default: 1K/);
     assert.equal(enqueue.mock.callCount(), 2);
     included = true;
+    hasWalletBalance = true;
     const paidLarge = await generate(larger);
     assert.ok(!paidLarge.isError, JSON.stringify(paidLarge));
     included = false;
+    hasWalletBalance = false;
     assert.equal((pgClient.rows('jobs')[2].input_payload as Record<string, unknown>).requireSignupGrant, undefined);
     assert.equal(enqueue.mock.callCount(), 3);
     const versionEdit = { requestId: 'version-edit', assetId, parentVersionId: versionId };
@@ -135,12 +141,55 @@ function registerSignupGrantCases(createApiFixture: typeof createFixture, logger
     assert.equal(payload.parentVersionId, versionId);
     assert.equal(enqueue.mock.callCount(), 4);
     included = true;
+    hasWalletBalance = true;
     const paid = await generate({ requestId: 'paid-with-active-grant' });
     assert.ok(!paid.isError, JSON.stringify(paid));
     assert.equal((pgClient.rows('jobs')[4].input_payload as Record<string, unknown>).requireSignupGrant, undefined);
     const explicit = await generate({ requestId: 'explicit-grant-only', requireSignupGrant: true });
     assert.ok(!explicit.isError, JSON.stringify(explicit));
     assert.equal((pgClient.rows('jobs')[5].input_payload as Record<string, unknown>).requireSignupGrant, true);
+
+    const references = [{ assetId, versionId }];
+    const pinned = { requestId: 'pinned-grant', references, requireSignupGrant: true };
+    assert.equal((await generate(pinned)).isError, true, 'legacy offers cannot fund pinned inputs');
+    imageToImage = true;
+    const ordinaryPaid = await generate({ requestId: 'paid-reference', references });
+    assert.ok(!ordinaryPaid.isError, JSON.stringify(ordinaryPaid));
+    assert.equal((pgClient.rows('jobs')[6].input_payload as Record<string, unknown>).requireSignupGrant, undefined);
+    included = false;
+    hasWalletBalance = false;
+    for (const requireSignupGrant of [true, false]) {
+      for (const extra of [{ parameters: { images: ['raw'] } }, { parameters: { n: 2 } },
+        { references: [...references, ...references] }, { parameters: { resolution: '2K', aspect_ratio: '16:9' } }]) {
+        const invalid = await generate({ ...pinned, requireSignupGrant, ...extra });
+        assert.equal(invalid.isError, true, JSON.stringify(invalid));
+      }
+    }
+    assert.equal(enqueue.mock.callCount(), 7);
+    await tripMediaBalanceCircuit(workspaceId);
+    t.after(() => clearMediaBalanceCircuit(workspaceId));
+    const pinnedJob = await generate(pinned);
+    assert.ok(!pinnedJob.isError, JSON.stringify(pinnedJob));
+    const auto = await generate({ requestId: 'implicit-pinned', references });
+    assert.ok(!auto.isError, JSON.stringify(auto));
+    assert.equal(await isMediaBalanceCircuitOpen(workspaceId), true);
+    included = true;
+    const blockedPaid = await generate({ requestId: 'blocked-paid', references });
+    assert.equal(blockedPaid.structuredContent.error.status, 402);
+    included = false;
+    await clearMediaBalanceCircuit(workspaceId);
+    for (const row of pgClient.rows('jobs').slice(7)) {
+      const job = row.input_payload as { requireSignupGrant: boolean; references: { versionId: string }[] };
+      assert.equal(job.requireSignupGrant, true);
+      assert.equal(job.references[0].versionId, versionId);
+    }
+    exhausted = true;
+    const replayReads = reads;
+    assert.equal((await generate(pinned)).structuredContent.job.id, pinnedJob.structuredContent.job.id);
+    assert.equal(reads, replayReads);
+    assert.equal((await generate({ ...pinned, references: [] })).isError, true);
+    assert.equal((await generate({ ...pinned, requestId: 'exhausted-pinned' })).isError, true);
+    assert.equal(enqueue.mock.callCount(), 9);
   });
 
   it('serves the hosted signup offer anonymously and refreshes the same AMR gift after an image job', async (t) => {
@@ -204,7 +253,7 @@ function registerSignupGrantCases(createApiFixture: typeof createFixture, logger
       assert.equal(c.req.header('x-vela-product-app-user-id'), appUserId);
       return c.json({
         models: [{
-          model: defaultModel.modelId, kind: 'image',
+          model: defaultModel.modelId, kind: 'image', image_access: 'grant',
           capabilities: { quality: { values: ['low', 'high'], default: 'low' }, sizes: ['1024x1024'], edits: false, max_input_images: 0 },
         }],
       });
@@ -292,16 +341,21 @@ function registerSignupGrantCases(createApiFixture: typeof createFixture, logger
       db, storage, library, eventBus, gateway, logger: logger, workerId: 'signup-media-test',
       generateThumbnailBuffer: async () => null,
     };
-    async function generate(quality: string, requestId = `signup-image-${quality}`) {
+    async function generate(quality: string, requestId = `signup-image-${quality}`, pinned = true) {
       const response = await app.request(phaseOneCallPath, {
         method: 'POST',
         headers: { ...headers, Origin: config.APP_PUBLIC_ORIGIN, 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: externalMediaTools[1].name, channel: 'gui', arguments: { action: 'generate',
           modality: 'image', model: `opendesign:${defaultModel.modelId}`, prompt: 'Yellow flower',
-          requestId, requireSignupGrant: true, parameters: { size: '1024x1024', quality },
+          requestId, ...(pinned ? { requireSignupGrant: true } : {}), parameters: { size: '1024x1024', quality },
         } }),
       });
       const body = await response.json();
+      if (!pinned) {
+        assert.equal(response.status, 403, JSON.stringify(body));
+        assert.match(JSON.stringify(body), /signup_grant_restricted/);
+        return { state: 'restricted' };
+      }
       if (quality === 'high') {
         assert.equal(response.status, 403, JSON.stringify(body));
         assert.match(JSON.stringify(body), /quality: low .default: low/);
@@ -312,6 +366,9 @@ function registerSignupGrantCases(createApiFixture: typeof createFixture, logger
       return processMediaGenerateJob(worker, 'generate_media', { jobId: body.job.id, workspaceId });
     }
 
+    assert.equal((await generate('low', 'missing-grant-pin', false)).state, 'restricted');
+    assert.equal(pgClient.rows('jobs').length, 0);
+    assert.equal(submitted, 0);
     assert.equal((await generate('low')).state, 'completed');
     const updated = await app.request(accountPaths.refreshSummary, { headers });
     assert.equal(updated.status, 200);

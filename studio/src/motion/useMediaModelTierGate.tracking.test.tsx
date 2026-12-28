@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
+import type { Model, ProviderState } from '../../../shared/gateway';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n/I18n';
@@ -51,14 +52,16 @@ describe('useMediaModelTierGate resolution tracking 2.0', () => {
   let latestGate: ReturnType<typeof useMediaModelTierGate> | null = null;
 
   function Harness({
+    providers = [],
     studioId = 'ads',
     open = true,
   }: {
+    providers?: ProviderState[];
     studioId?: string;
     open?: boolean;
   }) {
     const gate = useMediaModelTierGate({
-      providers: [],
+      providers,
       studioId,
       modality: 'image',
       open,
@@ -83,6 +86,31 @@ describe('useMediaModelTierGate resolution tracking 2.0', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+  });
+
+  it('uses ordinary scoped image permissions for both badges and selection in Quick Media', () => {
+    const paid: Model = {
+      id: 'opendesign:seedream-5.5', modelId: 'seedream-5.5', provider: 'opendesign',
+      label: 'Seedream 5.5', modality: 'image', mode: 'text-to-image', source: 'live', imageAccess: 'catalog',
+    };
+    const grant: Model = { ...paid, id: 'opendesign:grant', modelId: 'grant', label: 'Grant', imageAccess: 'grant' };
+    const excluded: Model = { ...paid, id: 'opendesign:excluded', modelId: 'excluded', label: 'Excluded' };
+    const providers: ProviderState[] = [{
+      id: 'opendesign', label: 'OpenDesign', credentialSource: 'environment', available: true, configured: true,
+      plan: 'plus', mediaEntitlement: 'included', entitledModelIds: [paid.id, grant.id],
+      signupGrantOnlyModelIds: [grant.id], signupGrantState: 'active',
+    }];
+    act(() => root.render(<I18nProvider><Harness providers={providers} /></I18nProvider>));
+    expect(latestGate!.resolveTier(paid)).toEqual({ locked: false, badge: null });
+    expect(latestGate!.resolveTier(grant).locked).toBe(true);
+    expect(latestGate!.resolveTier(excluded).locked).toBe(true);
+    const choose = vi.fn();
+    latestGate!.handleSelectModel(paid.id, paid, [paid, grant, excluded], choose);
+    expect(choose).toHaveBeenCalledExactlyOnceWith(paid.id, paid);
+
+    useIsKnownCloudGuest.mockReturnValue(true);
+    act(() => root.render(<I18nProvider><Harness providers={providers} /></I18nProvider>));
+    expect(latestGate!.resolveTier(paid).locked).toBe(true);
   });
 
   it('emits one paired element_viewed and element_clicked and propagates the exact entry_id to openResolutionGate', () => {

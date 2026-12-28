@@ -68,7 +68,7 @@ export function DramaAdModals({
   onCloseLightbox,
 }: DramaAdModalsProps) {
   const { t } = useI18n();
-  const exportTreePreview = buildExportTreePreview(selectedRun, exportIncludes);
+  const exportTreePreview = buildExportTreePreview(selectedRun, exportIncludes, t);
 
   return (
     <>

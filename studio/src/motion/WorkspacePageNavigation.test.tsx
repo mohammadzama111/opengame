@@ -694,7 +694,7 @@ it('navigates the merged TV and Motion tabs and keeps the standalone gallery sep
     expect(location.pathname + location.search + location.hash).toBe('/studio/motion/?src=a%20b&src=c#demo');
     expect(page()).toMatchObject({ superAgent: true, superAgentMode: 'motion', motion: false });
     expect(container.querySelector('.om-sa-motion-tabs')).toBeTruthy();
-    await click('Short Drama Studio');
+    await click('Film & Drama');
     expect(location.pathname).toBe('/studio/tv/');
     expect(page().specialty?.id).toBe('tv');
     await click('Motion Studio');
@@ -2708,7 +2708,7 @@ it('surfaces Game Studio on home through the top bar, the deduplicated game shel
   await act(async () => feed().querySelector<HTMLButtonElement>('.om-home-agent button[aria-label="Send"]')!.click());
   expect(page().superAgent).toBe(true);
   expect(location.pathname).toBe('/agent');
-  await waitForMount(() => container.querySelector('.om-sa-stream[data-mode="game"]'), 'Game mode');
+  await waitForMount(() => container.querySelector('.om-sa-stream[data-mode="design"]'), 'Design mode');
   expect(container.querySelector('.om-sa-composer-editor')?.textContent).toBe(HOME_PLACEHOLDER_PROMPTS[1]);
   expect(fetcher.mock.calls.some(([url, init]) => /\/(runs|chat|messages)/.test(String(url)) && init?.method === 'POST')).toBe(false);
 });

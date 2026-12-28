@@ -12,7 +12,6 @@ import {
   isPricingRedirectPath,
   type AppRouteHandle,
 } from './createAppRouter';
-import { renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
 import { RESERVED_BACKEND_PREFIXES } from '../../../shared/spa-routes';
 import { resolveLegacyQueryRedirect } from './LegacyQueryRedirect';
 import { initialLandingPage } from './initialExplore';
@@ -29,7 +28,10 @@ import {
   workspaceHistoryIndex,
   writeWorkspaceHistory,
 } from '../utils/workspaceHistory';
-import { I18nProvider, ensureLocaleLoaded } from '../i18n/I18n';
+import { I18nProvider, ensureLocaleLoaded, useI18n } from '../i18n/I18n';
+import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
+import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -46,6 +48,10 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  setCloudFeatureOverridesForTest(null);
+  setCachedCloudDisklessMode(null);
+  document.head.querySelectorAll('meta[name="od-public-base"]').forEach(node => node.remove());
+  resetPublicBaseCache();
   vi.restoreAllMocks();
   history.replaceState(null, '', '/');
 });
@@ -103,7 +109,13 @@ describe('createAppRouter semantic route handles', () => {
     ['/mcp-setup/claude', 'mcp', false, true],
     ['/pricing', 'explore', false, true],
     ['/en/pricing', 'explore', false, true],
+    ['/zh-cn/pricing', 'explore', false, true],
+    ['/pt-br/pricing', 'explore', false, true],
+    ['/Pricing', 'not-found', false, true],
+    ['/JA/pricing', 'not-found', false, true],
     ['/en/studios/agent', 'agent', true, true],
+    ['/zh-cn/studios/game', 'agent', true, true],
+    ['/JA/studios/game', 'not-found', false, true],
     ['/templates', 'templates', false, true],
     ['/editor', 'editor', true, false],
     ['/editor/proj-123', 'editor', true, false],
@@ -168,6 +180,9 @@ describe('createAppRouter semantic route handles', () => {
     expect(isPricingRedirectPath('/pricing')).toBe(true);
     expect(isPricingRedirectPath('/pricing/')).toBe(true);
     expect(isPricingRedirectPath('/zh/pricing')).toBe(true);
+    expect(isPricingRedirectPath('/ja/pricing')).toBe(true);
+    expect(isPricingRedirectPath('/pt-br/pricing')).toBe(true);
+    expect(isPricingRedirectPath('/pt-BR/pricing')).toBe(true);
     expect(isPricingRedirectPath('/en/pricing')).toBe(true);
     expect(isPricingRedirectPath('/unknown/pricing')).toBe(false);
     expect(isPricingRedirectPath('/studios/agent')).toBe(false);
@@ -175,8 +190,266 @@ describe('createAppRouter semantic route handles', () => {
     expect(isLocalizedStudioRedirectPath('/en/studios/agent')).toBe(true);
     expect(isLocalizedStudioRedirectPath('/zh/studios/tv')).toBe(true);
     expect(isLocalizedStudioRedirectPath('/ja/studios/game')).toBe(true);
+    expect(isLocalizedStudioRedirectPath('/pt-br/studios/tv')).toBe(true);
     expect(isLocalizedStudioRedirectPath('/studios/agent')).toBe(false);
     expect(isLocalizedStudioRedirectPath('/xx/studios/agent')).toBe(false);
+  });
+
+  it('redirects localized studio routes in place and updates locale, including merged-site paths', async () => {
+    await ensureLocaleLoaded('ja');
+    await ensureLocaleLoaded('zh-CN');
+    let observedHref = '';
+    let observedLocale = '';
+    function Probe() {
+      const loc = useLocation();
+      const { locale } = useI18n();
+      observedHref = `${loc.pathname}${loc.search}${loc.hash}`;
+      observedLocale = locale;
+      return null;
+    }
+
+    await act(async () =>
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/ja/studios/game?tab=1#top']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/studios/game?tab=1#top');
+    expect(observedLocale).toBe('ja');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    // /en/studios/agent normalizes to canonical /agent (and preserves nested chat path)
+    await act(async () =>
+      root.render(
+        <I18nProvider key="agent-direct" initialLocale="ja">
+          <StudioRouterProvider memory initialEntries={['/en/studios/agent/chat-1?a=1#h']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/agent/chat-1?a=1#h');
+    expect(observedLocale).toBe('en');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    // Lowercase zh-cn prefix resolves identically to zh-CN
+    await act(async () =>
+      root.render(
+        <I18nProvider key="zh-cn-direct" initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/zh-cn/studios/game']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/studios/game');
+    expect(observedLocale).toBe('zh-CN');
+
+    // Unknown localized studio redirects directly to /404 without mutating locale
+    await act(async () =>
+      root.render(
+        <I18nProvider key="unknown-studio" initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/ja/studios/unknown-foo']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/404');
+    expect(observedLocale).toBe('en');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio',
+        authPrefix: '/studio',
+        assetPrefix: '/studio',
+      }),
+    );
+    resetPublicBaseCache();
+
+    await act(async () =>
+      root.render(
+        <I18nProvider key="merged" initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/ja/studios/tv/projects/p1/canvas/c1?mode=edit#sec']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/tv/projects/p1/canvas/c1?mode=edit#sec');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    await act(async () =>
+      root.render(
+        <I18nProvider key="merged-agent" initialLocale="ja">
+          <StudioRouterProvider memory initialEntries={['/en/studios/agent']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/agent');
+    expect(observedLocale).toBe('en');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    await act(async () =>
+      root.render(
+        <I18nProvider key="merged-motion" initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/ja/studios/agent?ref=a%20b&mode=motion#demo']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/motion/?ref=a%20b#demo');
+    expect(observedLocale).toBe('ja');
+    expect(workspaceHistoryIndex()).toBe(0);
+  });
+
+  it('rewrites PricingRedirectRoute hosted upgrade handoff through publicUrl on the merged host', async () => {
+    const replaceSpy = vi.fn();
+    vi.stubGlobal('location', Object.assign(new URL('/studio/pricing', location.origin), { replace: replaceSpy }));
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio/_api/site',
+        authPrefix: '/studio/_api/game',
+        assetPrefix: '/studio-assets/game/b1',
+      }),
+    );
+    resetPublicBaseCache();
+    setCachedCloudDisklessMode(true);
+    try {
+      await act(async () =>
+        root.render(
+          <I18nProvider initialLocale="en">
+            <StudioRouterProvider memory initialEntries={['/ja/pricing']}>
+              <div>Shell</div>
+            </StudioRouterProvider>
+          </I18nProvider>,
+        ),
+      );
+      expect(replaceSpy).toHaveBeenCalledTimes(1);
+      const destination = new URL(replaceSpy.mock.calls[0][0], location.origin);
+      expect(destination.pathname).toBe('/studio/_api/game/auth/upgrade-handoff');
+      expect(destination.searchParams.get('targetPath')).toBe('/ja/pricing');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('matches merged-site /tv and /tv/* routes with tv keepAlive handles', async () => {
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio',
+        authPrefix: '/studio',
+        assetPrefix: '/studio',
+      }),
+    );
+    resetPublicBaseCache();
+
+    for (const pathname of ['/tv', '/tv/', '/tv/projects/p1/canvas/c1']) {
+      let leafHandle: AppRouteHandle | undefined;
+      function Inspector() {
+        const matches = useMatches();
+        leafHandle = matches.at(-1)?.handle as AppRouteHandle | undefined;
+        return null;
+      }
+      const router = createAppRouter(<Inspector />, { memory: true, initialEntries: [pathname] });
+      try {
+        await act(async () => root.render(<RouterProvider router={router} />));
+        expect(leafHandle, pathname).toMatchObject({ id: 'tv', keepAlive: true, standalone: true });
+      } finally {
+        router.dispose();
+      }
+    }
+  });
+
+  it('redirects /short-drama to /studios/tv (or /tv/ on merged site) only when opentvCloud is enabled', async () => {
+    let observedHref = '';
+    let observedState: unknown = null;
+    function Probe() {
+      const loc = useLocation();
+      observedHref = `${loc.pathname}${loc.search}${loc.hash}`;
+      observedState = loc.state;
+      return null;
+    }
+
+    // opentvCloud disabled in cloud mode: stay on /short-drama and resolve legacy ?page=short-drama to /short-drama
+    setCachedCloudDisklessMode(true);
+    setCloudFeatureOverridesForTest({ opentvCloud: false });
+    expect(resolveLegacyQueryRedirect('/', '?page=short-drama&from=legacy#h')).toBe('/short-drama?from=legacy#h');
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider memory initialEntries={['/short-drama?from=nav#s1']}>
+          <Probe />
+        </StudioRouterProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/short-drama?from=nav#s1');
+
+    // opentvCloud enabled: replace-navigate to /studios/tv preserving search, hash, and state without mounting shell on /short-drama
+    setCloudFeatureOverridesForTest({ opentvCloud: true });
+    expect(resolveLegacyQueryRedirect('/', '?page=short-drama&from=legacy#h')).toBe('/studios/tv?from=legacy#h');
+    const seenShellPaths: string[] = [];
+    function ShellProbe() {
+      const loc = useLocation();
+      seenShellPaths.push(loc.pathname);
+      observedHref = `${loc.pathname}${loc.search}${loc.hash}`;
+      observedState = loc.state;
+      return null;
+    }
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider key="enabled" memory initialEntries={['/explore']}>
+          <ShellProbe />
+        </StudioRouterProvider>,
+      ),
+    );
+    await act(async () => {
+      await navigateWorkspaceHistory('/short-drama?from=nav&x=1#s1', false, {
+        page: { href: `${location.origin}/explore`, index: 0 },
+        settings: null,
+      });
+    });
+    expect(observedHref).toBe('/studios/tv?from=nav&x=1#s1');
+    expect(seenShellPaths).not.toContain('/short-drama');
+    expect(workspaceHistoryIndex()).toBe(1);
+    expect(readLocationWorkspaceSource(observedState)?.href).toBe(`${location.origin}/explore`);
+
+    // opentvCloud enabled with merged-site basename: replace-navigate to /tv/
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio',
+        authPrefix: '/studio',
+        assetPrefix: '/studio',
+      }),
+    );
+    resetPublicBaseCache();
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider key="merged-enabled" memory initialEntries={['/short-drama?from=merged#h']}>
+          <Probe />
+        </StudioRouterProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/tv/?from=merged#h');
+    expect(workspaceHistoryIndex()).toBe(0);
   });
 });
 

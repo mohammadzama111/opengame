@@ -1,13 +1,54 @@
+import { directorCast, directorReadings, directorSlots, withDirectorVoices } from './workflow-app-drama-casting.ts';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { commerceSchedule, isTemplateExample } from '../../shared/drama-ad-template.ts';
+import { commerceSchedule, fitCommerceSchedule } from '../../shared/drama-ad-template.ts';
+import { incompatibleDramaClip } from '../../shared/drama-ad-video.ts';
+import type { Model } from '../../shared/gateway.ts';
 import { isDramaVoiceOnly } from '../../shared/drama-ad-timeline.ts';
-import type { WorkflowAppDramaPlan } from '../../shared/workflow-apps.ts';
+import type { WorkflowAppDramaAdConfig, WorkflowAppDramaPlan } from '../../shared/workflow-apps.ts';
 import { dialogueFromBeatLines, estimateDramaSpeechSeconds, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
 import { buildSrtFromBeats, type WorkflowAppLlmPlanInput } from './workflow-app-runner-helpers.ts';
 
 const director = fileURLToPath(new URL('./commerce-dialogue/bridge.py', import.meta.url));
 type Schedule = NonNullable<ReturnType<typeof commerceSchedule>>;
+
+function templateVideo(models: readonly Model[], cfg: WorkflowAppDramaAdConfig) {
+  const video = models.find(m => m.modality === 'video' && m.modelId === cfg.videoModel);
+  if (!video || !['9:16', '16:9'].includes(cfg.aspectRatio)) {
+    throw new Error(`The selected model is unavailable for the ${cfg.aspectRatio} template. Choose another model.`);
+  }
+  return video;
+}
+
+export function checkTemplateModel(
+  models: readonly Model[], cfg: WorkflowAppDramaAdConfig, shots: readonly { durationSec: number }[],
+): void {
+  const issue = incompatibleDramaClip(templateVideo(models, cfg), shots, cfg.aspectRatio);
+  if (issue !== undefined) {
+    const reason = issue === 0 ? 'use a cast reference for this aspect ratio' : `render ${issue}s clips`;
+    throw new Error(`The selected video model cannot ${reason}. Choose another model before generating.`);
+  }
+}
+
+/** Refuse a changed clip count or duration before a paid call, even after a catalog refresh. */
+export function verifyDramaEstimate(estimate: readonly number[], shots: readonly { durationSec: number }[]): void {
+  if (estimate.length !== shots.length || shots.some((shot, i) => shot.durationSec !== estimate[i])) {
+    throw new Error('The video estimate changed. Review the new clip count and price before generating.');
+  }
+}
+
+export function confirmTemplateEstimate(
+  schedule: Schedule, models: readonly Model[], cfg: WorkflowAppDramaAdConfig, estimate?: readonly number[],
+  capped?: Schedule,
+): Schedule {
+  if (estimate) {
+    schedule = fitCommerceSchedule(schedule, templateVideo(models, cfg), cfg.aspectRatio) ?? capped ?? schedule;
+    verifyDramaEstimate(estimate, schedule.timeline.shots);
+  }
+  checkTemplateModel(models, cfg, schedule.timeline.shots);
+  return schedule;
+}
+
 interface DirectedPlan {
   title: string;
   cast: string;
@@ -40,14 +81,17 @@ async function invoke<T>(data: object): Promise<T> {
   });
 }
 
-function toPlan({ timeline, templateId, maxClipSec }: Schedule, plan: DirectedPlan, modelUsed?: string, delivery: string[] = []): WorkflowAppDramaPlan {
+function toPlan(
+  { timeline, templateId, durationChoicesSec, maxClipSec }: Schedule,
+  plan: DirectedPlan, aspectRatio: string, modelUsed: string, delivery: string[],
+): WorkflowAppDramaPlan {
   if (plan.scenes.length !== timeline.shots.length || plan.videos.length !== plan.scenes.length) {
     throw new Error('Director scene count changed. Review the script before generating.');
   }
   const beats = plan.scenes.map((scene, i) => {
     const { durationSec, lines } = timeline.shots[i];
     const video = plan.videos[i];
-    if (scene.duration !== durationSec || video.duration !== durationSec || video.ratio !== '9:16' ||
+    if (scene.duration !== durationSec || video.duration !== durationSec || video.ratio !== aspectRatio ||
         lines.length !== scene.lines.length || lines.some((line, j) =>
           line.text !== scene.lines[j].text || line.startSec !== scene.lines[j].start)) {
       throw new Error('Director timing differs from the preview. Review the script before generating.');
@@ -61,18 +105,12 @@ function toPlan({ timeline, templateId, maxClipSec }: Schedule, plan: DirectedPl
   return {
     templateId, title: plan.title, visualStyle: plan.videos[0].prompt.split('。')[0],
     turnaroundPrompt: plan.cast, continuityNote: plan.continuity, lockedKeywords: plan.keywords,
-    sourceTimeline: true, timingVersion: 2, timingMode: timeline.timingMode,
-    ...(maxClipSec ? { maxClipSec } : {}),
-    modelUsed,
+    sourceTimeline: true, timingVersion: 2, timingMode: timeline.timingMode, modelUsed,
+    ...(durationChoicesSec && { durationChoicesSec }),
+    ...(maxClipSec && { maxClipSec }),
     characters: timeline.roles.map(name => ({ name, appearance: '', wardrobe: '' })),
     beats, srt: buildSrtFromBeats(beats, plan.keywords),
   };
-}
-
-export async function authoredDramaPlan(script: string, note?: string): Promise<WorkflowAppDramaPlan | undefined> {
-  if (!isTemplateExample(script, note)) return undefined;
-  const schedule = commerceSchedule(script)!;
-  return toPlan(schedule, await invoke<DirectedPlan>({ script, example: true }));
 }
 
 // The template times entire turns. Divide only the available speaking window
@@ -126,32 +164,57 @@ function guidePacing(shots: Schedule['timeline']['shots']): string[] {
   });
 }
 
+function lockedScenes(timeline: Schedule['timeline']) {
+  return timeline.shots.map(shot => ({
+    duration: shot.durationSec,
+    lines: shot.lines.map(line => ({
+      text: line.text, start: line.startSec,
+      speaker: line.offscreen && !isDramaVoiceOnly(line.speaker) ? loadDramaAdDirectorSkill().meta.zh.offscreenPrefix + line.speaker : line.speaker,
+    })),
+  }));
+}
+
 /** Keep AMR Pilot as the only planner transport. The template owns both sides of the JSON contract. */
 export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
   const schedule = input.commerce;
-  if (!schedule || schedule.templateId === 'commerce-dialogue/yam-v1') return undefined;
-  const locked = schedule.templateId === 'commerce-dialogue/locked' ? schedule.timeline.shots.map(shot => ({
+  if (!schedule) return undefined;
+  const locked = directorSlots(schedule.timeline).map(shot => ({
     duration: shot.durationSec,
-    lines: shot.lines.map(line => ({
-      actor: line.speaker, offscreen: Boolean(line.offscreen), text: line.text, start: line.startSec,
-      speaker: line.offscreen && !isDramaVoiceOnly(line.speaker) ? loadDramaAdDirectorSkill().meta.zh.offscreenPrefix + line.speaker : line.speaker,
-    })),
-  })) : undefined;
-  const source = { script: input.script, direction: input.adaptationNote, locked };
+    lines: shot.lines.map(({ id, text, startSec }) => ({ id, text, start: startSec })),
+  }));
+  const source = { script: input.script, direction: input.adaptationNote, aspectRatio: input.config.aspectRatio, locked };
   const request = await invoke<{ model: string; instructions: string; text: string }>(source);
   const meta = loadDramaAdDirectorSkill().meta.zh.pacing;
   const cues = guidePacing(schedule.timeline.shots);
   const payload = JSON.parse(request.text) as { scenes: { pacing?: string }[] };
+  if (input.hasSceneReference) Object.assign(payload, {
+    environment: 'A fixed location image accompanies video shots. Keep the same geometry, entrances and light across angles. Avoid inventing set changes. Respect any location change explicitly written in the script.',
+  });
   for (const [i, scene] of payload.scenes.entries()) {
     if (cues[i]) scene.pacing = meta.camera + cues[i];
   }
-  const delivery = cues.map(cue => cue && meta.performance + cue);
   return {
     ...request,
     text: JSON.stringify(payload),
     async complete(answer: Record<string, unknown>, model: string) {
-      const plan = await invoke<DirectedPlan>({ ...source, answer });
-      return toPlan(schedule, plan, model, delivery);
+      const roles = directorCast(answer.characters);
+      // Older answers omitted the name array. Reuse a credit for delivery only
+      // when the director independently used it in both descriptions.
+      const { cast, continuity } = answer;
+      const credits = answer.characters === undefined && typeof cast === 'string' && typeof continuity === 'string'
+        ? schedule.timeline.shots.flatMap(shot => shot.lines.map(line => line.speaker))
+          .filter(name => cast.includes(name) && continuity.includes(name))
+        : roles;
+      const voiceReadings = directorReadings(input.script, schedule.timeline,
+        Array.isArray(answer.shots) ? answer.shots : [], credits, true);
+      const timeline = withDirectorVoices(schedule.timeline, voiceReadings);
+      const plan = await invoke<DirectedPlan>({ ...source, locked: lockedScenes(timeline), answer });
+      const delivery = guidePacing(timeline.shots).map(cue => cue && meta.performance + cue);
+      const resolved = { ...timeline, roles };
+      return {
+        ...toPlan({ ...schedule, timeline: resolved }, plan, source.aspectRatio, model, delivery),
+        ...(voiceReadings && { voiceReadings }),
+      };
     },
   };
 }

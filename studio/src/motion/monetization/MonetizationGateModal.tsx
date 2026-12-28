@@ -563,7 +563,7 @@ export function MonetizationGateModal() {
       : isPlanNotIncluded && !requiresGoPlan
         ? (explicitTargetTier ?? (!isPaidAccount ? 'plus' : undefined))
         : undefined);
-  const gateContextExtras = gateTemplateContextExtras(resolveTemplateAttribution(gate), gate.subGate);
+  const gateContextExtras = gateTemplateContextExtras(resolveTemplateAttribution(gate), gate.subGate, gate.placementId);
   const useHostedRechargeHandoff = Boolean(isMediaTopUp && cloudWeb && !isDesktopApp() && hostedAccount?.authMode !== 'dev');
   const pricingHref = isMediaTopUp
     ? useHostedRechargeHandoff
@@ -660,7 +660,7 @@ export function MonetizationGateModal() {
   function handleOpenPricing(event: MouseEvent<HTMLAnchorElement>) {
     const activeEntryId = resolvedEntryIdRef.current;
     const activeTpl = resolveTemplateAttribution(gate);
-    const clickContextExtras = gateTemplateContextExtras(activeTpl, gate?.subGate);
+    const clickContextExtras = gateTemplateContextExtras(activeTpl, gate?.subGate, gate?.placementId);
     const clickTrackingIds = gateTemplateTrackingIds(activeTpl);
     trackV2ElementClicked(
       {
@@ -895,7 +895,7 @@ export function MonetizationGateModal() {
           className="om-mg-popup"
           data-paid={isTeamMemberBillingBlocked ? undefined : 'true'}
           data-role-notice={isTeamMemberBillingBlocked ? 'team-member' : undefined}
-          data-campaign={campaign ? 'year-end' : undefined}
+          data-campaign={campaign && !isTeamMemberBillingBlocked ? 'year-end' : undefined}
           data-testid={`${gate.kind}-gate-dialog`}
         >
           <header className="om-mg-head">
@@ -928,7 +928,7 @@ export function MonetizationGateModal() {
             )}
 
             {showPerks && gatePerks.length > 0 && (
-              <div className="om-mg-perks" data-campaign={campaign ? 'year-end' : undefined}>
+              <div className="om-mg-perks" data-campaign={campaign && !isTeamMemberBillingBlocked ? 'year-end' : undefined}>
                 <p className="om-mg-perks-title">{perksTitle}</p>
                 <ul className="om-mg-perks-list">
                   {gatePerks.map(perk => (
@@ -944,7 +944,7 @@ export function MonetizationGateModal() {
                   <RiFlashlightFill size={13} className="om-mg-promo-icon" />
                   <span>{gateYearEndPromoCopy(gate, isMax, t)}</span>
                 </span>
-                <span className="om-mg-promo-badge" lang="en">-60%</span>
+                <span className="om-mg-promo-badge">{t('60% off')}</span>
               </div>
             )}
 

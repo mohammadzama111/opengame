@@ -1,5 +1,5 @@
 // Keep this module independent of the catalog: the browser installs URL translation before loading Studio.
-export const specialtyStudios = ['game', 'shorts', 'marketing', 'ads', 'explainer', '3d', 'tv'] as const;
+export const specialtyStudios = ['game', 'tv', 'shorts', 'marketing', 'ads', 'explainer', '3d'] as const;
 const studios = new Set<string>([...specialtyStudios, 'motion', 'cinema', 'design', 'sound', 'audio']);
 
 export function isStudioHome(path: string): boolean {

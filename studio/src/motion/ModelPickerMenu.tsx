@@ -21,7 +21,7 @@ import { useAccountSummary, type CloudAccountSummary } from './AccountSettings';
 import { campaignPricingHref, campaignPricingUrl, newCampaignEntryId, pricingLinkTargetProps, productCampaignSource, useBlackFridayActive } from './campaignAttribution';
 import { useCheckoutReturnRefresh } from './entitlementAttribution';
 import { markExternalCheckoutPending, openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
-import { isOpenDesignProvider, openDesignImageModelTier } from './imageMenuModels';
+import { isModelFreeEntitled, isOpenDesignProvider, openDesignImageModelTier, scopedImageAccess } from './imageMenuModels';
 import { isResolutionLockedForComposer } from '../../../shared/image-resolution-cap';
 import { reportEntitlementGateClick } from './pageTracking';
 import { isTrackingV2Protocol, trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './trackingV2';
@@ -630,14 +630,6 @@ export function useMediaModelTierGate({
   const freeTrialActive = isFreePlanUser && (rawBalance == null || !Number.isFinite(rawBalance) || rawBalance > 0);
   const pickerModality = modality === 'image' || modality === 'video' || modality === 'audio' ? modality : 'all';
 
-  const isModelFreeEntitled = (model: Model): boolean => {
-    if (!isModelRunnableOnProvider(model, providers)) return false;
-    const provider = providers.find(item => item.id === model.provider);
-    if (!provider) return false;
-    if (provider.mediaEntitlement === 'included') return true;
-    return Boolean(provider.entitledModelIds?.includes(model.id));
-  };
-
   const resolveTierState = (model?: Model): MediaModelTierState => {
     if (!model) return { kind: 'none', locked: false };
     const accountBilled = model.provider === 'account' || (model.provider === 'opendesign' && unifiedCloud);
@@ -647,13 +639,18 @@ export function useMediaModelTierGate({
       if (imageTier === 'pro') return { kind: 'pro', label: 'Pro / Max', locked: true };
       return { kind: 'plus', label: 'Plus', locked: true };
     }
+    const access = unifiedCloud ? scopedImageAccess(model, providers) : undefined;
+    if (access === true) return { kind: 'none', locked: false };
+    if (access === false) return imageTier === 'pro'
+      ? { kind: 'pro', label: 'Pro / Max', locked: true }
+      : { kind: 'plus', label: 'Plus', locked: true };
     if (signedInAccount && imageTier) {
       if (isProOrAbove) return { kind: 'none', locked: false };
       if (isPlusPlanUser) {
         return imageTier === 'pro' ? { kind: 'pro', label: 'Pro / Max', locked: true } : { kind: 'none', locked: false };
       }
       if (isFreePlanUser) {
-        const freeEntitled = isModelFreeEntitled(model);
+        const freeEntitled = isModelFreeEntitled(model, providers);
         if (imageTier === 'free' && freeTrialActive && freeEntitled) return { kind: 'free', label: 'Free', locked: false };
         if (freeEntitled) return { kind: 'none', locked: false };
         return imageTier === 'pro'

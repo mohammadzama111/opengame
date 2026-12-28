@@ -1,29 +1,18 @@
 import sample from './drama-ad-example.json' with { type: 'json' };
 import {
-  dramaSpeakerName, isDramaEnsembleCue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan,
+  dramaCastMembers, dramaLineBreak, isDramaDirection, isWrappedNote, splitDialogueRow, unwrapDialogueRow,
+} from './drama-ad-cues.ts';
+import { fitDramaTimeline } from './drama-ad-duration-fit.ts';
+import { incompatibleDramaClip } from './drama-ad-video.ts';
+import { snapVideoDurationToModel } from './drama-ad-video-options.ts';
+import type { Model } from './gateway.ts';
+import {
+  dialogueTurn, isDramaTimingHeader, planDramaScript, type DramaScriptPlan,
 } from './drama-ad-timeline.ts';
 
-// commerce-dialogue v1, director.py example(). A second cue continues the same
-// source turn in the following scene. Keep it joined for exact script matching.
+// Example text for previews and historical jobs. Join cues belonging to one turn.
 export const commerceSampleScript = sample.turns
   .map(({ speaker, cues }) => speaker + '：' + cues.map(cue => cue.text).join('')).join('\n');
-const lineBreak = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u;
-
-export function isTemplateExample(script: string, adaptationNote?: string): boolean {
-  return !adaptationNote?.trim() && script.split(lineBreak).map(s => s.trim()).filter(Boolean).join('\n') === commerceSampleScript;
-}
-
-function sampleTimeline(): DramaScriptPlan {
-  const lines = sample.turns.flatMap(({ speaker: role, cues }) => {
-    const actor = { speaker: dramaSpeakerName(role), ...(isDramaVoiceOnly(role) ? { offscreen: true as const } : {}) };
-    return cues.map(cue => ({ ...actor, ...cue }));
-  });
-  const roles = Array.from(new Set(lines.filter(line => !line.offscreen).map(line => line.speaker)));
-  return {
-    timingMode: 'smart', canUseOriginal: false, roles, turns: sample.turns.length, warnings: [],
-    shots: sample.scenes.map(({ durationSec, lineCount }) => ({ durationSec, lines: lines.splice(0, lineCount) })),
-  };
-}
 
 type Turn = { speaker: string; text: string; offscreen?: true };
 type Unit = { turn: number; text: string; weight: number };
@@ -39,22 +28,19 @@ function sourceRows(script: string): Turn[] | undefined {
   let text = script.trim();
   if (text.startsWith('“') && text.endsWith('”') && !text.slice(1, -1).includes('”')) text = text.slice(1, -1);
   const rows: Turn[] = [];
-  for (const raw of text.split(lineBreak)) {
-    const line = raw.trim().replace(/\\$/u, '').trimEnd();
+  for (const raw of text.split(dramaLineBreak)) {
+    const line = unwrapDialogueRow(raw.trim().replace(/\\$/u, '').trimEnd());
     if (!line) continue;
     if (isDramaTimingHeader(line)) return undefined;
-    if (/^[（(【[].+[）)】\]]$/u.test(line)) {
+    if (isWrappedNote(line)) {
       const note = line.slice(1, -1).trim();
       if (isDramaTimingHeader(note) || /^\d+(?:\.\d+)?\s*(?:秒|s|sec)$/iu.test(note)) return undefined;
       continue;
     }
-    const split = line.search(/[：:]/u);
-    if (split <= 0) return undefined;
-    const cue = line.slice(0, split).trim();
-    const words = line.slice(split + 1).trim();
-    const speaker = dramaSpeakerName(cue);
-    if (!speaker || !words || Array.from(cue).length > 60) return undefined;
-    rows.push({ speaker, text: words, ...(isDramaVoiceOnly(cue) ? { offscreen: true } : {}) });
+    const row = splitDialogueRow(line);
+    if (!row) return undefined;
+    if (isDramaDirection(row.cue)) continue;
+    rows.push(dialogueTurn(row.cue, row.text, rows.length));
   }
   return hasChineseDialogue(rows.map(r => r.text).join('')) ? rows : undefined;
 }
@@ -94,10 +80,8 @@ function balancedCuts(units: Unit[], total: number, count: number): Cut[] | unde
   return previous.get(units.length)?.cuts;
 }
 
-/** Offline quote mirror of commerce-dialogue/director.py. Leave timed or
- * unsupported scripts to the workbench's existing timing path. */
-export function templateTimeline(script: string, adaptationNote?: string): DramaScriptPlan | undefined {
-  if (isTemplateExample(script, adaptationNote)) return sampleTimeline();
+/** Estimate dialogue once for preview, billing and the director's locked timeline. */
+export function templateTimeline(script: string): DramaScriptPlan | undefined {
   const rows = sourceRows(script);
   if (!rows) return undefined;
   const units: Unit[] = [];
@@ -141,32 +125,43 @@ export function templateTimeline(script: string, adaptationNote?: string): Drama
     }
     return { durationSec, lines };
   });
-  const roles = Array.from(new Set(rows.filter(row => !row.offscreen && !isDramaEnsembleCue(row.speaker)).map(row => row.speaker)));
+  const roles = Array.from(new Set(rows.filter(row => !row.offscreen).flatMap(row => dramaCastMembers(row.speaker))));
   return { timingMode: 'smart', canUseOriginal: false, roles, turns: rows.length, warnings: [], shots };
 }
 
 type CommerceSchedule = {
-  templateId: 'commerce-dialogue/yam-v1' | 'commerce-dialogue' | 'commerce-dialogue/locked';
+  templateId: 'commerce-dialogue' | 'commerce-dialogue/locked';
   timeline: DramaScriptPlan;
+  durationChoicesSec?: readonly number[];
   maxClipSec?: number;
 };
+
+/** Offer a new estimate only when the live model constrains otherwise untimed dialogue. */
+export function fitCommerceSchedule(schedule: CommerceSchedule, model: Model, aspectRatio = '9:16'): CommerceSchedule | undefined {
+  const { timeline } = schedule;
+  const issue = incompatibleDramaClip(model, timeline.shots, aspectRatio);
+  if (issue === undefined) return schedule;
+  if (issue === 0 || timeline.timingMode !== 'smart' || timeline.requestedSec !== undefined || timeline.canUseOriginal) return;
+  const durationChoicesSec = [4, 5, 6, 7, 8, 9, 10].filter(sec =>
+    snapVideoDurationToModel(sec, model, true)?.effectiveSec === sec);
+  const fitted = fitDramaTimeline(timeline, durationChoicesSec);
+  if (fitted && fitted !== timeline) return { ...schedule, timeline: fitted, durationChoicesSec };
+}
 
 /** Pick the same cue sheet for the estimate, model checks and the paid run. */
 export function commerceSchedule(
   script: string,
   maxShots?: number,
   timingMode?: 'smart' | 'original',
-  adaptationNote?: string,
+  _adaptationNote?: string,
   maxClipSec?: number,
 ): CommerceSchedule | undefined {
   const clipCap = typeof maxClipSec === 'number' && Number.isFinite(maxClipSec) && maxClipSec >= 4 && maxClipSec < 10
     ? Math.floor(maxClipSec)
     : undefined;
-  const isExample = isTemplateExample(script, adaptationNote);
-  const preview = templateTimeline(script, adaptationNote);
-  if (preview && (isExample || !clipCap || preview.shots.every(shot => shot.durationSec <= clipCap))) {
-    const templateId = isExample ? 'commerce-dialogue/yam-v1' : 'commerce-dialogue';
-    return { templateId, timeline: preview };
+  const preview = templateTimeline(script);
+  if (preview && (!clipCap || preview.shots.every(shot => shot.durationSec <= clipCap))) {
+    return { templateId: 'commerce-dialogue', timeline: preview };
   }
   const timeline = planDramaScript(script, maxShots, timingMode, clipCap);
   const dialogue = timeline.shots.flatMap(shot => shot.lines.map(line => line.text)).join('');

@@ -77,6 +77,10 @@ import {
 import { classifyMediaGenerationFailure } from './media-generate-failure.ts';
 import type { GatewayCallContext, PlatformModelGateway } from './media-worker-gateway.ts';
 import {
+  computeCloudPerReferenceBudget,
+  prepareCloudMediaReferenceForUpload,
+} from './media-reference-upload.ts';
+import {
   defaultGenerateThumbnailBuffer,
   normalizeSdrPngFileIfApplicable,
   probeMediaFile,
@@ -881,9 +885,16 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
               currentStage = 'upstream';
               const uploadKey =
                 uploadGeneration > 0 ? `${jobId}-upload-g${uploadGeneration}-${index}` : `${jobId}-upload-${index}`;
-              const uploaded = await deps.gateway.uploadReference(callCtx, {
+              const preparedRef = await prepareCloudMediaReferenceForUpload({
                 bytes,
                 mimeType: ref.mimeType,
+                softBudgetBytes: computeCloudPerReferenceBudget(spec.references.length),
+                logger: deps.logger,
+                jobId,
+              });
+              const uploaded = await deps.gateway.uploadReference(callCtx, {
+                bytes: preparedRef.bytes,
+                mimeType: preparedRef.mimeType,
                 idempotencyKey: uploadKey,
               });
               const entry: GatewayUploadedInput = {
@@ -1221,7 +1232,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             return releaseCancelledResult({ jobId, state: 'cancelled', remoteId });
           }
         } else {
-          if (classifyGenerationFailure(errorCode, 'upstream', pollResult.error?.upstreamCode).failureCode === 'insufficient_balance') {
+          if (!spec.requireSignupGrant && classifyGenerationFailure(errorCode, 'upstream', pollResult.error?.upstreamCode).failureCode === 'insufficient_balance') {
             await tripMediaBalanceCircuit(workspaceId, { redis: deps.balanceCircuitRedis });
           }
           await publishProgress('failed', 'failed', 0, {
@@ -1654,7 +1665,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       failureCode: 'none',
       ...metricCtx,
     });
-    await clearMediaBalanceCircuit(workspaceId, { redis: deps.balanceCircuitRedis });
+    if (!spec.requireSignupGrant) await clearMediaBalanceCircuit(workspaceId, { redis: deps.balanceCircuitRedis });
     await publishProgress('completed', 'completed', 100, { resultJson: finalPayload });
     emitMediaResult('completed', committedResult.libraryAssets.length);
     return { jobId, state: 'completed', ...finalPayload };

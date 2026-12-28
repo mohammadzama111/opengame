@@ -32,7 +32,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-desi
 import { useLocation, useNavigate } from 'react-router';
 import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
 import { projectCanvasTaskState } from '../../store/taskQueueEngine';
-import { canOpenExport, confirmCanvasLeave, isCloudWorkspaceReadOnly, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
+import { canOpenExport, confirmCanvasLeave, isCloudWorkspaceReadOnly, retryCanvasSave, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
@@ -82,7 +82,6 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
   const loadedCanvases = useAppStore((s) => s.canvases);
   const viewMode = useAppStore((s) => s.viewMode);
   const saveStatus = useCanvasSaveStatus();
-  const flushCanvasSaves = useAppStore(s => s.canvasSaves.flushAll);
   const projectSync = useAppStore((s) => s.syncState);
   const syncState = saveStatus === 'synced' ? projectSync : saveStatus;
   const { chrome: copy, isZh } = getInteractiveStudioCopy(locale);
@@ -565,7 +564,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             data-testid="retry-canvas-save"
             onClick={() => {
               trackUiClick('canvas_header', 'retry_sync', { work_id: project.id });
-              void flushCanvasSaves();
+              void retryCanvasSave();
             }}
           >
             {copy.saveFailed} · {copy.retry}
