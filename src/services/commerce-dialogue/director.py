@@ -47,6 +47,18 @@ def example(text):
                 continuity='原木色现代公寓厨房，同一张胡桃木餐桌，奶油色橱柜、暖色吊灯和窗边自然侧逆光，浅景深。左边坐着图1中的中国成年女孩，黑短发橙发夹白毛衣，声音清亮活泼；右边站着图1中高个淡紫光头尖耳女外星人，银白太空服，胸前青蓝圆灯，声音为偏低沉的冷静成熟女声。图1下方是春小胖山药片，绿色主包装白色大字。注意正反打视线匹配。',scenes=shots,
                 keywords=['春小胖山药片','地球人','眼睛变大','咔嚓','芝麻','39块9','五种口味','380克','89块9','母星'])
 
+SPEECH_CUE=re.compile(r'(?<=.)(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$')
+NON_CAST_CUE=re.compile(
+    r'(?:[0-9一二两三四五六七八九十百千万]+\s*[人名位个男女]'
+    r'|众人|大家|全员|全体|合声|合唱|齐声'
+    r'|一起(?:举杯|喊|笑|说|拍|鼓掌|欢呼|开口|回应)'
+    r'|[，,、].*(?:聚会|举杯|齐声|一起|合唱|合声|[0-9一二两三四五六七八九十]+\s*[男女人])'
+    r'|^[^，,]{1,16}(?:桌上|桌前|桌边|餐桌|客厅|厨房|卧室|室内|室外|门口|门前|门外|街边|街头|路边|车里|车内|房里|房间|店里|店内|办公室|餐厅|食堂|商场|超市|公园里|现场)[，,])'
+)
+
+def is_non_cast_cue(raw_cue):
+    return bool(NON_CAST_CUE.search(raw_cue.strip()))
+
 def source_rows(text):
     rows=[]
     text=text.strip()
@@ -61,11 +73,18 @@ def source_rows(text):
             raise ValueError('请每行写成“角色：台词”。说明文字可单独一行用括号包起。')
         who,words=(a.strip() for a in fields)
         if len(who)>60:raise ValueError('角色说明过长，请每行写成“角色：台词”。')
+        if is_non_cast_cue(who):
+            rows.append(('Group',words))
+            continue
         # Retain unabridged stage instructions in the director input.
         directed=re.fullmatch(r'(.+?)(?:对着|对|向)(.+?)(?:大喊道|问道|说道|回答道|说|问)',who)
         simplified=directed[1].strip() if directed else re.split(r'(?<=记者)(?:西装|看向|说道)|(?<=路人)(?:蓝色|从侧面)',who)[0]
-        if simplified==who: simplified=re.sub(r'(?:大喊道|问道|说道|回答道)$','',who)
-        if simplified=='男生路人' and '男生说' in text:simplified='男生'
+        if simplified==who and simplified not in ('解说','解说员'):
+            stripped=SPEECH_CUE.sub('',who).strip()
+            if stripped:
+                simplified=re.sub(r'(?<=.)(?:对着?|跟|向着?|冲着).+$','',stripped).strip() or stripped
+        if simplified in ('男生路人','女生路人'):
+            simplified=simplified[:2]
         rows.append((simplified or who,words))
     if not rows:raise ValueError('请使用“角色：台词”，每行一轮对话。')
     return rows
@@ -74,6 +93,8 @@ def role_roster(text):
     """Keep original dialogue cues, grouping off-camera lines with their actor."""
     roles={}
     for cue,_ in source_rows(text):
+        if cue=='Group' or is_non_cast_cue(cue):
+            continue
         voice=r'(?:画外音?|旁白|VO|V\.O\.)'
         bare=re.sub(r'[（(](?:轻声|低声|高声|大声|小声|笑着|生气|惊讶|对着?.+?|看向.+?)[）)]$','',cue).strip()
         name=re.sub(rf'^[（(]?{voice}[）)]?\s*|[（(]{voice}[）)]$','',bare,flags=re.I).strip()

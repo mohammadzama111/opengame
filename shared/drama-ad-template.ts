@@ -1,6 +1,6 @@
 import sample from './drama-ad-example.json' with { type: 'json' };
 import {
-  dramaSpeakerName, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan,
+  DRAMA_ENSEMBLE_SPEAKER, dramaSpeakerName, isDramaNonCastCue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan,
 } from './drama-ad-timeline.ts';
 
 // commerce-dialogue v1, director.py example(). A second cue continues the same
@@ -25,7 +25,7 @@ function sampleTimeline(): DramaScriptPlan {
   };
 }
 
-type Turn = { speaker: string; text: string; offscreen?: true };
+type Turn = { speaker: string; text: string; offscreen?: true; nonCastCue?: true };
 type Unit = { turn: number; text: string; weight: number };
 type Cut = { start: number; end: number; size: number };
 
@@ -52,9 +52,15 @@ function sourceRows(script: string): Turn[] | undefined {
     if (split <= 0) return undefined;
     const cue = line.slice(0, split).trim();
     const words = line.slice(split + 1).trim();
-    const speaker = dramaSpeakerName(cue);
+    const nonCastCue = isDramaNonCastCue(cue);
+    const speaker = nonCastCue ? DRAMA_ENSEMBLE_SPEAKER : dramaSpeakerName(cue);
     if (!speaker || !words || Array.from(cue).length > 60) return undefined;
-    rows.push({ speaker, text: words, ...(isDramaVoiceOnly(cue) ? { offscreen: true } : {}) });
+    rows.push({
+      speaker,
+      text: words,
+      ...(isDramaVoiceOnly(cue) ? { offscreen: true } : {}),
+      ...(nonCastCue ? { nonCastCue: true } : {}),
+    });
   }
   return hasChineseDialogue(rows.map(r => r.text).join('')) ? rows : undefined;
 }
@@ -134,20 +140,22 @@ export function templateTimeline(script: string, adaptationNote?: string): Drama
     for (let i = start; i < end; i++) {
       const { turn, text } = units[i];
       if (i === start || units[i - 1].turn !== turn) {
-        lines.push({ ...rows[turn], text: '', startSec: round(0.08 + (durationSec - 0.16) * weight / size, 2) });
+        const { nonCastCue: _nonCast, ...lineRow } = rows[turn];
+        lines.push({ ...lineRow, text: '', startSec: round(0.08 + (durationSec - 0.16) * weight / size, 2) });
       }
       lines[lines.length - 1].text += text;
       weight += units[i].weight;
     }
     return { durationSec, lines };
   });
-  const roles = Array.from(new Set(rows.filter(row => !row.offscreen).map(row => row.speaker)));
+  const roles = Array.from(new Set(rows.filter(row => !row.offscreen && !row.nonCastCue).map(row => row.speaker)));
   return { timingMode: 'smart', canUseOriginal: false, roles, turns: rows.length, warnings: [], shots };
 }
 
 type CommerceSchedule = {
   templateId: 'commerce-dialogue/yam-v1' | 'commerce-dialogue' | 'commerce-dialogue/locked';
   timeline: DramaScriptPlan;
+  maxClipSec?: number;
 };
 
 /** Pick the same cue sheet for the estimate, model checks and the paid run. */
@@ -156,14 +164,23 @@ export function commerceSchedule(
   maxShots?: number,
   timingMode?: 'smart' | 'original',
   adaptationNote?: string,
+  maxClipSec?: number,
 ): CommerceSchedule | undefined {
+  const clipCap = typeof maxClipSec === 'number' && Number.isFinite(maxClipSec) && maxClipSec >= 4 && maxClipSec < 10
+    ? Math.floor(maxClipSec)
+    : undefined;
+  const isExample = isTemplateExample(script, adaptationNote);
   const preview = templateTimeline(script, adaptationNote);
-  if (preview) {
-    const templateId = isTemplateExample(script, adaptationNote) ? 'commerce-dialogue/yam-v1' : 'commerce-dialogue';
+  if (preview && (isExample || !clipCap || preview.shots.every(shot => shot.durationSec <= clipCap))) {
+    const templateId = isExample ? 'commerce-dialogue/yam-v1' : 'commerce-dialogue';
     return { templateId, timeline: preview };
   }
-  const timeline = planDramaScript(script, maxShots, timingMode);
+  const timeline = planDramaScript(script, maxShots, timingMode, clipCap);
   const dialogue = timeline.shots.flatMap(shot => shot.lines.map(line => line.text)).join('');
   if (!timeline.shots.length || !hasChineseDialogue(dialogue)) return undefined;
-  return { templateId: 'commerce-dialogue/locked', timeline };
+  return {
+    templateId: 'commerce-dialogue/locked',
+    timeline,
+    ...(clipCap && timeline.timingMode === 'smart' ? { maxClipSec: clipCap } : {}),
+  };
 }

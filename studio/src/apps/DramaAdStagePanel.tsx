@@ -31,6 +31,7 @@ import {
   type DramaAdDeliverMode,
   type DramaAdStageTab,
 } from './dramaAdHelpers';
+import { DramaResilientImage } from './DramaResilientImage';
 import { DramaTurnaroundTab } from './DramaTurnaroundTab';
 import { workflowArtifactDownloadUrl } from './workflowAppsClient';
 
@@ -136,6 +137,7 @@ export function DramaAdStagePanel({
   const summary = clipSummary(allShots, t);
   const cast = selectedRun?.state.plan?.characters?.map((character) => character.name).join(', ');
   const reconciling = allShots.filter(s => s.status === 'running' && s.stage === 'awaiting_confirmation');
+  const concurrencyQueuedCount = allShots.filter(s => s.status === 'running' && s.stage === 'queued_concurrency').length;
   const busyCount = allShots.filter(s => s.status === 'running').length - reconciling.length;
   const awaitingReview = selectedRun?.status === 'awaiting_confirmation';
   const processingShots = selectedRun?.currentStep === 'shots' &&
@@ -406,7 +408,7 @@ export function DramaAdStagePanel({
                     className="od-wa-media-el"
                   />
                 ) : deliveryArtifact && deliveryArtifact.kind === 'image' && deliveryArtifact.url ? (
-                  <img
+                  <DramaResilientImage
                     src={deliveryArtifact.url}
                     alt={deliveryArtifact.label}
                     className="od-wa-cast-img"
@@ -623,6 +625,14 @@ export function DramaAdStagePanel({
                     style={{ width: `${shotsPct}%` }}
                   />
                 </div>
+                {concurrencyQueuedCount > 0 && (
+                  <div className="od-wa-shots-concurrency-note" role="status">
+                    <RemixIcon name="time-line" size={13} />
+                    <span>
+                      {t('Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.')}
+                    </span>
+                  </div>
+                )}
                 {(retryWarning || (runError && !onlyUnconfirmed)) && (selectedRun.status === 'failed' || errCount > 0) && (
                   <div className="od-wa-shot-banner-err">
                     <RemixIcon name="error-warning-line" size={14} />
