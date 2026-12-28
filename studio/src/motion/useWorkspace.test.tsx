@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
-import { installMotionLane } from '../utils/motionLaneTestUtils';
+import { installMotionLane, simulateBrowserEvent } from '../utils/motionLaneTestUtils';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { observeStudioSavedAt } from '../utils/studioSaveState';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { readAuthPendingDraft, saveAuthPendingDraft, clearAuthPendingDraft } from './authRecoveryStore';
+import { safeLocalStorage } from '../utils/safeStorage';
+import { PRIVATE_SCOPE_STORAGE_KEY, STUDIO_LOGOUT_REVISION } from './privateAccountStorage';
+import { startAccountLogin } from './accountLogin';
 import { beginPrivateOwnerVerification, setPrivateSwrIdentity } from './swrCache';
 import { useWorkspace } from './useWorkspace';
 import { notifyProjectActivity } from './workspaceRefresh';
@@ -929,7 +932,7 @@ it('ignores an in-flight 401 during verification without losing the original dra
   expect(readAuthPendingDraft()).toEqual(draft);
 });
 
-it.each(['same owner', 'different user', 'different workspace', 'guest', 'guest with draft', 'project', 'project status'])(
+it.each(['same owner', 'different user', 'different workspace', 'guest', 'guest with draft', 'guest remote', 'guest missed logout', 'project', 'project status'])(
   'recovers the current request after its own 401 only for its owner (%s)', async scenario => {
     const owner = { userId: 'original', workspaceId: 'known' };
     const guest = scenario.startsWith('guest');
@@ -938,7 +941,7 @@ it.each(['same owner', 'different user', 'different workspace', 'guest', 'guest 
     await mount(async () => {});
     const instruction = 'Unsent launch brief';
     const project = scenario.startsWith('project');
-    const requestId = scenario === 'guest' ? undefined : 'original-request';
+    const requestId = guest && scenario !== 'guest with draft' ? undefined : 'original-request';
     if (!project && requestId) saveAuthPendingDraft({ action: 'start_session', instruction, idempotencyKey: requestId });
     const original = fetcher.getMockImplementation()!;
     const statusDenied = scenario === 'project status';
@@ -952,11 +955,25 @@ it.each(['same owner', 'different user', 'different workspace', 'guest', 'guest 
     expect(writes()).toHaveLength(statusDenied ? 0 : 1);
     const sent = statusDenied ? { requestId } : JSON.parse(writes()[0][1]!.body as string);
     if (!guest) expect(readAuthPendingDraft()).toBeNull();
-    const next = scenario === 'different user' ? { ...owner, userId: 'other' }
+    if (guest && scenario !== 'guest remote') {
+      setCachedCloudDisklessMode(true);
+      onTestFinished(() => { setCachedCloudDisklessMode(null); });
+      await act(async () => { await startAccountLogin({ hookId: 'header_signin', entryId: 'login' }); });
+      expect(navigate).toHaveBeenCalledOnce();
+    }
+    if (scenario === 'guest missed logout') safeLocalStorage()!.setItem(STUDIO_LOGOUT_REVISION, 'missed');
+    if (scenario === 'guest remote') {
+      safeLocalStorage()!.setItem(PRIVATE_SCOPE_STORAGE_KEY, 'other:known');
+      await act(async () => { simulateBrowserEvent(window, new StorageEvent('storage', {
+        key: PRIVATE_SCOPE_STORAGE_KEY, newValue: 'other:known', storageArea: safeLocalStorage(),
+      })); });
+    }
+    const next = ['different user', 'guest missed logout', 'guest remote'].includes(scenario) ? { ...owner, userId: 'other' }
       : scenario === 'different workspace' ? { ...owner, workspaceId: 'other' } : owner;
     await act(async () => { setPrivateSwrIdentity(next); });
     if (next !== owner) {
       expect(readAuthPendingDraft()).toBeNull();
+      expect(writes()).toHaveLength(statusDenied ? 0 : 1);
       return;
     }
     expect(readAuthPendingDraft()).toMatchObject({

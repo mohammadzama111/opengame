@@ -9,7 +9,7 @@ import { RemixIcon } from '../../../packages/design-system/react/RemixIcons';
 import { useI18n } from '../i18n/I18n';
 import { OpenDesignLoadingMark } from '../components/ui/OpenDesignLoadingMark';
 import { buildLoginUrl, probeHostedAccountAfterSignIn, useAccountSummary } from './AccountSettings';
-import { cancelAuthPendingIntent, clearGuestStudioAutoSubmit, currentReturnToPath, readAuthPendingDraft, saveAuthPendingDraft } from './authRecoveryStore';
+import { beginGuestRecoveryLogin, cancelAuthPendingIntent, clearGuestStudioAutoSubmit, currentReturnToPath, readAuthPendingDraft, saveAuthPendingDraft } from './authRecoveryStore';
 import { EmbeddedAuthForm, type EmbeddedAuthFormProps } from './EmbeddedAuthForm';
 import { stopExploreClarityForSignIn } from './exploreClarity';
 import { SignInShowcase } from './SignInShowcase';
@@ -310,6 +310,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
     // a saved authoring draft. In that case the player can repeat the click on return.
     saveInteraction();
     // The hosted login route independently invalidates the embedded and One Tap attempts.
+    beginGuestRecoveryLogin();
     window.location.assign(publicUrl(buildLoginUrl(returnTo, { hookId: props.hookId, entryId: props.entryId })));
   };
   const authenticated = async (options: { viaGoogle?: boolean } = {}) => {
@@ -317,7 +318,9 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
     const resumeInteraction = isGameInteraction(props.pendingRedirectDraft) && props.onAuthSuccess;
     // Same-page game interactions use their live callback, not the redirect recovery store.
     preserveDraft(props, returnTo, !resumeInteraction);
+    const guestRecovery = beginGuestRecoveryLogin();
     const confirmed = await probeHostedAccountAfterSignIn();
+    if (guestRecovery && !confirmed) cancelAuthPendingIntent();
     if (closed.current || committed.current) return;
     if (!confirmed) throw { code: 'AUTH_UNAVAILABLE' };
     committed.current = true;

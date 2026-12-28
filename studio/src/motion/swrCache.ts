@@ -221,7 +221,7 @@ export function setPrivateSwrIdentity(
   // scope already matches the live account still retires drafts on a later sign-out.
   if (nextScope !== null) scopeVerifiedInTab = true;
   if (currentScope === nextScope) {
-    if (wasChecking) notifyPrivateIdentityChanged();
+    if (wasChecking || (!wasVerified && nextScope !== null)) notifyPrivateIdentityChanged();
     return false;
   }
   if (nextScope === null) scopeVerifiedInTab = false;

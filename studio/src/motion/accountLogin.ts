@@ -2,7 +2,7 @@ import { isEntitlementHookId } from '../../../shared/entitlement-hooks';
 import type { AccountSummary } from '../../../shared/provider-directory';
 import { resolvePendingCloudDisklessMode } from '../utils/cloudRuntime';
 import { isDesktopApp, startDesktopBrowserLogin } from '../utils/platformHost';
-import { clearGuestStudioAutoSubmit, currentReturnToPath } from './authRecoveryStore';
+import { beginGuestRecoveryLogin, clearGuestStudioAutoSubmit, currentReturnToPath } from './authRecoveryStore';
 import type { EntryAttribution } from './entitlementAttribution';
 import { newTrackingId, send, type Fields } from './reporting';
 import { gatewayRequest } from './gatewayClient';
@@ -67,6 +67,7 @@ export async function startAccountLogin(attribution: EntryAttribution & { workTy
     }, { signInClickReported: true });
     return;
   }
+  beginGuestRecoveryLogin();
   window.location.assign(publicUrl(buildLoginUrl(returnTo, attribution)));
 }
 

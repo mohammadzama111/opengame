@@ -2,7 +2,7 @@ import type { AuthProviders } from './EmbeddedAuthForm';
 import { claimHostedPopup, hostedPopupApi } from '../utils/hostedPopup';
 import { hostedPopupClient, signInAttribution, socialProviders, type Provider } from '../api/hostedPopup';
 import { buildLoginUrl } from './accountLogin';
-import { cancelAuthPendingIntent } from './authRecoveryStore';
+import { beginGuestRecoveryLogin, cancelAuthPendingIntent, readAuthPendingDraft } from './authRecoveryStore';
 import { markOdSilentSignInResolved, odSilentSignInFrame, silentSignInFrameUrl } from './odSilentSignIn';
 import { createAuthPopupAttemptId, openAuthPopup } from './popupAuth';
 import { getV2ActivePageContext } from './trackingV2';
@@ -44,6 +44,7 @@ export function beginStudioLogin(options: Options) {
     abort();
     cancelAuthPendingIntent();
     options.beforeRedirect();
+    beginGuestRecoveryLogin();
     const login = new URL(buildLoginUrl(options.returnTo, attribution), location.origin);
     // An interrupted email exchange must never silently adopt a different browser account.
     if (emailSelected) login.searchParams.set('prompt', 'login');
@@ -57,6 +58,7 @@ export function beginStudioLogin(options: Options) {
   }
   markOdSilentSignInResolved();
   cancelAuthPendingIntent();
+  beginGuestRecoveryLogin(signal);
   const unsubscribe = subscribePrivateAccountChanged(cancel);
   let waitingForProvider = false;
   let exchanging = false;
@@ -115,6 +117,7 @@ export function beginStudioLogin(options: Options) {
       const emailOwnerEpoch = expectedEmail && confirmed.userId && typeof confirmed.user?.email === 'string'
         && confirmed.user.email.trim().toLowerCase() === expectedEmail.trim().toLowerCase()
         ? getPrivateStorageEpoch() : undefined;
+      readAuthPendingDraft(); // Bind a manual guest recovery before retiring this popup.
       abort();
       cancelAuthPendingIntent();
       dispatchPrivateAccountChanged(false);

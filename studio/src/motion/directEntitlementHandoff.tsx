@@ -5,7 +5,7 @@ import { motionLaneEnabled } from '../utils/motionLane';
 import { isDesktopApp } from '../utils/platformHost';
 import { publicUrl } from '../utils/publicBase';
 import { buildLoginUrl, probeHostedAccountAfterSignIn, syncHostedAccountAfterSignIn } from './AccountSettings';
-import { clearAuthPendingDraft, isHomeBriefDraftAction, readAuthPendingDraft, saveAuthPendingDraft, type AuthPendingDraft } from './authRecoveryStore';
+import { beginGuestRecoveryLogin, clearAuthPendingDraft, isHomeBriefDraftAction, pendingRecoveryOwner, readAuthPendingDraft, saveAuthPendingDraft, type AuthPendingDraft } from './authRecoveryStore';
 import { templateTrackingIds } from './entitlementAttribution';
 import {
   entitlementAttributionFields,
@@ -157,11 +157,13 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
   }
 
   const controller = new AbortController();
+  const guestRecovery = beginGuestRecoveryLogin(controller.signal);
   const redirectForSignIn = (url: string, invokedFromEffect: boolean) => {
     showRedirectingOverlay(invokedFromEffect);
     try {
       window.location.assign(publicUrl(url));
     } catch {
+      if (guestRecovery) controller.abort();
       hideRedirectingOverlay();
       onFailure(SIGN_IN_FAILED_MESSAGE);
     }
@@ -182,7 +184,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
       if (pending) {
         if (isHomeBriefDraftAction(pending.action)) {
           if (pending.autoResume) saveAuthPendingDraft({ ...pending, autoResume: false });
-        } else {
+        } else if (!pendingRecoveryOwner()) {
           clearAuthPendingDraft();
         }
       }
@@ -233,6 +235,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
           : false;
         const account = outcome.verifiedViaSession || probed || sessionVerified || Boolean(await syncHostedAccountAfterSignIn());
         if (!account) {
+          if (guestRecovery) controller.abort();
           if (ownsIntent && isCurrent()) {
             onFailure(SIGN_IN_FAILED_MESSAGE);
           }
@@ -251,6 +254,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
         return;
       }
       if (!isCurrent()) return;
+      if (guestRecovery) controller.abort();
       if (outcome.kind === 'error') {
         onFailure(SIGN_IN_FAILED_MESSAGE);
         return;

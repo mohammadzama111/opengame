@@ -1,4 +1,6 @@
-import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch, verifiedPrivateScope } from './swrCache';
+import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
+import { STUDIO_LOGOUT_REVISION } from './privateAccountStorage';
+import { getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch, subscribeRemoteAccountChange, verifiedPrivateScope } from './swrCache';
 import { GUEST_STUDIO_AUTOSUBMIT_KEY, STUDIO_DRAFTS_STORAGE_KEY, revokeStudioIntent, studioSessionStorage } from './studioDraftSession';
 import { localizedModelHubRedirect, parseLocalizedModelHubPath } from '../../../shared/localized-model-hub';
 import { studioPathname, studioHref } from '../utils/publicBase';
@@ -219,7 +221,8 @@ export function consumeAuthCancelledFromUrl(): boolean {
 export function cancelAuthPendingIntent(): void {
   clearGuestStudioAutoSubmit();
   const existing = readAuthPendingDraft();
-  if (!existing) return;
+  endGuestRecoveryLogin();
+  if (!existing || pendingRecoveryOwner()) return;
   if (existing.instruction?.trim() || existing.homeDraftSnapshot?.trim()) {
     const preserved: AuthPendingDraft = { ...existing, autoResume: false };
     try {
@@ -303,7 +306,12 @@ export function saveAuthPendingDraft(
   };
   if (typeof window !== 'undefined') {
     try {
-      studioSessionStorage()?.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify(recoveryOwner ? { ...draft, recoveryOwner } : draft));
+      // Only an explicit null marks a guest request rejected by the server.
+      const owner = recoveryOwner === null
+        ? { guestLogoutRevision: safeLocalStorage()?.getItem(STUDIO_LOGOUT_REVISION) ?? null }
+        : { recoveryOwner };
+      endGuestRecoveryLogin();
+      studioSessionStorage()?.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify({ ...draft, ...owner }));
     } catch {
       // Ignore storage quota / private mode failures.
     }
@@ -312,14 +320,44 @@ export function saveAuthPendingDraft(
   return draft;
 }
 
-function storedPendingDraft(nowMs: number): (AuthPendingDraft & { recoveryOwner?: string }) | null {
+type StoredDraft = AuthPendingDraft & { recoveryOwner?: string; guestLogoutRevision?: string | null };
+const GUEST_LOGIN_KEY = 'om:guest-recovery-login';
+
+function endGuestRecoveryLogin() {
+  try { safeSessionStorage()?.removeItem(GUEST_LOGIN_KEY); } catch {
+    console.warn('[auth] Could not clear the guest recovery marker.');
+  }
+}
+
+// A session established elsewhere cannot complete this tab's guest login.
+subscribeRemoteAccountChange(change => { if (change === 'signed-out' || getPrivateSwrIdentity()) endGuestRecoveryLogin(); });
+
+/** Keep the one-shot request ID in this tab, including across full-page login. */
+export function beginGuestRecoveryLogin(signal?: AbortSignal): boolean {
+  const draft = storedPendingDraft(Date.now());
+  if (draft?.guestLogoutRevision === undefined || draft.recoveryOwner || getPrivateSwrIdentity() || signal?.aborted) return false;
+  try {
+    const storage = studioSessionStorage();
+    if (!storage) return false;
+    storage.setItem(GUEST_LOGIN_KEY, draft.idempotencyKey);
+    signal?.addEventListener('abort', endGuestRecoveryLogin, { once: true });
+    return true;
+  } catch {
+    console.warn('[auth] Could not mark this tab for guest draft recovery.');
+    return false;
+  }
+}
+
+function storedPendingDraft(nowMs: number): StoredDraft | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = studioSessionStorage()?.getItem(AUTH_PENDING_DRAFT_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<AuthPendingDraft> & { recoveryOwner?: string };
+    const parsed = JSON.parse(raw) as Partial<StoredDraft>;
     if (!parsed || typeof parsed !== 'object' || typeof parsed.idempotencyKey !== 'string') return null;
-    if (typeof parsed.savedAt !== 'number' || nowMs - parsed.savedAt > PENDING_DRAFT_TTL_MS) {
+    if (typeof parsed.savedAt !== 'number' || nowMs - parsed.savedAt > PENDING_DRAFT_TTL_MS ||
+        (parsed.guestLogoutRevision !== undefined && parsed.guestLogoutRevision !== safeLocalStorage()?.getItem(STUDIO_LOGOUT_REVISION))) {
+      endGuestRecoveryLogin();
       studioSessionStorage()?.removeItem(AUTH_PENDING_DRAFT_KEY);
       return null;
     }
@@ -346,6 +384,7 @@ function storedPendingDraft(nowMs: number): (AuthPendingDraft & { recoveryOwner?
       ...(parsed.autoResume === true && !isHomeBriefDraftAction(parsed.action) ? { autoResume: true } : {}),
       savedAt: parsed.savedAt,
       recoveryOwner: parsed.recoveryOwner,
+      guestLogoutRevision: parsed.guestLogoutRevision,
     };
   } catch {
     return null;
@@ -359,12 +398,22 @@ export function pendingRecoveryOwner(): string | undefined {
 export function readAuthPendingDraft(nowMs = Date.now()): AuthPendingDraft | null {
   const stored = storedPendingDraft(nowMs);
   if (!stored) return null;
-  const { recoveryOwner, ...draft } = stored;
-  if (!recoveryOwner) return draft;
+  const { recoveryOwner, guestLogoutRevision, ...draft } = stored;
+  if (!recoveryOwner && guestLogoutRevision === undefined) return draft;
   const scope = verifiedPrivateScope();
   if (!scope) return null;
   if (scope === recoveryOwner) return draft;
-  try { studioSessionStorage()?.removeItem(AUTH_PENDING_DRAFT_KEY); } catch { /* Keep the owner check on every read. */ }
+  try {
+    const storage = studioSessionStorage();
+    if (!recoveryOwner && storage?.getItem(GUEST_LOGIN_KEY) === draft.idempotencyKey) {
+      storage.removeItem(GUEST_LOGIN_KEY);
+      storage.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify({ ...draft, guestLogoutRevision, recoveryOwner: scope }));
+      return draft;
+    }
+    storage?.removeItem(AUTH_PENDING_DRAFT_KEY);
+  } catch {
+    console.warn('[auth] Could not update the draft owner after sign-in.');
+  }
   return null;
 }
 
@@ -386,6 +435,7 @@ export function restoreHomeDraftIfMissing(draft: AuthPendingDraft | null): void 
 }
 
 export function clearAuthPendingDraft(): void {
+  endGuestRecoveryLogin();
   if (typeof window === 'undefined') return;
   try {
     studioSessionStorage()?.removeItem(AUTH_PENDING_DRAFT_KEY);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getPrivateSwrIdentity, isCurrentPrivateStorageEpoch } from './swrCache';
+import { getPrivateSwrIdentity, isCurrentPrivateStorageEpoch, subscribePrivateSwrIdentity, verifiedPrivateScope } from './swrCache';
 import { Button } from 'open-design-ui/button';
 import { RemixIcon } from '../icons/RemixIcons';
 import { useI18n } from '../i18n/I18n';
@@ -11,6 +11,7 @@ import {
   AUTH_PENDING_DRAFT_CHANGED_EVENT,
   AUTH_RECOVERY_EVENT,
   PENDING_DRAFT_TTL_MS,
+  beginGuestRecoveryLogin,
   capturePendingDraft,
   clearAuthPendingDraft,
   consumeAuthCancelledFromUrl,
@@ -112,12 +113,16 @@ export function AuthRecoveryNotice({
       restoreHomeDraftIfMissing(draft);
       setPendingDraft(draft);
     };
+    const unsubscribe = subscribePrivateSwrIdentity(() => {
+      if (verifiedPrivateScope()) onAccountChanged();
+    });
     window.addEventListener(AUTH_RECOVERY_EVENT, onRecovery);
     window.addEventListener('motion:account-changed', onAccountChanged);
     window.addEventListener(AUTH_PENDING_DRAFT_CHANGED_EVENT, onPendingDraftChanged);
     window.addEventListener(WORKSPACE_LOCATION_CHANGED, onLocationChanged);
     window.addEventListener('popstate', onLocationChanged);
     return () => {
+      unsubscribe();
       window.removeEventListener(AUTH_RECOVERY_EVENT, onRecovery);
       window.removeEventListener('motion:account-changed', onAccountChanged);
       window.removeEventListener(AUTH_PENDING_DRAFT_CHANGED_EVENT, onPendingDraftChanged);
@@ -128,7 +133,7 @@ export function AuthRecoveryNotice({
 
   const handleSignIn = useCallback(() => {
     const targetReturnTo = recovery?.returnTo ?? pendingDraft?.returnTo ?? currentReturnToPath();
-    if (!pendingRecoveryOwner() && !readAuthPendingDraft() && hasPreservedUnsavedDraft(recovery, pendingDraft)) {
+    if (!beginGuestRecoveryLogin() && !pendingRecoveryOwner() && !readAuthPendingDraft() && hasPreservedUnsavedDraft(recovery, pendingDraft)) {
       saveAuthPendingDraft({
         action: pendingDraft?.action ?? 'save_edit',
         returnTo: targetReturnTo,

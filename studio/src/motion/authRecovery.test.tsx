@@ -25,6 +25,9 @@ import {
   hasPendingGuestStudioAutoSubmit,
 } from './authRecoveryStore';
 import { dispatchPrivateAccountChanged, getPrivateStorageEpoch, setPrivateSwrIdentity } from './swrCache';
+import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
+import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
+import { PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
 import { WORKSPACE_LOCATION_CHANGED } from '../utils/workspaceHistory';
 import { assetRequest } from './assetClient';
 import { AssetBrowserContent, useAssetBrowser } from './AssetBrowser';
@@ -205,6 +208,55 @@ describe('authRecovery (A01 / A03)', () => {
       expect(resume).not.toHaveBeenCalled();
       await act(async () => host.querySelector<HTMLButtonElement>('[data-kind="pending_draft"] button')!.click());
       expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ instruction: 'Unsent brief', idempotencyKey: 'expired' }));
+    } finally {
+      setPrivateSwrIdentity(null);
+    }
+  });
+
+  it.each(['guest', 'interrupted', 'same owner', 'redirect'])('offers manual recovery only after a verified login (%s)', async scenario => {
+    history.replaceState(null, '', '/');
+    setPrivateSwrIdentity(null);
+    const login = vi.fn(), resume = vi.fn(() => true);
+    const notice = (signedIn: boolean) => <I18nProvider initialLocale="en">
+      <AuthRecoveryNotice signedIn={signedIn} onLoginNavigate={login} onResumePendingDraft={resume} />
+    </I18nProvider>;
+    const draft = { action: 'start_session', instruction: 'guest-text', idempotencyKey: 'guest-request' } as const;
+    try {
+      await act(async () => root.render(notice(false)));
+      await act(async () => {
+        saveAuthPendingDraft(draft, scenario === 'same owner' ? 'first:w' : null);
+        notifyAuthRecovery({ kind: 'auth_required', status: 401, message: 'Sign in', hasDraft: true });
+      });
+      if (scenario === 'redirect' || scenario === 'interrupted') {
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-kind="auth_required"] button')!.click());
+        expect(login).toHaveBeenCalledOnce();
+        expect(safeSessionStorage()!.getItem('om:guest-recovery-login')).toBe(draft.idempotencyKey);
+      }
+      if (scenario === 'redirect') {
+        await act(async () => root.render(null));
+        await act(async () => root.render(notice(false)));
+      } else {
+        safeLocalStorage()!.setItem(PRIVATE_SCOPE_STORAGE_KEY, 'first:w');
+        await act(async () => { simulateBrowserEvent(window, new StorageEvent('storage', {
+          key: PRIVATE_SCOPE_STORAGE_KEY, newValue: 'first:w', storageArea: safeLocalStorage(),
+        })); });
+      }
+      expect(host.querySelector('[data-kind="pending_draft"]')).toBeNull();
+      await act(async () => {
+        setPrivateSwrIdentity({ userId: 'first', workspaceId: 'w' });
+        root.render(notice(true));
+      });
+      expect(resume).not.toHaveBeenCalled();
+      expect(safeSessionStorage()!.getItem('om:guest-recovery-login')).toBeNull();
+      const button = host.querySelector<HTMLButtonElement>('[data-kind="pending_draft"] button');
+      if (scenario === 'guest' || scenario === 'interrupted') {
+        expect(button).toBeNull();
+        expect(safeSessionStorage()!.getItem(AUTH_PENDING_DRAFT_KEY)).toBeNull();
+      } else {
+        expect(button?.textContent).toContain('Continue');
+        await act(async () => button!.click());
+        expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(draft));
+      }
     } finally {
       setPrivateSwrIdentity(null);
     }
