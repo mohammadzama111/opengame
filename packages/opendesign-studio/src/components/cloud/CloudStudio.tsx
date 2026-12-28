@@ -266,7 +266,7 @@ export function CloudStudio({
   const compactHeader = embedded && headerWidth > 0 && headerWidth < 880;
   const tightHeader = embedded && headerWidth > 0 && headerWidth < 740;
   const ultraTightHeader = embedded && headerWidth > 0 && headerWidth < 700;
-  const shareIconOnly = embedded && headerWidth > 0 && headerWidth < 540;
+  const shareIconOnly = embedded && headerWidth > 0 && headerWidth < 600;
   const renderModeTab = (value: string, icon: ReactElement, label: string, testId?: string) => {
     const trigger = (
       <TabsTrigger value={value} icon={icon} data-testid={testId} aria-label={label}>
