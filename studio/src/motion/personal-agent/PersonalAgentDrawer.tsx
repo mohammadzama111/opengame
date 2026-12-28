@@ -22,6 +22,7 @@ import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { ChannelPlatformIcon } from '../ChannelPlatformIcon';
 import { Toggle } from '../settingsPrimitives';
+import { trackV2ElementClicked } from '../trackingV2';
 import {
   collectDrawerFiles,
   type DrawerFileItem,
@@ -254,6 +255,15 @@ export function PersonalAgentDrawer({
 
   const downloadFile = (file: DrawerFileItem) => {
     if (!file.downloadUrl) return;
+    trackV2ElementClicked(
+      {
+        page: 'chat',
+        scene: 'odi',
+        area: 'odi_drawer',
+        element: 'odi_artifact_download',
+      },
+      { studio: 'odi', workType: 'none' },
+    );
     const anchor = document.createElement('a');
     anchor.href = file.downloadUrl;
     anchor.download = file.title || '';

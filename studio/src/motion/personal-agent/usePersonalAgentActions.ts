@@ -18,6 +18,7 @@ import type {
   PersonalAgentTurnResponse,
 } from '../../../../shared/personal-agent';
 import { isUpstreamServiceAuthError } from '../authRecoveryStore';
+import { trackV2ElementClicked } from '../trackingV2';
 import type { DrawerTab } from './PersonalAgentDrawer';
 import {
   copyTextToClipboard,
@@ -283,7 +284,19 @@ export function usePersonalAgentActions({
     chatId: string,
     action: PersonalAgentSessionAction,
     approvalId?: string,
+    sourceArea: 'odi_chat' | 'odi_drawer' = 'odi_chat',
   ) => {
+    if (action === 'approve' || action === 'reject') {
+      trackV2ElementClicked(
+        {
+          page: 'chat',
+          scene: 'odi',
+          area: sourceArea,
+          element: action === 'approve' ? 'odi_approval_confirm' : 'odi_approval_reject',
+        },
+        { studio: 'odi', workType: 'none' },
+      );
+    }
     setBusySessionId(chatId);
     try {
       const next = await odiRequest<PersonalAgentStateSnapshot>(

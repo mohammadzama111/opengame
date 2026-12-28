@@ -6,6 +6,7 @@ import {
   type PersonalAgentMessageReplyRef,
   type PersonalAgentStateSnapshot,
 } from '../../../shared/personal-agent';
+import { generateRandomUuid } from '../../../tracking/v2/contract.ts';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useToast } from '../hooks/useToast';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
@@ -17,6 +18,7 @@ import { readCloudAuthGate, useCloudAuthGate, useSequencedLoadAbort } from './ch
 import { currentReturnToPath } from './authRecoveryStore';
 import { gatewayRequest, type CloudApiError } from './gatewayClient';
 import { isOdSilentSignInPending } from './odSilentSignIn';
+import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './trackingV2';
 import {
   getPrivateSwrIdentity,
   isPrivateAccountSignOutDispatch,
@@ -137,8 +139,24 @@ export function PersonalAgentPanel({
   const lastAccountIdentityRef = useRef<string | null>(getPrivateSwrIdentity());
   const authRequiredRef = useRef(authRequired);
   authRequiredRef.current = authRequired;
+  const signInEntryIdRef = useRef<string | undefined>(undefined);
   const previousState = useRef<PersonalAgentStateSnapshot | null>(null);
   const skipNextAutoScrollRef = useRef(false);
+
+  useEffect(() => {
+    if (!authRequired) return;
+    const { entryId } = trackV2ElementViewedWithEntryId(
+      {
+        page: 'chat',
+        scene: 'odi',
+        area: 'odi_chat',
+        element: 'sign_in',
+        hook_id: 'odi_signin',
+      },
+      { studio: 'odi', workType: 'none', viewKey: 'odi_signin' },
+    );
+    if (entryId) signInEntryIdRef.current = entryId;
+  }, [authRequired]);
 
   useEffect(() => {
     if (!typing) return;
@@ -371,13 +389,30 @@ export function PersonalAgentPanel({
   }, [state?.messages?.length, pendingUserText, sending]);
 
   const handleSignIn = useCallback(() => {
+    const entryId = signInEntryIdRef.current ?? generateRandomUuid();
+    signInEntryIdRef.current = entryId;
+    trackV2ElementClicked(
+      {
+        page: 'chat',
+        scene: 'odi',
+        area: 'odi_chat',
+        element: 'sign_in',
+        hook_id: 'odi_signin',
+        entry_id: entryId,
+      },
+      { studio: 'odi', workType: 'none' },
+    );
     if (onSignIn) {
       onSignIn();
       return;
     }
     if (typeof window === 'undefined') return;
     const returnTo = currentReturnToPath();
-    const loginUrl = buildLoginUrl(returnTo);
+    const loginUrl = buildLoginUrl(returnTo, {
+      hookId: 'odi_signin',
+      entryId,
+      studio: 'odi',
+    });
     if (isDesktopApp()) {
       void startDesktopBrowserLogin({ loginUrl, returnTo });
       return;
@@ -394,24 +429,48 @@ export function PersonalAgentPanel({
     setDrawerOpen(true);
   };
 
-  const handlePickPlatform = (platform: ChannelPlatform) => {
+  const openPlatformFromArea = (platform: ChannelPlatform, area: 'odi_chat' | 'odi_drawer') => {
     setChannelMenuOpen(false);
     if (authRequired) {
       handleSignIn();
       return;
     }
+    trackV2ElementClicked(
+      {
+        page: 'chat',
+        scene: 'odi',
+        area,
+        element: 'odi_open_channels',
+        option_value: platform,
+      },
+      { studio: 'odi', workType: 'none' },
+    );
     if (onConnectPlatform) onConnectPlatform(platform);
     else onOpenChannels?.();
   };
 
-  const handleManageChannels = () => {
+  const openChannelsFromArea = (area: 'odi_chat' | 'odi_drawer') => {
     setChannelMenuOpen(false);
     if (authRequired) {
       handleSignIn();
       return;
     }
+    trackV2ElementClicked(
+      {
+        page: 'chat',
+        scene: 'odi',
+        area,
+        element: 'odi_open_channels',
+        option_value: 'channels',
+      },
+      { studio: 'odi', workType: 'none' },
+    );
     onOpenChannels?.();
   };
+
+  const handlePickPlatform = (platform: ChannelPlatform) => openPlatformFromArea(platform, 'odi_chat');
+
+  const handleManageChannels = () => openChannelsFromArea('odi_chat');
 
   const actions = usePersonalAgentActions({
     odiRequest,
@@ -717,12 +776,12 @@ export function PersonalAgentPanel({
             onResumePaused={() => void actions.handleResumePaused()}
             onSavePersona={actions.handleSavePersona}
             onChatToAdjustPersona={actions.handleChatToAdjustPersona}
-            onSessionAction={(chatId, action) => void actions.handleSessionAction(chatId, action)}
+            onSessionAction={(chatId, action) => void actions.handleSessionAction(chatId, action, undefined, 'odi_drawer')}
             onOpenChat={(chatId) => navigateInternal(`/agent/${encodeURIComponent(chatId)}`)}
             onAddMemory={actions.handleAddMemory}
             onDeleteMemory={actions.handleDeleteMemory}
-            onPickPlatform={handlePickPlatform}
-            onManageChannels={handleManageChannels}
+            onPickPlatform={(platform) => openPlatformFromArea(platform, 'odi_drawer')}
+            onManageChannels={() => openChannelsFromArea('odi_drawer')}
             onCopyLink={actions.handleCopyLink}
             onOpenInternal={navigateInternal}
             compacting={compacting}

@@ -242,14 +242,17 @@ export function isChannelAuthRequiredError(err: unknown): boolean {
  * Uses the caller-provided callback when present; otherwise starts desktop browser login
  * or navigates to the OpenDesign sign-in route returning to the current page.
  */
-export function startChannelSignIn(onSignIn?: () => void): void {
+export function startChannelSignIn(
+  onSignIn?: () => void,
+  attribution?: { hookId?: string; entryId?: string; studio?: string },
+): void {
   if (onSignIn) {
     onSignIn();
     return;
   }
   if (typeof window === 'undefined') return;
   const returnTo = currentReturnToPath();
-  const loginUrl = buildLoginUrl(returnTo);
+  const loginUrl = buildLoginUrl(returnTo, attribution);
   if (isDesktopApp()) {
     void startDesktopBrowserLogin({ loginUrl, returnTo });
     return;

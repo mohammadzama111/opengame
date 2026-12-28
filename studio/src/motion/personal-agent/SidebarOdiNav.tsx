@@ -111,14 +111,19 @@ export function SidebarOdiNav({
         }}
         onFocus={() => preloadWorkspacePage('channels')}
         onClick={() => {
-          trackV2ElementClicked({
-            page: routeCtx.page,
-            ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
-            area: 'workspace_rail',
-            element: 'nav_item',
-            nav_target: 'settings',
-            option_value: 'odi',
-          });
+          if (!routeCtx.suppressed) {
+            trackV2ElementClicked(
+              {
+                page: routeCtx.page,
+                ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
+                area: 'sidebar',
+                element: onOpenOdi ? 'nav_odi' : 'nav_channels',
+                nav_target: onOpenOdi ? 'chat' : 'settings',
+                option_value: onOpenOdi ? 'odi' : 'channels',
+              },
+              { studio: routeCtx.studio, workType: routeCtx.workType },
+            );
+          }
           navigateAndClose(() => {
             if (onOpenOdi) onOpenOdi();
             else openSettings('channels');

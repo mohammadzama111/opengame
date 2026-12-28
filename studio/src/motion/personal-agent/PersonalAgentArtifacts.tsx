@@ -3,6 +3,7 @@ import { Button } from 'open-design-ui/button';
 import type { PersonalAgentArtifactItem } from '../../../../shared/personal-agent';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
+import { trackV2ElementClicked } from '../trackingV2';
 
 const FALLBACK_ASSET_URL_RE = /(?:https?:\/\/[^\s)"'\]]+)?(\/(?:motion-api|cloud-api|api)\/assets\/([a-zA-Z0-9_-]{6,120})\/versions\/([a-zA-Z0-9_-]{6,120})\/(?:file|media))(?:\?[^\s)"'\]]*)?/g;
 
@@ -150,6 +151,17 @@ function ArtifactActionButtons({
           className="om-pa-art-btn"
           href={downloadHref}
           download={downloadName || ''}
+          onClick={() => {
+            trackV2ElementClicked(
+              {
+                page: 'chat',
+                scene: 'odi',
+                area: 'odi_chat',
+                element: 'odi_artifact_download',
+              },
+              { studio: 'odi', workType: 'none' },
+            );
+          }}
         >
           <RemixIcon name="download-2-line" size={12} />
           <span>{t('Download')}</span>

@@ -12,8 +12,21 @@ import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { gatewayRequest } from '../gatewayClient';
 import { isPrivateAccountSignOutDispatch, subscribePrivateAccountChanged } from '../swrCache';
+import { trackV2ElementClicked } from '../trackingV2';
 import { isChannelAuthRequiredError, startChannelSignIn } from './channelSettingsConfig';
 import { FeishuVisibilityPopover } from './FeishuVisibilityPopover';
+
+export type ChannelTrackingContext = {
+  page: 'chat' | 'settings';
+  scene: 'odi' | 'channels';
+  studio: 'odi' | 'none';
+};
+
+const DEFAULT_CHANNEL_TRACKING_CONTEXT: ChannelTrackingContext = {
+  page: 'settings',
+  scene: 'channels',
+  studio: 'none',
+};
 
 export type FeishuQuickConnectCardProps = {
   domain: FeishuRegistrationDomain;
@@ -25,6 +38,7 @@ export type FeishuQuickConnectCardProps = {
   onSignIn?: () => void;
   onAuthRequired?: () => void;
   onConnected: (channel: ChannelSummary, autoBoundOwner: boolean) => void;
+  trackingContext?: ChannelTrackingContext;
 };
 
 type QuickConnectPhase = 'idle' | 'starting' | 'pending' | 'expired' | 'denied' | 'auth-required' | 'error';
@@ -54,6 +68,7 @@ export function FeishuQuickConnectCard({
   onSignIn,
   onAuthRequired,
   onConnected,
+  trackingContext = DEFAULT_CHANNEL_TRACKING_CONTEXT,
 }: FeishuQuickConnectCardProps) {
   const { t } = useI18n();
   const [phase, setPhase] = useState<QuickConnectPhase>('idle');
@@ -82,8 +97,23 @@ export function FeishuQuickConnectCard({
   }, []);
 
   const triggerSignIn = useCallback(() => {
+    if (!onSignIn) {
+      const hookId = trackingContext.studio === 'odi' ? 'odi_signin' : 'channels_signin';
+      trackV2ElementClicked(
+        {
+          page: trackingContext.page,
+          scene: trackingContext.scene,
+          area: 'channels_setup',
+          element: 'sign_in',
+          hook_id: hookId,
+        },
+        { studio: trackingContext.studio, workType: 'none' },
+      );
+      startChannelSignIn(undefined, { hookId, studio: trackingContext.studio });
+      return;
+    }
     startChannelSignIn(onSignIn);
-  }, [onSignIn]);
+  }, [onSignIn, trackingContext]);
 
   const enterAuthRequired = useCallback(() => {
     stopPolling();
@@ -237,6 +267,16 @@ export function FeishuQuickConnectCard({
       triggerSignIn();
       return;
     }
+    trackV2ElementClicked(
+      {
+        page: trackingContext.page,
+        scene: trackingContext.scene,
+        area: 'channels_setup',
+        element: 'channel_connect_cta',
+        option_value: 'feishu',
+      },
+      { studio: trackingContext.studio, workType: 'none' },
+    );
     stopPolling();
     transientErrorsRef.current = 0;
     setPhase('starting');
@@ -276,7 +316,7 @@ export function FeishuQuickConnectCard({
       );
       setPhase('error');
     }
-  }, [accessPolicy, allowWebDeploy, authRequired, domain, enterAuthRequired, groupRequireMention, schedulePoll, stopPolling, t, triggerSignIn]);
+  }, [accessPolicy, allowWebDeploy, authRequired, domain, enterAuthRequired, groupRequireMention, schedulePoll, stopPolling, t, trackingContext, triggerSignIn]);
 
   const handleSelectDomain = (nextDomain: FeishuRegistrationDomain) => {
     if (nextDomain === domain) return;
