@@ -74,7 +74,7 @@ const api = vi.fn(async (input: string, init?: RequestInit) => {
     const args = JSON.parse(String(init?.body)).arguments;
     if (args?.action === 'generate') return Response.json({ job: generate(args) });
     if (args?.action === 'jobs') return Response.json({ jobs: jobs() });
-    if (args?.action === 'list' && location.pathname === '/assets') return Response.json({ total: 1, nextOffset: null, assets: [{
+    if (args?.action === 'list' && (location.pathname === '/assets' || location.pathname === '/create/text-to-image')) return Response.json({ total: 1, nextOffset: null, assets: [{
       id: 'lake', name: 'Lake', currentVersionId: 'v1', modality: 'image', createdAt: 1, updatedAt: 1,
       versions: [{ id: 'v1', source: 'upload', filename: 'lake.png', mimeType: 'image/png', bytes: 1024, references: [] }],
     }] });
@@ -513,4 +513,14 @@ it.each(['another owner', 'an expired session'])('ignores stored drafts from %s'
   if (reason === 'another owner') storage.setItem(STUDIO_DRAFT_OWNER_KEY, JSON.stringify(['other', 'other', null]));
   else safeLocalStorage()!.setItem(STUDIO_LOGOUT_REVISION, 'new-login');
   await expectSignout(true, false);
+});
+
+it.each([false, true])('guards an edited new version of an existing asset only after a change (edited=%s)', async edited => {
+  await mount(editors[3]);
+  await click(await waitFor(() => host.querySelector<HTMLElement>('[aria-label="Lake"], [data-asset-id="lake"] button'), 'Lake'));
+  await click(await find('button', 'Asset details'));
+  await click(await find('button', 'Edit as new version'));
+  const prompt = await waitFor(() => host.querySelector<HTMLElement>('.om-media-prompt, .om-creation-prompt textarea'), 'version prompt');
+  if (edited) await type(prompt);
+  await expectSignout(false, edited);
 });

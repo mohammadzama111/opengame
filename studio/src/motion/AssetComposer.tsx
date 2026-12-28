@@ -987,10 +987,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     defaultValues={activeDefaultValues} appearance={formAppearance} layout={parametersLayout} popupClassName={formPopupClass}
     references={submittedReferences} hidden={Object.keys(featureRule?.parameters ?? {})}
     batchCount={showStudioBatch ? batchCount : undefined}
-    onBatchCountChange={showStudioBatch ? count => {
-      setBatchCount(count);
-      setDraft(current => ({ ...current, batchCount: count }));
-    } : undefined}
+    onBatchCountChange={showStudioBatch ? setBatchCount : undefined}
     modelLocked={Boolean(lockedPreview)}
     isLockedParameter={isLockedGrantParameter}
     onLockedParameterClick={() => lockedPreview ? openLockedModel(lockedPreview) : openGrantPricing('plan_locked')}

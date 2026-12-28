@@ -21,13 +21,18 @@ function contentKey(draft: AssetDraft) {
   // Avoid retaining a second copy of the submitted text after the user edits it.
   return hashMessageKey(JSON.stringify([
     draft.modality, prompt, references, Object.entries(options).sort(), parameters.sort(),
-    draft.shotPreferences?.aspect, draft.shotPreferences?.duration, draft.chosenModel, draft.batchCount ?? 1,
+    draft.shotPreferences?.aspect, draft.shotPreferences?.duration, draft.chosenModel,
   ]));
 }
 
 function isUnsent(draft: AssetDraft) {
   const key = contentKey(draft);
   return key !== undefined && key !== draft.submittedContentKey;
+}
+
+/** Content filled in by the app. It counts as unsent only after an edit. */
+export function asPrefilled(draft: AssetDraft): AssetDraft {
+  return { ...draft, submittedContentKey: contentKey(draft) };
 }
 
 export function hasUnsentStudioDrafts(drafts: Map<string, AssetDraft>, libraryMounted: boolean) {
@@ -44,8 +49,8 @@ export function recordSubmission(setDraft: Dispatch<SetStateAction<AssetDraft>>,
   setDraft(current => current.submittedContentKey === submittedContentKey ? current : { ...current, submittedContentKey });
 }
 
-export function useAssetDraftContent(draft: AssetDraft, libraryOpen: boolean, uploading: boolean) {
+export function useAssetDraftContent(draft: AssetDraft, localEditor: boolean, uploading: boolean) {
   const referenceUploadPending = useRef(false);
-  useUnsentContent(() => (uploading && referenceUploadPending.current) || (libraryOpen && isUnsent(draft)));
+  useUnsentContent(() => (uploading && referenceUploadPending.current) || (localEditor && isUnsent(draft)));
   return referenceUploadPending;
 }
