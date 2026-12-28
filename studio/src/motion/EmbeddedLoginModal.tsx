@@ -316,7 +316,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
         void completeGoogleAttempt('cancel', googleChallenge.current);
       }
     };
-  }, [attemptVersion, props.open, props.hookId, entryId, props.attribution?.studioId, props.attribution?.workType, returnTo]);
+  }, [attemptVersion, automatic, props.open, props.hookId, entryId, props.attribution?.studioId, props.attribution?.workType, returnTo]);
 
   const saveInteraction = () => {
     const pending = props.pendingRedirectDraft;
