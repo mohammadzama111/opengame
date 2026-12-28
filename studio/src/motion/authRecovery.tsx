@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isCurrentPrivateStorageEpoch } from './swrCache';
+import { getPrivateSwrIdentity, isCurrentPrivateStorageEpoch } from './swrCache';
 import { Button } from 'open-design-ui/button';
 import { RemixIcon } from '../icons/RemixIcons';
 import { useI18n } from '../i18n/I18n';
@@ -19,6 +19,7 @@ import {
   hasPreservedUnsavedDraft,
   isHomeBriefDraftAction,
   matchesAuthReturnPath,
+  pendingRecoveryOwner,
   readAuthPendingDraft,
   restoreHomeDraftIfMissing,
   saveAuthPendingDraft,
@@ -57,7 +58,11 @@ export function AuthRecoveryNotice({
   onLoginNavigate,
 }: AuthRecoveryNoticeProps) {
   const { t } = useI18n();
-  const [recovery, setRecovery] = useState<AuthRecoveryDetail | null>(null);
+  // The editor and its notice remount when the current request expires the session.
+  const [recovery, setRecovery] = useState<AuthRecoveryDetail | null>(() =>
+    !getPrivateSwrIdentity() && pendingRecoveryOwner()
+      ? { kind: 'auth_required', status: 401, message: 'Session expired', sessionExpired: true, hasDraft: true }
+      : null);
   const [storedDraft, setPendingDraft] = useState<AuthPendingDraft | null>(() => {
     const draft = readAuthPendingDraft();
     restoreHomeDraftIfMissing(draft);
@@ -123,7 +128,7 @@ export function AuthRecoveryNotice({
 
   const handleSignIn = useCallback(() => {
     const targetReturnTo = recovery?.returnTo ?? pendingDraft?.returnTo ?? currentReturnToPath();
-    if (!readAuthPendingDraft() && hasPreservedUnsavedDraft(recovery, pendingDraft)) {
+    if (!pendingRecoveryOwner() && !readAuthPendingDraft() && hasPreservedUnsavedDraft(recovery, pendingDraft)) {
       saveAuthPendingDraft({
         action: pendingDraft?.action ?? 'save_edit',
         returnTo: targetReturnTo,

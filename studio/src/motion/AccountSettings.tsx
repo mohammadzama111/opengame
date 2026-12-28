@@ -4,7 +4,7 @@ import { normalizeAccountSummary, privateAccountIdentity } from './normalizeAcco
 import { takeBillingAccountRefresh } from './billingReturn';
 import { deferLogoutNavigation, motionLaneEnabled, redirectAfterLogout } from '../utils/motionLane';
 import type { CloudAccountSummary, CloudSummaryApiResponse } from './cloudAccountTypes';
-import { openExternalUrl } from '../utils/platformHost';
+import { isDesktopApp, openExternalUrl } from '../utils/platformHost';
 import { newTrackingId } from './reporting';
 import { activeSignupGrant, defaultSignupGrantImageModel } from '../../../shared/signup-grant';
 import {
@@ -14,16 +14,15 @@ import {
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { finishLaneLogout, markOdSilentSignInResolved, pendingGameLogout, resetOdSilentSignInAfterSignIn, startOdSilentSignInIfEligible } from './odSilentSignIn';
 import { suppressOneTapAfterConfirmedLogout } from './googleOneTap';
-import { hadAuthenticatedSession, markAuthenticatedSession } from './authRecoveryStore';
+import { hadAuthenticatedSession, markAuthenticatedSession, pendingRecoveryOwner } from './authRecoveryStore';
 import { cancelHostedPopup, hostedPopupPending } from '../utils/hostedPopup';
-import { beginPrivateOwnerVerification, clearPrivateSwrCache, dispatchPrivateAccountChanged, isVerifyingPrivateOwner, getPrivateSwrIdentity, setPrivateSwrIdentity, subscribeRemoteAccountChange } from './swrCache';
+import { beginPrivateOwnerVerification, dispatchPrivateAccountChanged, isVerifyingPrivateOwner, getPrivateSwrIdentity, setPrivateSwrIdentity, subscribeRemoteAccountChange } from './swrCache';
 import { resetMotionTrackingIdentity } from './trackingIdentity';
 import type { V2Area, V2Page } from '../../../tracking/v2/enums.ts';
 import { trackV2ElementViewedWithEntryId } from './trackingV2';
 import { startAccountLogin } from './accountLogin';
 import { finishHostedSignoutNavigation, isSigningOut, releaseHostedSignout, requestStudioLogout, shareHostedSignout, useSigningOut } from './hostedSignout';
 import { mergedSignoutEnabled, bindStudioSignoutOwner, noteOdSessionAccount, signOutMergedSiteAmrSessionBeforeNavigation, subscribeMergedSessionChanges, type MergedSessionSource, type MergedSessionState } from './odSessionChannel';
-import { isDesktopApp } from '../utils/platformHost';
 export { buildLoginUrl } from './accountLogin';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
@@ -659,11 +658,17 @@ export async function syncHostedAccountAfterSignIn(accept?: (account: CloudAccou
   const resumeOneTap = pauseAutomaticOneTap();
   publishOneTapAccount();
   try {
-    const raw = await gatewayRequest<CloudSummaryApiResponse>('account/summary?refresh=true', 'GET', undefined, { suppressAuthRecovery: true, ...(accept && { rejectRedirects: true }) });
-    const value = normalizeAccountSummary(raw);
-    const identity = privateAccountIdentity(value);
-    if (change !== hostedAccountChange || value.state !== 'signed-in' || (accept && (!identity || !accept(value)))) return null;
-    clearPrivateSwrCache();
+    const read = () => gatewayRequest<CloudSummaryApiResponse>('account/summary?refresh=true', 'GET', undefined, { suppressAuthRecovery: true, ...(accept && { rejectRedirects: true }) });
+    let raw = await read(), value = normalizeAccountSummary(raw);
+    const previous = getPrivateSwrIdentity() ?? pendingRecoveryOwner();
+    if (previous && value.state === 'signed-in' && !privateAccountIdentity(value, previous)) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      if (change !== hostedAccountChange) return null;
+      raw = await read();
+      value = normalizeAccountSummary(raw);
+    }
+    const identity = privateAccountIdentity(value, previous);
+    if (change !== hostedAccountChange || !identity || (accept && !accept(value))) return null;
     invalidateCloudAccountSummary();
     invalidateCloudBillingSummary();
     recordFreshCloudSummary(raw, true);
@@ -706,16 +711,14 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
   const enabled = options?.enabled ?? true;
   const eager = options?.eager ?? true;
   const [localAccount, setLocalAccount] = useState<CloudAccountSummary | null>(null), [error, setError] = useState(false);
-  const hostedAccount = useSyncExternalStore(
-    subscribeHostedAccount,
+  const hostedAccount = useSyncExternalStore(subscribeHostedAccount,
     () => hostedAccountSummary ?? (cloud && cloudGuest ? DEFAULT_CLOUD_GUEST_ACCOUNT : null),
-    () => null,
-  );
+    () => null);
   const account = cloud ? hostedAccount : localAccount;
   const updateAccount = cloud ? publishHostedAccount : setLocalAccount;
   const request = useRef(0);
   const setAccount = useCallback((value: AccountSummary, guest?: boolean) => { request.current++; syncAccountAttributionBoundary(value); setMotionSignedIn(value.state === 'signed-in'); updateAccount(value, guest); setError(false); }, [updateAccount]);
-  const refresh = useCallback(async (billing = false, coalesce = false, knownGuest = false) => {
+  const refresh = useCallback(async function refresh(billing = false, coalesce = false, knownGuest = false, retry = true) {
     const current = ++request.current;
     const checkingLogout = pendingMergedSessionSignOut;
     const pending = cloud ? pendingGameLogout() : null;
@@ -734,10 +737,12 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
       const result = cloud ? await readHostedAccountSummaryWithRaw(billing, coalesce, knownGuest, stamp, pending) : null;
       const value: CloudAccountSummary = result?.account ?? await fetchAccountSummary({ billing, coalesce });
       if (superseded()) return;
-      if (result && isVerifyingPrivateOwner() && !result.confirmedGuest && !privateAccountIdentity(value, getPrivateSwrIdentity())) {
+      const previous = cloud ? getPrivateSwrIdentity() ?? pendingRecoveryOwner() : null;
+      const identity = privateAccountIdentity(value, previous);
+      if (result && !result.confirmedGuest && !identity && (isVerifyingPrivateOwner() || (previous && value.state === 'signed-in'))) {
         // Drop the incomplete result without superseding other consumers that need to show Retry.
-        recentCloudAccountSummary = null;
-        recentCloudBillingSummary = null;
+        recentCloudAccountSummary = recentCloudBillingSummary = null;
+        if (retry && !isVerifyingPrivateOwner()) setTimeout(() => { if (!superseded()) void refresh(false, true, false, false); }, 2000);
         setError(true);
         return;
       }
@@ -751,7 +756,6 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
       setMotionSignedIn(value.state === 'signed-in');
       let identityChanged = false;
       const previousHostedState = hostedAccountSummary?.state ?? null;
-      const previousPrivateIdentity = getPrivateSwrIdentity();
       if (cloud) {
         if (value.state === 'signed-in') {
           setCloudAuthHint('authenticated');
@@ -761,7 +765,7 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
           invalidateCloudBillingSummary();
           if (hasDocumentCloudAuthMeta()) setCloudAuthHint('guest');
         }
-        identityChanged = setPrivateSwrIdentity(privateAccountIdentity(value));
+        identityChanged = setPrivateSwrIdentity(identity);
       }
       if (cloud) publishHostedAccount(value, result?.confirmedGuest);
       else setLocalAccount(value);
@@ -778,7 +782,7 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
         }
         const event = new Event('motion:account-changed');
         verifiedSummaryEvents.add(event);
-        if (!result?.silentSignedIn && previousHostedState === null && previousPrivateIdentity === null && !knownGuest && value.state === 'signed-in') {
+        if (!result?.silentSignedIn && previousHostedState === null && !previous && !knownGuest && value.state === 'signed-in') {
           markInitialAccountHydrationEvent(event);
         }
         window.dispatchEvent(event);

@@ -181,6 +181,11 @@ function getStorage(): Storage | null {
   }
 }
 
+/** A persisted scope alone cannot release a draft held after session expiry. */
+export function verifiedPrivateScope(): string | null {
+  return scopeVerifiedInTab && !verifyingOwner ? getPrivateSwrIdentity() : null;
+}
+
 export function getPrivateSwrIdentity(): string | null {
   if (activePrivateScope !== undefined) {
     return activePrivateScope;

@@ -39,8 +39,8 @@ import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { OD_SILENT_SIGNIN_OPT_OUT_KEY } from './odSilentSignIn';
 import { ONETAP_SUPPRESSED_ONCE_KEY } from './googleOneTap';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
-import { resetAccountSummaryCacheForTest, useAccountSummary } from './AccountSettings';
-import { hadAuthenticatedSession, markAuthenticatedSession, readPersistedStudioDrafts, savePersistedStudioDraft, STUDIO_DRAFTS_STORAGE_KEY } from './authRecoveryStore';
+import { resetAccountSummaryCacheForTest, syncHostedAccountAfterSignIn, useAccountSummary } from './AccountSettings';
+import { hadAuthenticatedSession, markAuthenticatedSession, readAuthPendingDraft, readPersistedStudioDrafts, saveAuthPendingDraft, savePersistedStudioDraft, STUDIO_DRAFTS_STORAGE_KEY } from './authRecoveryStore';
 import { useOwnerVerification } from './useStudioDraftBoundary';
 import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch, isVerifyingPrivateOwner, setPrivateSwrIdentity } from './swrCache';
 import { OD_SESSION_CHANNEL_NAME, resetOdSessionChannelForTest } from './odSessionChannel';
@@ -373,5 +373,72 @@ it('does not infer logout for a guest from changed and accepts the next verified
   } finally {
     consoleTab.close();
     act(() => root.unmount());
+  }
+});
+
+it.each(['billing', 'account', 'popup'])('retains the current workspace on an incomplete %s refresh', async source => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  setCachedCloudDisklessMode(true);
+  resetAccountSummaryCacheForTest();
+  const initial = { ...signedIn, activeWorkspace: { id: 'known' } };
+  hooks.request.mockReset().mockResolvedValue(initial);
+  let refresh!: ReturnType<typeof useAccountSummary>['refresh'];
+  const Consumer = () => { refresh = useAccountSummary().refresh; return null; };
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(Consumer)));
+    savePersistedStudioDraft('motion', { prompt: 'unsent' });
+    const epoch = getPrivateStorageEpoch();
+    expect(getPrivateSwrIdentity()).toBe('u1:known');
+    vi.useFakeTimers();
+    const reads = summaryReads();
+    hooks.request.mockResolvedValue(signedIn);
+    await act(async () => {
+      if (source === 'popup') {
+        const result = syncHostedAccountAfterSignIn();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(await result).toBeNull();
+      } else await refresh(source === 'billing', false);
+    });
+    expect(getPrivateSwrIdentity()).toBe('u1:known');
+    expect(isCurrentPrivateStorageEpoch(epoch)).toBe(true);
+    expect(readPersistedStudioDrafts().motion?.prompt).toBe('unsent');
+    hooks.request.mockResolvedValue(initial);
+    await act(async () => {
+      if (source === 'popup') await syncHostedAccountAfterSignIn();
+      else await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(summaryReads() - reads).toBe(source === 'popup' ? 3 : 2);
+    expect(isCurrentPrivateStorageEpoch(epoch)).toBe(true);
+    expect(readPersistedStudioDrafts().motion?.prompt).toBe('unsent');
+  } finally {
+    vi.useRealTimers();
+    act(() => root.unmount());
+    setPrivateSwrIdentity(null);
+    resetAccountSummaryCacheForTest();
+  }
+});
+
+it('uses the expired request owner while a login summary still lacks its workspace', async () => {
+  setCachedCloudDisklessMode(true);
+  resetAccountSummaryCacheForTest();
+  setPrivateSwrIdentity(null);
+  saveAuthPendingDraft({ action: 'start_session', instruction: 'unsent', idempotencyKey: 'original' }, 'u1:known');
+  hooks.request.mockReset().mockResolvedValueOnce(signedIn).mockResolvedValue({ ...signedIn, activeWorkspace: { id: 'known' } });
+  const root = createRoot(document.createElement('div'));
+  const Consumer = () => useAccountSummary().account?.state;
+  vi.useFakeTimers();
+  try {
+    await act(async () => root.render(createElement(Consumer)));
+    expect(getPrivateSwrIdentity()).toBeNull();
+    expect(readAuthPendingDraft()).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(getPrivateSwrIdentity()).toBe('u1:known');
+    expect(readAuthPendingDraft()).toMatchObject({ idempotencyKey: 'original', instruction: 'unsent' });
+  } finally {
+    vi.useRealTimers();
+    act(() => root.unmount());
+    setPrivateSwrIdentity(null);
+    resetAccountSummaryCacheForTest();
   }
 });

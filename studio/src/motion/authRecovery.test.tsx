@@ -24,7 +24,7 @@ import {
   clearGuestStudioAutoSubmit,
   hasPendingGuestStudioAutoSubmit,
 } from './authRecoveryStore';
-import { getPrivateStorageEpoch, setPrivateSwrIdentity } from './swrCache';
+import { dispatchPrivateAccountChanged, getPrivateStorageEpoch, setPrivateSwrIdentity } from './swrCache';
 import { WORKSPACE_LOCATION_CHANGED } from '../utils/workspaceHistory';
 import { assetRequest } from './assetClient';
 import { AssetBrowserContent, useAssetBrowser } from './AssetBrowser';
@@ -176,6 +176,38 @@ describe('authRecovery (A01 / A03)', () => {
     expect(host.querySelector('[data-kind="auth_required"]')).toBeNull();
     expect(window.localStorage.getItem(HOME_DRAFT_STORAGE_KEY)).toBe('My unsaved prompt');
     expect(readAuthPendingDraft()?.templateId).toBe('tpl-hero');
+  });
+
+  it('keeps the expired request private through Sign in again and offers the same request after verification', async () => {
+    history.replaceState(null, '', '/');
+    setPrivateSwrIdentity(null);
+    const login = vi.fn(), resume = vi.fn(() => true);
+    try {
+      await act(async () => root.render(<I18nProvider initialLocale="en">
+        <AuthRecoveryNotice onLoginNavigate={login} onResumePendingDraft={resume} />
+      </I18nProvider>));
+      await act(async () => {
+        saveAuthPendingDraft({ action: 'start_session', instruction: 'Unsent brief', idempotencyKey: 'expired' }, 'first:known');
+        notifyAuthRecovery({ kind: 'auth_required', status: 401, message: 'Session expired', sessionExpired: true, hasDraft: true });
+      });
+      // WorkspaceFrame remounts this notice when the 401 retires the signed-in editor.
+      await act(async () => root.render(<I18nProvider initialLocale="en">
+        <AuthRecoveryNotice key="after-expiry" onLoginNavigate={login} onResumePendingDraft={resume} />
+      </I18nProvider>));
+      expect(host.textContent).toContain('Sign in again');
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-kind="auth_required"] button')!.click());
+      expect(login).toHaveBeenCalledOnce();
+      expect(readAuthPendingDraft()).toBeNull();
+      await act(async () => {
+        setPrivateSwrIdentity({ userId: 'first', workspaceId: 'known' });
+        dispatchPrivateAccountChanged(false);
+      });
+      expect(resume).not.toHaveBeenCalled();
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-kind="pending_draft"] button')!.click());
+      expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ instruction: 'Unsent brief', idempotencyKey: 'expired' }));
+    } finally {
+      setPrivateSwrIdentity(null);
+    }
   });
 
   it('shows non-destructive retry banner on 503 auth_unavailable without prompting re-login', async () => {

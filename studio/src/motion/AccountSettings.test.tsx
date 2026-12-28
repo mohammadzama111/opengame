@@ -585,6 +585,7 @@ it('does not publish an automatic billing read from before an account-change eve
   } finally {
     act(() => root!.unmount());
     root = undefined;
+    setPrivateSwrIdentity(null);
     resetAccountSummaryCacheForTest();
     setCachedCloudDisklessMode(null);
   }

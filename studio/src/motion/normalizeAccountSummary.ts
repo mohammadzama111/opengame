@@ -8,7 +8,7 @@ function normalizeBalance(value: string | number | null | undefined): string | n
 }
 
 // Keep incomplete account summaries displayable without binding private data to an email.
-export function privateAccountIdentity(value: CloudAccountSummary, previousScope?: string | null) {
+export function privateAccountIdentity(value: CloudAccountSummary, previousScope: string | null | undefined) {
   const id = value.userId;
   if (value.state !== 'signed-in' || typeof id !== 'string' || !id.trim() || /@|%40/.test(id)) return null;
   const workspaceId = value.activeWorkspace?.id?.trim();

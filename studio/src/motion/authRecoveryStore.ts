@@ -1,4 +1,4 @@
-import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch } from './swrCache';
+import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch, verifiedPrivateScope } from './swrCache';
 import { GUEST_STUDIO_AUTOSUBMIT_KEY, STUDIO_DRAFTS_STORAGE_KEY, revokeStudioIntent, studioSessionStorage } from './studioDraftSession';
 import { localizedModelHubRedirect, parseLocalizedModelHubPath } from '../../../shared/localized-model-hub';
 import { studioPathname, studioHref } from '../utils/publicBase';
@@ -264,6 +264,7 @@ export function saveAuthPendingDraft(
     idempotencyKey?: string;
     homeDraftSnapshot?: string | null;
   },
+  recoveryOwner?: string | null,
 ): AuthPendingDraft {
   let homeDraftSnapshot = input.homeDraftSnapshot;
   if (homeDraftSnapshot === undefined && typeof window !== 'undefined') {
@@ -302,7 +303,7 @@ export function saveAuthPendingDraft(
   };
   if (typeof window !== 'undefined') {
     try {
-      studioSessionStorage()?.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify(draft));
+      studioSessionStorage()?.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify(recoveryOwner ? { ...draft, recoveryOwner } : draft));
     } catch {
       // Ignore storage quota / private mode failures.
     }
@@ -311,12 +312,12 @@ export function saveAuthPendingDraft(
   return draft;
 }
 
-export function readAuthPendingDraft(nowMs = Date.now()): AuthPendingDraft | null {
+function storedPendingDraft(nowMs: number): (AuthPendingDraft & { recoveryOwner?: string }) | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = studioSessionStorage()?.getItem(AUTH_PENDING_DRAFT_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<AuthPendingDraft>;
+    const parsed = JSON.parse(raw) as Partial<AuthPendingDraft> & { recoveryOwner?: string };
     if (!parsed || typeof parsed !== 'object' || typeof parsed.idempotencyKey !== 'string') return null;
     if (typeof parsed.savedAt !== 'number' || nowMs - parsed.savedAt > PENDING_DRAFT_TTL_MS) {
       studioSessionStorage()?.removeItem(AUTH_PENDING_DRAFT_KEY);
@@ -344,10 +345,27 @@ export function readAuthPendingDraft(nowMs = Date.now()): AuthPendingDraft | nul
       ...(parsed.homeDraftSnapshot !== undefined ? { homeDraftSnapshot: parsed.homeDraftSnapshot } : {}),
       ...(parsed.autoResume === true && !isHomeBriefDraftAction(parsed.action) ? { autoResume: true } : {}),
       savedAt: parsed.savedAt,
+      recoveryOwner: parsed.recoveryOwner,
     };
   } catch {
     return null;
   }
+}
+
+export function pendingRecoveryOwner(): string | undefined {
+  return storedPendingDraft(Date.now())?.recoveryOwner;
+}
+
+export function readAuthPendingDraft(nowMs = Date.now()): AuthPendingDraft | null {
+  const stored = storedPendingDraft(nowMs);
+  if (!stored) return null;
+  const { recoveryOwner, ...draft } = stored;
+  if (!recoveryOwner) return draft;
+  const scope = verifiedPrivateScope();
+  if (!scope) return null;
+  if (scope === recoveryOwner) return draft;
+  try { studioSessionStorage()?.removeItem(AUTH_PENDING_DRAFT_KEY); } catch { /* Keep the owner check on every read. */ }
+  return null;
 }
 
 // A late response must not overwrite a newer intent, even within the same account.

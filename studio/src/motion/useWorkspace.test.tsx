@@ -928,3 +928,40 @@ it('ignores an in-flight 401 during verification without losing the original dra
   setPrivateSwrIdentity(owner);
   expect(readAuthPendingDraft()).toEqual(draft);
 });
+
+it.each(['same owner', 'different user', 'different workspace', 'guest', 'guest with draft', 'project', 'project status'])(
+  'recovers the current request after its own 401 only for its owner (%s)', async scenario => {
+    const owner = { userId: 'original', workspaceId: 'known' };
+    const guest = scenario.startsWith('guest');
+    setPrivateSwrIdentity(guest ? null : owner);
+    onTestFinished(() => { setPrivateSwrIdentity(null); clearAuthPendingDraft(); });
+    await mount(async () => {});
+    const instruction = 'Unsent launch brief';
+    const project = scenario.startsWith('project');
+    const requestId = scenario === 'guest' ? undefined : 'original-request';
+    if (!project && requestId) saveAuthPendingDraft({ action: 'start_session', instruction, idempotencyKey: requestId });
+    const original = fetcher.getMockImplementation()!;
+    const statusDenied = scenario === 'project status';
+    const denied = () => Response.json({ errorCode: 'auth_required' }, { status: 401 });
+    if (statusDenied) fetcher.mockImplementationOnce(async () => denied());
+    else fetcher.mockImplementation(async (url: string, init?: RequestInit) => init?.method === 'POST' ? denied() : original(url, init));
+    await act(async () => {
+      const result = project ? await workspace.create(instruction, requestId) : await workspace.startSession(instruction);
+      expect(result).toBe(false);
+    });
+    expect(writes()).toHaveLength(statusDenied ? 0 : 1);
+    const sent = statusDenied ? { requestId } : JSON.parse(writes()[0][1]!.body as string);
+    if (!guest) expect(readAuthPendingDraft()).toBeNull();
+    const next = scenario === 'different user' ? { ...owner, userId: 'other' }
+      : scenario === 'different workspace' ? { ...owner, workspaceId: 'other' } : owner;
+    await act(async () => { setPrivateSwrIdentity(next); });
+    if (next !== owner) {
+      expect(readAuthPendingDraft()).toBeNull();
+      return;
+    }
+    expect(readAuthPendingDraft()).toMatchObject({
+      instruction, idempotencyKey: project ? sent.requestId : sent.id, action: project ? 'create_project' : 'start_session',
+    });
+    expect(readAuthPendingDraft()?.autoResume).not.toBe(true);
+  },
+);
