@@ -668,7 +668,7 @@ it('opens media sign-in in place and immediately persists the template model so 
   }
 });
 
-it.each(['same', 'account', 'workspace', 'expired', 'reload', 'failed', 'cancelled', 'late callback', 'redirect'])(
+it.each(['same', 'account', 'workspace', 'expired', 'failed', 'cancelled', 'late callback', 'redirect'])(
   'pins guest auto-send to the first confirmed login (%s)', async scenario => {
     const ready = {
       key: 91, runtimes: [cloudRuntime],
@@ -694,7 +694,7 @@ it.each(['same', 'account', 'workspace', 'expired', 'reload', 'failed', 'cancell
       await act(async () => { sendButton()!.click(); });
       await flush();
       if (scenario === 'cancelled') await act(async () => { requests[0].onAuthCancel?.(); });
-      if (scenario === 'redirect' || scenario === 'reload') requests[0].onBeforeAuthRedirect?.();
+      if (scenario === 'redirect') requests[0].onBeforeAuthRedirect?.();
       if (scenario === 'expired') expect(readStorage('session', DRAFT_KEY)).toBeNull();
       publish('first');
       if (scenario === 'redirect') {
@@ -708,9 +708,8 @@ it.each(['same', 'account', 'workspace', 'expired', 'reload', 'failed', 'cancell
         expect(container!.textContent).toContain('Only this login');
         return;
       }
-      if (scenario === 'reload' || scenario === 'failed') {
-        vi.spyOn(performance, 'getEntriesByType').mockReturnValue(scenario === 'reload' ? [{ type: 'reload' } as PerformanceNavigationTiming] : []);
-        const after = render(undefined, undefined, { ...ready, key: 92 });
+      if (scenario === 'failed') {
+        const after = render(undefined, undefined, ready);
         await flush();
         expect(after.onSend).not.toHaveBeenCalled();
         expect(container!.textContent).toContain('Only this login');
@@ -736,7 +735,6 @@ it.each(['same', 'account', 'workspace', 'expired', 'reload', 'failed', 'cancell
       }
     } finally {
       unsubscribe();
-      vi.restoreAllMocks();
       publish('');
       setCachedCloudDisklessMode(null);
     }

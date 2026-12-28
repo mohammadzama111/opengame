@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
-import type { ChatSubmission } from '../../../shared/chat-submission';
-import { captureChatSubmission } from '../motion/chatOwner';
 import { CARRY_GUEST_SEND_DRAFT_KEY } from '../../../shared/draft-carry';
 import type { GameCard } from '../../../shared/game-contract';
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
@@ -34,7 +32,6 @@ export type GuestSendDraft = {
   appliedMoneyDefaultPortrait?: boolean;
   returnTo?: string;
   savedAt?: number;
-  modalOnly?: boolean;
   autoSend?: boolean;
   idempotencyKey?: string;
 };
@@ -117,9 +114,7 @@ export function consumeGuestSendDraft(): GuestSendDraft | null {
 }
 
 function resolveRestoredGuestAutoSendId(saved: GuestSendDraft, cloudGuest: boolean): string | null {
-  if (cloudGuest || saved.modalOnly || saved.autoSend !== true) return null;
-  const navigation = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
-  if (navigation && navigation.type !== 'navigate') return null;
+  if (cloudGuest || saved.autoSend !== true) return null;
   const authCancelled = typeof window !== 'undefined'
     && new URLSearchParams(window.location.search).get('auth_cancelled') === '1';
   const isFresh = typeof saved.savedAt === 'number' && Date.now() - saved.savedAt <= GUEST_SEND_DRAFT_TTL_MS;
@@ -138,10 +133,6 @@ export function useGuestSendDraftLifecycle(params: {
   gameTemplateId: string | undefined;
   routeCtx: { page: V2Page; scene?: V2PageScene; studio: V2Studio; suppressed: boolean };
   getPageHideSnapshot: () => { hasSavedDraft: boolean; serializedDraft: string };
-  hasDraft: boolean;
-  scope: string;
-  submissionRef: MutableRefObject<ChatSubmission | undefined>;
-  onMismatch: (workspace: boolean) => void;
   onAutoSubmit: () => void | Promise<unknown>;
 }) {
   const {
@@ -155,44 +146,27 @@ export function useGuestSendDraftLifecycle(params: {
     gameTemplateId,
     routeCtx,
     getPageHideSnapshot,
-    submissionRef,
-    onMismatch,
     onAutoSubmit,
   } = params;
-  // A guest binding acquires its first verified owner exactly once, even if another
-  // tab changes the session before the success callback or runtime becomes ready.
-  const origin = useRef<{ scope: string; signedIn: boolean; submission?: ChatSubmission } | null>(null);
-  if (!params.hasDraft || origin.current?.scope !== params.scope) origin.current = null;
-  if (params.hasDraft && !origin.current) {
-    origin.current = {
-      scope: params.scope,
-      signedIn: !cloudGuest,
-      submission: submissionRef.current ?? captureChatSubmission(true),
-    };
-  }
-  if (origin.current && !cloudGuest && !awaitingCloudIdentity) origin.current.signedIn = true;
-  const privateDraft = cloudGuest && Boolean(origin.current?.signedIn || submissionRef.current?.binding.owner);
-  const [redirectSubmission] = useState(() => captureChatSubmission(true));
-  const [pending, setPending] = useState<{ key: string; submission?: ChatSubmission } | null>(null);
-  const pendingAutoSendKey = pending?.key;
+  const [pendingAutoSendKey, setPendingAutoSendKey] = useState<string | null>(null);
   const getPageHideSnapshotRef = useRef(getPageHideSnapshot);
   getPageHideSnapshotRef.current = getPageHideSnapshot;
   const onAutoSubmitRef = useRef(onAutoSubmit);
   onAutoSubmitRef.current = onAutoSubmit;
 
-  const armPendingAutoSend = useCallback((key: string, submission: ChatSubmission | undefined) => {
+  const armPendingAutoSend = useCallback((key: string) => {
     if (!key || consumedGuestAutoSendIds.has(key)) return;
-    setPending(current => current?.key === key ? current : { key, submission });
+    setPendingAutoSendKey(current => (current === key ? current : key));
   }, []);
 
   const clearPendingAutoSend = useCallback((key: string) => {
-    setPending(current => current?.key === key ? null : current);
+    setPendingAutoSendKey(current => (current === key ? null : current));
   }, []);
 
   // Persist unsent guest drafts on pagehide/reload (autoSend: false) so refreshing before Send or
   // clicking Header Sign In never loses typed input (OPEND-9112).
   useEffect(() => {
-    if (!active || !cloudGuest || privateDraft || typeof window === 'undefined') return;
+    if (!active || !cloudGuest || typeof window === 'undefined') return;
     const onPageHide = () => {
       try {
         const existingRaw = readStorage('session', GUEST_SEND_DRAFT_KEY);
@@ -208,26 +182,19 @@ export function useGuestSendDraftLifecycle(params: {
     };
     window.addEventListener('pagehide', onPageHide);
     return () => window.removeEventListener('pagehide', onPageHide);
-  }, [active, cloudGuest, privateDraft]);
+  }, [active, cloudGuest]);
 
   // One-shot idempotent auto-send after a guest signs in from an explicit Send click.
   useEffect(() => {
     if (!pendingAutoSendKey) return;
     if (hasMessages || consumedGuestAutoSendIds.has(pendingAutoSendKey)) {
-      setPending(null);
+      setPendingAutoSendKey(null);
       return;
     }
     if (!active || cloudGuest || awaitingCloudIdentity || !canSubmit || submittingRef.current) return;
     const claimedKey = pendingAutoSendKey;
     consumedGuestAutoSendIds.add(claimedKey);
-    setPending(null);
-    submissionRef.current = pending.submission;
-    const expected = pending.submission?.binding.owner;
-    const current = captureChatSubmission(true)?.binding.owner;
-    if ((pending.submission || current) && (!expected || expected.user !== current?.user || expected.workspace !== current.workspace)) {
-      onMismatch(Boolean(expected && expected.user === current?.user));
-      return;
-    }
+    setPendingAutoSendKey(null);
     if (!routeCtx.suppressed) {
       const autoWorkId = gameTemplateId ? sanitizeV2EntityId(gameTemplateId) : undefined;
       const autoEntryId = sanitizeV2Uuid(claimedKey);
@@ -243,10 +210,7 @@ export function useGuestSendDraftLifecycle(params: {
     }
     void onAutoSubmitRef.current();
   }, [
-    pending,
     pendingAutoSendKey,
-    submissionRef,
-    onMismatch,
     active,
     cloudGuest,
     awaitingCloudIdentity,
@@ -263,7 +227,7 @@ export function useGuestSendDraftLifecycle(params: {
 
   function onGuestDraftRestored(saved: GuestSendDraft) {
     const autoSendId = resolveRestoredGuestAutoSendId(saved, cloudGuest);
-    if (autoSendId) armPendingAutoSend(autoSendId, redirectSubmission);
+    if (autoSendId) armPendingAutoSend(autoSendId);
     if (routeCtx.suppressed) return;
     const picked = saved.gameTemplate && !saved.gameTemplate.multiplayer ? saved.gameTemplate : null;
     const restoredWorkId = picked ? sanitizeV2EntityId(picked.id) : undefined;
@@ -279,5 +243,5 @@ export function useGuestSendDraftLifecycle(params: {
     }, { viewKey: `guest_draft_resumed:${restoredEntryId ?? restoredWorkId ?? saved.modeId ?? 'default'}`, studio: picked ? 'game' : routeCtx.studio });
   }
 
-  return { armPendingAutoSend, clearPendingAutoSend, onGuestDraftRestored, guestSubmission: origin.current?.submission, privateDraft };
+  return { armPendingAutoSend, clearPendingAutoSend, onGuestDraftRestored };
 }

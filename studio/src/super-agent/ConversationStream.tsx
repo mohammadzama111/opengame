@@ -1,3 +1,4 @@
+import { useGuestChatOwner } from './useGuestChatOwner';
 import type { ChatSend, ChatQueueEdit } from './chatSend';
 import { draftRoute, restoreRejectedChatDraft } from './rejectedChatDraft';
 import { manualSubmission, type ChatSubmission } from '../../../shared/chat-submission';
@@ -1318,15 +1319,14 @@ export function ConversationStream({
     motionGallery, modeId: activeMode?.id ?? null, modeOptions,
     appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current, cloneUrl, ...options,
   });
-  const { armPendingAutoSend, clearPendingAutoSend, onGuestDraftRestored, guestSubmission, privateDraft } = useGuestSendDraftLifecycle({
+  const guestOwner = useGuestChatOwner(effectiveScopeKey, hasDraft, cloudGuest, draftSubmission, workspace =>
+    (onNotify ?? onError)(workspace ? t('Your workspace changed. Refresh the page and send again.')
+      : t('Account changed. Nothing was sent. Switch back to the original account to retry.')));
+  const { armPendingAutoSend, clearPendingAutoSend, onGuestDraftRestored } = useGuestSendDraftLifecycle({
     active, cloudGuest, awaitingCloudIdentity, hasMessages: Boolean(chat?.messages.length),
     canSubmit, submittingRef, activeModeId: activeMode?.id, gameTemplateId: modeOptionsRef.current.gameTemplate?.id,
-    routeCtx, getPageHideSnapshot: () => buildGuestDraftSnapshot({ autoSend: false }),
-    hasDraft, scope: effectiveScopeKey, submissionRef: draftSubmission,
-    onMismatch: workspace => (onNotify ?? onError)(workspace
-      ? t('Your workspace changed. Refresh the page and send again.')
-      : t('Account changed. Nothing was sent. Switch back to the original account to retry.')),
-    onAutoSubmit: () => handleSubmitRef.current(),
+    routeCtx, getPageHideSnapshot: () => guestOwner.privateDraft ? { hasSavedDraft: false, serializedDraft: '' } : buildGuestDraftSnapshot({ autoSend: false }),
+    onAutoSubmit: () => { if (guestOwner.verify()) return handleSubmitRef.current(); },
   });
   const pickerStudioId = resolvePickerStudioId(requestedMode, chat);
   const applyRestoredGuestDraft = (saved: GuestSendDraft) => {
@@ -1365,7 +1365,9 @@ export function ConversationStream({
     const shouldAutoSend = !pickerEntryId && !resolvedInstantHandoff && hasDraft;
     const { draft, hasSavedDraft, serializedDraft } = resolvedInstantHandoff
       ? buildGuestSendDraftSnapshot({
-          text: effectiveDraftText, example: false, gameTemplate: effectiveGameTemplate,
+          text: effectiveDraftText,
+          example: false,
+          gameTemplate: effectiveGameTemplate,
           templateAttachment: instantTemplateAttachment ?? undefined,
           instantHandoffRestore: true,
           hiddenInstructions: resolvedInstantHandoff.contextInstructions,
@@ -1379,48 +1381,46 @@ export function ConversationStream({
           idempotencyKey: entryId,
         })
       : buildGuestDraftSnapshot({ autoSend: shouldAutoSend, idempotencyKey: entryId });
-    const saveRedirectDraft = () => saveGuestSendDraft(hasSavedDraft && !privateDraft, serializedDraft);
+    const saveRedirectDraft = () => saveGuestSendDraft(hasSavedDraft && !guestOwner.privateDraft, serializedDraft);
     // Persist immediately when login opens so refreshing while the modal/popup is open never loses input (OPEND-9112).
+    saveRedirectDraft();
     if (pickerEntryId || mediaDraft || hasEntitlementModalListeners()) {
-      let modalDraft = shouldAutoSend ? JSON.stringify({ ...draft, modalOnly: true }) : serializedDraft;
-      saveGuestSendDraft(hasSavedDraft && !privateDraft, modalDraft);
       guestSignInIntentRef.current = entryId;
       const isCurrentDraft = () => mountedRef.current && activeRef.current && guestSignInIntentRef.current === entryId && guestDraftIdentityRef.current === guestDraftIdentity;
       openEntitlementModal({
         mode: 'guest', hookId, entryId, returnTo: currentReturnToPath(),
         ...(pickerEntryId ? { signInClickTracked: true, preferPopup: true } : mediaDraft ? { preferPopup: true } : {}),
         ...(modalAttribution ? { attribution: modalAttribution } : {}),
-        onBeforeAuthRedirect: () => { if (isCurrentDraft()) { modalDraft = serializedDraft; saveRedirectDraft(); } },
+        onBeforeAuthRedirect: () => { if (isCurrentDraft()) saveRedirectDraft(); },
         ...(resolvedInstantHandoff ? {
           onAuthSuccess: () => {
             if (!mountedRef.current || !activeRef.current || guestSignInIntentRef.current !== entryId) return;
             guestSignInIntentRef.current = null;
             if (cloudGuestRef.current) { saveRedirectDraft(); return; }
-            clearMatchingGuestSendDraft(modalDraft);
+            clearMatchingGuestSendDraft(serializedDraft);
             applyRestoredGuestDraft(draft);
           },
         } : shouldAutoSend ? {
           onAuthSuccess: () => {
             if (!isCurrentDraft()) return;
             guestSignInIntentRef.current = null;
-            clearMatchingGuestSendDraft(modalDraft);
-            armPendingAutoSend(entryId, guestSubmission);
+            clearMatchingGuestSendDraft(serializedDraft);
+            guestOwner.pinLogin();
+            armPendingAutoSend(entryId);
           },
         } : {}),
         onAuthCancel: () => {
           if (guestSignInIntentRef.current === entryId) guestSignInIntentRef.current = null;
           clearPendingAutoSend(entryId);
-          clearMatchingGuestSendDraft(modalDraft);
+          clearMatchingGuestSendDraft(serializedDraft);
         },
       });
       return;
     }
-    saveRedirectDraft();
     setStartingSignIn(true);
     try {
       await startAccountLogin({ hookId, entryId, ...(studioId ? { studioId } : {}), ...(instantTracking?.workType && instantTracking.workType !== 'none' ? { workType: instantTracking.workType } : {}) });
     } catch {
-      saveGuestSendDraft(hasSavedDraft && !privateDraft, JSON.stringify({ ...draft, autoSend: false }));
       const message = t('Could not update account');
       if (onNotify) onNotify(message, 'error'); else onError(message);
     } finally {
