@@ -1,5 +1,6 @@
 import { isCloud, isCloudGuest, cloudSignal } from './cloud.ts';
 import { workflowJob, type JobRow } from './cloudJobs.ts';
+import { isPageVisible, subscribePageVisibility } from '../utils/pageVisibility.ts';
 import { getHost } from '../host.ts';
 import { connectJobEvents, notifyJobProgress } from './job-poll.ts';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
@@ -73,7 +74,7 @@ export function subscribeEvents(
   let releaseJobs: (() => void) | undefined;
 
   const connect = () => {
-    if (closed || source || (options?.pauseWhenHidden && document.hidden)) return;
+    if (closed || source || (options?.pauseWhenHidden && !isPageVisible())) return;
     source = openApiEvents(projectId);
 
     const current = source;
@@ -87,7 +88,7 @@ export function subscribeEvents(
             if (projectId) releaseJobs ??= connectJobEvents(projectId);
             if (gracefulReconnectPending) {
               gracefulReconnectPending = false;
-              parsed.payload = { ...(parsed.payload ?? {}), graceful: true };
+              parsed.payload = { ...parsed.payload, graceful: true };
             }
           }
           if (parsed.type === 'job:progress' && parsed.payload?.job) {
@@ -188,7 +189,7 @@ export function subscribeEvents(
   // An HTTP/1 event stream per background tab can exhaust the browser's
   // connections, queueing the very requests that launch an adaptation.
   const onVisibility = () => {
-    if (document.hidden) {
+    if (!isPageVisible()) {
       gracefulReconnectPending = false;
       disconnect();
     } else if (reconnectTimer === null) {
@@ -213,13 +214,13 @@ export function subscribeEvents(
     workspace?.removeEventListener('abort', cleanup);
     unwatch?.();
     disconnect();
-    if (options?.pauseWhenHidden) document.removeEventListener('visibilitychange', onVisibility);
+    stopVisibility?.();
     window.removeEventListener('opentv:service-recovered', reconnect);
     window.removeEventListener('pagehide', cleanup);
   }
   workspace?.addEventListener('abort', cleanup, { once: true });
   // A cancelled beforeunload must keep the current editor subscribed.
-  if (options?.pauseWhenHidden) document.addEventListener('visibilitychange', onVisibility);
+  const stopVisibility = options?.pauseWhenHidden ? subscribePageVisibility(onVisibility) : undefined;
   if (!isApiMounted()) window.addEventListener('opentv:service-recovered', reconnect);
   window.addEventListener('pagehide', cleanup);
 
