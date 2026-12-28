@@ -119,6 +119,14 @@ const confirmPath = `${dramaRunsPath}/run_test_001/confirm`;
 const queue = () => container.querySelector('section[aria-label="24h Production Queue"]');
 const stage = () => container.querySelector('section[aria-label="Stage & Delivery"]');
 
+// Vitest omits CSS imports. Exercise the layout rules on the rendered workbench.
+function applyWorkbenchStyles() {
+  const style = document.createElement('style');
+  style.textContent = ['workflowApps.css', 'workflowAppsStage.css']
+    .map((file) => readFileSync(path.resolve(__dirname, file), 'utf8')).join('\n');
+  container.append(style);
+}
+
 async function enterDialogue(editor: HTMLTextAreaElement, dialogue: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, dialogue);
@@ -488,14 +496,27 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     ]);
   });
 
-  it('keeps a manually opened task on cast review while planning finishes', async () => {
+  it('reserves the action directly below the sheet when a manually opened run reaches review', async () => {
     const queued = makeSampleRun({ status: 'queued', currentStep: 'plan' });
-    const { server } = await renderWorkbench([queued]);
+    const { server, requests } = await renderWorkbench([queued]);
     await act(async () => button('24h Queue').click());
     await act(async () => button(queued.title, queue()!).click());
+    expect(stage()?.querySelector('.od-wa-render-button')).toBeNull();
     server.runs = [makeSampleRun()];
     await act(async () => queue()!.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click());
-    expect(button('Confirm & render', stage()!).textContent).toContain('Clips: 2 · 13s');
+    applyWorkbenchStyles();
+    const card = stage()!.querySelector('.od-wa-cinema-card')!;
+    const preview = card.querySelector('.od-wa-cinema-viewport')!;
+    const confirm = button('Confirm & render', stage()!);
+    expect(preview.nextElementSibling).toBe(confirm);
+    expect(stage()!.querySelectorAll('.od-wa-render-button')).toHaveLength(1);
+    expect(confirm.textContent).toContain('Clips: 2 · 13s');
+    expect(getComputedStyle(card).maxHeight).toBe('100%');
+    expect(getComputedStyle(card).gridTemplateRows).toBe('auto minmax(0, 1fr) auto');
+    expect(getComputedStyle(preview).minHeight).toBe('0');
+    await act(async () => confirm.click());
+    expectOwnedPost(requests, confirmPath);
+    expect(stage()?.querySelector('.od-wa-render-button')).toBeNull();
   });
 
   it('opens the final video once for a newly completed personal run while the queue stays closed', async () => {
@@ -623,6 +644,35 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
       input.dispatchEvent(new Event('change', { bubbles: true }));
     });
   }
+
+  it('lets the intake grow above the estimate and opens both model menus outside the photo draft scroller', async () => {
+    vi.spyOn(assetClient, 'uploadLibraryAsset').mockResolvedValue(productAsset());
+    await renderWorkbench([], (url) => videoCatalog(url, true));
+    await act(async () => button('24h Queue').click());
+    await chooseFile(new File(['脚本1：早餐铺\n店主：开门了。\n脚本2：花店\n店主：花到了。'], 'shops.txt'), 'input[accept*=".docx"]');
+    await chooseFile(new File(['image'], 'product_pouch.png', { type: 'image/png' }));
+    applyWorkbenchStyles();
+    const intake = container.querySelector('.od-wa-intake')!;
+    const scroll = intake.querySelector('.od-wa-pane-scroll')!;
+    expect(scroll.querySelector('.od-wa-product-thumb')).toBeTruthy();
+    expect(scroll.nextElementSibling).toBe(intake.querySelector('.od-wa-pane-foot'));
+    expect(getComputedStyle(intake).height).not.toContain('640px');
+    expect(getComputedStyle(intake).maxHeight).toContain('100%');
+    expect(getComputedStyle(scroll).flexBasis).toBe('auto');
+    expect(getComputedStyle(scroll).overflowY).toBe('auto');
+
+    const triggers = scroll.querySelectorAll<HTMLButtonElement>('button[aria-label="Generation model"]');
+    expect(triggers).toHaveLength(2);
+    for (const [index, label] of ['Seedream', 'Seedance 2.6'].entries()) {
+      const trigger = triggers[index];
+      await act(async () => trigger.click());
+      const list = document.querySelector('[role="listbox"][aria-label="Generation model"]')!;
+      expect(intake.contains(list)).toBe(false);
+      await act(async () => button(label, list).click());
+      expect(trigger.textContent).toContain(label);
+      expect(list.isConnected).toBe(false);
+    }
+  });
 
   it('keeps an in-flight product photo on the first imported script even after switching drafts', async () => {
     let finish!: (asset: ReturnType<typeof productAsset>) => void;
