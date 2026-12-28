@@ -18,6 +18,7 @@ import type {
   PersonalAgentScheduleKind,
   PersonalAgentToolCallSummary,
 } from '../../shared/personal-agent.ts';
+import { deduplicateMotionExportArtifacts } from '../channels/motion-export-dedup.ts';
 import { isCloudError } from '../contracts/errors.ts';
 import {
   ODI_BRAIN_TOOLS,
@@ -61,12 +62,7 @@ import type {
   PersonalAgentProgressEvent,
 } from './types.ts';
 
-export {
-  buildOdiContextBlock,
-  buildOdiHistory,
-  buildOdiSystemInstructions,
-  type OdiArchiveContextInfo,
-};
+export { buildOdiContextBlock, buildOdiHistory, buildOdiSystemInstructions, type OdiArchiveContextInfo };
 
 const MAX_TOOL_CALLS_PER_TURN = 8;
 
@@ -145,7 +141,7 @@ function dedupeLinks(links: readonly PersonalAgentLinkItem[]): PersonalAgentLink
 function dedupeArtifacts(artifacts: readonly PersonalAgentArtifactItem[]): PersonalAgentArtifactItem[] {
   const out: PersonalAgentArtifactItem[] = [];
   const seen = new Set<string>();
-  for (const art of artifacts) {
+  for (const art of deduplicateMotionExportArtifacts(artifacts)) {
     const key = art.assetId && art.versionId
       ? `${art.assetId}:${art.versionId}`
       : art.projectId

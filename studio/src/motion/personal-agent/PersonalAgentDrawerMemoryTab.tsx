@@ -221,7 +221,6 @@ export function PersonalAgentDrawerMemoryTab({
       </div>
 
       <Modal
-        className="om-studio-modal"
         open={Boolean(pendingDelete)}
         onOpenChange={(open) => { if (!open) setDeleteId(null); }}
         title={t('Delete this memory?')}

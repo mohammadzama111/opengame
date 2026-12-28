@@ -352,7 +352,7 @@ export function PersonalAgentPanel({
   );
   useVisibilityPolling(pollState, {
     intervalMs: hasActiveBackgroundWork ? 2_500 : 6_000,
-    enabled: !authRequired && !cloudGuestBlocked && !cloudAuthHydrating && !sending && Boolean(state),
+    enabled: !authRequired && !cloudGuestBlocked && !cloudAuthHydrating && !loading && !sending && (Boolean(state) || Boolean(error)),
     immediate: false,
   });
 

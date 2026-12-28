@@ -15,6 +15,7 @@ export function isChinesePrompt(text: string): boolean {
 }
 
 const MAX_FINALIZED_PROGRESS_IDS = 500;
+const DEFAULT_PATCH_DRAIN_TIMEOUT_MS = 5_000;
 const finalizedProgressMessageIds = new Set<string>();
 
 export function markProgressMessageFinalized(messageId: string): void {
@@ -165,6 +166,7 @@ export type ChannelInteractionOptions = {
   ackDelayMs?: number;
   throttleMs?: number;
   typingIntervalMs?: number;
+  patchDrainTimeoutMs?: number;
   assistantName?: string;
 };
 
@@ -186,6 +188,7 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
     onOutboundRecorded,
     throttleMs = 1500,
     typingIntervalMs = 5000,
+    patchDrainTimeoutMs = DEFAULT_PATCH_DRAIN_TIMEOUT_MS,
     assistantName = DEFAULT_PERSONAL_AGENT_NAME,
   } = opts;
 
@@ -219,6 +222,26 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
 
   const clearTimer = (t: ReturnType<typeof setTimeout> | null) => {
     if (t) clearTimeout(t);
+  };
+
+  const awaitBounded = async (promise: Promise<unknown> | null, timeoutMs: number): Promise<void> => {
+    if (!promise) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        promise.catch(() => {
+          /* fail-open: in-flight progress error must not block final delivery */
+        }),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(1, timeoutMs));
+          if (typeof (timer as unknown as { unref?: () => void }).unref === 'function') {
+            (timer as unknown as { unref: () => void }).unref();
+          }
+        }),
+      ]);
+    } finally {
+      clearTimer(timer);
+    }
   };
 
   const clearAllTimers = () => {
@@ -551,8 +574,8 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
       clearAllTimers();
 
       if (dryRun) return;
-      if (sendingInitialCard) await sendingInitialCard;
-      if (pendingPatch) await pendingPatch;
+      if (sendingInitialCard) await awaitBounded(sendingInitialCard, patchDrainTimeoutMs);
+      if (pendingPatch) await awaitBounded(pendingPatch, patchDrainTimeoutMs);
 
       const tone = finalOutbound.cardTone && finalOutbound.cardTone !== 'working' && finalOutbound.cardTone !== 'info'
         ? finalOutbound.cardTone

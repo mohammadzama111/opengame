@@ -39,7 +39,7 @@ export type RuntimeWorkerSupportDeps = {
 export function mapStartedStateToActivityStatus(state?: string): PersonalAgentActivityStatus {
   if (!state || state === 'running') return 'in_progress';
   if (state === 'waiting') return 'waiting';
-  if (state === 'failed') return 'failed';
+  if (state === 'failed' || state === 'cancelled') return 'failed';
   return 'completed';
 }
 
@@ -57,12 +57,23 @@ export function buildSettledWorkerPayload(
   titleText: string,
   settled: ChannelSuperAgentTurnResult,
 ) {
-  const status: PersonalAgentActivityStatus = settled.approvals.length > 0
+  const status: PersonalAgentActivityStatus = settled.state === 'waiting' || settled.approvals.length > 0
     ? 'waiting'
-    : settled.state === 'failed'
-      ? 'failed'
-      : 'completed';
-  const summary = settled.assistantText || settled.error || `Finished (${settled.state}).`;
+    : settled.state === 'running'
+      ? 'in_progress'
+      : settled.state === 'failed' || settled.state === 'cancelled'
+        ? 'failed'
+        : 'completed';
+  const fallbackSummary = status === 'in_progress'
+    ? 'Still running in background…'
+    : status === 'waiting'
+      ? 'Waiting for confirmation or input.'
+      : settled.state === 'cancelled'
+        ? 'Task cancelled.'
+        : status === 'failed'
+          ? 'Task encountered an error.'
+          : `Finished (${settled.state}).`;
+  const summary = settled.assistantText || settled.error || fallbackSummary;
   const artifacts = mapArtifactsForMessage(settled.artifacts, summary);
   const mergedWorkerArtifacts = settled.artifacts.length > 0
     ? settled.artifacts
@@ -81,10 +92,14 @@ export function buildSettledWorkerPayload(
     (a) => (a.kind === 'game-project' || a.kind === 'design-project' || a.kind === 'motion-project') && Boolean(a.projectId),
   );
   const title = status === 'waiting'
-    ? `Approval needed: ${titleText}`
-    : status === 'failed'
-      ? `Task issue: ${titleText}`
-      : `Finished: ${titleText}`;
+    ? (settled.approvals.length > 0 ? `Approval needed: ${titleText}` : `Waiting for input: ${titleText}`)
+    : status === 'in_progress'
+      ? `Still running: ${titleText}`
+      : settled.state === 'cancelled'
+        ? `Cancelled: ${titleText}`
+        : status === 'failed'
+          ? `Task issue: ${titleText}`
+          : `Finished: ${titleText}`;
   const links = buildSessionLinks(settled.chatId, publicOrigin, artifacts);
   const actions = buildSessionActions(settled.chatId, settled.state, settled.approvals, hasDeployable);
   return {
@@ -162,7 +177,7 @@ export async function reconcileWorkerStateLocked(
     if (act.status === 'in_progress' && session.state !== 'running') {
       const realStatus: PersonalAgentActivityStatus = session.state === 'waiting' || session.pendingApprovalCount > 0
         ? 'waiting'
-        : session.state === 'failed'
+        : session.state === 'failed' || session.state === 'cancelled'
           ? 'failed'
           : 'completed';
       const detail = await deps.sessions.inspectSession(owner, act.chatId).catch((err) => {
@@ -199,9 +214,11 @@ export async function reconcileWorkerStateLocked(
           role: 'event',
           title: realStatus === 'waiting'
             ? `Approval needed: ${title}`
-            : realStatus === 'failed'
-              ? `Task issue: ${title}`
-              : `Finished: ${title}`,
+            : session.state === 'cancelled'
+              ? `Cancelled: ${title}`
+              : realStatus === 'failed'
+                ? `Task issue: ${title}`
+                : `Finished: ${title}`,
           text: summary,
           source: { kind: 'worker', workerChatId: act.chatId },
           links: buildSessionLinks(act.chatId, deps.publicOrigin, mappedArtifacts),
@@ -217,7 +234,7 @@ export async function reconcileWorkerStateLocked(
     if (act.status === 'waiting' && session.state !== 'waiting' && session.pendingApprovalCount === 0) {
       const realStatus: PersonalAgentActivityStatus = session.state === 'running'
         ? 'in_progress'
-        : session.state === 'failed'
+        : session.state === 'failed' || session.state === 'cancelled'
           ? 'failed'
           : 'completed';
       const title = session.title || act.title;
@@ -302,8 +319,14 @@ export async function executeScheduleLocked(
           if (scheduleSettledOnce) return;
           scheduleSettledOnce = true;
           await deps.withOwnerTurnLock(owner, async () => {
-            const status = settled.approvals.length > 0 ? 'waiting' : settled.state === 'failed' ? 'failed' : 'completed';
-            const summary = settled.assistantText || settled.error || `Finished (${settled.state}).`;
+            const status: PersonalAgentActivityStatus = settled.state === 'waiting' || settled.approvals.length > 0
+              ? 'waiting'
+              : settled.state === 'running'
+                ? 'in_progress'
+                : settled.state === 'failed' || settled.state === 'cancelled'
+                  ? 'failed'
+                  : 'completed';
+            const summary = settled.assistantText || settled.error || (status === 'in_progress' ? 'Still running in background…' : `Finished (${settled.state}).`);
             const mappedArtifacts = mapArtifactsForMessage(settled.artifacts, summary);
             await deps.store.upsertActivity(owner, {
               kind: 'schedule',

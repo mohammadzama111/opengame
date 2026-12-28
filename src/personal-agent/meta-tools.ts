@@ -17,6 +17,7 @@ import type {
   PersonalAgentMemoryItem,
   PersonalAgentToolCallSummary,
 } from '../../shared/personal-agent.ts';
+import { deduplicateMotionExportArtifacts } from '../channels/motion-export-dedup.ts';
 import { PA_LABELS } from './i18n.ts';
 import { sanitizeRecalledTextForPrompt } from './security.ts';
 import type {
@@ -161,8 +162,24 @@ export function mapArtifactsForMessage(
 ): PersonalAgentArtifactItem[] {
   const result: PersonalAgentArtifactItem[] = [];
   const seen = new Set<string>();
+  const rawArtifacts = artifacts ?? [];
+  const normalizedArtifacts = deduplicateMotionExportArtifacts(rawArtifacts);
+  const keptArtifacts = new Set(normalizedArtifacts);
+  const keptAssetKeys = new Set(
+    normalizedArtifacts
+      .filter((art) => art.assetId && art.versionId)
+      .map((art) => `${art.assetId}:${art.versionId}`),
+  );
+  const supersededAssetKeys = new Set<string>();
+  for (const art of rawArtifacts) {
+    if (keptArtifacts.has(art)) continue;
+    if (art.assetId && art.versionId) {
+      const assetKey = `${art.assetId}:${art.versionId}`;
+      if (!keptAssetKeys.has(assetKey)) supersededAssetKeys.add(assetKey);
+    }
+  }
 
-  for (const art of artifacts ?? []) {
+  for (const art of normalizedArtifacts) {
     const assetUrls = resolveAssetMediaUrls(art.assetId, art.versionId);
     const previewUrl = art.previewUrl ?? assetUrls.previewUrl ?? art.url;
     const downloadUrl = art.downloadUrl ?? assetUrls.downloadUrl ?? (art.kind === 'motion-export' ? art.url : undefined);
@@ -192,7 +209,7 @@ export function mapArtifactsForMessage(
 
   for (const extra of extractAssetArtifactsFromText(textFallback)) {
     const key = extra.assetId && extra.versionId ? `${extra.assetId}:${extra.versionId}` : extra.id;
-    if (seen.has(key)) continue;
+    if (seen.has(key) || supersededAssetKeys.has(key)) continue;
     seen.add(key);
     result.push(extra);
   }

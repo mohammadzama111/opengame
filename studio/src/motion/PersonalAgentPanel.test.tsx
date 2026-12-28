@@ -1108,4 +1108,70 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     expect(composer?.disabled).toBe(true);
   });
 
+  it('auto-recovers via polling after a transient initial 503 failure while keeping unauthenticated 401 responses non-polling', async () => {
+    vi.useFakeTimers();
+    const snapshot = makeSnapshot();
+    let mode: 'transient-503' | 'guest-401' = 'transient-503';
+    let requestCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        requestCount += 1;
+        if (mode === 'guest-401') {
+          return jsonResponse(
+            { code: 'UNAUTHORIZED', errorCode: 'auth_required', error: 'Authentication required' },
+            401,
+          );
+        }
+        if (requestCount === 1) {
+          return jsonResponse({ error: 'Temporary upstream failure' }, 503);
+        }
+        return jsonResponse(snapshot);
+      }),
+    );
+
+    // 1. Transient 503 on initial load shows error, then recovers automatically on the 6s poll.
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <PersonalAgentPanel channels={[]} />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(requestCount).toBe(1);
+    expect(container.querySelector('.om-pa-error-bar')?.textContent).toContain('Temporary upstream failure');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    await flushMicrotasks();
+    expect(requestCount).toBe(2);
+    expect(container.querySelector('.om-pa-error-bar')).toBeNull();
+    expect(container.textContent).toContain('Welcome to Odi cloud workspace.');
+
+    // 2. Unauthenticated 401 on initial load switches to authRequired and must NOT poll.
+    mode = 'guest-401';
+    requestCount = 0;
+    await act(async () => {
+      root.unmount();
+      root = createRoot(container);
+      root.render(
+        <I18nProvider initialLocale="en">
+          <PersonalAgentPanel channels={[]} />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(requestCount).toBe(1);
+    expect(container.querySelector('.om-pa-error-bar')?.textContent).toContain('Sign in to use your Personal Agent.');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    await flushMicrotasks();
+    expect(requestCount).toBe(1);
+  });
+
 });

@@ -1410,6 +1410,8 @@ test('Slack startTransport emits botIdentity via auth.test and tolerates auth.te
 
 import { registerDiscordAdapterTests } from './channels-adapters/discord-cases.test.ts';
 import { registerFeishuAdapterTests } from './channels-adapters/feishu-cases.test.ts';
+import { registerFeishuDogfoodingTests } from './channels-adapters/feishu-dogfooding.test.ts';
 
 registerDiscordAdapterTests();
 registerFeishuAdapterTests();
+registerFeishuDogfoodingTests();
