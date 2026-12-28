@@ -34,7 +34,7 @@ export function useDesignBrief(scene: DesignScenarioId | undefined) {
   const scope = useSyncExternalStore(subscribePrivateSwrIdentity, getPrivateSwrIdentity);
   const loginStatus = useGuestLoginStatus();
   const hasSavedDraft = Boolean(brief.trim() || selectedBrandKit?.catalogId || selectedSkills.length || selectedTemplates.length);
-  const clearBackup = useGuestDraftPageHide(guest && !!scene && !loginStatus, () => {
+  const clearBackup = useGuestDraftPageHide(guest && !loginStatus, () => {
     const catalogId = selectedBrandKit?.catalogId;
     const attachments = publicAttachments([
       ...selectedTemplates.map(({ id, title }) => ({ kind: 'design-template' as const, id, title })),
@@ -62,7 +62,7 @@ export function useDesignBrief(scene: DesignScenarioId | undefined) {
 
   const hasLiveBrief = Boolean(brief || selectedBrandKit || hasSavedDraft);
   useEffect(() => {
-    if (!scene || !cloud || loginStatus || (!guest && !scope)) return;
+    if (!cloud || loginStatus || (!guest && !scope)) return;
     const saved = consumeGuestDraft('design');
     if (!saved || hasLiveBrief) return;
     const attachments = saved.attachments ?? [];
@@ -74,7 +74,7 @@ export function useDesignBrief(scene: DesignScenarioId | undefined) {
       const id = kit.id.slice('catalog:'.length);
       setSelectedBrandKit({ id, catalogId: id, name: kit.title, category: 'Brand Kit', description: '', swatches: [], tags: [] });
     }
-  }, [scene, cloud, guest, scope, loginStatus, hasLiveBrief]);
+  }, [cloud, guest, scope, loginStatus, hasLiveBrief]);
 
   return {
     brief, setBrief, selectedBrandKit, setSelectedBrandKit, selectedSkills, setSelectedSkills,

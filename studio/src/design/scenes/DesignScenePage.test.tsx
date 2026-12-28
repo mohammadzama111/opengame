@@ -45,11 +45,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount(response: unknown, onOpenProject = vi.fn()) {
+async function mount(response: unknown, onOpenProject = vi.fn(), scene: 'prototype' | 'projects' = 'prototype') {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(response)));
   await act(async () => root.render(
     <I18nProvider initialLocale="en">
-      <DesignScenePage scene="prototype" onSelectDesignScene={vi.fn()} onOpenProject={onOpenProject}
+      <DesignScenePage scene={scene} onSelectDesignScene={vi.fn()} onOpenProject={onOpenProject}
         onExplore={vi.fn()} onOpenMcp={vi.fn()} />
     </I18nProvider>,
   ));
@@ -170,6 +170,21 @@ it.each([
   await act(async () => { setPrivateSwrIdentity(null); });
   expect(brief().value).toBe('');
   expect(host.textContent).not.toContain('@skill:grid');
+});
+
+it('keeps the brief when a guest signs in from the Projects tab', async () => {
+  startGuest('/design/prototype');
+  await mount({});
+  await editBrief('Build a portfolio');
+  history.replaceState(null, '', '/design/projects');
+  await mount({}, vi.fn(), 'projects');
+  await leaveDesign('other_hook');
+  setCloudAuthHint('authenticated');
+  await completeRedirect();
+  await mount({}, vi.fn(), 'projects');
+  history.replaceState(null, '', '/design/prototype');
+  await mount({});
+  expect(brief().value).toBe('Build a portfolio');
 });
 
 it('rejects the brief when the returning workspace does not own the login receipt', async () => {
