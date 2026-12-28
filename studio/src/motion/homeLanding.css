@@ -1005,7 +1005,6 @@
 .om-home-design-cover { position: relative; overflow: hidden; }
 .om-home-design-cover > .om-home-design-open { position: absolute; inset: 0; width: 100%; height: 100%; }
 .om-home-design-title { display: block; margin-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
-.om-home-more { display: inline-flex; align-items: center; gap: 6px; align-self: center; margin: 16px auto 0; }
 
 /* News, at the end of the page */
 .om-home-news { flex-direction: column; padding: 16px; gap: 8px; }

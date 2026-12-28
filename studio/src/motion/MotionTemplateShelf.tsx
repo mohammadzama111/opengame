@@ -33,7 +33,7 @@ import { trackMotion } from './tracking';
 import { useLoadMoreOnScroll } from './useLoadMoreOnScroll';
 import { useWorkspaceChrome } from './WorkspaceChromeContext';
 import '../../../packages/design-system/studio/media-detail.css';
-import { RiAddLine, RiArrowRightLine, RiCloseLine } from 'open-design-ui/icons';
+import { RiAddLine, RiCloseLine } from 'open-design-ui/icons';
 
 const emptyCatalog: GalleryTemplate[] = [];
 
@@ -180,6 +180,8 @@ export function MotionTemplateShelf({ root, active, maxItems, onOpenSkill, track
     );
   }
   function openFullLibrary(trigger: HTMLButtonElement) {
+    // Keep filtered results expanded on return when the library cannot carry the inline query.
+    if (capped && hasInlineQueryState) setExpanded(true);
     reportCreativeClick(tracking.page, tracking.area, 'view_all_templates', { studio: 'motion' });
     const industry = filters.industries?.length === 1 ? filters.industries[0] : undefined;
     if (collection && industry) openLibrary(trigger, undefined, collection, industry);
@@ -225,7 +227,7 @@ export function MotionTemplateShelf({ root, active, maxItems, onOpenSkill, track
         onClear={() => setDraft({})} />
       <GallerySortMenu options={templateSortOptions} value={sort} onChange={value => { setSort(asSort(value)); resetBatch(); }} />
     </div>}
-    action="Template library" onOpen={openFullLibrary}>
+    action={maxItems == null ? 'Template library' : 'View all'} onOpen={openFullLibrary}>
     {!maxItems && countLabel && <span className="sr-only" role="status">{countLabel}</span>}
     {((!maxItems && countLabel && (topBrands || Boolean(keyword) || conditions.length > 0)) || conditions.length > 0) && <div className="om-control-row">
       {!maxItems && countLabel && <span className="om-muted">{countLabel}</span>}
@@ -286,16 +288,6 @@ export function MotionTemplateShelf({ root, active, maxItems, onOpenSkill, track
     {visible.length > 0 && <span className="sr-only" aria-live="polite">{t('{count} templates', { count: visible.length })}</span>}
     {catalog && !matches.length && <p className="om-muted">{t('No matching templates.')}</p>}
     {hasMore && <div ref={sentinel} className="om-shelf-sentinel" aria-hidden="true" />}
-    {capped && <Button size="sm" variant="ghost" className="om-button h-auto om-home-more" onClick={event => {
-      if (hasInlineQueryState) {
-        reportCreativeClick(tracking.page, tracking.area, 'load_more', { studio: 'motion' });
-        setExpanded(true);
-        return;
-      }
-      openFullLibrary(event.currentTarget);
-    }}>
-      {t('View all')}<RiArrowRightLine size={16} />
-    </Button>}
     {emptySearch ? <div data-search-recovery="">
       <TemplateSearchRecovery visible expanded query={query} context={listContext()} reason="no_results"
         onOpenSkill={onOpenSkill} onExpand={recoveryActivity} onActivity={recoveryActivity} showToast={notify}

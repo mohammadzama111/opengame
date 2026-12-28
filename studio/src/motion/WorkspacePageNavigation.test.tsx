@@ -2657,7 +2657,7 @@ it('surfaces Game Studio on home through the top bar, the deduplicated game shel
   await traverse(-1);
 
   await waitForMount(() => gameShelf()?.querySelector('header button'), 'game shelf header');
-  const allGames = [...gameShelf().querySelectorAll<HTMLButtonElement>('header button')].find(node => node.textContent?.includes('All templates'))!;
+  const allGames = [...gameShelf().querySelectorAll<HTMLButtonElement>('header button')].find(node => node.textContent === 'View all')!;
   await act(async () => allGames.click());
   expect(page().specialty?.id).toBe('game');
   expect(page().gameId).toBeUndefined();

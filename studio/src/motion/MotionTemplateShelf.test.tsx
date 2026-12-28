@@ -6,6 +6,7 @@ import type { GalleryTemplate } from '../../../shared/catalog';
 import { I18nProvider } from '../i18n/I18n';
 import { MotionTemplateShelf } from './MotionTemplateShelf';
 import { send } from './reporting';
+import { reportCreativeClick } from './exploreTracking';
 
 const template = (id: string, brand?: string, uses = ['Product launch']) =>
   ({ id, title: id, description: '', tags: [], brand, uses, industries: [] }) as unknown as GalleryTemplate;
@@ -13,7 +14,8 @@ const catalog = [template('a1', 'Acme'), template('a2', 'Acme'), template('b1', 
 
 vi.mock('./useCoveredTemplates', () => ({ useCoveredTemplates: () => ({ catalog, firstPage: null, failed: false, retry: vi.fn() }) }));
 vi.mock('./useTemplatePlayback', () => ({ useTemplatePlayback: () => new Set<string>() }));
-vi.mock('./WorkspaceChromeContext', () => ({ useWorkspaceChrome: () => ({ openLibrary: vi.fn(), workspace: { create: vi.fn() }, switchingDisabled: false }) }));
+const openLibrary = vi.fn();
+vi.mock('./WorkspaceChromeContext', () => ({ useWorkspaceChrome: () => ({ openLibrary, workspace: { create: vi.fn() }, switchingDisabled: false }) }));
 vi.mock('./reporting', () => ({ send: vi.fn(), optionId: (value: string) => ({ option_id: value }) }));
 vi.mock('./exploreTracking', () => ({ reportCreativeClick: vi.fn() }));
 vi.mock('./tracking', () => ({ trackMotion: vi.fn() }));
@@ -31,6 +33,7 @@ afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(
 
 test('Motion templates offer a TOP 100 brands series grid that opens BrandStoriesDialog', async () => {
   await act(async () => root.render(<I18nProvider initialLocale="en"><MotionTemplateShelf root={createRef()} active /></I18nProvider>));
+  expect(host.querySelector('header button')?.textContent).toBe('Template library');
   const pills = [...host.querySelectorAll<HTMLButtonElement>('.om-filter-pill')];
   expect(pills.map(pill => pill.getAttribute('aria-label')).slice(0, 2)).toEqual(['All', 'TOP 100 brands']);
   expect(pills[0].querySelector('.om-filter-pill-count')?.textContent).toBe('4');
@@ -134,10 +137,19 @@ test('Motion templates support live search, sort, and zero-result recovery', asy
 });
 
 test('the Explore preview omits the total while retaining the accessible card count and View all', async () => {
-  await act(async () => root.render(<I18nProvider initialLocale="en"><MotionTemplateShelf root={createRef()} active maxItems={2} /></I18nProvider>));
+  openLibrary.mockClear();
+  vi.mocked(reportCreativeClick).mockClear();
+  await act(async () => root.render(<I18nProvider initialLocale="en">
+    <MotionTemplateShelf root={createRef()} active maxItems={2} tracking={{ page: 'explore', area: 'explore_feed' }} />
+  </I18nProvider>));
   expect(host.querySelector('.om-muted[role="status"]')).toBeNull();
   expect(host.querySelector('.sr-only[aria-live="polite"]')?.textContent).toBe('2 templates');
-  expect(host.querySelector('.om-home-more')?.textContent).toContain('View all');
+  const viewAll = host.querySelector<HTMLButtonElement>('header button')!;
+  expect(viewAll.textContent).toBe('View all');
+  expect([...host.querySelectorAll('button')].filter(button => button.textContent === 'View all')).toEqual([viewAll]);
+  await act(async () => viewAll.click());
+  expect(openLibrary).toHaveBeenCalledExactlyOnceWith(viewAll, undefined, undefined);
+  expect(reportCreativeClick).toHaveBeenCalledExactlyOnceWith('explore', 'explore_feed', 'view_all_templates', { studio: 'motion' });
 });
 
 test('Motion templates load the next batch when the shelf end scrolls into view, without a More button', async () => {
