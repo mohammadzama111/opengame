@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
+import { readStorage, writeStorage } from '../gameHostBoundary/storage';
+import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { buildLoginUrl } from './accountLogin';
 import {
   appendV2AuthHandoffParams,
@@ -24,8 +26,8 @@ afterEach(() => {
   history.replaceState(null, '', '/');
   document.querySelector('meta[name="od-public-base"]')?.remove();
   resetPublicBaseCache();
-  sessionStorage.clear();
-  localStorage.clear();
+  safeSessionStorage()?.clear();
+  safeLocalStorage()?.clear();
   for (const cookie of document.cookie.split(';')) {
     document.cookie = cookie.split('=')[0].trim() + '=; Max-Age=0; Path=/';
   }
@@ -82,7 +84,7 @@ it('preserves ordinary first-touch campaigns, explicit handoff values and the vi
   expect(params.get('ref')).toBe('explicit');
   expect(params.get('utm_source')).toBe('explicit');
   expect(params.has('utm_medium')).toBe(false);
-  sessionStorage.setItem('od_v2_visit_ts', '1');
+  writeStorage('session', 'od_v2_visit_ts', '1');
   expect(login().searchParams.has('ref')).toBe(false);
   expect(login().searchParams.get('utm_source')).toBe('ordinary');
 });
@@ -92,7 +94,7 @@ it('rejects invalid referral values and filters sensitive campaign data on stora
   captureV2AttributionFromLocation('?ref=bad%40example.test&utm_medium=creator', '');
   expect(login().searchParams.has('ref')).toBe(false);
   captureV2AttributionFromLocation('?ref=invite_test_c&utm_content=private%40example.test&unrelated=value', '');
-  expect(sessionStorage.getItem('od_v2_visit_referral')).not.toMatch(/private|unrelated/);
+  expect(readStorage('session', 'od_v2_visit_utm')).not.toMatch(/private|unrelated/);
   expect(login().searchParams.has('utm_content')).toBe(false);
   expect(login().searchParams.get('ref')).toBe('invite_test_c');
 });
@@ -100,13 +102,60 @@ it('rejects invalid referral values and filters sensitive campaign data on stora
 it.each(['doNotTrack', 'globalPrivacyControl'])('respects %s before reading or writing referral data', key => {
   captureV2AttributionFromLocation('', '');
   captureV2AttributionFromLocation(query, '');
-  const stored = sessionStorage.getItem('od_v2_visit_referral');
+  const stored = readStorage('session', 'od_v2_visit_utm');
   vi.stubGlobal('navigator', { [key]: key === 'doNotTrack' ? '1' : true });
   history.replaceState(null, '', '/agent?ref=another&utm_source=alternate');
   captureV2AttributionFromLocation();
-  expect(sessionStorage.getItem('od_v2_visit_referral')).toBe(stored);
+  expect(readStorage('session', 'od_v2_visit_utm')).toBe(stored);
   const params = login().searchParams;
   expect(params.get('tracking')).toBe('off');
   expect(params.has('ref')).toBe(false);
   expect(params.has('utm_source')).toBe(false);
+});
+
+it('reads legacy visit UTM without treating it as an invitation', () => {
+  captureV2AttributionFromLocation('', '');
+  const visitId = readStorage('session', 'od_v2_visit_id');
+  writeStorage('session', 'od_v2_visit_utm', JSON.stringify({ visitId, utmSource: 'legacy' }));
+  resetTrackingV2ForTests();
+  expect(captureV2AttributionFromLocation('', '').utmSource).toBe('legacy');
+  expect(login().searchParams.has('ref')).toBe(false);
+  expect(login().searchParams.has('utm_source')).toBe(false);
+});
+
+it('keeps invitation and page-view campaigns independent across later landings', () => {
+  captureV2AttributionFromLocation('', '');
+  captureV2AttributionFromLocation(query, '');
+  captureV2AttributionFromLocation('?utm_source=organic', '');
+  resetTrackingV2ForTests();
+  expect(captureV2AttributionFromLocation('', '').utmSource).toBe('organic');
+  expect(Object.fromEntries(login().searchParams)).toMatchObject(campaign);
+  captureV2AttributionFromLocation('?ref=invite_test_b', '');
+  resetTrackingV2ForTests();
+  expect(captureV2AttributionFromLocation('', '').utmSource).toBe('organic');
+  expect(login().searchParams.get('ref')).toBe('invite_test_b');
+  expect(login().searchParams.has('utm_source')).toBe(false);
+});
+
+it('drops corrupt visit data and revalidates stored invitation fields', () => {
+  captureV2AttributionFromLocation('', '');
+  writeStorage('session', 'od_v2_visit_utm', '{');
+  expect(login().searchParams.has('ref')).toBe(false);
+  expect(readStorage('session', 'od_v2_visit_utm')).toBeNull();
+  const visitId = readStorage('session', 'od_v2_visit_id');
+  const invitation = { referral_code: 'bad@example.test', utm_source: 'sensitive' };
+  writeStorage('session', 'od_v2_visit_utm', JSON.stringify({ visitId, invitation }));
+  expect(login().searchParams.has('ref')).toBe(false);
+  expect(login().searchParams.has('utm_source')).toBe(false);
+});
+
+it('uses the current invitation and retains it in memory when browser storage is unavailable', () => {
+  captureV2AttributionFromLocation('', '');
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Blocked'); });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Blocked'); });
+  history.replaceState(null, '', '/agent' + query);
+  expect(Object.fromEntries(login().searchParams)).toMatchObject(campaign);
+  captureV2AttributionFromLocation();
+  history.replaceState(null, '', '/agent');
+  expect(Object.fromEntries(login().searchParams)).toMatchObject(campaign);
 });

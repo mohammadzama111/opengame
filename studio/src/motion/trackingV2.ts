@@ -51,8 +51,8 @@ import {
   readTrackingRuntimeConfigFromDocument,
   type BrowserTrackingRuntimeConfig,
 } from '../../../shared/tracking-runtime-config.ts';
-
-import { appendLoginReferral, captureLoginReferral } from './loginReferral';
+import { readStorage, writeStorage } from '../gameHostBoundary/storage';
+import { appendLoginReferral, readLoginReferral, type LoginReferral } from './loginReferral';
 
 const THIRTY_DAYS_SEC = 30 * 24 * 60 * 60;
 const ONE_YEAR_SEC = 365 * 24 * 60 * 60;
@@ -138,6 +138,7 @@ let runtimeConfigState: BrowserTrackingRuntimeConfig | null = null;
 let endpointUrl = '/motion-api/tracking';
 interface VisitScopedUtm {
   visitId: string;
+  invitation?: LoginReferral;
   utmSource?: string;
   utmMedium?: string;
   utmCampaign?: string;
@@ -436,59 +437,48 @@ export function writeV2AuthContext(ctx: Omit<V2AuthContextCookie, 'surface'>): v
   writeCookie(AUTH_CONTEXT_COOKIE, JSON.stringify(payload), AUTH_CTX_TTL_SEC);
 }
 
-function readVisitScopedUtm(visitId: string): Omit<VisitScopedUtm, 'visitId'> | undefined {
-  let stored: VisitScopedUtm | null = memoryVisitUtm;
+function writeVisitScopedUtm(record: VisitScopedUtm | null): void {
   try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      const raw = window.sessionStorage.getItem(VISIT_UTM_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.visitId === 'string') {
-          stored = {
-            visitId: parsed.visitId,
-            utmSource: typeof parsed.utmSource === 'string' ? sanitizeV2ShortText(parsed.utmSource, 128) : undefined,
-            utmMedium: typeof parsed.utmMedium === 'string' ? sanitizeV2ShortText(parsed.utmMedium, 128) : undefined,
-            utmCampaign: typeof parsed.utmCampaign === 'string' ? sanitizeV2ShortText(parsed.utmCampaign, 128) : undefined,
-            utmContent: typeof parsed.utmContent === 'string' ? sanitizeV2ShortText(parsed.utmContent, 128) : undefined,
-            utmTerm: typeof parsed.utmTerm === 'string' ? sanitizeV2ShortText(parsed.utmTerm, 128) : undefined,
-          };
-        }
-      }
-    }
-  } catch {
-    // Fallback to in-memory visit UTM state.
-  }
-  if (!stored) return undefined;
-  if (stored.visitId !== visitId) {
+    writeStorage('session', VISIT_UTM_STORAGE_KEY, record && JSON.stringify(record));
     memoryVisitUtm = null;
-    try {
-      if (typeof window !== 'undefined' && window.sessionStorage) {
-        window.sessionStorage.removeItem(VISIT_UTM_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore storage restrictions.
-    }
-    return undefined;
+  } catch {
+    // A newer in-memory capture takes precedence over stale data after a failed write.
+    memoryVisitUtm = record;
   }
-  memoryVisitUtm = stored;
-  return {
-    utmSource: stored.utmSource,
-    utmMedium: stored.utmMedium,
-    utmCampaign: stored.utmCampaign,
-    utmContent: stored.utmContent,
-    utmTerm: stored.utmTerm,
-  };
 }
 
-function writeVisitScopedUtm(record: VisitScopedUtm): void {
-  memoryVisitUtm = record;
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.setItem(VISIT_UTM_STORAGE_KEY, JSON.stringify(record));
+function readVisitScopedUtm(visitId?: string): VisitScopedUtm | undefined {
+  let stored = memoryVisitUtm;
+  if (!stored) {
+    try {
+      const raw = readStorage('session', VISIT_UTM_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (!parsed || typeof parsed.visitId !== 'string') {
+        writeVisitScopedUtm(null);
+        return;
+      }
+      stored = {
+        visitId: parsed.visitId,
+        invitation: readLoginReferral(parsed.invitation),
+        utmSource: typeof parsed.utmSource === 'string' ? sanitizeV2ShortText(parsed.utmSource) : undefined,
+        utmMedium: typeof parsed.utmMedium === 'string' ? sanitizeV2ShortText(parsed.utmMedium) : undefined,
+        utmCampaign: typeof parsed.utmCampaign === 'string' ? sanitizeV2ShortText(parsed.utmCampaign) : undefined,
+        utmContent: typeof parsed.utmContent === 'string' ? sanitizeV2ShortText(parsed.utmContent) : undefined,
+        utmTerm: typeof parsed.utmTerm === 'string' ? sanitizeV2ShortText(parsed.utmTerm) : undefined,
+      };
+    } catch (error) {
+      if (error instanceof SyntaxError) writeVisitScopedUtm(null);
+      return;
     }
-  } catch {
-    // Ignore storage restrictions.
   }
+  // An auth lookup should not extend an ordinary, non-invitation visit.
+  if (!visitId && !stored.invitation) return;
+  if (stored.visitId !== (visitId ?? getV2VisitId())) {
+    writeVisitScopedUtm(null);
+    return;
+  }
+  return stored;
 }
 
 export interface CapturedV2Attribution {
@@ -606,31 +596,15 @@ export function captureV2AttributionFromLocation(
   // and Super Agent retain agent-launch attribution without mutating `od_first_touch` or leaking
   // across separate browser tabs.
   const visitId = getV2VisitId(now);
-  if (referralCode) captureLoginReferral(params, visitId);
-  let resolvedUtmSource = utmSource;
-  let resolvedUtmMedium = utmMedium;
-  let resolvedUtmCampaign = utmCampaign;
-  let resolvedUtmContent = utmContent;
-  let resolvedUtmTerm = utmTerm;
-
-  if (utmSource || utmMedium || utmCampaign || utmContent || utmTerm) {
+  const previous = readVisitScopedUtm(visitId);
+  const hasUtm = utmSource || utmMedium || utmCampaign || utmContent || utmTerm;
+  const campaign = hasUtm ? { utmSource, utmMedium, utmCampaign, utmContent, utmTerm } : previous;
+  if (hasUtm || referralCode) {
     writeVisitScopedUtm({
+      ...campaign,
       visitId,
-      ...(utmSource ? { utmSource } : {}),
-      ...(utmMedium ? { utmMedium } : {}),
-      ...(utmCampaign ? { utmCampaign } : {}),
-      ...(utmContent ? { utmContent } : {}),
-      ...(utmTerm ? { utmTerm } : {}),
+      invitation: referralCode ? readLoginReferral(params) : previous?.invitation,
     });
-  } else {
-    const visitUtm = readVisitScopedUtm(visitId);
-    if (visitUtm) {
-      resolvedUtmSource = visitUtm.utmSource;
-      resolvedUtmMedium = visitUtm.utmMedium;
-      resolvedUtmCampaign = visitUtm.utmCampaign;
-      resolvedUtmContent = visitUtm.utmContent;
-      resolvedUtmTerm = visitUtm.utmTerm;
-    }
   }
 
   return {
@@ -638,11 +612,11 @@ export function captureV2AttributionFromLocation(
     firstTouch,
     lastTouch,
     referrerKind,
-    utmSource: resolvedUtmSource,
-    utmMedium: resolvedUtmMedium,
-    utmCampaign: resolvedUtmCampaign,
-    utmContent: resolvedUtmContent,
-    utmTerm: resolvedUtmTerm,
+    utmSource: campaign?.utmSource,
+    utmMedium: campaign?.utmMedium,
+    utmCampaign: campaign?.utmCampaign,
+    utmContent: campaign?.utmContent,
+    utmTerm: campaign?.utmTerm,
     refShareId,
     refWorkId,
     referralCode,
@@ -691,7 +665,7 @@ export function appendV2AuthHandoffParams(
   const refWork = lastTouch?.ref_work_id ?? firstTouch?.ref_work_id;
   if (refShare && !params.has('od_ref_share')) params.set('od_ref_share', refShare);
   if (refWork && !params.has('od_ref_work')) params.set('od_ref_work', refWork);
-  appendLoginReferral(params, firstTouch, getV2VisitId);
+  appendLoginReferral(params, firstTouch, () => readVisitScopedUtm()?.invitation);
 
   const testRunId = resolveActiveTestRunId();
   if (testRunId) params.set('test_run_id', testRunId);
