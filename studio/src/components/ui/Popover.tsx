@@ -41,6 +41,8 @@ interface PopoverProps extends Omit<ComponentPropsWithoutRef<typeof BasePopover.
   align?: "start" | "center" | "end";
   sideOffset?: number;
   collisionBoundary?: ComponentPropsWithoutRef<typeof BasePopover.Positioner>["collisionBoundary"];
+  /** Position against a larger surface while keeping the button as the trigger. */
+  anchor?: ComponentPropsWithoutRef<typeof BasePopover.Positioner>["anchor"];
   collisionAvoidance?: ComponentPropsWithoutRef<
     typeof BasePopover.Positioner
   >["collisionAvoidance"];
@@ -75,6 +77,7 @@ export function Popover({
   arrow = false,
   sideOffset = arrow ? SIDE_OFFSET + ARROW_PX : SIDE_OFFSET,
   collisionBoundary,
+  anchor,
   collisionAvoidance,
   container,
   className,
@@ -109,6 +112,7 @@ export function Popover({
       <OduiPopoverContent
         container={inline.portal.container}
         keepMounted={keepMounted}
+        anchor={anchor}
         side={side}
         align={align}
         sideOffset={sideOffset}
