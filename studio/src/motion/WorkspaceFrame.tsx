@@ -158,6 +158,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const [selectedAgentMode, setSelectedAgentMode] = useState<string | null>(() => routerLocation.state?.selectedAgentMode ?? null);
   const [source, setSource] = useState(() => readLocationWorkspaceSource(routerLocation.state));
   const [isRoutePending, startRouteTransition] = useTransition();
+  const routeTransitionPending = isRoutePending || (navPage !== page && JSON.stringify(navPage) !== JSON.stringify(page));
   const sourceUrl = source ? new URL(source.href) : null;
   const sourcePage = sourceUrl && readWorkspacePage(sourceUrl.search, sourceUrl.hash, sourceUrl.pathname, routeCapabilities);
   const fromExplore = sourcePage?.explore && !sourcePage.templates && !sourcePage.template;
@@ -1556,6 +1557,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       <MediaTabsHost.Provider value={mediaTabsHost}>
       {checkingLogin ? <RouteLoadingFallback /> : <RouteViewport
         page={page}
+        routeTransitionPending={routeTransitionPending}
         projectId={projectId}
         source={source}
         fromExplore={Boolean(fromExplore)}

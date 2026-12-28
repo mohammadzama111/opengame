@@ -40,7 +40,7 @@ import { useCheckoutReturnRefresh } from '../motion/entitlementAttribution';
 import { WorkspaceBreadcrumb, isSeedanceFromCreate } from '../motion/WorkspaceBreadcrumb';
 import type { WorkspaceChrome } from '../motion/WorkspaceChromeContext';
 import { motionStudioEntry, type ExploreFilters, type SettingsSection, type StudioRouteFlags, type WorkspacePage, type WorkspacePagePatch } from '../motion/workspacePageRouting';
-import { resolveGameStudioLaunchPatch, resolveViewportBackStudioName, resolveViewportChatIdChangePatch, resolveViewportModeChange } from './routeViewportRouting';
+import { resolveGameStudioLaunchPatch, resolveViewportBackStudioName, resolveViewportModeChange, useStableSuperAgentChatIdChange } from './routeViewportRouting';
 import { gameShellEnabled } from '../utils/gameShell';
 import type { ProviderSetupEntry } from '../../../shared/workspace-url';
 import type { FableAgentSelectionMatch } from '../motion/model-hubs/fableCollection';
@@ -78,6 +78,7 @@ function studioProductDomain(studioId: string | undefined): ProductDomain {
 }
 export type RouteViewportProps = {
   page: WorkspacePage;
+  routeTransitionPending?: boolean;
   projectId?: string;
   source: WorkspaceSource | null;
   fromExplore: boolean;
@@ -128,6 +129,7 @@ export type RouteViewportProps = {
 
 export function RouteViewport({
   page,
+  routeTransitionPending = false,
   projectId,
   source,
   fromExplore,
@@ -293,6 +295,10 @@ export function RouteViewport({
   }), [accountEpoch]);
   const designProjectCompanionActive = Boolean(designStudioCloudActive && page.designProject);
   const unifiedSuperAgentActive = superAgentActive || gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive;
+  const handleSuperAgentChatIdChange = useStableSuperAgentChatIdChange({
+    navigatePage, page, studioRouteFlags, lastExplore,
+    isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive,
+  });
   const exploreActive = page.explore && !templatesPage;
   const assetsActive = assetsOpen && !settings && !templatesPage;
   const hostedSharedDomain: ProductDomain = gameStudioActive
@@ -741,6 +747,7 @@ export function RouteViewport({
         <RouteSurface surface="agent" keepAlive domain={sharedBoundaryDomain} routeTemplate={sharedHiddenRouteTemplate}>
           <LazySuperAgentWorkspace
             active={unifiedSuperAgentActive}
+            handoffDeferred={routeTransitionPending}
             onKeepAliveStateChange={setAgentRetained}
             chatId={gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive ? null : page.superAgentChat}
             homeVisit={agentHomeVisit}
@@ -780,12 +787,7 @@ export function RouteViewport({
               const { patch, replace } = resolveViewportModeChange({ mode, designModule, page, studioRouteFlags, isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive, lastExplore });
               navigatePage(patch, replace);
             }}
-            onChatIdChange={(chat, replace, mode) => {
-              navigatePage(
-                resolveViewportChatIdChangePatch({ chat, mode, page, studioRouteFlags, isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive, lastExplore }),
-                replace,
-              );
-            }}
+            onChatIdChange={handleSuperAgentChatIdChange}
             onOpenDesignProject={id => navigatePage({ designScene: 'projects', designProject: id, templates: false })}
             onOpenMotionProject={id => { void openMotionProject(id); }}
             onOpenMotionEditor={openMotionEditor}

@@ -224,23 +224,26 @@ function createHarness(options?: {
 
   const render = async (props: {
     active?: boolean;
+    handoffDeferred?: boolean;
     chatId?: string | null;
     requestedMode?: 'game' | 'motion' | 'design' | 'tv' | null;
     requestedDesignModule?: 'prototype' | 'deck' | 'document' | null;
     requestedDesignProjectId?: string | null;
     requestedTvCanvas?: { kind?: 'canvas' | 'interactive'; projectId: string; canvasId?: string; workspaceId?: string } | null;
+    onChatIdChangeOverride?: (id: string | null, replace?: boolean, mode?: 'game' | 'motion' | 'design' | 'tv' | 'coding' | null) => void;
   } = {}) => {
     await act(async () => {
       root.render(
         <I18nProvider initialLocale="en">
           <SuperAgentWorkspace
             active={props.active ?? true}
+            handoffDeferred={props.handoffDeferred ?? false}
             chatId={props.chatId ?? null}
             requestedMode={props.requestedMode ?? null}
             requestedDesignModule={props.requestedDesignModule ?? null}
             requestedDesignProjectId={props.requestedDesignProjectId ?? null}
             requestedTvCanvas={props.requestedTvCanvas ?? null}
-            onChatIdChange={onChatIdChange}
+            onChatIdChange={props.onChatIdChangeOverride ?? onChatIdChange}
             onOpenDesignProject={vi.fn()}
             onOpenMotionProject={vi.fn()}
             onOpenAsset={vi.fn()}
@@ -661,4 +664,93 @@ it('ignores late TV canvas companion lookup after a deferred handoff navigates t
   expect(harness.createBodies.length).toBe(1);
   expect(harness.onChatIdChange).toHaveBeenCalledTimes(1);
   expect(harness.onChatIdChange).toHaveBeenCalledWith('chat-created-1', true);
+});
+
+it('does not consume a deferred /studios/motion handoff prematurely on an urgent re-render with a fresh onChatIdChange (OPEND-9785)', async () => {
+  await loadExecutionTimelineComponent();
+  const harness = createHarness({ delayCreate: true });
+  await harness.render({
+    active: true,
+    chatId: null,
+    requestedMode: 'motion',
+    onChatIdChangeOverride: (...args) => harness.onChatIdChange(...args),
+  });
+
+  // Simulate openInSuperAgent from /studios/motion?template=... staging a deferred handoff.
+  queueSuperAgentHandoff(
+    {
+      prompt: 'Run motion template in Super Agent',
+      title: 'Motion template run',
+      newChat: true,
+      autoSend: true,
+    },
+    { announce: false },
+  );
+
+  // Simulate WorkspaceFrame urgent setNavPage(next) re-render before startRouteTransition commits /agent:
+  // requestedMode is still 'motion', while parent passes a new inline onChatIdChange closure.
+  await harness.render({
+    active: true,
+    chatId: null,
+    requestedMode: 'motion',
+    onChatIdChangeOverride: (...args) => harness.onChatIdChange(...args),
+  });
+  expect(harness.createBodies.length).toBe(0);
+
+  // Now startRouteTransition commits /agent (requestedMode: null -> composerScopeKey bumps).
+  await harness.render({
+    active: true,
+    chatId: null,
+    requestedMode: null,
+    onChatIdChangeOverride: (...args) => harness.onChatIdChange(...args),
+  });
+  await vi.waitFor(() => expect(harness.createBodies.length).toBe(1));
+
+  const serverChat = harness.createdChat(harness.createBodies[0] as Record<string, unknown>);
+  await act(async () => {
+    harness.createDeferred!.resolve(Response.json({ conversation: serverChat, turnStarted: true }));
+  });
+  await vi.waitFor(() => expect(harness.onChatIdChange).toHaveBeenCalledWith(serverChat.id, true));
+});
+
+it('defers handoff consumption while handoffDeferred is true during a route transition and flushes on settle (OPEND-9785)', async () => {
+  await loadExecutionTimelineComponent();
+  const harness = createHarness({ delayCreate: true });
+  await harness.render({ active: true, chatId: null, requestedMode: 'motion', handoffDeferred: false });
+
+  queueSuperAgentHandoff(
+    {
+      prompt: 'Motion template with pending route transition',
+      title: 'Deferred transition run',
+      newChat: true,
+      autoSend: true,
+    },
+    { announce: false },
+  );
+
+  // Urgent render while startRouteTransition is still pending (even with fresh props).
+  await harness.render({
+    active: true,
+    chatId: null,
+    requestedMode: 'motion',
+    handoffDeferred: true,
+    onChatIdChangeOverride: (...args) => harness.onChatIdChange(...args),
+  });
+  expect(harness.createBodies.length).toBe(0);
+
+  // Transition commits /agent and clears handoffDeferred.
+  await harness.render({
+    active: true,
+    chatId: null,
+    requestedMode: null,
+    handoffDeferred: false,
+    onChatIdChangeOverride: (...args) => harness.onChatIdChange(...args),
+  });
+  await vi.waitFor(() => expect(harness.createBodies.length).toBe(1));
+
+  const serverChat = harness.createdChat(harness.createBodies[0] as Record<string, unknown>);
+  await act(async () => {
+    harness.createDeferred!.resolve(Response.json({ conversation: serverChat, turnStarted: true }));
+  });
+  await vi.waitFor(() => expect(harness.onChatIdChange).toHaveBeenCalledWith(serverChat.id, true));
 });
