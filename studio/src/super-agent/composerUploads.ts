@@ -130,7 +130,7 @@ export async function uploadBatch(entries: BatchEntry[], options: {
       options.insert(attachment);
     } catch (error) {
       if (signal.aborted) break;
-      if (error instanceof Error && (('status' in error && error.status === 401) || error.message === 'Session expired or revoked')) {
+      if (error instanceof Error && 'status' in error && error.status === 401) {
         // Keep unattempted files available for retry without repeating a rejected request.
         authMessage = t('Your session has expired. Sign in again to continue.');
         for (const [offset, pending] of entries.slice(index).entries()) {

@@ -3,7 +3,7 @@ import { Menu, MenuGroup, MenuItem } from '../components/ui/Menu';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 
-export const creationTypes = {
+const creationTypes = {
   agent: { icon: null, label: 'Agent mode' },
   image: { icon: 'image-line', label: 'Image generation' },
   video: { icon: 'film-line', label: 'Video generation' },

@@ -7,7 +7,7 @@ import { useState } from 'react';
 import './motionMediaPicker.css';
 
 // Keep the click point attached to the button when the composer scrolls.
-export function pointerAnchor(event: Event, trigger?: Element) {
+function pointerAnchor(event: Event, trigger?: Element) {
   if (!trigger || !(event instanceof MouseEvent) || !event.detail) return undefined;
   const rect = trigger.getBoundingClientRect();
   const x = event.clientX - rect.left;

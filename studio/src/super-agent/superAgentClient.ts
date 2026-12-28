@@ -824,11 +824,8 @@ export async function uploadSuperAgentFile(
     ...(options?.signal ? { signal: options.signal } : {}),
   });
   const value = await response.json().catch(() => null);
-  if (response.status === 401) {
-    throw Object.assign(new Error(value?.error || 'Sign in required.'), { status: 401 });
-  }
   if (!response.ok || !value?.attachment) {
-    throw new Error(value?.error || `HTTP ${response.status}`);
+    throw Object.assign(new Error(value?.error || `HTTP ${response.status}`), { status: response.status });
   }
   return value.attachment as SuperAgentResourceAttachment;
 }

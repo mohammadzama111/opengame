@@ -70,7 +70,9 @@ export function DockableModeComposer({
     ], { duration: 460, easing: 'cubic-bezier(0.24, 0.64, 0.24, 1)' });
     return () => {
       // Reversing an in-flight resize rejects its finished promise.
-      void animation.finished.catch(() => {});
+      void animation.finished.catch(error => {
+        if (error?.name !== 'AbortError') console.warn('Composer resize failed', error);
+      });
       animation.cancel();
     };
   }, [position]);

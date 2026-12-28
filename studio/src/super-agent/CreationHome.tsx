@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { Activity, Suspense, useEffect, type ReactNode, type RefObject } from 'react';
 import { Button } from 'open-design-ui/button';
 import type { SuperAgentDesignModuleId } from '../../../shared/super-agent';
 import { useI18n } from '../i18n/I18n';
@@ -17,7 +17,17 @@ import seedanceWordmark from '../motion/model-hubs/seedance-2-6/wordmark.svg';
 import seedanceArt from './art/home-seedance-2-6.webp';
 import seedanceVideo from './art/home-seedance-2-6.mp4?no-inline';
 import remakeArt from './art/home-recreate.webp';
+import { ensureActiveLocaleNamespaces } from '../i18n/messages';
+import { preloadableLazyWithChunkReload } from '../utils/chunkReload';
+import type { CreationType } from './CreationTypeMenu';
 import './creationHome.css';
+
+// Only the creation home uses asset studios. The standalone Game host supplies its own home.
+const HomeMediaComposer = preloadableLazyWithChunkReload(async () => {
+  const [module] = await Promise.all([import('./HomeMediaComposer'), ensureActiveLocaleNamespaces(['assets'])]);
+  return module;
+});
+
 
 type Starter = {
   key: string;
@@ -49,9 +59,16 @@ const FEATURED_STARTERS: (Starter & { art: string; description: string })[] = [
   { key: 'prototype', id: 'design', designModule: 'prototype', art: prototypeArt, title: 'Interactive Prototype', description: 'Create clickable prototypes' },
 ];
 
-export function CreationHome({ active, composer, examples, templates, historyCount = 0, onHomePrompt, onEnterMode, onOpenModelHub }: {
+export function CreationHome({ active, composer, media, examples, templates, historyCount = 0, onHomePrompt, onEnterMode, onOpenModelHub }: {
   active: boolean;
   composer: ReactNode;
+  media?: {
+    visited: Exclude<CreationType, 'agent'>[];
+    type: CreationType;
+    scrollRef: RefObject<HTMLDivElement | null>;
+    guest: boolean;
+    onChange: (type: CreationType) => void;
+  };
   examples: ReactNode;
   templates: ReactNode;
   historyCount?: number;
@@ -91,7 +108,15 @@ export function CreationHome({ active, composer, examples, templates, historyCou
   return (
     <div className="om-sa-home">
       <h2 className="om-sa-home-hero">{t('What would you like to create today?')}</h2>
-      {composer}
+      <Suspense fallback={composer}>
+        {(!media || media.type === 'agent') && composer}
+        {media?.visited.map(kind => (
+          <Activity key={kind} mode={media.type === kind ? 'visible' : 'hidden'}>
+            <HomeMediaComposer kind={kind} scrollRef={media.scrollRef} active={active && media.type === kind}
+              guest={media.guest} onChange={media.onChange} />
+          </Activity>
+        ))}
+      </Suspense>
       {examples}
       <ReturningUserUpsellBar historyCount={historyCount} studioId="super_agent" />
       <div className="om-sa-starter-grid">

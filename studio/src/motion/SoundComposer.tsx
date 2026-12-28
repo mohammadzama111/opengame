@@ -1,6 +1,6 @@
-import { DockableModeComposer } from '../super-agent/DockableModeComposer';
-import { HomeMediaPrompt } from '../super-agent/HomeMediaPrompt';
-import { HomeInspirationIcon, HomePromptInput, HomeSendButton } from '../super-agent/HomePromptInput';
+import { DockableModeComposer } from '../composer/DockableModeComposer';
+import { HomeMediaPrompt } from '../composer/HomeMediaPrompt';
+import { HomePromptInput, HomeSendButton } from '../composer/HomePromptInput';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { CloudEmptyModelsNotice, isCloudEmptyCatalog, isUnifiedCloudGateway } from './ProviderSetupNotice';
 import { upgradePlan, useAccountSummary } from './AccountSettings';
@@ -22,7 +22,7 @@ import {
   findCapability,
   resolveCapabilityOptions,
 } from '../../../shared/capability-registry';
-import { isModelRunnableOnProvider, type GenerationJob, type Model } from '../../../shared/gateway';
+import { type GenerationJob, type Model } from '../../../shared/gateway';
 import { generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../../../shared/generation-options';
 import { Select } from '../components/ui/Select';
 import { Skeleton } from '../components/ui/Skeleton';
@@ -31,8 +31,6 @@ import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import type { AssetDraft } from './AssetComposer';
 import { assetRequest } from './assetClient';
-import { findPreferredTemplateModel } from './creationModels';
-import { supportsScene } from './creativeStudios';
 import type { StudioCreation } from './CreativeWorkspace';
 import { GenerationModelPickers, CreationModelPicker } from './GenerationModelPickers';
 import { emptyParameters, requestParameters, type ParameterDraft } from './GenerationParameters';
@@ -51,85 +49,14 @@ import {
   hasPromptTag,
   togglePromptTag,
 } from './soundPresets';
-import { findSoundTab, isSfxModel, type SoundLiveTabId, type SoundTabId } from './soundTabs';
-import { useVoiceAudition, type VoicePreviewController } from './voicePreviews';
+import { type SoundLiveTabId, type SoundTabId } from './soundTabs';
+import { type VoicePreviewController } from './voicePreviews';
 import { useWorkspaceChrome } from './WorkspaceFrame';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 
-export function resolveSoundModels(studio: StudioCreation, tabId: SoundLiveTabId, templateModelId?: string) {
-  const gateway = studio.catalog.catalog;
-  const scene = studio.destination.scene;
-  const modelId = studio.destination.model;
-  const allForScene = gateway?.models.filter(model => model.modality === 'audio' && supportsScene(model, scene)) ?? [];
-
-  // Keep dedicated SFX endpoints out of Music and never silently fall back SFX to Music generators.
-  const compatible = tabId === 'sfx'
-    ? allForScene.filter(model => isSfxModel(model) || model.id === modelId)
-    : tabId === 'music'
-      ? allForScene.filter(model => !isSfxModel(model) || model.id === modelId)
-      : allForScene;
-
-  const providers = gateway?.status.providers ?? [];
-  const available = compatible.filter(model => isModelRunnableOnProvider(model, providers));
-  const preferred = modelId
-    ? compatible.find(model => model.id === modelId)
-    : findPreferredTemplateModel(available, templateModelId, scene, providers)
-      ?? available.find(model => model.id === gateway?.status.routes.audio) ?? available[0]
-      ?? findPreferredTemplateModel(compatible, templateModelId, scene, providers) ?? compatible[0];
-  const selected = available.find(model => model.id === preferred?.id);
-  const selectedProvider = selected ? gateway?.status.providers.find(provider => provider.id === selected.provider) : undefined;
-  const preferredProvider = preferred ? gateway?.status.providers.find(provider => provider.id === preferred.provider) : undefined;
-  return { gateway, compatible, available, preferred, selected, selectedProvider, preferredProvider };
-}
-
-const INPUT_LABEL: Record<SoundTabId, string> = {
-  music: 'Prompt',
-  sfx: 'Sound cue',
-  speech: 'Script',
-  'voice-clone': 'Script',
-  'voice-changer': 'Notes (optional)',
-  dubbing: 'Notes (optional)',
-  stems: 'Notes (optional)',
-};
-
-const INPUT_PLACEHOLDER: Record<SoundTabId, string> = {
-  music: 'Mood, instruments, tempo, or scene…',
-  sfx: 'Whoosh, UI click, impact, or ambience…',
-  speech: 'Write or paste narration…',
-  'voice-clone': 'Write or paste the lines to speak in the cloned voice…',
-  'voice-changer': 'Optional style or pacing notes…',
-  dubbing: 'Optional glossary, speaker notes, or translation hints…',
-  stems: 'Optional stem or denoise notes…',
-};
-
-const SUBMIT_LABEL: Record<SoundTabId, string> = {
-  music: 'Generate music',
-  sfx: 'Generate sound effect',
-  speech: 'Generate speech',
-  'voice-clone': 'Generate cloned speech',
-  'voice-changer': 'Convert voice',
-  dubbing: 'Generate dubbed track',
-  stems: 'Separate stems',
-};
-
-export function HomeSoundComposer(props: Pick<ComponentProps<typeof SoundComposer>,
-  'active' | 'studio' | 'draft' | 'setDraft' | 'onCreated' | 'onError' | 'onPickReference' | 'onUploadReference'>) {
-  const { t } = useI18n();
-  const [parameterDrafts, setParameterDrafts] = useState<Record<string, ParameterDraft>>({});
-  const promptRef = useRef<HTMLTextAreaElement>(null);
-  const tab = props.studio.soundTab ?? 'music';
-  const tabId = tab === 'music' || tab === 'sfx' || tab === 'speech' ? tab : findSoundTab(tab)?.pivotTab ?? 'speech';
-  const audition = useVoiceAudition({
-    active: props.active && tabId === 'speech',
-    onError: () => props.onError(t('Preview failed to load')),
-  });
-  return <>
-    <SoundComposer {...props} tabId={tabId} capabilityTabId={tab}
-      parameterDrafts={parameterDrafts} setParameterDrafts={setParameterDrafts}
-      promptRef={promptRef} voicePreview={audition.controller} />
-    {audition.audioProps && <audio {...audition.audioProps} />}
-  </>;
-}
+import { INPUT_LABEL, INPUT_PLACEHOLDER, SUBMIT_LABEL, resolveSoundModels } from './soundComposerOptions';
+import { SoundPromptMeta } from './SoundPromptMeta';
+export { resolveSoundModels } from './soundComposerOptions';
 
 export function SoundComposer({
   active,
@@ -519,39 +446,12 @@ export function SoundComposer({
     )}
   </>;
   const promptMeta = (
-    <div className="om-sound-prompt-meta">
-      <Button
-        type="button"
-        variant="plain"
-        className={home ? 'om-sa-inspire-btn om-creation-mode-trigger' : 'om-nav-item'}
-        onClick={handlePickRandomSoundStarter}
-      >
-        {home ? <HomeInspirationIcon /> : <RemixIcon name="sparkling-line" size={14} />}
-        <span>{t('Random inspiration')}</span>
-      </Button>
-      {effectiveTab === 'speech' && estimatedSeconds > 0 && (
-        <span className="om-badge om-sound-estimate" title={t('Estimated speaking duration')}>
-          ~{t('{value}s', { value: estimatedSeconds })}
-        </span>
-      )}
-      {(effectiveTab === 'sfx' ? draft.prompt.length >= 300 : draft.prompt.length >= 1000) && (
-        <span className="om-eyebrow om-sound-char-count">{draft.prompt.length.toLocaleString(locale)} / {promptMaxLength.toLocaleString(locale)}</span>
-      )}
-      {draft.prompt.length > 0 && (
-        <Button
-          type="button"
-          variant="plain"
-          className="om-nav-item om-sound-clear-btn"
-          disabled={busy}
-          onClick={() => {
-            setDraft(current => ({ ...current, prompt: '' }));
-            promptRef.current?.focus();
-          }}
-        >
-          {t('Clear')}
-        </Button>
-      )}
-    </div>
+    <SoundPromptMeta home={Boolean(home)} effectiveTab={effectiveTab} estimatedSeconds={estimatedSeconds}
+      promptLength={draft.prompt.length} promptMaxLength={promptMaxLength} busy={busy}
+      onInspire={handlePickRandomSoundStarter} onClear={() => {
+        setDraft(current => ({ ...current, prompt: '' }));
+        promptRef.current?.focus();
+      }} />
   );
   const starters = !home && showStarterChips && (
     <div className="om-sound-prompt-tools">
@@ -663,7 +563,7 @@ export function SoundComposer({
           autoSelected: false,
           summary: previewModel ? soundParameterSummary(previewModel, parameters, customVoiceIdEnabled, t) : [],
           panel: (
-            <div className="om-sa-mode-menu om-home-sound-settings">
+            <div className="om-sa-mode-menu" data-home-sound-settings="">
               <div className="om-sa-mode-menu-head"><span className="om-sa-popover-label">{t('Generation parameters')}</span></div>
               {primary}
               {advanced}

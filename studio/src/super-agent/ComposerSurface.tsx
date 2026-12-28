@@ -1,6 +1,6 @@
 import { PromptInput } from 'open-design-ui-prompt/prompt-input';
 import { type ComponentPropsWithRef, useContext, useState } from 'react';
-import { HomePromptInput } from './HomePromptInput';
+import { HomePromptInput } from '../composer/HomePromptInput';
 import { ComposerHandoff, createComposerHandoff } from './ComposerHandoff';
 
 export function ComposerSurface({ motion, home, ...props }: ComponentPropsWithRef<'div'> & { motion: boolean; home?: boolean }) {

@@ -13448,7 +13448,6 @@ button.om-sa-stream-title:hover:not(:disabled) {
   }
 
   /* A transformed ancestor would anchor the floating composer to the gallery. */
-  /* Keep the same animation when the home editor swaps between Agent and image. */
   .om-sa-stream-transition:has(.om-sa-home, .om-sa-dock-slot) {
     animation-name: om-sa-fade-in;
   }
@@ -15633,29 +15632,3 @@ button.om-sa-stream-title:hover:not(:disabled) {
     display: none;
   }
 }
-
-.om-sa-composer-tools .om-creation-mode-trigger {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  height: 32px;
-  gap: 5px;
-  padding: 0 9px;
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  color: var(--motion-strong);
-  background: transparent;
-  border-radius: 9px;
-  border: none;
-  cursor: pointer;
-}
-:root[data-motion-ui] .om-sa-composer-tools button.om-creation-mode-trigger:is(:hover, [aria-expanded=true]):not(:disabled) {
-  background: var(--motion-hover);
-  color: var(--motion-strong);
-}
-.om-creation-mode-trigger[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
-.om-creation-mode-menu { width: 196px; padding: 6px; border-radius: 14px; }
-.om-creation-mode-menu [data-creation-option] { height: 37px; border-radius: 8px; font-size: 13px; }
-:root[data-motion-ui] .om-creation-mode-menu [data-creation-option][data-selected] { background: var(--motion-hover); }
-.om-creation-mode-choice { display: flex; justify-content: space-between; align-items: center; }

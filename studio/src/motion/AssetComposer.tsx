@@ -1,12 +1,12 @@
-import { DockableModeComposer } from '../super-agent/DockableModeComposer';
-import { HomePromptInput, HomeSendButton } from '../super-agent/HomePromptInput';
-import { MotionMediaTray } from '../super-agent/MotionMediaPicker';
-import { Popover as ParameterPopover } from '../components/ui/Popover';
-import { HomeMediaPrompt } from '../super-agent/HomeMediaPrompt';
+import { DockableModeComposer } from '../composer/DockableModeComposer';
+import { HomePromptInput, HomeSendButton } from '../composer/HomePromptInput';
+import { MotionMediaTray } from '../composer/MotionMediaTray';
+import { HomeMediaPrompt } from '../composer/HomeMediaPrompt';
 import { FormItem } from 'open-design-ui-studio/form';
 import { studioDefaultValues } from './generationDefaults';
 import { useComposerGrant } from './useComposerGrant';
 import { useComposerUploads } from './useComposerUploads';
+import { VideoReferencePanel } from './VideoReferencePanel';
 import './signupGrant.css';
 import { trackNb3GiftJob } from './nb3GiftRefresh';
 import { getPrivateSwrIdentity } from './swrCache';
@@ -24,7 +24,7 @@ import { CreationModelPicker, GenerationModelPickers } from './GenerationModelPi
 import { cn } from 'open-design-ui-studio/cn';
 import { Popover, PopoverTrigger, PopoverContent } from 'open-design-ui-studio/popover';
 import { SkeletonBlock as Skeleton } from 'open-design-ui-studio/skeleton';
-import { RiAddLine, RiArrowDownSLine, RiArrowRightLine, RiChat1Line, RiCloseLine, RiErrorWarningLine, RiFlashlightFill, RiHistoryLine, RiImageLine, RiInformationLine, RiLoader4Line, RiPenNibLine, RiPlugLine, RiRefreshLine, RiRepeatLine, RiSettings3Line, RiSparklingFill, RiSparklingLine, RiSunLine, RiUploadLine } from 'open-design-ui-studio/icons';
+import { RiAddLine, RiArrowDownSLine, RiArrowRightLine, RiChat1Line, RiCloseLine, RiErrorWarningLine, RiFlashlightFill, RiHistoryLine, RiImageLine, RiInformationLine, RiLoader4Line, RiPenNibLine, RiPlugLine, RiRefreshLine, RiSettings3Line, RiSparklingFill, RiSparklingLine, RiSunLine, RiUploadLine } from 'open-design-ui-studio/icons';
 import { gatewayRequest, type Modality } from './gatewayClient';
 import { assetRequest } from './assetClient';
 import { Tabs, TabsList, TabsIndicator, Tab } from 'open-design-ui-studio/tabs';
@@ -343,10 +343,11 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const dropBlocked = uploadingReferences || (framesUploadTarget
     ? Boolean(videoFirstFrameItem) && (!videoSupportsEndFrame || Boolean(videoLastFrameItem))
     : draft.references.length >= attachableReferences);
+  const uploads = useComposerUploads({ active, mode, sceneId: scene?.id, onUploadFiles, framesUploadTarget, showReferenceSection });
   const {
     draggingFiles, hasFileTransfer, handleReferenceDragEnter, handleReferenceDragOver, handleReferenceDragLeave,
     handleReferenceDrop, handleComposerDragOver, handleComposerDrop,
-  } = useComposerUploads({ active, mode, sceneId: scene?.id, onUploadFiles, framesUploadTarget, showReferenceSection });
+  } = uploads;
   const featureWithoutModels = Boolean(studio && gateway && featureMode && !compatible.length);
   const cloudProvider = unifiedCloudOnly ? gateway?.status.providers[0] : undefined;
   const cloudEmptyCatalog = cloudFeatureUnavailable && cloudProvider?.available === false;
@@ -1224,166 +1225,13 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       );
     }
     if (isVideoSidebar) {
-      const clearReferences = () => setDraft(current => ({ ...current, references: [] }));
-      const removeReference = (target: AssetDraft['references'][number]) => setDraft(current => ({
-        ...current,
-        references: current.references.filter(reference => reference !== target),
-      }));
-      return (
-        <section
-          className="om-scene-source om-video-media-wrap"
-          data-dragging={draggingFiles || undefined}
-          data-drop-blocked={draggingFiles && dropBlocked ? 'true' : undefined}
-          onDragEnter={handleReferenceDragEnter}
-          onDragOver={handleReferenceDragOver}
-          onDragLeave={handleReferenceDragLeave}
-          onDrop={handleReferenceDrop}
-        >
-          <div className="om-video-mode-tabs" role="group" aria-label={t('Reference media')}>
-            <Button variant="plain" className="om-video-mode-tab" aria-pressed={videoMediaMode === 'reference'} onClick={() => switchVideoMediaMode('reference')}>
-              {t('Reference media')}
-            </Button>
-            <Button variant="plain" className="om-video-mode-tab" aria-pressed={videoMediaMode === 'frames'} onClick={() => switchVideoMediaMode('frames')}>
-              {t('First & end frames')}
-            </Button>
-          </div>
-
-          <div className="om-video-media-card">
-            <div className="om-scene-source-header">
-              <h3 className="om-asset-caption om-video-card-title">{t(videoMediaMode === 'frames' ? 'First & end frames' : 'Reference media')}</h3>
-              <div className="om-video-card-actions">
-                {attachableReferences > 1 && videoMediaMode === 'reference' && (
-                  <span className="om-asset-caption om-scene-source-count">{draft.references.length} / {attachableReferences}</span>
-                )}
-                {draft.references.length > 0 ? (
-                  <Button variant="plain" className="om-video-card-reset" onClick={clearReferences}>{t('Reset')}</Button>
-                ) : (
-                  <span className="om-video-card-meta">{t('Optional')}</span>
-                )}
-              </div>
-            </div>
-
-            {videoMediaMode === 'frames' ? (
-              <>
-                <div className="om-video-frames-grid">
-                  <div className="om-video-frame-slot" data-filled={Boolean(videoFirstFrameItem) || undefined}>
-                    {videoFirstFrameItem ? (
-                      <>
-                        <Button variant="plain" className="om-video-frame-preview-btn" aria-label={t('First frame')} onClick={() => onReference('first_frame')}>
-                          <img src={assetMediaUrl(videoFirstFrameItem.reference.assetId, videoFirstFrameItem.reference.versionId)} alt="" />
-                          <span className="om-video-frame-scrim" aria-hidden="true" />
-                          <span className="om-video-frame-tag">{t('First frame')}</span>
-                        </Button>
-                        <IconButton
-                          variant="plain"
-                          className="om-video-frame-remove"
-                          aria-label={t('Remove reference: {name}', { name: videoFirstFrameItem.name })}
-                          icon={<RiCloseLine size={12} />}
-                          onClick={() => removeReference(videoFirstFrameItem)}
-                        />
-                      </>
-                    ) : (
-                      <Button
-                        variant="plain"
-                        className="om-video-frame-empty-btn"
-                        disabled={uploadingReferences}
-                        aria-busy={uploadingReferences || undefined}
-                        onClick={() => onReference('first_frame')}
-                      >
-                        {uploadingReferences ? <RiLoader4Line size={15} className="animate-spin motion-reduce:animate-none" /> : <RiAddLine size={15} />}
-                        <span>{t('Add first frame')}</span>
-                      </Button>
-                    )}
-                  </div>
-                  {videoSupportsEndFrame && (videoFirstFrameItem || videoLastFrameItem) && (
-                    <Tooltip><TooltipTrigger render={<IconButton
-                        variant="plain"
-                        className="om-video-frame-swap"
-                        aria-label={t('Swap first and end frames')}
-                        icon={<RiRepeatLine size={13} />}
-                        onClick={swapVideoFrames}
-                      />} /><TooltipContent positionerClassName="z-200">{t('Swap first and end frames')}</TooltipContent></Tooltip>
-                  )}
-                  {videoSupportsEndFrame || videoLastFrameItem ? (
-                    <div className="om-video-frame-slot" data-filled={Boolean(videoLastFrameItem) || undefined}>
-                      {videoLastFrameItem ? (
-                        <>
-                          <Button variant="plain" className="om-video-frame-preview-btn" aria-label={t('End frame')} onClick={() => onReference('last_frame')} disabled={!videoSupportsEndFrame}>
-                            <img src={assetMediaUrl(videoLastFrameItem.reference.assetId, videoLastFrameItem.reference.versionId)} alt="" />
-                            <span className="om-video-frame-scrim" aria-hidden="true" />
-                            <span className="om-video-frame-tag">{t(videoSupportsEndFrame ? 'End frame' : 'First frame only')}</span>
-                          </Button>
-                          <IconButton
-                            variant="plain"
-                            className="om-video-frame-remove"
-                            aria-label={t('Remove reference: {name}', { name: videoLastFrameItem.name })}
-                            icon={<RiCloseLine size={12} />}
-                            onClick={() => removeReference(videoLastFrameItem)}
-                          />
-                        </>
-                      ) : (
-                        <Button
-                          variant="plain"
-                          className="om-video-frame-empty-btn"
-                          disabled={uploadingReferences}
-                          aria-busy={uploadingReferences || undefined}
-                          onClick={() => onReference('last_frame')}
-                        >
-                          {uploadingReferences ? <RiLoader4Line size={15} className="animate-spin motion-reduce:animate-none" /> : <RiAddLine size={15} />}
-                          <span>{t('Add end frame')}</span>
-                        </Button>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="om-video-frame-slot om-video-frame-slot-soon" aria-disabled="true">
-                      <RiAddLine size={14} />
-                      <span>{t('End frame')}</span>
-                      <small>{t('First frame only')}</small>
-                    </div>
-                  )}
-                </div>
-                {missingFirstFrameForEnd && (
-                  <p className="text-(--od-muted)" role="status">{t('Add a first frame to pair with the end frame.')}</p>
-                )}
-              </>
-            ) : (
-              <div className="om-video-ref-row">
-                {draft.references.length < attachableReferences && (
-                  <div className="om-source-actions om-video-ref-add-wrap" role={onUploadFiles ? 'group' : undefined} tabIndex={onUploadFiles ? 0 : undefined} aria-label={onUploadFiles ? t('Drop or paste images here') : undefined}>
-                    <Tooltip><TooltipTrigger render={<Button
-                        variant="plain"
-                        className="om-compact-add-tile"
-                        aria-label={t('Choose an asset')}
-                        disabled={uploadingReferences}
-                        aria-busy={uploadingReferences || undefined}
-                        onClick={() => onReference(attachableReferences > 1 ? 'reference' : undefined)}
-                      >
-                        {uploadingReferences ? <RiLoader4Line size={18} className="animate-spin motion-reduce:animate-none" /> : <RiAddLine size={18} />}
-                        <span className="sr-only">{t(uploadingReferences ? 'Uploading…' : 'Choose an asset')}</span>
-                      </Button>} /><TooltipContent positionerClassName="z-200">{t('Choose an asset')}</TooltipContent></Tooltip>
-                  </div>
-                )}
-                {draft.references.map(item => {
-                  const { assetId, versionId } = item.reference;
-                  return (
-                    <div key={`${assetId}/${versionId}/${item.reference.role ?? ''}`} className="om-scene-source-file om-video-ref-thumb" title={item.name}>
-                      <img src={assetMediaUrl(assetId, versionId)} alt="" />
-                      <span className="sr-only">{item.name}</span>
-                      <IconButton
-                        variant="plain"
-                        className="om-video-frame-remove"
-                        aria-label={t('Remove reference: {name}', { name: item.name })}
-                        icon={<RiCloseLine size={12} />}
-                        onClick={() => removeReference(item)}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </section>
-      );
+      return <VideoReferencePanel draft={draft} setDraft={setDraft} onReference={onReference}
+        onUploadFiles={onUploadFiles} uploadingReferences={uploadingReferences} uploads={uploads}
+        dropBlocked={Boolean(dropBlocked)} attachableReferences={attachableReferences}
+        videoMediaMode={videoMediaMode} videoSupportsEndFrame={videoSupportsEndFrame}
+        videoFirstFrameItem={videoFirstFrameItem} videoLastFrameItem={videoLastFrameItem}
+        missingFirstFrameForEnd={missingFirstFrameForEnd}
+        switchVideoMediaMode={switchVideoMediaMode} swapVideoFrames={swapVideoFrames} />;
     }
 
     return (
@@ -1537,7 +1385,8 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       {settingsLabel}<RiArrowDownSLine size={14} />
     </Button>;
     const featureControl = (feature === 'relight' || (home && videoFeatureRule)) && (home ? (
-      <ParameterPopover side="top" align="start" aria-label={settingsLabel} trigger={featureTrigger}
+      <Popover><PopoverTrigger render={featureTrigger} />
+      <PopoverContent data-odui-surface="studio" positionerClassName="z-200" side="top" align="start" initialFocus={false} aria-label={settingsLabel}
         className="om-sa-mode-popover om-sa-params-popover om-parameter-popover om-sa-motion-settings om-home-lighting">
         <div className="om-sa-mode-menu" data-video-feature={videoFeature}>
           <div className="om-sa-mode-menu-head"><span className="om-sa-popover-label">{videoFeatureRule ? t(scene!.label) : t('Parameters')}</span></div>
@@ -1555,7 +1404,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
           )}
           {renderFeatureFields()}
         </div>
-      </ParameterPopover>
+      </PopoverContent></Popover>
     ) : (
       <Popover><PopoverTrigger render={featureTrigger} /><PopoverContent data-odui-surface="studio" positionerClassName="z-200" side="top" align="start" initialFocus={false} aria-label={t('Lighting settings')}
         className={cn('om-image-settings-popover om-relight-popover', formPopupClass)}>

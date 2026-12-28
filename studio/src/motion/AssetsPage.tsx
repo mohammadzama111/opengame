@@ -45,7 +45,8 @@ import type { StudioCreation } from './CreativeWorkspace';
 import { sceneLayout } from './sceneShowcase';
 import { StudioIdeas } from './StudioIdeas';
 import { AudioStudioLanding } from './AudioStudioLanding';
-import { HomeSoundComposer } from './SoundComposer';
+import { HomeSoundComposer } from './HomeSoundComposer';
+import { mergeDraftReference, openVideoFrameSlots } from './assetReferenceSlots';
 import { SoundStudioWorkspace } from './SoundStudioWorkspace';
 import { resolveAudioModelLabel, resolveSavedVoiceName } from './soundPresets';
 import { classifyAudioTrackTab } from './soundTabs';
@@ -729,31 +730,6 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     draftContextRef.current = { draftKey: draftKeyState, taskEpoch, sceneId: studioForm?.destination.scene.id, attachLimit: studioAttachableReferences, references: draft.references };
   }, [draftKeyState, taskEpoch, studioForm?.destination.scene.id, studioAttachableReferences, draft.references]);
   const uploadingReferences = uploading;
-  const mergeDraftReference = (
-    current: AssetDraft['references'],
-    item: AssetDraft['references'][number],
-    targetRole: AssetReferenceRole | undefined,
-    attachLimit: number,
-  ): AssetDraft['references'] => {
-    if (targetRole === 'first_frame' || targetRole === 'last_frame') {
-      const tagged = { ...item, reference: { assetId: item.reference.assetId, versionId: item.reference.versionId, role: targetRole } };
-      const existingFirst = current.find(r => r.reference.role === 'first_frame') ?? current.find(r => r.reference.role !== 'last_frame');
-      const existingLast = current.find(r => r.reference.role === 'last_frame');
-      const nextFirst = targetRole === 'first_frame'
-        ? tagged
-        : existingFirst
-          ? { ...existingFirst, reference: { assetId: existingFirst.reference.assetId, versionId: existingFirst.reference.versionId, role: 'first_frame' as const } }
-          : undefined;
-      const nextLast = targetRole === 'last_frame' ? tagged : existingLast;
-      return [...(nextFirst ? [nextFirst] : []), ...(nextLast ? [nextLast] : [])].slice(0, attachLimit);
-    }
-    const tagged = targetRole === 'reference'
-      ? { ...item, reference: { assetId: item.reference.assetId, versionId: item.reference.versionId, role: 'reference' as const } }
-      : item;
-    if (current.some(existing => existing.reference.assetId === tagged.reference.assetId && existing.reference.versionId === tagged.reference.versionId)) return current;
-    if (current.length >= attachLimit) return current;
-    return [...current, tagged];
-  };
   const uploadReferenceFiles = async (
     picked: File[],
     entry: 'library_button' | 'library_drop' | 'other' = 'library_button',
@@ -768,18 +744,9 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     const isFrameReplace = targetRole === 'first_frame' || targetRole === 'last_frame';
     const filesToUpload = isFrameReplace ? imageFiles.slice(0, 1) : imageFiles;
     const live = draftContextRef.current;
-    const isFramesAutoFill = !targetRole && framesTarget?.mode === 'frames';
-    const openFrameRoles: AssetReferenceRole[] | undefined = isFramesAutoFill ? (() => {
-      const hasFirst = live.references.some(r => r.reference.role === 'first_frame' || r.reference.role !== 'last_frame');
-      const hasLast = live.references.some(r => r.reference.role === 'last_frame');
-      const occupied = (hasFirst ? 1 : 0) + (hasLast ? 1 : 0);
-      const remaining = Math.max(0, live.attachLimit - occupied);
-      const open: AssetReferenceRole[] = [
-        ...(!hasFirst ? ['first_frame' as const] : []),
-        ...(framesTarget.supportsEndFrame && !hasLast ? ['last_frame' as const] : []),
-      ];
-      return open.slice(0, remaining);
-    })() : undefined;
+    const openFrameRoles = !targetRole && framesTarget?.mode === 'frames'
+      ? openVideoFrameSlots(live, framesTarget.supportsEndFrame)
+      : undefined;
     if (openFrameRoles) {
       if (!openFrameRoles.length) { onError(t('Reference limit reached.')); return; }
     } else {

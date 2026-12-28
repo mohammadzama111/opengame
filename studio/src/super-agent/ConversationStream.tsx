@@ -1,4 +1,3 @@
-import { ensureActiveLocaleNamespaces } from '../i18n/messages';
 import { ComposerSubmenu, SkillIcon } from './ComposerSubmenu';
 import { CreationTypeMenu, type CreationType } from './CreationTypeMenu';
 import { SuspenseMountSignal } from './SuspenseMountSignal';
@@ -18,33 +17,14 @@ import { getGameRoot } from '../gameHostBoundary/chrome';
 import { captureStorageScope } from '../gameHostBoundary/storage';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { Activity, startTransition, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
-import { PILOT_AGENT_ID, PILOT_RUNTIME_ID, type AgentRuntimeInfo } from '../../../shared/agent-runtimes';
+import { startTransition, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { PILOT_AGENT_ID, PILOT_RUNTIME_ID } from '../../../shared/agent-runtimes';
 import { designRoutes, findDesignScenario } from '../../../shared/design-project';
 import { designClient } from '../design/designClient';
 import { isReadyBuiltInTemplate, type GameCard } from '../../../shared/game-contract';
 import type { GatewayStatus, Model } from '../../../shared/gateway';
 import type { LocalAgent } from '../../../shared/local-agents';
-import {
-  findChoiceCardOriginTurn,
-  modeToSuperAgentIntent,
-  summarizeChoiceCardSelections,
-  superAgentChatPresentation, superAgentIntentMeta,
-  type SuperAgentActionCard,
-  type SuperAgentArtifact,
-  type SuperAgentChat, type SuperAgentChatSummary,
-  type SuperAgentChoiceCardResponse,
-  type SuperAgentContextTag,
-  type SuperAgentDesignModuleId,
-  type SuperAgentEngine,
-  type SuperAgentFileOperation,
-  type SuperAgentFollowUpMode,
-  type SuperAgentInteractionTrack,
-  type SuperAgentPermissionMode,
-  type SuperAgentPromptSegment,
-  type SuperAgentQueuedMessage,
-  type SuperAgentResourceAttachment, type SuperAgentResourceCounts,
-} from '../../../shared/super-agent';
+import { findChoiceCardOriginTurn, modeToSuperAgentIntent, summarizeChoiceCardSelections, superAgentChatPresentation, superAgentIntentMeta, type SuperAgentArtifact, type SuperAgentChoiceCardResponse, type SuperAgentContextTag, type SuperAgentDesignModuleId, type SuperAgentEngine, type SuperAgentFollowUpMode, type SuperAgentPromptSegment, type SuperAgentQueuedMessage, type SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { OpenDesignLoadingMark } from '../components/ui/OpenDesignLoadingMark';
 import { Popover } from '../components/ui/Popover';
 import { Select } from '../components/ui/Select';
@@ -58,24 +38,16 @@ import { useOptionalWorkspaceChrome } from '../motion/WorkspaceChromeContext';
 import { useV2RouteContext } from '../router/V2RouteContext';
 import { normalizeStudio, sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import { getRemixState } from '../motion/game/gameSkins';
-import { HomeInspirationIcon, HomeSendButton } from './HomePromptInput';
+import { HomeInspirationIcon, HomeSendButton } from '../composer/HomePromptInput';
 import { ComposerSurface } from './ComposerSurface';
-import { DockableModeComposer, type DockableComposerHandle } from './DockableModeComposer';
+import { DockableModeComposer, type DockableComposerHandle } from '../composer/DockableModeComposer';
 import {
   collectDroppedFiles, initialUploadReport, MAX_TURN_ATTACHMENTS, selectUploads, updateUploadReport, uploadBatch,
   type UploadBatchItem, type UploadRequest,
 } from './composerUploads';
-import { notifyAuthRecovery } from '../motion/authRecoveryStore';
+import { reportAuthFailure } from '../gameHostBoundary/account';
 import { uploadSuperAgentFile } from './superAgentClient';
-import {
-  anchorsToAttachmentButton,
-  ComposerMentionMenu,
-  mapResourceTabToMentionCategory,
-  type ComposerCommandId,
-  type ComposerMentionMenuHandle,
-  type ComposerMentionMenuSource,
-  type MentionMenuCategory,
-} from './ComposerMentionMenu';
+import { anchorsToAttachmentButton, ComposerMentionMenu, mapResourceTabToMentionCategory, type ComposerMentionMenuHandle, type ComposerMentionMenuSource, type MentionMenuCategory } from './ComposerMentionMenu';
 import {
   ConversationPromptEditor,
   type ComposerMentionTrigger,
@@ -93,8 +65,8 @@ import {
   resolvePromptStarterStudio,
   type StudioPromptStarter,
 } from './studioPromptStarters';
-import { isInstantStarterChat, type InstantStarterHandoff, type InstantStarterMatch, type InstantStarterRunOrigin } from './instantStarterPool';
-import { resolveEligibleInstantStarterMatch, resolveInstantSignInContext, restoreSavedGuestDraft, trackRandomInspirationPick, trackStarterPromptTabAccept, tryRunInstantStarterSubmit, trySubmitInstantStarterChoiceCard, useStarterPromptViewTracking, type InstantHandoffExtras } from './instantStarterComposer';
+import { isInstantStarterChat, type InstantStarterHandoff } from './instantStarterPool';
+import { resolveEligibleInstantStarterMatch, resolveInstantSignInContext, restoreSavedGuestDraft, trackRandomInspirationPick, trackStarterPromptTabAccept, tryRunInstantStarterSubmit, trySubmitInstantStarterChoiceCard, useStarterPromptViewTracking } from './instantStarterComposer';
 import guideHandUrl from '../motion/game/art/guide-hand.webp';
 import { communityRemixPrompt, composeBrief, gameApi, gameRemixIntent, firstSendRequestId, isPlayableRemixDraft, genreLabels, genrePlaceholders, rememberInstruction, settingLabels, styleLabels } from '../motion/game/gameCatalogRuntime';
 import {
@@ -109,7 +81,7 @@ import {
   toGameResourceAttachment,
 } from '../motion/game/gameSuperAgent';
 import { prepareRemixTemplate } from '../motion/game/prepareRemixTemplate';
-import { reportGameCreate, type LeaderboardOrigin } from '../motion/game/gameTracking';
+import { reportGameCreate } from '../motion/game/gameTracking';
 import { openGameShareFromRemix } from './GameShareGuide';
 import { gatewayRequest } from '../motion/gatewayClient';
 import { inspectBridgeAgent, notifyRuntimesChanged } from '../motion/useAgentRuntimes';
@@ -125,16 +97,11 @@ import { ExternalHandoffReadyPanel, ExternalMcpHandoffPanel } from './ExternalMc
 import { HostAppHandoff } from './HostAppHandoff';
 import { hostAppLabel } from '../../../shared/host-default-agent';
 import { compactDirLabel, isInternalManagedStorageDir } from './changedFilePaths';
-import type { AccountHandoffResume } from './useAccountHandoff';
-import type { SuperAgentTurnFeedbackSubmit } from './ExecutionTimeline';
 import { preloadableLazyWithChunkReload } from '../utils/chunkReload';
 import { loadApprovalCardComponent, loadExecutionTimelineComponent } from './executionTimelinePreload';
 import { buildOptimisticDisplayChat, type SuperAgentPendingSubmission } from './optimisticHandoff';
 
-const HomeMediaComposer = preloadableLazyWithChunkReload(async () => {
-  const [module] = await Promise.all([import('./HomeMediaComposer'), ensureActiveLocaleNamespaces(['assets'])]);
-  return module;
-});
+import type { ConversationStreamProps } from './ConversationStream.types';
 const LazyExecutionTimeline = preloadableLazyWithChunkReload(loadExecutionTimelineComponent);
 const LazyApprovalCard = preloadableLazyWithChunkReload(loadApprovalCardComponent);
 
@@ -172,7 +139,6 @@ import {
   type MediaPromptExtra,
   type ModeComposerOptions,
 } from './ModeComposerControls';
-import type { SuperAgentMotionHandoffOptions } from '../../../shared/capability-hub';
 import { CreationHome } from './CreationHome';
 import { getCachedCloudDisklessMode, useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { getPrivateSwrIdentity } from '../motion/swrCache';
@@ -338,138 +304,7 @@ export function ConversationStream({
   onOpenModelHub,
   homeTemplates,
   onError,
-}: {
-  active?: boolean;
-  catalogComposerRef?: Ref<(conversationId: string, prompt: string) => void>;
-  chat: SuperAgentChat | null;
-  externalPendingSubmission?: SuperAgentPendingSubmission | null;
-  /** Route-selected chat ID; changes before `chat` finishes loading when switching conversations. */
-  routedChatId?: string | null;
-  /** Monotonic task scope key from the workspace; stays unchanged when a blank draft materializes in-place. */
-  composerScopeKey?: number;
-  draftStudio?: DraftStudio | null;
-  draftOwner?: string;
-  conversations?: SuperAgentChatSummary[];
-  activeArtifacts?: SuperAgentArtifact[];
-  requestedMode?: SuperAgentCreationModeId | null;
-  requestedModeExplicit?: boolean;
-  homeVisit?: number;
-  requestedDesignModule?: SuperAgentDesignModuleId | null;
-  browseGameTemplates?: boolean;
-  browseGameNews?: boolean;
-  isGameStudioRoute?: boolean;
-  playingGameId?: string | null;
-  externalMirrorGame?: GameCard | null;
-  takingOverExternalGame?: boolean;
-  onTakeOverExternalGame?: (game: GameCard) => void;
-  onOpenExternalMirrorPreview?: () => void;
-  loading: boolean;
-  loadFailed: boolean;
-  sending: boolean;
-  stopping?: boolean;
-  modelSwitching?: boolean;
-  sidebarOpen: boolean;
-  viewerOpen: boolean;
-  activeViewerArtifactId?: string | null;
-  counts: SuperAgentResourceCounts | null;
-  attachments: SuperAgentResourceAttachment[];
-  draftSeed?: {
-    id: number;
-    text: string;
-    requestId?: string;
-    gameBriefRequestId?: string;
-    remix?: boolean;
-    hiddenInstructions?: string;
-    contextTags?: SuperAgentContextTag[];
-    mode?: SuperAgentCreationModeId;
-    designModule?: SuperAgentDesignModuleId;
-    motionOptions?: SuperAgentMotionHandoffOptions;
-  } | null;
-  gameTemplateSeed?: { id: number; game: GameCard } | null;
-  agents: LocalAgent[];
-  agentsLoaded?: boolean;
-  runtimes?: AgentRuntimeInfo[];
-  runtimesLoading?: boolean;
-  onRefreshRuntimes?: () => void;
-  localDirectAvailable?: boolean;
-  /** The app (host_agent bucket) whose MCP call opened this page, when known. */
-  launchHostAgent?: string | null;
-  onHostPromptCopied?: (copied: boolean) => void;
-  selection: AgentSelection;
-  permissionMode: SuperAgentPermissionMode;
-  followUpBehavior?: SuperAgentFollowUpMode;
-  onBack?: () => void;
-  onChangeRequestedMode?: (mode: SuperAgentCreationModeId | null, designModule?: SuperAgentDesignModuleId | null) => void;
-  onPlayGame?: (game: GameCard, leaderboardOrigin?: LeaderboardOrigin) => void;
-  onDeployGame?: (game: GameCard) => void;
-  onRemixGame?: (game: GameCard) => void | Promise<GameCard | null | void>;
-  /** Sends a ready-made edit request about one game, attaching that game whatever the draft holds. */
-  onSendGamePrompt?: (artifact: SuperAgentArtifact, prompt: string) => Promise<boolean>;
-  latestRemixedGame?: GameCard | null;
-  onSurpriseMe?: () => void;
-  onGameLibraryCount?: (count: number | undefined) => void;
-  onPreloadGameFeed?: (target?: 'surprise') => void;
-  onRetryLoad: () => void;
-  onOpenSidebar: () => void;
-  onToggleViewer: () => void;
-  onRenameChat: (title: string) => Promise<void> | void;
-  onChangeSelection: (next: AgentSelection) => void;
-  onChangePermissionMode?: (next: SuperAgentPermissionMode) => void;
-  onSend: (
-    text: string,
-    meta?: {
-      segments?: SuperAgentPromptSegment[];
-      hiddenInstructions?: string;
-      contextTags?: SuperAgentContextTag[];
-      mode?: SuperAgentCreationModeId;
-      workingDir?: string;
-      overrideAttachments?: SuperAgentResourceAttachment[];
-      initialArtifact?: Partial<SuperAgentArtifact>;
-      followUpBehavior?: SuperAgentFollowUpMode;
-      /** One ID for creating the game, the conversation and the first turn, so a resend finds all three again. */
-      requestId?: string;
-      keepDraftAttachments?: boolean;
-      engine?: SuperAgentEngine;
-      model?: string;
-      interactionTrack?: SuperAgentInteractionTrack;
-      supportsChoiceCard?: boolean;
-      choiceCardResponse?: SuperAgentChoiceCardResponse;
-    },
-  ) => Promise<boolean>;
-  onRunInstantStarter?: (promptText: string, match: InstantStarterMatch, origin?: InstantStarterRunOrigin) => void;
-  onResolveInstantHandoff?: (input: { choiceOptionId?: string; customFollowUpText?: string }) => InstantStarterHandoff | null;
-  onHandoffInstantStarter?: (handoff: InstantStarterHandoff, extras?: InstantHandoffExtras) => Promise<boolean>;
-  onUpdateQueued?: (
-    queueId: string,
-    patch: {
-      text: string;
-      segments?: SuperAgentPromptSegment[];
-      attachments: SuperAgentResourceAttachment[];
-      contextTags?: SuperAgentContextTag[];
-      hiddenInstructions?: string;
-      mode?: SuperAgentCreationModeId | null;
-      workingDir?: string;
-    },
-  ) => Promise<boolean>;
-  onDeleteQueued?: (queueId: string) => Promise<void> | void;
-  onSendQueuedNow?: (queueId: string) => Promise<void> | void;
-  onStop: () => void;
-  onApprove: (approvalId: string, accepted: boolean, alwaysAllow?: boolean) => void;
-  onResourcesUploaded?: () => void;
-  onAttachmentsChange: (next: SuperAgentResourceAttachment[]) => void;
-  onOpenArtifactId: (artifactId: string) => void;
-  onOpenChangedFile?: (file: SuperAgentFileOperation) => void;
-  onPreviewAttachment: (attachment: SuperAgentResourceAttachment) => void;
-  onOpenFilePath?: (filePath: string, label?: string) => void;
-  onOpenWebUrl?: (url: string) => void;
-  onCopyText: (text: string) => void;
-  onNotify?: (message: string, tone?: 'info' | 'error') => void;
-  onRateTurn?: (input: SuperAgentTurnFeedbackSubmit) => Promise<void> | void;
-  onRunCommand?: (command: ComposerCommandId) => void;
-  onOpenAccountSettings?: () => void;
-  onTriggerActionCard?: (card: SuperAgentActionCard) => void;
-  onResumeAfterAccount?: AccountHandoffResume;
-  onOpenActionCardSettings?: (card: SuperAgentActionCard, target: 'account' | 'api_key') => void;
+}: ConversationStreamProps & {
   onOpenInDesignStudio?: (projectId: string) => void;
   onOpenInMotionStudio?: (projectId: string) => void;
   onOpenMotionEditor?: (projectId: string) => void;
@@ -481,9 +316,6 @@ export function ConversationStream({
   onOpenModelSettings?: () => void;
   onOpenGameStudio?: () => void;
   onOpenModelHub?: (id: string) => void;
-  homeTemplates?: ReactNode;
-  onOpenMcp?: () => void;
-  onError: (message: string) => void;
 }) {
   /** Per conversation: the last game its remix note followed (see the note below the timeline). */
   const lastNoteGameRef = useRef(new Map<string, string>());
@@ -2891,7 +2723,7 @@ export function ConversationStream({
         setUploadBatchItems(initialUploadReport(id, failed, uploaded, omitted, t));
       }
       if (authMessage) {
-        notifyAuthRecovery({ kind: 'auth_required', status: 401, sessionExpired: true, message: authMessage });
+        await reportAuthFailure({ status: 401, code: 'auth_required' });
       } else if (failed.length) {
         const shown = failed.map(item => `${item.name} (${item.reason})`).join('; ');
         notify(`${failed.length} files were not uploaded: ${shown}`);
@@ -3475,15 +3307,9 @@ export function ConversationStream({
                 setCreationType('agent');
                 applyHomeExample(prompt);
               }}
-              composer={<Suspense fallback={landingComposer}>
-                {!mediaMode && landingComposer}
-                {visitedMedia.map(kind => (
-                  <Activity key={kind} mode={mediaMode && creationType === kind ? 'visible' : 'hidden'}>
-                    <HomeMediaComposer kind={kind} scrollRef={listRef} active={active && mediaMode && creationType === kind}
-                      guest={cloudGuest} onChange={changeCreationType} />
-                  </Activity>
-                ))}
-              </Suspense>}
+              composer={landingComposer}
+              media={{ visited: visitedMedia, type: mediaMode ? creationType : 'agent', scrollRef: listRef,
+                guest: cloudGuest, onChange: changeCreationType }}
               examples={isHomeComposer && showPromptStarters && (
                 <div className="om-sa-prompt-starters" role="group" aria-label={t('Quick start prompts')} data-composer-source>
                   {visibleStarters.map((starter, index) => (
@@ -3837,7 +3663,7 @@ export function ConversationStream({
         />
 
         <ComposerSurface
-          home={isHomeComposer}
+          home={!chat && starterStudio === 'default'}
           motion={showMotionMedia}
           ref={composerShellRef}
           className="om-sa-composer"

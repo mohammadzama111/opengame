@@ -10922,11 +10922,6 @@
       "count": 1
     }
   },
-  "studio/src/super-agent/DockableModeComposer.tsx": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "studio/src/super-agent/ExecutionTimeline.test.tsx": {
     "no-unsafe-optional-chaining": {
       "count": 1
