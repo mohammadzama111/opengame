@@ -158,7 +158,19 @@ export function createCloudChannelBridgeMethods(deps: {
     fn: () => Promise<T>,
   ) => Promise<T>;
   digestChat: (chat: SuperAgentChat) => string;
+  pollTimeoutMs?: number;
+  pollIntervalMs?: number;
 }): Required<Omit<CloudChannelBridgePort, 'readModelFile'>> {
+  const pollTimeoutMs = Math.max(10, deps.pollTimeoutMs ?? CHANNEL_TURN_WAIT_TIMEOUT_MS);
+  const pollIntervalMs = Math.max(5, deps.pollIntervalMs ?? CHANNEL_TURN_POLL_INTERVAL_MS);
+
+  const extractDetailErrorCode = (error: unknown): string | undefined => {
+    if (error instanceof CloudError && error.details && typeof error.details.errorCode === 'string') {
+      return error.details.errorCode;
+    }
+    return undefined;
+  };
+
   const assertAcceptingOwner = (owner: CloudDataOwner) => {
     if (deps.isClosing()) throw new CloudError('SERVICE_UNAVAILABLE', 'The server is shutting down');
     if (!isCloudDataOwner(owner)) throw new CloudError('INVALID_ARGUMENT', 'Invalid workspace');
@@ -170,7 +182,7 @@ export function createCloudChannelBridgeMethods(deps: {
     isZh: boolean,
     emitStep?: (step?: string, note?: string) => Promise<void> | void,
   ): Promise<ChannelSuperAgentTurnResult> => {
-    const deadline = Date.now() + CHANNEL_TURN_WAIT_TIMEOUT_MS;
+    const deadline = Date.now() + pollTimeoutMs;
     let seenMsgCount = -1;
     while (!deps.isClosing() && Date.now() < deadline) {
       const current = await manager.get(chatId);
@@ -191,9 +203,38 @@ export function createCloudChannelBridgeMethods(deps: {
         }
       }
       if (current.state !== 'running') return mapChatToTurnResult(current);
-      await new Promise((resolve) => setTimeout(resolve, CHANNEL_TURN_POLL_INTERVAL_MS));
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
     }
-    return mapChatToTurnResult(await manager.get(chatId));
+
+    if (deps.isClosing()) {
+      try {
+        const finalChat = await manager.get(chatId);
+        if (finalChat.state !== 'running') return mapChatToTurnResult(finalChat);
+      } catch {
+        // fail-open: server is shutting down; surface retryable TURN_STILL_RUNNING below.
+      }
+      throw new CloudError(
+        'SERVICE_UNAVAILABLE',
+        `Turn ${chatId} is still running while the server is shutting down.`,
+        {
+          status: 503,
+          retryable: true,
+          details: { errorCode: 'TURN_STILL_RUNNING', chatId },
+        },
+      );
+    }
+
+    const finalChat = await manager.get(chatId);
+    if (finalChat.state !== 'running') return mapChatToTurnResult(finalChat);
+    throw new CloudError(
+      'TIMEOUT',
+      `Turn ${chatId} is still running after the channel polling deadline.`,
+      {
+        status: 504,
+        retryable: false,
+        details: { errorCode: 'TURN_POLL_TIMEOUT', chatId },
+      },
+    );
   };
 
   const startOrCreateChannelTurn = async (
@@ -236,28 +277,32 @@ export function createCloudChannelBridgeMethods(deps: {
         try {
           return await manager.start(input.chatId, turnInput, runtime);
         } catch (error) {
-          // A running chat cannot accept a second start. Preserve its identity and
-          // let the caller report the active task instead of splitting the thread.
+          let existing: SuperAgentChat | null = null;
           try {
-            const existing = await manager.get(input.chatId);
-            if (existing.state === 'running' || existing.state === 'waiting') return existing;
+            existing = await manager.get(input.chatId);
           } catch {
-            // fail-open: an absent chat is the only case where creation is safe.
-            // The referenced chat is gone or inaccessible. Creation is safe only
-            // after this read confirms it cannot be recovered.
+            // Absent chat is the only case where fallback creation is safe.
+            existing = null;
+          }
+          if (existing) {
+            if (existing.state === 'running' || existing.state === 'waiting') {
+              throw new CloudError(
+                'PROJECT_AGENT_ACTIVE',
+                'This task is still running. Wait for it to finish, use /stop, or start a /new task.',
+                {
+                  status: 409,
+                  applied: false,
+                  details: { errorCode: 'CHAT_BUSY', chatId: existing.id, state: existing.state },
+                },
+              );
+            }
+            throw error;
           }
           if (error instanceof CloudError && error.code === 'SESSION_NOT_FOUND') {
             return manager.createAndStart(createMeta, turnInput, runtime);
           }
-          // Legacy managers expose absence as an untyped error. The successful
-          // get above handled active chats, so retain the historical recovery for
-          // genuinely missing chats while never replacing an active one.
-          try {
-            await manager.get(input.chatId);
-          } catch {
-            return manager.createAndStart(createMeta, turnInput, runtime);
-          }
-          throw error;
+          // Legacy managers expose absence as an untyped error; manager.get above confirmed absence.
+          return manager.createAndStart(createMeta, turnInput, runtime);
         }
       }
       return manager.createAndStart(createMeta, turnInput, runtime);
@@ -302,33 +347,52 @@ export function createCloudChannelBridgeMethods(deps: {
         });
       };
       void (async () => {
-        const result = await pollUntilSettled(
-          manager,
-          started.id,
-          isZh,
-          onProgress
-            ? (step, note) =>
-                onProgress({
-                  step: step ?? '',
-                  ...(note ? { note } : {}),
-                  phase: 'worker',
-                })
-            : undefined,
-        ).catch(() => {
-          // fail-open: fallback to reading final chat snapshot below.
-          return null;
-        });
-        const settled = result ?? (await getChannelSuperAgentChat(owner, started.id));
-        await settleOnce(
-          settled ?? {
+        try {
+          const result = await pollUntilSettled(
+            manager,
+            started.id,
+            isZh,
+            onProgress
+              ? (step, note) =>
+                  onProgress({
+                    step: step ?? '',
+                    ...(note ? { note } : {}),
+                    phase: 'worker',
+                  })
+              : undefined,
+          );
+          await settleOnce(result);
+        } catch (err) {
+          const detailCode = extractDetailErrorCode(err);
+          if (detailCode === 'TURN_STILL_RUNNING') {
+            // Leave the task open while the server shuts down so it is never falsely finalized.
+            return;
+          }
+          if (detailCode === 'TURN_POLL_TIMEOUT') {
+            await settleOnce({
+              chatId: started.id,
+              state: 'failed',
+              assistantText: '',
+              error: 'This task is still running after the 15-minute wait window. Continue monitoring it in OpenDesign Web.',
+              artifacts: [],
+              approvals: [],
+            });
+            return;
+          }
+          const fallback = await getChannelSuperAgentChat(owner, started.id);
+          if (fallback && fallback.state !== 'running') {
+            await settleOnce(fallback);
+            return;
+          }
+          await settleOnce({
             chatId: started.id,
             state: 'failed',
             assistantText: '',
-            error: 'Background task could not be read after completion.',
+            error: err instanceof Error ? err.message : 'Background task failed.',
             artifacts: [],
             approvals: [],
-          },
-        );
+          });
+        }
       })().catch(async (err) => {
         await settleOnce({
           chatId: started.id,

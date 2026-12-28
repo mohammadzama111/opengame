@@ -16,6 +16,7 @@ export type TurnJobPayload =
   | {
       kind: 'run_turn';
       owner: ChannelOwner;
+      resumeChatId?: string;
       input: {
         channelId: string;
         chatId?: string;
@@ -40,6 +41,7 @@ export type TurnJobPayload =
       };
     }
   | { kind: 'abort_turn'; owner: ChannelOwner; chatId: string }
+  | { kind: 'get_chat'; owner: ChannelOwner; chatId: string }
   | { kind: 'answer_approval'; owner: ChannelOwner; chatId: string; approvalId: string; approved: boolean }
   | {
       kind: 'deploy_publish';
@@ -91,6 +93,7 @@ export type TurnJobPayload =
   | {
       kind: 'pa_start_async';
       owner: ChannelOwner;
+      resumeChatId?: string;
       input: {
         chatId?: string;
         title: string;
@@ -244,6 +247,7 @@ export function requiredActionForJob(payload: TurnJobPayload): ChannelActorActio
     case 'deploy_publish':
     case 'deploy_stop':
       return 'deploy_write';
+    case 'get_chat':
     case 'pa_list_sessions':
     case 'pa_inspect_session':
     case 'pa_search_sessions':

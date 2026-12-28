@@ -473,7 +473,7 @@ describe('OPEND-8148 Feishu Cloud Media, Async Odi & Inbound Attachments E2E (re
       ownerId: ownerA.userId,
       platform: 'feishu',
       name: 'Redis PNG & Async Odi Feishu',
-      enabled: false,
+      enabled: true,
       transport: 'feishu_ws',
       config: normalizeChannelConfig('feishu', {
         domain: 'feishu',

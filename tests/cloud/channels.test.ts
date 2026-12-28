@@ -21,6 +21,7 @@ import {
 import { createLocalChannelCoordinator } from '../../src/channels/stores/redis-coord.ts';
 import { createInMemoryCloudTurnJobPort } from '../../src/channels/turn-job-port.ts';
 import { PERSONAL_AGENT_SESSION_ID, type ChannelUploadedAttachment, type DecryptedChannel, type OutboundChannelMessage } from '../../src/channels/types.ts';
+import { isCloudError } from '../../src/contracts/errors.ts';
 import {
   deliverChannelCallback,
   startChannelsWorker,
@@ -31,15 +32,14 @@ import { nodeHttpFetch } from '../harness/channel-simulator.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
-test('channel follow-up preserves an active chat when start rejects it as busy', async () => {
+test('channel follow-up rejects with 409 CHAT_BUSY instead of returning previous turn when active chat is busy', async () => {
   let createCalls = 0;
-  let getCalls = 0;
   const manager = {
     start: async () => { throw new Error('CHAT_TURN_HELD_ELSEWHERE'); },
     get: async (chatId: string) => ({
       id: chatId,
       title: 'Existing task',
-      state: getCalls++ === 0 ? 'running' : 'idle',
+      state: 'running',
       messages: [],
       artifacts: [],
       approvals: [],
@@ -62,12 +62,19 @@ test('channel follow-up preserves an active chat when start rejects it as busy',
     runWithTrackingActor: async (_actor, _dir, fn) => fn(),
     digestChat: () => 'digest',
   });
-  const result = await bridge.runChannelSuperAgentTurn(
-    { workspaceId: '11111111-1111-4111-8111-111111111111', userId: '22222222-2222-4222-8222-222222222222' },
-    undefined,
-    { chatId: 'chat-active', title: 'Follow up', text: 'status', requestId: 'req-active' },
+  await assert.rejects(
+    () =>
+      bridge.runChannelSuperAgentTurn(
+        { workspaceId: '11111111-1111-4111-8111-111111111111', userId: '22222222-2222-4222-8222-222222222222' },
+        undefined,
+        { chatId: 'chat-active', title: 'Follow up', text: 'status', requestId: 'req-active' },
+      ),
+    (err: unknown) =>
+      isCloudError(err)
+      && err.status === 409
+      && err.details?.errorCode === 'CHAT_BUSY'
+      && err.details?.chatId === 'chat-active',
   );
-  assert.equal(result.chatId, 'chat-active');
   assert.equal(createCalls, 0);
 });
 
@@ -344,12 +351,14 @@ test('durable turn port deduplicates submissions, consumes jobs, and enforces co
         },
       },
     );
-    let failedJob = await livePort.getJob!(blocked.chatId);
+    assert.equal(blocked.chatId, uuidForRequest('og-chat', 'req-blocked-1'));
+    let failedJob = await livePort.getJobByChatId!(blocked.chatId);
     for (let i = 0; i < 40 && failedJob?.status !== 'failed'; i += 1) {
       await new Promise((r) => setTimeout(r, 25));
-      failedJob = await livePort.getJob!(blocked.chatId);
+      failedJob = await livePort.getJobByChatId!(blocked.chatId);
     }
     assert.equal(failedJob?.status, 'failed');
+    assert.notEqual(failedJob?.id, blocked.chatId);
     assert.equal(failedJob?.error, 'workspace_write_forbidden');
   } finally {
     await consumer.stop();

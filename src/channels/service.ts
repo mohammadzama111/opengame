@@ -392,7 +392,48 @@ export function createChannelService(deps: ChannelServiceDeps) {
         ownerClaim = await ensureOwnerClaimCode(updated);
       }
 
-      await coordinator.publishSync({ channelId: updated.id, action: updated.enabled ? 'reload' : 'stop' });
+      const nextAllowedSet = new Set(updated.config.allowedSenders);
+      const removedSenders = current.config.allowedSenders.filter((sender) => !nextAllowedSet.has(sender));
+      const flippedDisabled = current.enabled && !updated.enabled;
+      const tightenedFromOpen = current.config.accessPolicy === 'open' && updated.config.accessPolicy !== 'open';
+
+      if (flippedDisabled) {
+        await coordinator.publishSync({
+          channelId: updated.id,
+          action: 'revoke',
+          workspaceId: owner.workspaceId,
+        });
+      } else if (removedSenders.length > 0 || tightenedFromOpen) {
+        if (removedSenders.length > 0) {
+          for (const principal of removedSenders) {
+            await coordinator.publishSync({
+              channelId: updated.id,
+              action: 'revoke',
+              workspaceId: owner.workspaceId,
+              principal,
+            });
+          }
+        } else {
+          await coordinator.publishSync({
+            channelId: updated.id,
+            action: 'revoke',
+            workspaceId: owner.workspaceId,
+          });
+        }
+        if (updated.enabled) {
+          await coordinator.publishSync({
+            channelId: updated.id,
+            action: 'reload',
+            workspaceId: owner.workspaceId,
+          });
+        }
+      } else {
+        await coordinator.publishSync({
+          channelId: updated.id,
+          action: updated.enabled ? 'reload' : 'stop',
+          workspaceId: owner.workspaceId,
+        });
+      }
       return {
         channel: summarizeChannel(updated, ownerClaim),
       };
@@ -401,7 +442,11 @@ export function createChannelService(deps: ChannelServiceDeps) {
     async remove(owner: ChannelOwner, id: string): Promise<{ deleted: true }> {
       const deleted = await store.delete(owner, id);
       if (!deleted) throw new CloudError('NOT_FOUND', 'Channel not found.', { status: 404 });
-      await coordinator.publishSync({ channelId: id, action: 'stop' });
+      await coordinator.publishSync({
+        channelId: id,
+        action: 'revoke',
+        workspaceId: owner.workspaceId,
+      });
       return { deleted: true };
     },
 
@@ -530,6 +575,32 @@ export function createChannelService(deps: ChannelServiceDeps) {
       const pairing = await store.findPairingById(id, pairingId);
       if (!pairing) {
         throw new CloudError('NOT_FOUND', 'Pairing request not found.', { status: 404 });
+      }
+      if (pairing.status !== 'pending') {
+        throw new CloudError(
+          'REVISION_CONFLICT',
+          `Pairing request has already been ${pairing.status}.`,
+          {
+            status: 409,
+            applied: false,
+            details: { errorCode: 'PAIRING_ALREADY_DECIDED', pairingId: pairing.id, status: pairing.status },
+          },
+        );
+      }
+      const expiresAtMs = Date.parse(pairing.expiresAt);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+        await store.updatePairingStatus(id, pairingId, 'expired').catch(() => {
+          // fail-open: still reject the expired pairing even if status persistence fails.
+        });
+        throw new CloudError(
+          'PAIRING_EXPIRED',
+          'Pairing request has expired.',
+          {
+            status: 410,
+            applied: false,
+            details: { errorCode: 'PAIRING_EXPIRED', pairingId: pairing.id, expiresAt: pairing.expiresAt },
+          },
+        );
       }
       const nextStatus = approved ? 'approved' : 'rejected';
       const updatedPairing = await store.updatePairingStatus(id, pairingId, nextStatus);

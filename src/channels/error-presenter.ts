@@ -36,7 +36,7 @@ export type BuildChannelErrorOutboundInput = {
   catalog?: ChannelErrorCatalogDocument;
 };
 
-type ExtractedErrorMeta = { code?: string; httpStatus?: number; rawMessage?: string };
+type ExtractedErrorMeta = { code?: string; httpStatus?: number; rawMessage?: string; chatId?: string };
 
 const firstString = (...values: unknown[]) =>
   values.find((v): v is string => typeof v === 'string' && v.trim().length > 0);
@@ -57,10 +57,12 @@ function extractErrorMeta(error: unknown): ExtractedErrorMeta {
     ? 'BILLING_SERVICE_UNAUTHENTICATED'
     : rawCode;
   const rawMessage = typeof rec.message === 'string' && rec.message.trim() ? rec.message.trim() : undefined;
+  const chatId = firstString(details?.chatId, rec.chatId);
   return {
     ...(code ? { code } : {}),
     ...(httpStatus !== undefined ? { httpStatus } : {}),
     ...(rawMessage ? { rawMessage } : {}),
+    ...(chatId ? { chatId } : {}),
   };
 }
 
@@ -128,8 +130,17 @@ function renderPlatformText(
 
 export function buildChannelErrorOutbound(input: BuildChannelErrorOutboundInput): OutboundChannelMessage {
   const extracted = extractErrorMeta(input.error);
+  const incomingCode = (input.code ?? extracted.code ?? '').trim().toUpperCase();
+  const isChatBusy = incomingCode === 'CHAT_BUSY';
+  const isTurnPollTimeout = incomingCode === 'TURN_POLL_TIMEOUT';
+  const normalizedCode = isChatBusy
+    ? 'CONCURRENCY_LIMITED'
+    : isTurnPollTimeout
+      ? 'TURN_TIMEOUT'
+      : (input.code ?? extracted.code);
+
   const classified = classifyChannelError({
-    code: input.code ?? extracted.code,
+    code: normalizedCode,
     httpStatus: input.httpStatus ?? extracted.httpStatus,
     platform: input.platform,
     rawMessage: input.rawMessage ?? extracted.rawMessage,
@@ -141,6 +152,7 @@ export function buildChannelErrorOutbound(input: BuildChannelErrorOutboundInput)
   const copy = channelMessages(isZh);
   const originBase = (input.publicOrigin ?? '').trim().replace(/\/+$/, '');
   const safeOrigin = /^https?:\/\/[^/\s]+/i.test(originBase) ? originBase : '';
+  const taskChatId = extracted.chatId;
 
   // Do not pass rawMessage into template interpolation so backend debug text never leaks to end users.
   const resolved = resolveChannelErrorEntry(input.catalog ?? getSeedChannelErrorCatalog(), classified.code, {
@@ -155,7 +167,24 @@ export function buildChannelErrorOutbound(input: BuildChannelErrorOutboundInput)
   });
 
   const rendered = renderPlatformText(input.platform, resolved);
-  const links = buildLinks(resolved, safeOrigin, isZh);
+  const baseLinks = buildLinks(resolved, safeOrigin, isZh);
+  const links: OutboundLinkItem[] = [];
+  if ((isChatBusy || isTurnPollTimeout) && taskChatId && safeOrigin) {
+    const taskUrl = `${safeOrigin}/agent/${encodeURIComponent(taskChatId)}`;
+    links.push({ label: copy.linkViewTask, url: taskUrl });
+    for (const item of baseLinks) {
+      if (item.url !== taskUrl && links.length < 4) links.push(item);
+    }
+  } else {
+    links.push(...baseLinks);
+  }
+
+  const footer = isChatBusy
+    ? 'Code: CHAT_BUSY'
+    : isTurnPollTimeout
+      ? 'Code: TURN_POLL_TIMEOUT'
+      : rendered.footer;
+
   return {
     chatId: input.chatId,
     ...(input.threadId ? { threadId: input.threadId } : {}),
@@ -163,13 +192,16 @@ export function buildChannelErrorOutbound(input: BuildChannelErrorOutboundInput)
     title: rendered.title,
     statusLabel: resolved.severity === 'info' ? copy.statusInfo : copy.statusAttention,
     text: rendered.text,
-    footer: rendered.footer,
+    footer,
     cardTone: severityToCardTone(resolved.severity),
     forceCard: true,
     ...(links.length > 0 ? { links } : {}),
     contextMeta: {
       ...input.contextMeta,
       errorCode: resolved.code satisfies ChannelErrorCode,
+      ...(isChatBusy ? { detailErrorCode: 'CHAT_BUSY' } : {}),
+      ...(isTurnPollTimeout ? { detailErrorCode: 'TURN_POLL_TIMEOUT' } : {}),
+      ...(taskChatId ? { chatId: taskChatId } : {}),
     },
   };
 }

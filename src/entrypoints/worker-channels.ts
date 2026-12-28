@@ -224,6 +224,35 @@ async function swapCallbackReaction(
   }
 }
 
+function extractCallbackOriginSenderId(cb: CallbackDelivery): string | undefined {
+  if (typeof cb.originSenderId === 'string' && cb.originSenderId.trim()) {
+    return cb.originSenderId.trim();
+  }
+  if (cb.payload && typeof cb.payload === 'object') {
+    const rec = cb.payload as Record<string, unknown>;
+    if (typeof rec.originSenderId === 'string' && rec.originSenderId.trim()) {
+      return rec.originSenderId.trim();
+    }
+    if (rec.contextMeta && typeof rec.contextMeta === 'object' && !Array.isArray(rec.contextMeta)) {
+      const meta = rec.contextMeta as Record<string, unknown>;
+      if (typeof meta.originSenderId === 'string' && meta.originSenderId.trim()) {
+        return meta.originSenderId.trim();
+      }
+    }
+  }
+  return undefined;
+}
+
+function isChannelCallbackAuthorized(
+  channel: DecryptedChannel | null,
+  originSenderId?: string,
+): channel is DecryptedChannel {
+  if (!channel || !channel.enabled) return false;
+  if (channel.config.accessPolicy === 'open') return true;
+  if (!originSenderId) return true;
+  return channel.config.allowedSenders.includes(originSenderId);
+}
+
 /**
  * Delivers one claimed turn-job callback to a webhook URL or platform adapter.
  * Transient failures are scheduled for bounded exponential backoff retry until
@@ -279,8 +308,11 @@ export async function deliverChannelCallback(
       }
     } else {
       const channel = await deps.store.getByIdPublic(cb.channelId);
-      if (!channel) {
-        throw new Error(`Channel ${cb.channelId} not found for callback delivery`);
+      const originSenderId = extractCallbackOriginSenderId(cb);
+      if (!isChannelCallbackAuthorized(channel, originSenderId)) {
+        await deps.turnJobs.markCallbackFailed?.(cb.deliveryId, 'channel_access_revoked', cb.leaseToken);
+        await recordAudit('failed', 'channel_access_revoked');
+        return 'failed';
       }
       const adapter = getChannelAdapter(channel.platform);
       const outbound = cb.payload as OutboundChannelMessage;
@@ -308,23 +340,31 @@ export async function deliverChannelCallback(
       }
       await swapCallbackReaction(adapter, channel, outbound, fetchImpl);
     }
-    await deps.turnJobs.markCallbackDelivered?.(cb.deliveryId);
-    await recordAudit('sent');
+    const marked = await deps.turnJobs.markCallbackDelivered?.(cb.deliveryId, cb.leaseToken);
+    if (marked !== null) {
+      await recordAudit('sent');
+    }
     return 'delivered';
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
     if (deps.turnJobs.scheduleCallbackRetry) {
-      const updated = await deps.turnJobs.scheduleCallbackRetry(cb.deliveryId, errMsg, {
-        maxAttempts: deps.maxAttempts ?? DEFAULT_CALLBACK_MAX_ATTEMPTS,
-        retryBaseMs: deps.retryBaseMs ?? DEFAULT_CALLBACK_RETRY_BASE_MS,
-        retryMaxMs: deps.retryMaxMs ?? DEFAULT_CALLBACK_RETRY_MAX_MS,
-      });
+      const updated = await deps.turnJobs.scheduleCallbackRetry(
+        cb.deliveryId,
+        errMsg,
+        {
+          maxAttempts: deps.maxAttempts ?? DEFAULT_CALLBACK_MAX_ATTEMPTS,
+          retryBaseMs: deps.retryBaseMs ?? DEFAULT_CALLBACK_RETRY_BASE_MS,
+          retryMaxMs: deps.retryMaxMs ?? DEFAULT_CALLBACK_RETRY_MAX_MS,
+          ...(cb.leaseToken ? { leaseToken: cb.leaseToken } : {}),
+        },
+        cb.leaseToken,
+      );
       if (updated?.status === 'failed') {
         await recordAudit('failed', errMsg);
       }
       return updated?.status === 'pending' ? 'retrying' : 'failed';
     }
-    const failed = await deps.turnJobs.markCallbackFailed?.(cb.deliveryId, errMsg);
+    const failed = await deps.turnJobs.markCallbackFailed?.(cb.deliveryId, errMsg, cb.leaseToken);
     if (failed?.status === 'failed') {
       await recordAudit('failed', errMsg);
     }
