@@ -19,7 +19,7 @@ import {
   pilotTurnKernelTools,
 } from '../src/mcp/pilot-game-kernel.ts';
 import { pilotTurnTools } from '../src/mcp/pilot-turn-tools.ts';
-import { evaluateKernelGates } from '../shared/opendesign-kernel-tools.ts';
+import { evaluateKernelGates, OPENDESIGN_KERNEL_TOOLS } from '../shared/opendesign-kernel-tools.ts';
 import { KERNEL_GATE_LIMITS } from '../shared/registries/types.ts';
 import { callTool, rpc, setup } from './cloud/mcp-pilot-turn.fixture.ts';
 
@@ -69,8 +69,8 @@ describe('Pilot L4 prompt rules (OPEND-9191 Items #1 & #5)', () => {
     );
     // (e) OPEND-9271: explicit guidance for reference_images capability selection and sound-effects/music top-level prompt
     assert.match(CAPABILITY_RUN_SCHEMA_RULE, /reference_images.*image-edit/i);
-    assert.match(CAPABILITY_RUN_SCHEMA_RULE, /gpt-image-2.6-flare.*low, medium/);
-    assert.match(CAPABILITY_RUN_SCHEMA_RULE, /shot-image and text-to-image require zero reference_images/);
+    assert.match(CAPABILITY_RUN_SCHEMA_RULE, /Omit optional quality.*published for this model.*low or medium, never retry high/);
+    assert.match(CAPABILITY_RUN_SCHEMA_RULE, /shot-image or text-to-image has a zero limit.*image-edit/);
     assert.match(CAPABILITY_RUN_SCHEMA_RULE, /single published output pair.*generation vs edit/);
     assert.match(CAPABILITY_RUN_SCHEMA_RULE, /correct the input at most once, then stop/);
     assert.match(CAPABILITY_RUN_SCHEMA_RULE, /sound-effects.*music.*top-level `prompt`|`sound-effects`.*`music`.*top-level `prompt`/i);
@@ -246,6 +246,14 @@ describe('Pilot L4 prompt rules (OPEND-9191 Items #1 & #5)', () => {
 });
 
 describe('Pilot Kernel v2 tool descriptions & _meta[opendesign/shelfCommit] (OPEND-9191 Items #5 & #6)', () => {
+  it('keeps Flare limits on the capability tool and model names out of general guidance', () => {
+    const run = OPENDESIGN_KERNEL_TOOLS.find(tool => tool.name === 'opendesign_capability_run');
+    assert.ok(run);
+    assert.match(run.description, /Flare quality is optional.*low, medium/);
+    assert.match(run.description, /Flare shot-image\/text-to-image take no images/);
+    assert.doesNotMatch(CAPABILITY_RUN_SCHEMA_RULE, /flare/i);
+  });
+
   it('updates opendesign_file_write and opendesign_studio_action descriptions accurately within kernel gates', () => {
     const fileWrite = pilotTurnKernelTools.find(tool => tool.name === 'opendesign_file_write');
     const studioAction = pilotTurnKernelTools.find(tool => tool.name === 'opendesign_studio_action');

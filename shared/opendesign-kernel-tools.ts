@@ -2,6 +2,7 @@
  * OpenDesign Kernel v2 (Arm B) MCP tool definitions (15 constant O(1) base tools + optional extensions).
  * Browser-safe: zero Node built-in imports.
  */
+import { FLARE_TOOL_QUALITIES } from './amr-media-contract.ts';
 import { inlineVideoUri } from './inline-video.ts';
 import { providerSetupEntries } from './workspace-url.ts';
 import { designScenarios, normalizeDesignScenario } from './design-project.ts';
@@ -99,7 +100,7 @@ export const OPENDESIGN_KERNEL_TOOLS: readonly KernelToolDefinition[] = [
     name: 'opendesign_discover',
     title: 'OpenDesign · Discover',
     description:
-      'Read-only discovery for Studios, capabilities (list|describe|quote before paid runs), providers, models, automation, and workspace status/counts. For models describe, pass model and referenceCount. Read reference_images per capability and choose aspect_ratio and resolution from the same resolutionGroups entry.',
+      'Discover or quote before paid runs. Describe models with model and referenceCount for quality, resolutionGroups and per-capability reference_images.',
     inputSchema: obj(
       {
         target: { enum: ['studios', 'capabilities', 'providers', 'models', 'automation', 'workspace'] },
@@ -422,7 +423,7 @@ export const OPENDESIGN_KERNEL_TOOLS: readonly KernelToolDefinition[] = [
     name: 'opendesign_capability_run',
     title: 'OpenDesign · Capability Run',
     description:
-      'Execute a multimodal capability (remove-background, relight, character, camera-control, multi-shot, native-audio, text-to-image, image-edit, text-to-video, image-to-video, music, sound-effects, speech, asr-transcribe, 3d-asset, 3d-world) or model directly. INPUT RULES: use image-edit/image-blend (not text-to-image) with reference images; shot-image on Flare takes zero images; for sound-effects/music pass a non-empty top-level prompt (never parameters.text); in parameters choose only one sizing form (exact published output:{aspect_ratio,resolution}, size, or aspect_ratio+resolution). BILLING & IDEMPOTENCY REDLINE: paid runs require a stable requestId (unique per distinct prompt/variant; reuse only on identical retry). NEVER resubmit a paid task with a new requestId on timeout—poll via opendesign_job_read(status) and recover via opendesign_job_write(resume|retry_save); for 3d-asset/3d-world re-invoke with identical requestId/inputs to resume without re-billing. dryRun=true quotes without submitting. Errors mark retrySafe:false when retry risks double-billing.',
+      'Run a capability or model. Flare quality is optional (published values among ' + FLARE_TOOL_QUALITIES.join(', ') + '). Flare shot-image/text-to-image take no images. Use image-edit/image-blend for images. For sound-effects/music pass a nonempty top-level prompt (never parameters.text). Pick one size form: output:{aspect_ratio,resolution} from one resolutionGroups entry, size or aspect_ratio+resolution. Correct rejected inputs once, then stop. dryRun=true quotes only. Unique requestId per paid variant, reuse only for identical retries. On timeout never resubmit with a new requestId. Use opendesign_job_read(status), then opendesign_job_write(resume|retry_save). Resume 3D with identical requestId/inputs. Honor retrySafe:false.',
     inputSchema: obj(
       {
         requestId: reqId,
@@ -432,7 +433,7 @@ export const OPENDESIGN_KERNEL_TOOLS: readonly KernelToolDefinition[] = [
         mode: { enum: ['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'] },
         prompt: { type: 'string', minLength: 0, maxLength: 20000 },
         options: { type: 'object', additionalProperties: true },
-        parameters: { type: 'object', additionalProperties: true, description: 'Use only quality choices and exact output pairs from one resolutionGroups entry for this model and referenceCount. On validation failure, correct once using the returned options, then stop.' },
+        parameters: { type: 'object', additionalProperties: true },
         name: { type: 'string', minLength: 1, maxLength: 200 },
         assetId: uuid,
         parentVersionId: uuid,

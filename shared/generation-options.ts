@@ -816,7 +816,7 @@ function imageQuality(model: Model) {
   const published = publishedStrings(model.nativeOptions?.quality);
   if (published) return { ...published, values: sortQualityValues(published.values) };
   if (isFlareImage(model) && model.nativeOptions?.quality !== undefined) return { values: [], default: undefined };
-  if (isFlareImage(model)) return { values: [...FLARE_TOOL_QUALITIES], default: 'low' };
+  // Studio previews without a live catalog retain the provider choices. Tool models always project an explicit quality envelope.
   if (model.modelId.startsWith('gpt-image-2.6-')) return { values: [...qualityChoiceOrder], default: 'low' };
   return undefined;
 }
