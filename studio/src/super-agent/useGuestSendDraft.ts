@@ -5,14 +5,14 @@ import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { sanitizeV2EntityId, sanitizeV2Uuid } from '../../../tracking/v2/contract.ts';
 import type { V2Page, V2PageScene, V2Studio } from '../../../tracking/v2/enums.ts';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
-import { currentReturnToPath } from '../motion/authRecoveryStore';
+import { currentReturnToPath, matchesAuthReturnPath } from '../motion/authRecoveryStore';
 import { trackV2ElementViewed } from '../motion/trackingV2';
 import type { ModeComposerOptions } from './ModeComposerControls';
 import type { MotionGallerySelection, SuperAgentCreationModeId } from './ModeResourceShowcase';
 
 // A cloud guest's draft, kept across refreshes while the login modal is open and across the sign-in
 // round trip started from the send button (OPEND-6277 / OPEND-6439 / OPEND-6463 / OPEND-9112).
-export const GUEST_SEND_DRAFT_KEY = CARRY_GUEST_SEND_DRAFT_KEY;
+const GUEST_SEND_DRAFT_KEY = CARRY_GUEST_SEND_DRAFT_KEY;
 const GUEST_SEND_DRAFT_TTL_MS = 30 * 60_000;
 // Process-wide set of guest send idempotency keys that have already auto-submitted once.
 const consumedGuestAutoSendIds = new Set<string>();
@@ -99,7 +99,21 @@ export function clearMatchingGuestSendDraft(serializedDraft: string): void {
   }
 }
 
-export function resolveRestoredGuestAutoSendId(saved: GuestSendDraft, cloudGuest: boolean): string | null {
+export function consumeGuestSendDraft(): GuestSendDraft | null {
+  try {
+    const raw = readStorage('session', GUEST_SEND_DRAFT_KEY);
+    if (raw === null) return null;
+    const saved = JSON.parse(raw) as GuestSendDraft | null;
+    if (!saved || (saved.returnTo && !matchesAuthReturnPath(saved.returnTo))) return null;
+    writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
+    return typeof saved.text === 'string' ? saved : null;
+  } catch (error) {
+    console.warn('[useGuestSendDraft] Could not restore the session draft', error instanceof Error ? error.name : 'UnknownError');
+    return null;
+  }
+}
+
+function resolveRestoredGuestAutoSendId(saved: GuestSendDraft, cloudGuest: boolean): string | null {
   if (cloudGuest || saved.autoSend !== true) return null;
   const authCancelled = typeof window !== 'undefined'
     && new URLSearchParams(window.location.search).get('auth_cancelled') === '1';
@@ -211,5 +225,23 @@ export function useGuestSendDraftLifecycle(params: {
     routeCtx.suppressed,
   ]);
 
-  return { armPendingAutoSend, clearPendingAutoSend };
+  function onGuestDraftRestored(saved: GuestSendDraft) {
+    const autoSendId = resolveRestoredGuestAutoSendId(saved, cloudGuest);
+    if (autoSendId) armPendingAutoSend(autoSendId);
+    if (routeCtx.suppressed) return;
+    const picked = saved.gameTemplate && !saved.gameTemplate.multiplayer ? saved.gameTemplate : null;
+    const restoredWorkId = picked ? sanitizeV2EntityId(picked.id) : undefined;
+    const restoredEntryId = sanitizeV2Uuid(saved.idempotencyKey);
+    trackV2ElementViewed({
+      page: routeCtx.page,
+      ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
+      area: 'onboarding',
+      element: 'handoff',
+      hook_id: 'onboarding_signin',
+      ...(restoredEntryId ? { entry_id: restoredEntryId } : {}),
+      ...(restoredWorkId ? { work_id: restoredWorkId } : {}),
+    }, { viewKey: `guest_draft_resumed:${restoredEntryId ?? restoredWorkId ?? saved.modeId ?? 'default'}`, studio: picked ? 'game' : routeCtx.studio });
+  }
+
+  return { armPendingAutoSend, clearPendingAutoSend, onGuestDraftRestored };
 }
