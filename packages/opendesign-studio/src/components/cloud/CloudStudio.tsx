@@ -51,7 +51,7 @@ type StudioProps = Pick<CloudEditorProps, 'cloud' | 'state' | 'comments' | 'sour
   zoom?: CloudZoomPreset;
   onZoomChange?: (next: CloudZoomPreset) => void;
   onCaptureScreenshot?: () => void;
-  capturingScreenshot?: boolean;
+  screenshotDisabled?: boolean;
   versionMenu: Pick<CloudVersionListProps, 'controller' | 'versionId' | 'onSelect'>;
   exportMenu: Pick<CloudExportMenuProps, 'items' | 'onOpenChange' | 'onExport'>;
   toggle: (panel: CloudPanel) => void;
@@ -193,7 +193,7 @@ function CloudVisibilityQuickToggle({
 
 export function CloudStudio({
   editorRef, onFilesOpenChange, companion, embedded, browserFullscreen = false, onToggleBrowserFullscreen, theme, onToggleFullscreen, onReload, cloud, state, comments, source, onSourceChange, onSelectFile, manifest, path, panel, toggle,
-  filesView = false, onFilesViewChange, viewport = 'desktop', onViewportChange, zoom = 100, onZoomChange, onCaptureScreenshot, capturingScreenshot = false,
+  filesView = false, onFilesViewChange, viewport = 'desktop', onViewportChange, zoom = 100, onZoomChange, onCaptureScreenshot, screenshotDisabled = false,
   dirty, pending, revoked, historical, notices, children, exportMenu, versionMenu,
 }: StudioProps) {
   const { t, locale } = useI18n();
@@ -379,7 +379,7 @@ export function CloudStudio({
             label={screenshotLabel}
             icon={<RiCameraLine />}
             data-testid="cloud-preview-screenshot"
-            disabled={revoked || pending || capturingScreenshot || access.viewerOnly}
+            disabled={revoked || pending || screenshotDisabled || access.viewerOnly}
             onClick={onCaptureScreenshot}
           />
         )}

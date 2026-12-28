@@ -24,7 +24,7 @@ import {
 import { runCloudBrowserExport } from '../runtime/cloud-export-image';
 import { useBrowserFullscreen } from './cloud/useBrowserFullscreen';
 import { sourceLooksLikeExportableDeck } from '../runtime/speaker-notes';
-import { CloudDocument, type CloudLocateRequest } from './cloud/CloudDocument';
+import { CloudDocument, type CloudLocateRequest, type ScreenshotCapture } from './cloud/CloudDocument';
 import { CloudDesignFilesView } from './cloud/CloudDesignFilesView';
 import type { DirtySpeakerNotesMap } from './cloud/CloudSpeakerNotes';
 import {
@@ -162,15 +162,10 @@ export function CloudFileViewer(props: CloudEditorProps) {
   const [viewport, setViewport] = useState<CloudViewportPreset>('desktop');
   const [zoom, setZoom] = useState<CloudZoomPreset>(100);
   const [capturingScreenshot, setCapturingScreenshot] = useState(false);
-  const screenshotCaptureRef = useRef<
-    (() => Promise<{ dataUrl: string; viewport: { width: number; height: number } } | null>) | null
-  >(null);
-  const registerScreenshotCapture = useCallback(
-    (fn: (() => Promise<{ dataUrl: string; viewport: { width: number; height: number } } | null>) | null) => {
-      screenshotCaptureRef.current = fn;
-    },
-    [],
-  );
+  const [screenshotCapture, setScreenshotCapture] = useState<ScreenshotCapture | null>(null);
+  const registerScreenshotCapture = useCallback((capture: ScreenshotCapture | null) => {
+    setScreenshotCapture(() => capture);
+  }, []);
 
   useEffect(() => {
     setFilesView(false);
@@ -303,12 +298,11 @@ export function CloudFileViewer(props: CloudEditorProps) {
 
   async function handleCaptureScreenshot() {
     if (!canWriteFile || revoked || pending || capturingScreenshot || !path) return;
-    const capture = screenshotCaptureRef.current;
-    if (!capture) return;
+    if (!screenshotCapture) return;
     setCapturingScreenshot(true);
     setError('');
     try {
-      const shot = await capture();
+      const shot = await screenshotCapture();
       if (!shot?.dataUrl) {
         setError(isZh ? '截图失败，请稍后重试。' : 'Could not capture screenshot. Please try again.');
         return;
@@ -538,7 +532,7 @@ export function CloudFileViewer(props: CloudEditorProps) {
       zoom={zoom}
       onZoomChange={setZoom}
       onCaptureScreenshot={() => void handleCaptureScreenshot()}
-      capturingScreenshot={capturingScreenshot}
+      screenshotDisabled={!canWriteFile || !screenshotCapture || capturingScreenshot}
       versionMenu={{
         controller,
         versionId,
