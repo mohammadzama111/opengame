@@ -13,7 +13,7 @@ import { Input } from 'open-design-ui/input';
 import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { TemplateIdentity } from '../motion/TemplateGalleryCard';
 import type { GalleryTemplate } from '../../../shared/catalog';
-import { motionTemplatePrompt } from '../motion/motionTemplatePrompt';
+import { motionTemplatePrompt } from './motionTemplatePrompt';
 import { designScenarios, isDesignScenario, type DesignScenarioId } from '../../../shared/design-project';
 import { galleryGenreId, galleryGenres } from '../../../shared/game-gallery';
 import { gameTagLabel } from '../../../shared/game-tags';
