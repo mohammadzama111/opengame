@@ -925,4 +925,78 @@ export function registerFeishuDogfoodingTests() {
     assert.equal(deliveredFinals[0]!.text, 'Your final deliverable is ready.');
     assert.deepEqual(recordedStatuses, ['sent']);
   });
+
+  test('OPEND-9730: working finish preserves working reaction and skips done superseded placeholder on update fallback', async () => {
+    const channel = makeFeishuTestChannel();
+    const addedReactions: string[] = [];
+    const removedReactions: string[] = [];
+    const updateCalls: OutboundChannelMessage[] = [];
+    const sendCalls: OutboundChannelMessage[] = [];
+    let progressSent = false;
+
+    const adapter: ChannelAdapter = {
+      platform: 'feishu',
+      testConnection: async () => ({ ok: true }),
+      sendMessage: async (_ch, msg) => {
+        sendCalls.push(msg);
+        if (!progressSent) {
+          progressSent = true;
+          return { messageId: 'om_prog_working', deliveryStage: 'provider_accepted' };
+        }
+        return { messageId: 'om_fallback_working', deliveryStage: 'provider_accepted' };
+      },
+      updateMessage: async (_ch, _msgId, msg) => {
+        updateCalls.push(msg);
+        throw new Error('feishu patch temporarily unavailable');
+      },
+      addReaction: async (_ch, _target, emoji) => {
+        addedReactions.push(emoji);
+        return { emoji, reactionId: `rx-${emoji}` };
+      },
+      removeReaction: async (_ch, _target, handle) => {
+        removedReactions.push(handle.emoji);
+      },
+    };
+
+    const interaction = createChannelInteraction({
+      channel,
+      event: {
+        channelId: channel.id,
+        platform: 'feishu',
+        eventId: 'ev-working-tone',
+        messageId: 'om_user_working',
+        chatId: 'oc_working',
+        threadKey: 'oc_working',
+        senderId: 'ou_1',
+        chatType: 'dm',
+        isMentioned: true,
+        text: '继续等待长视频渲染',
+      },
+      adapter,
+      fetchImpl: fetch,
+      dryRun: false,
+      ackDelayMs: 0,
+      throttleMs: 0,
+    });
+
+    await interaction.start();
+    await interaction.awaitInitialAck(500);
+    await interaction.finish({
+      chatId: 'oc_working',
+      replyToMessageId: 'om_user_working',
+      title: 'Odi · 处理中',
+      statusLabel: '处理中',
+      cardTone: 'working',
+      text: '任务仍在云端运行，完成后会自动发送结果。',
+    });
+
+    // Only the initial working reaction is added; no terminal done reaction swap occurs.
+    assert.deepEqual(addedReactions, ['working']);
+    assert.deepEqual(removedReactions, []);
+    // Fallback sendMessage runs for the working card, and updateMessage is NOT called a second time with a done placeholder.
+    assert.equal(updateCalls.length, 1);
+    assert.equal(updateCalls[0]!.cardTone, 'working');
+    assert.equal(sendCalls.length, 2);
+    assert.equal(sendCalls[1]!.cardTone, 'working');
+  });
 }

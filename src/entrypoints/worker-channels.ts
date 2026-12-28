@@ -203,7 +203,7 @@ async function swapCallbackReaction(
   const replyToMessageId = typeof outbound.replyToMessageId === 'string' && outbound.replyToMessageId.trim()
     ? outbound.replyToMessageId.trim()
     : '';
-  if (!replyToMessageId) return;
+  if (!replyToMessageId || outbound.cardTone === 'working') return;
   const target = { chatId: outbound.chatId, messageId: replyToMessageId, threadId: outbound.threadId };
   const handle = outbound.workingReactionHandle;
   if (handle && typeof handle.emoji === 'string' && adapter.removeReaction) {
@@ -326,15 +326,17 @@ export async function deliverChannelCallback(
           await adapter.updateMessage(channel, progressMessageId, outbound, fetchImpl);
         } catch {
           await adapter.sendMessage(channel, outbound, fetchImpl);
-          const supersededCard = buildSupersededPlaceholderMessage({
-            chatId: outbound.chatId,
-            threadId: outbound.threadId,
-            contextMeta: outbound.contextMeta,
-            isZh: isChinesePrompt(`${outbound.title ?? ''} ${outbound.text ?? ''}`),
-          });
-          await adapter.updateMessage(channel, progressMessageId, supersededCard, fetchImpl).catch(() => {
-            // fail-open: best-effort placeholder closure after fallback sendMessage.
-          });
+          if (outbound.cardTone !== 'working') {
+            const supersededCard = buildSupersededPlaceholderMessage({
+              chatId: outbound.chatId,
+              threadId: outbound.threadId,
+              contextMeta: outbound.contextMeta,
+              isZh: isChinesePrompt(`${outbound.title ?? ''} ${outbound.text ?? ''}`),
+            });
+            await adapter.updateMessage(channel, progressMessageId, supersededCard, fetchImpl).catch(() => {
+              // fail-open: best-effort placeholder closure after fallback sendMessage.
+            });
+          }
         }
         markProgressMessageFinalized(progressMessageId);
       } else {

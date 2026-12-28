@@ -616,9 +616,11 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
             } catch {
               const sendRes = await adapter.sendMessage(channel, payload, fetchImpl);
               if (sendRes?.deliveryStage === 'provider_accepted') recordedStatus = 'accepted';
-              await adapter.updateMessage!(channel, progressMessageId, supersededCard, fetchImpl).catch(() => {
-                /* fail-open: best-effort placeholder closure after fallback send */
-              });
+              if (payload.cardTone !== 'working') {
+                await adapter.updateMessage!(channel, progressMessageId, supersededCard, fetchImpl).catch(() => {
+                  /* fail-open: best-effort placeholder closure after fallback send */
+                });
+              }
             }
           }
           markProgressMessageFinalized(progressMessageId);
@@ -632,7 +634,9 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
         await onOutboundRecorded?.(payload, 'failed', errMsg);
       }
 
-      await swapReaction(tone);
+      if (payload.cardTone !== 'working') {
+        await swapReaction(tone);
+      }
     },
 
     async fail(errorOrPayload: string | OutboundChannelMessage): Promise<void> {
