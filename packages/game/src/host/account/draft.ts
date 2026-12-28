@@ -1,3 +1,4 @@
+import { workspaceRetryKey } from '../../../../../shared/chat-submission.ts';
 import type { PendingIntent } from '@opendesignai/contracts';
 import { getGameHost, isCurrentGameHost } from '../binding.ts';
 import { gameAccount, matchesAuthReturnPath } from './index.ts';
@@ -9,9 +10,18 @@ export const draftKey = 'om:sa-guest-send-draft';
 const drafts = new WeakMap<AbortSignal, string>();
 const interactions = new WeakSet<AbortSignal>();
 
+// The shell scopes drafts to the live session. Its pending intent is not a Studio login receipt.
+export function canAccessGuestDraft() {
+  return !gameAccount().publishSession().aborted;
+}
+
+export function useGuestSendPermission() {
+  return null;
+}
+
 export function hasWorkspaceIntent() {
   const scope = gameAccount().publishSession();
-  return drafts.has(scope) || interactions.has(scope);
+  return drafts.has(scope) || interactions.has(scope) || Boolean(getGameHost().storage.read?.('session', workspaceRetryKey));
 }
 
 export function readDraft() {

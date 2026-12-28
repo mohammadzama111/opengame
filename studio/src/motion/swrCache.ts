@@ -1,3 +1,5 @@
+import { parseWorkspaceRetry, workspaceRetryKey } from '../../../shared/chat-submission';
+import { safeSessionStorage } from '../utils/safeStorage';
 import { clearPrivateAccountStorage, PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
 
 export type SwrCacheScope = 'public' | 'private';
@@ -85,6 +87,18 @@ export function isCurrentPrivateStorageEpoch(epoch: number): boolean {
   }
 }
 
+function retireWorkspaceRetry(scope: string | null, user?: string) {
+  try {
+    const storage = safeSessionStorage();
+    const raw = storage?.getItem(workspaceRetryKey);
+    if (!raw) return;
+    const saved = parseWorkspaceRetry(raw);
+    if (!saved || !(user ? user === saved.user : scope?.startsWith(saved.user + ':'))) storage?.removeItem(workspaceRetryKey);
+  } catch {
+    // fail-open: Restricted session storage cannot supply a draft.
+  }
+}
+
 /** Invalidates both resident and pending account-scoped caches before views refresh. */
 function invalidatePrivateAccountCaches(
   remote = false,
@@ -100,6 +114,7 @@ function invalidatePrivateAccountCaches(
   }
   if (storageBoundary) {
     verifyingOwner = false;
+    if (remote || !getPrivateSwrIdentity()) retireWorkspaceRetry(getPrivateSwrIdentity());
     if (!remote) {
       try {
         const storage = getStorage();
@@ -220,6 +235,7 @@ export function setPrivateSwrIdentity(
   // Mark verified before the no-op early return so a returning tab whose persisted
   // scope already matches the live account still retires drafts on a later sign-out.
   if (nextScope !== null) scopeVerifiedInTab = true;
+  retireWorkspaceRetry(nextScope, userPart);
   if (currentScope === nextScope) {
     if (wasChecking || (!wasVerified && nextScope !== null)) notifyPrivateIdentityChanged();
     return false;

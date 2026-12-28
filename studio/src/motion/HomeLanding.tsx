@@ -16,6 +16,7 @@ import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import { homeBriefHandoff, queueSuperAgentHandoff } from './superAgentHandoff';
 import { clearAuthPendingDraft, isHomeBriefDraftAction, matchesAuthReturnPath, readAuthPendingDraft } from './authRecoveryStore';
 import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch } from './swrCache';
+import { readInitialPendingBrief, usePendingBriefAutoResume } from './usePendingBriefAutoResume';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
 import { modelHubCardById, modelHubCards, type ModelHubCardMeta } from './modelHubCards';
 import { safePrismMediaUrl, type ExploreFeaturedModelItem, type ExplorePageContent } from './explorePageClient';
@@ -50,10 +51,10 @@ const AGENT_HINTS: { text: string; mode: NonNullable<SuperAgentHandoffPayload['m
 function AgentCard({ cloudMode, onSubmit }: { cloudMode: boolean; onSubmit: (handoff: SuperAgentHandoffPayload) => void }) {
   const { t } = useI18n();
   const chrome = useOptionalWorkspaceChrome();
-  const [draft, setDraft] = useState(() => {
-    const pending = cloudMode ? readAuthPendingDraft() : null;
-    return isHomeBriefDraftAction(pending?.action) && matchesAuthReturnPath(pending?.returnTo ?? '')
-      ? pending?.instruction ?? '' : '';
+  const [draft, setDraft] = useState(() => readInitialPendingBrief(cloudMode));
+  usePendingBriefAutoResume({
+    enabled: cloudMode, chrome, draft, page: 'explore', studio: 'super_agent', viewKeyPrefix: 'home_brief_autosend',
+    onResume: (prompt, key) => { setDraft(''); onSubmit(homeBriefHandoff(prompt, key)); },
   });
   const hint = AGENT_HINTS[useRotatingIndex(AGENT_HINTS.length) % AGENT_HINTS.length];
   const label = t('Create anything');

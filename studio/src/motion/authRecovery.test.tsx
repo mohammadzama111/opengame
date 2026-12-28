@@ -230,7 +230,6 @@ describe('authRecovery (A01 / A03)', () => {
       if (scenario === 'redirect' || scenario === 'interrupted') {
         await act(async () => host.querySelector<HTMLButtonElement>('[data-kind="auth_required"] button')!.click());
         expect(login).toHaveBeenCalledOnce();
-        expect(safeSessionStorage()!.getItem('om:guest-recovery-login')).toBe(draft.idempotencyKey);
       }
       if (scenario === 'redirect') {
         await act(async () => root.render(null));
@@ -247,7 +246,6 @@ describe('authRecovery (A01 / A03)', () => {
         root.render(notice(true));
       });
       expect(resume).not.toHaveBeenCalled();
-      expect(safeSessionStorage()!.getItem('om:guest-recovery-login')).toBeNull();
       const button = host.querySelector<HTMLButtonElement>('[data-kind="pending_draft"] button');
       if (scenario === 'guest' || scenario === 'interrupted') {
         expect(button).toBeNull();

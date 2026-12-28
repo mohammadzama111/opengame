@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attributedEntryId } from '../../../shared/product-identity';
 import { buildBrowserTrackingRuntimeConfig } from '../../../shared/tracking-runtime-config.ts';
 import { I18nProvider } from '../i18n/I18n';
+import { bindChatAccount } from '../motion/chatOwner';
 import { resetAccountSummaryCacheForTest } from '../motion/AccountSettings';
 import { setHostedSubscriptionAccount } from '../motion/accountOffer';
 import * as campaignAttribution from '../motion/campaignAttribution';
@@ -16,6 +17,7 @@ import * as trackingV2 from '../motion/trackingV2';
 import { V2RouteContext } from '../router/V2RouteContext';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { GateActionCard } from './ExecutionTimeline';
+import { BalanceGateActionCard } from './BalanceGateActionCard';
 
 vi.mock('../motion/gatewayClient', () => ({
   gatewayRequest: vi.fn(async () => ({ state: 'signed-in', plan: 'free', balance: '0.00' })),
@@ -397,7 +399,8 @@ describe('BalanceGateActionCard anchor attribution and paid-tier routing', () =>
     },
   );
 
-  it('pauses recovery polling while the checkout tab is hidden and resumes on visibility return', async () => {
+  it.each([true, false])('pauses recovery polling while the checkout tab is hidden and resumes on visibility return (known owner: %s)', async known => {
+    if (known) bindChatAccount({ state: 'signed-in', userId: 'owner', activeWorkspace: { id: 'workspace' } } as Parameters<typeof bindChatAccount>[0]);
     setCachedCloudDisklessMode(true);
     setHostedSubscriptionAccount({
       state: 'signed-in',
@@ -406,7 +409,7 @@ describe('BalanceGateActionCard anchor attribution and paid-tier routing', () =>
       consoleUrl: 'https://open-design.ai/console',
     });
     const mockGateway = vi.mocked(gatewayClient.gatewayRequest);
-    mockGateway.mockResolvedValue({ state: 'signed-in', plan: 'free', balance: '0.02' });
+    mockGateway.mockResolvedValue({ state: 'signed-in', userId: 'owner', activeWorkspace: { id: 'workspace' }, plan: 'free', balance: '0.02' });
     const onResume = vi.fn(async () => {});
     const saRouteCtx = {
       arrival: { page: 'chat' as const, studio: 'super_agent' as const, workType: 'none' as const },
@@ -422,7 +425,7 @@ describe('BalanceGateActionCard anchor attribution and paid-tier routing', () =>
         <V2RouteContext.Provider value={saRouteCtx}>
           <GateActionCard
             card={{ id: 'e07-hidden-poll', kind: 'top_up', entry: 'agent_media_balance_low' }}
-            handoffKey="chat-sa:hidden-poll"
+            handoffKey={`chat-sa:hidden-poll:${known}`}
             onResume={onResume}
           />
         </V2RouteContext.Provider>,
@@ -437,6 +440,10 @@ describe('BalanceGateActionCard anchor attribution and paid-tier routing', () =>
       await act(async () => {
         anchor.click();
       });
+
+      // A cold click resolves its owner before checkout. This is independent of polling.
+      expect(mockGateway.mock.calls).toEqual(known ? [] : [['account/summary']]);
+      mockGateway.mockClear();
 
       // Advancing well past POLL_INTERVAL_MS while hidden must issue zero background refresh calls.
       await act(async () => {
@@ -585,7 +592,7 @@ describe('BalanceGateActionCard anchor attribution and paid-tier routing', () =>
       accountPlan: 'free',
       gate: { reason: 'plan_not_included' as const, requiredPlan: 'pro' as const },
       expectedPlan: 'pro',
-      expectedCycle: null,
+      expectedCycle: 'yearly',
     },
     {
       label: 'free plan_not_included with billingCycle',
@@ -638,6 +645,47 @@ describe('BalanceGateActionCard anchor attribution and paid-tier routing', () =>
       expect(clickedUrl.searchParams.get('plan')).toBe(expectedPlan);
       expect(clickedUrl.searchParams.get('plan_id')).toBe(expectedPlan);
       expect(clickedUrl.searchParams.get('billing_cycle')).toBe(expectedCycle);
+      expect(clickedUrl.searchParams.get('interval')).toBe(expectedCycle);
     },
   );
+
+  it('carries interval and live account binding for paid subscribers on BalanceGateActionCard More plans and Top up', async () => {
+    setCachedCloudDisklessMode(true);
+    const paidAccount = {
+      state: 'signed-in' as const,
+      authMode: 'oidc' as const,
+      appUserId: 'usr_paid_1299',
+      plan: 'plus',
+      billingInterval: 'year' as const,
+      balance: '0.00',
+      activeWorkspace: { id: 'local_ws', externalWorkspaceId: 'ws_paid_1299' },
+    };
+    setHostedSubscriptionAccount(null);
+    await render(
+      <BalanceGateActionCard
+        descriptionId="desc-paid"
+        hookId="balance_gate_topup"
+        entryId="11111111-2222-4333-8444-555555555556"
+        resolvedStudio="game"
+        account={paidAccount}
+        onRotateEntryId={vi.fn()}
+      />,
+    );
+    const morePlans = document.querySelector<HTMLAnchorElement>('[data-cta="more_plans"]')!;
+    const topUp = document.querySelector<HTMLAnchorElement>('[data-cta="top_up_credits"]')!;
+    const moreUrl = new URL(morePlans.href);
+    expect(moreUrl.pathname).toBe('/auth/upgrade-handoff');
+    expect(moreUrl.searchParams.get('plan')).toBe('pro');
+    expect(moreUrl.searchParams.get('interval')).toBe('yearly');
+    expect(moreUrl.searchParams.get('requireAuth')).toBe('1');
+    expect(moreUrl.searchParams.get('expectedAppUserId')).toBe('usr_paid_1299');
+    expect(moreUrl.searchParams.get('expectedExternalWorkspaceId')).toBe('ws_paid_1299');
+
+    const topUpUrl = new URL(topUp.href);
+    expect(topUpUrl.pathname).toBe('/auth/upgrade-handoff');
+    expect(topUpUrl.searchParams.get('billing')).toBe('recharge');
+    expect(topUpUrl.searchParams.get('requireAuth')).toBe('1');
+    expect(topUpUrl.searchParams.get('expectedAppUserId')).toBe('usr_paid_1299');
+    expect(topUpUrl.searchParams.get('expectedExternalWorkspaceId')).toBe('ws_paid_1299');
+  });
 });
