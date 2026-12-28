@@ -2,19 +2,10 @@
    Filter rail styles live in components/studioFilterRail.css (shared across all 4 studios).
    Consumes design-system tokens with full light/dark theme parity. */
 
-/* First-screen optical balance: keep Hero H2 (40px), Composer (840px), and filter bar 100% stable across HTML & Image Design */
-.om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] {
-  padding-block-start: clamp(58px, 8vh, 88px);
-  gap: var(--motion-space-28);
-}
-
-.om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-mode-hero {
-  padding-block: var(--motion-space-4) 0;
-}
-
+/* First-screen optical balance: hero & composer share motionComposer.css's exact vertical baseline across Video, Design, and Game Studios */
 .om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-showcase-panel {
   gap: var(--motion-space-18);
-  margin-top: clamp(64px, 8vh, 88px);
+  margin-block-start: var(--motion-space-24);
 }
 
 /* 4-Column Breathing Visual Masonry Container */
@@ -54,6 +45,7 @@
   border: 0;
   background: var(--motion-inset);
   overflow: hidden;
+  isolation: isolate;
   box-shadow: var(--motion-shadow-xs);
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
               box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -79,23 +71,27 @@
 .om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb,
 .om-sa-showcase-card[data-design-gallery="true"]:is(:hover, :focus-visible, [data-selected]) .om-sa-showcase-thumb {
   width: 100%;
-  border-radius: 0;
+  border-radius: inherit;
   box-shadow: none;
   background: var(--motion-inset);
 }
 
-/* Subtle matte frame edge so both bright white and pure black templates read cleanly on the canvas */
+/* Continuous rounded hairline once media loads so both bright white and deep black templates read cleanly without cut-edge artifacts */
 .om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb::after {
   content: "";
   position: absolute;
   inset: 0;
+  border-radius: inherit;
   pointer-events: none;
-  z-index: 2;
-  box-shadow: inset 0 0 0 1px light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.08));
+  z-index: 3;
+  box-shadow: inset 0 0 0 1px light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.045));
+  transition: opacity 220ms var(--motion-ease-out);
 }
 
+.om-sa-showcase-card[data-design-gallery="true"]:has(.om-design-card-thumb:not([data-loaded="true"])) .om-sa-showcase-thumb::after,
+.om-sa-showcase-card[data-design-gallery="true"]:has(img[data-media-reveal="true"]:not([data-loaded="true"])) .om-sa-showcase-thumb::after,
 .om-sa-showcase-card[data-design-gallery="true"]:is(:hover, :focus-visible, [data-selected]) .om-sa-showcase-thumb::after {
-  box-shadow: none;
+  opacity: 0;
 }
 
 .om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb > .om-design-card-thumb,
@@ -258,6 +254,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .om-sa-showcase-card[data-design-gallery="true"],
+  .om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb::after,
   .om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb > .om-design-card-thumb,
   .om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb > img,
   .om-sa-design-card-overlay,
