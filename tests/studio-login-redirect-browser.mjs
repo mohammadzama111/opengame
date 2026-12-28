@@ -1,5 +1,7 @@
 // Run after build:studio with node --test tests/studio-login-redirect-browser.mjs.
 import assert from 'node:assert/strict';
+import gameManifest from '../packages/game/open-design.json' with { type: 'json' };
+import { runtimeProductTag } from '../shared/product-identity.ts';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -130,7 +132,7 @@ async function assertLoading(cdp, selector, phase) {
   assert.equal(loading.text, '', phase + ': only the brand mark appears on return');
 }
 
-test('Home and Game Studio restore sign-in drafts and confirmed sign-out returns both tabs to the guest landing', { timeout: 120_000 }, async () => {
+test('Home and Game Studio auto-send explicit Sign in to send drafts once and confirmed sign-out returns both tabs to the guest landing', { timeout: 120_000 }, async () => {
   const html = await readFile(new URL('index.html', build), 'utf8');
   const browser = await chromium.launch({ executablePath: process.env.HYPERFRAMES_BROWSER_PATH || (process.platform === 'darwin'
     ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome'), headless: true });
@@ -159,7 +161,7 @@ test('Home and Game Studio restore sign-in drafts and confirmed sign-out returns
           const redirect = location => { res.writeHead(302, { location }); res.end(); };
           if (pathname === '/agent' || pathname === '/studios/game' || pathname === '/settings/account' || pathname === '/') {
             return send(html.replace('</head>',
-              '<script>window.__OM_SOURCE_PRODUCT__="opengame"</script><meta name="openmotion-runtime" content="cloud-diskless"><meta name="openmotion-auth" content="' + (signedIn ? 'session' : 'guest') + '" data-one-tap="0"><meta name="cloud-features" content="gameStudio"></head>'), 'text/html');
+              runtimeProductTag(gameManifest.od.tracking.product) + '<meta name="openmotion-runtime" content="cloud-diskless"><meta name="openmotion-auth" content="' + (signedIn ? 'session' : 'guest') + '" data-one-tap="0"><meta name="cloud-features" content="gameStudio"></head>'), 'text/html');
           }
           if (pathname.startsWith('/editor-assets/')) {
             // The real HTTP redirect must be followed by the browser, not a
@@ -234,10 +236,7 @@ test('Home and Game Studio restore sign-in drafts and confirmed sign-out returns
         let mainNavigations = 0;
         cdp.on('Page.frameNavigated', event => { if (!event.frame.parentId) fullNavigations++; });
         page.on('framenavigated', frame => { if (frame === page.mainFrame()) mainNavigations++; });
-        await page.getByRole('button', { name: 'Sign in to send', exact: true }).first().click();
-        await page.getByRole('button', { name: 'Sign in now', exact: true }).waitFor();
-        await assertNotBlank(cdp, routePath + ' outgoing gate');
-        await page.getByRole('button', { name: 'Sign in now', exact: true }).click({ noWaitAfter: true });
+        await page.getByRole('button', { name: 'Sign in to send', exact: true }).first().click({ noWaitAfter: true });
         assert.equal(writes.length, 0);
         await loginStarted.promise;
         await assertDepartingLoading(cdp, routePath + ' departing');
@@ -254,12 +253,17 @@ test('Home and Game Studio restore sign-in drafts and confirmed sign-out returns
         returnAssets.resolve();
         await input.waitFor({ state: 'visible' });
         await page.waitForFunction(expected => document.querySelector('.om-sa-composer-editor')?.textContent === expected, prompt);
+        // Wait briefly for the one-shot post-sign-in auto-send to fire and settle.
+        const sendDeadline = Date.now() + 5_000;
+        while (writes.length === 0 && Date.now() < sendDeadline) {
+          await page.waitForTimeout(50);
+        }
         await assertNotBlank(cdp, routePath + ' restored');
         assert.notEqual(await page.evaluate(() => window.__documentMarker), documentMarker);
         assert.equal(page.url(), origin + returnTo);
         assert.equal(fullNavigations, 2, 'one committed document in each direction');
         assert.ok(mainNavigations <= 3, 'no additional navigation except initial router history bookkeeping');
-        assert.equal(writes.length, 0, 'authentication is not permission to send a generation');
+        assert.equal(writes.length, 1, 'explicit Sign in to send auto-submits once after sign-in return');
         if (home) {
           await page.goto(origin + '/settings/account');
           const signOut = page.getByRole('button', { name: 'Sign out', exact: true });

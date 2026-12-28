@@ -8,17 +8,32 @@ import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AccountAttempt, AccountErrorCode, AccountSummary, DirectoryModel } from '../shared/provider-directory.ts';
+import type { ImageResolutionLimits } from '../shared/image-resolution-cap.ts';
+import { parseAccountBilling } from './account-billing.ts';
 import type { GenerationJob, Model } from '../shared/gateway.ts';
 import {
   attributedEntryId,
   buildPlacementId,
-  cleanBillingUrl,
   currentProductId,
-  directAttributedBillingUrl,
+  mcpAccountRecoveryUrl,
   type MonetizationModality,
 } from '../shared/product-identity.ts';
+import { toPlacementContext } from '../shared/template-attribution.ts';
+import {
+  buildDirectMcpBillingLink,
+  consoleAttributionParams,
+  validEntityId,
+  validEntryFrom,
+  validEntryId,
+  validHookId,
+  validModality,
+  validPlacementId,
+  validStudioId,
+  type AccountAttribution,
+  type MonetizationLinkOptions,
+} from './account-attribution.ts';
 import { validField, type EventFields } from '../tracking/core.ts';
-import { accountErrorKinds, accountStages, entitlementHookIds, providerSetupEntries, type EntitlementHookId, type ProviderSetupEntry, type omEvents } from '../tracking/events.ts';
+import { accountErrorKinds, accountStages, type EntitlementHookId, type ProviderSetupEntry, type omEvents } from '../tracking/events.ts';
 import { validHostContext, type HostContext } from '../tracking/host.ts';
 import { resolveRemoteTaskUpstreamCode } from '../tracking/tool-fields.ts';
 import { readSettings, writeSettings } from './settings-storage.ts';
@@ -158,48 +173,7 @@ export async function openSystemBrowser(url: string) {
 }
 const consoleUrl = registeredProvider('account')!.website!;
 export type SignInRecord = EventFields<typeof omEvents['account_sign_in_result']>;
-export type AccountAttribution = {
-  hookId?: unknown;
-  entryId?: unknown;
-  studioId?: unknown;
-  modality?: unknown;
-  entryFrom?: unknown;
-  gameId?: unknown;
-  templateId?: unknown;
-  hostContext?: HostContext;
-};
-export type MonetizationLinkOptions = {
-  telemetryEnabled?: boolean;
-  channel?: 'mcp_stdio' | 'mcp_http';
-  host?: string;
-  touchpoint?: string;
-  studioId?: string;
-  modality?: MonetizationModality;
-};
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const validHookId = (value: unknown): EntitlementHookId | undefined =>
-  typeof value === 'string' && (entitlementHookIds as readonly string[]).includes(value) ? value as EntitlementHookId : undefined;
-const validEntryId = (value: unknown): string | undefined =>
-  typeof value === 'string' && uuidPattern.test(value) ? value : undefined;
-const validStudioId = (value: unknown): string | undefined =>
-  typeof value === 'string' && validField('studio_slug', value) ? value : undefined;
-/** Placement IDs also allow non-studio segments such as `model_hub`. */
-const placementStudioId = /^[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*$/;
-const validPlacementStudioId = (value: unknown): string | undefined =>
-  typeof value === 'string' && placementStudioId.test(value) ? value : undefined;
-const validModality = (value: unknown): MonetizationModality | undefined =>
-  typeof value === 'string' && (['image', 'video', 'audio', 'all'] as const).includes(value as MonetizationModality)
-    ? value as MonetizationModality
-    : undefined;
-const validEntryFrom = (value: unknown): ProviderSetupEntry | undefined =>
-  typeof value === 'string' && (providerSetupEntries as readonly string[]).includes(value)
-    ? value as ProviderSetupEntry
-    : undefined;
-const gameIdPattern = /^[A-Za-z0-9_.-]{1,128}$/;
-const validGameId = (value: unknown): string | undefined =>
-  typeof value === 'string' && gameIdPattern.test(value) ? value : undefined;
-const validTemplateId = (value: unknown): string | undefined =>
-  typeof value === 'string' && gameIdPattern.test(value) ? value : undefined;
+export type { AccountAttribution, MonetizationLinkOptions };
 export type OpenDesignWorkspacePrincipal = {
   workspaceId: string;
   workspaceName: string;
@@ -309,6 +283,9 @@ const jobMessages = {
   accountChangedAfterSubmit: 'Account changed; check the original task before retrying',
   unknownTaskStatus: 'OpenDesign reported a task status this version does not recognize. Check the original task before retrying.',
 };
+export const MCP_BALANCE_LOW_UPGRADE_URL = mcpAccountRecoveryUrl('mcp_balance_low');
+export const MCP_PLAN_UPGRADE_URL = mcpAccountRecoveryUrl('mcp_plan_upgrade');
+
 // Service error codes the connector reports, mapped to fixed (translatable) messages.
 const requestMessages: Record<string, string> = {
   // A media 401 does not change the account state, so the user has to sign out before signing in again.
@@ -316,10 +293,11 @@ const requestMessages: Record<string, string> = {
   invalid_request: 'OpenDesign rejected this request for the selected model. Choose another model or change the options, then try again.',
   model_unavailable_request: 'This model is no longer available on OpenDesign. Refresh models or choose another model.',
   model_edits_unsupported: 'This model does not support image editing.',
-  tier_model_not_entitled: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
-  tier_request_kind_not_entitled: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
-  model_access_denied: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
-  insufficient_balance: 'Your OpenDesign balance is too low for this request. Top up, then try again.',
+  tier_model_not_entitled: `Your OpenDesign plan does not include this model. Multimodal generation requires Plus or above — choose another model or upgrade at ${MCP_PLAN_UPGRADE_URL}.`,
+  tier_request_kind_not_entitled: `Your OpenDesign plan does not include this model. Multimodal generation requires Plus or above — choose another model or upgrade at ${MCP_PLAN_UPGRADE_URL}.`,
+  model_access_denied: `Your OpenDesign plan does not include this model. Multimodal generation requires Plus or above — choose another model or upgrade at ${MCP_PLAN_UPGRADE_URL}.`,
+  insufficient_balance: `Your OpenDesign balance is too low for this request. Top up or upgrade at ${MCP_BALANCE_LOW_UPGRADE_URL}, then try again.`,
+  quota_exceeded: `You have used up your OpenDesign plan quota. Top up or upgrade at ${MCP_BALANCE_LOW_UPGRADE_URL}, then try again.`,
   tier_limit_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
   video_concurrency_limit_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
   provider_concurrency_exceeded: 'The model provider is temporarily at capacity. Wait a moment, then try again.',
@@ -361,6 +339,8 @@ export function accountTerminalTaskMessage(code?: string): string {
       return jobMessages.taskExpired;
     case 'insufficient_balance':
       return requestMessages.insufficient_balance;
+    case 'quota_exceeded':
+      return requestMessages.quota_exceeded;
     case 'tier_model_not_entitled':
     case 'tier_request_kind_not_entitled':
     case 'model_access_denied':
@@ -459,27 +439,6 @@ const withBuiltinAudio = (models: DirectoryModel[]): DirectoryModel[] => {
 
 /** OpenDesign's versioned CLI owns device authorization and credentials. */
 
-/**
- * Console billing attribution shared by Settings subscription links. Uses the 4D `od_*` protocol with no `utm_*` params.
- */
-function consoleAttributionParams(entryId: string, attribution?: AccountAttribution): Record<string, string> {
-  const hookId = validHookId(attribution?.hookId) ?? 'settings_subscription';
-  const studioId = validPlacementStudioId(attribution?.studioId) ?? 'settings';
-  const modality = validModality(attribution?.modality) ?? 'all';
-  const gameId = validGameId(attribution?.gameId);
-  const templateId = validTemplateId(attribution?.templateId);
-  return {
-    billing: 'plan',
-    od_origin: currentProductId(),
-    od_entry_source: hookId,
-    od_entry_id: attributedEntryId(entryId),
-    od_entry_at: new Date().toISOString(),
-    od_placement_id: buildPlacementId('gui', 'studio', studioId, modality),
-    ...(gameId ? { game_id: gameId } : {}),
-    ...(templateId ? { template_id: templateId } : {}),
-  };
-}
-
 export class FeedbackAccountUnavailable extends Error {}
 
 export class OpenDesignAccount {
@@ -497,7 +456,7 @@ export class OpenDesignAccount {
   private connectorProblem?: ConnectorProblem;
   private attempt?: AccountAttempt;
   // Retain the last verified plan internally through transient billing failures to detect upgrades on recovery.
-  private billing?: { plan: string; balance: string | null; billingInterval?: 'month' | 'year'; keyId?: string; concurrencyLimit?: number };
+  private billing?: { plan: string; balance: string | null; billingInterval?: 'month' | 'year'; keyId?: string; concurrencyLimit?: number; resolution?: { sessionId: string; limits: ImageResolutionLimits } };
   private quota?: { value: NonNullable<AccountSummary['quota']>; keyId?: string };
   private billingRequestId = 0;
   private billingModelRefresh?: Promise<unknown>;
@@ -530,6 +489,13 @@ export class OpenDesignAccount {
     studioId?: string;
     modality?: MonetizationModality;
     entryFrom?: ProviderSetupEntry;
+    gameId?: string;
+    templateId?: string;
+    hubId?: string;
+    skillId?: string;
+    subGate?: string;
+    placementId?: string;
+    campaignId?: string;
     hostContext?: HostContext;
     prepared?: number;
     link?: number;
@@ -717,7 +683,7 @@ export class OpenDesignAccount {
       ...(this.clock.hookId ? { hook_id: this.clock.hookId } : {}),
       entry_id: this.clock.entryId, entry_occurred_at: this.clock.occurredAt,
       ...(this.clock.entryFrom ? { entry_from: this.clock.entryFrom } : {}),
-      ...(this.clock.studioId ? { studio_id: this.clock.studioId } : {}),
+      ...(this.clock.studioId && validField('studio_slug', this.clock.studioId) ? { studio_id: this.clock.studioId } : {}),
       ...(this.clock.modality ? { modality: this.clock.modality } : {}),
       ...(outcome === 'success' && validField('code', amrUserId) ? { amr_user_id: amrUserId } : {}),
       last_stage: lastStage, last_result: lastResult, browser_opened: browser === undefined ? undefined : browser === 'success', receipt: attempt.receipt,
@@ -913,17 +879,25 @@ export class OpenDesignAccount {
     const file = await this.credentials(), profile = file.profiles?.prod;
     // Undelivered revocations are retried once after startup and on every refresh.
     if (file.pendingRevocations?.length && (refresh || !this.revocationChecked)) this.retryRevocations();
-    const signedIn = signedInProfile(profile) && Boolean(await this.identity());
+    const sessionId = signedInProfile(profile) ? await this.identity() : undefined;
+    const signedIn = Boolean(sessionId);
     if (refresh && signedIn && !this.connecting) {
-      await this.readBilling(generation, profile!);
+      await this.readBilling(generation, profile!, sessionId!);
       await this.billingModelRefresh;
+      if (sessionId !== await this.identity()) return this.summary();
     }
     if (generation !== this.generation) return this.summary();
     const rejected = signedIn && this.rejectedKeyId === profile!.controlKeyId;
+    if (this.billing?.resolution && (this.billing.resolution.sessionId !== sessionId
+      || this.billing.keyId !== profile?.controlKeyId || rejected || this.billingUnavailable)) {
+      delete this.billing.resolution;
+    }
+    const limits = signedIn && !this.connecting ? this.billing?.resolution?.limits : undefined;
     const browser = this.attempt?.stages.find(entry => entry.startsWith('browser_open_result:'))?.split(':')[1];
     const syncing = this.syncing || this.attempt?.stages.includes('device_authorization_result:success');
     return { state: this.connecting ? 'authorizing' : rejected ? 'reauth-required' : signedIn ? 'signed-in' : 'signed-out',
       ...(signedIn ? { user: { name: profile?.user?.name, email: profile?.user?.email }, ...(rejected || this.billingUnavailable || this.billing?.keyId !== profile!.controlKeyId ? {} : { plan: this.billing!.plan, balance: this.billing!.balance, ...(this.billing!.billingInterval ? { billingInterval: this.billing!.billingInterval } : {}) }), billingUnavailable: this.billingUnavailable, ...(this.billingError ? { billingError: { ...this.billingError } } : {}) } : {}),
+      ...(limits ? { imageResolutionLimits: structuredClone(limits) } : {}),
       ...(signedIn && !rejected && this.quota?.keyId === profile!.controlKeyId ? { quota: { ...this.quota!.value } } : {}),
       ...(this.connecting ? { signInEntryId: this.clock?.entryId, ...(syncing ? { syncing: true } : { authorizationUrl: this.authorizationUrl, userCode: this.userCode }), ...(browser ? { browserOpened: browser === 'success' } : {}) } : {}),
       ...(this.attempt ? { attempt: { ...this.attempt, stages: [...this.attempt.stages] } } : {}),
@@ -983,7 +957,7 @@ export class OpenDesignAccount {
       return;
     }
   }
-  private async readBilling(generation: number, profile: Profile) {
+  private async readBilling(generation: number, profile: Profile, sessionId: string) {
     if (generation !== this.generation) return;
     const requestId = ++this.billingRequestId;
     const isCurrent = () => generation === this.generation && requestId === this.billingRequestId;
@@ -995,32 +969,17 @@ export class OpenDesignAccount {
     try {
       const data = await this.billingSummary(profile);
       if (!isCurrent()) return;
-      // The account service leaves the tier empty for accounts without a subscription.
-      const tier = typeof data.membershipTier === 'string' ? data.membershipTier.trim() : '';
-      const balance = typeof data.totalAvailableCreditsUsd === 'string' ? data.totalAvailableCreditsUsd
-        : typeof data.balanceUsd === 'string' ? data.balanceUsd : null;
-      const plan = tier || 'free';
-      const rawInterval = [data.billingInterval, data.billingCycle, data.subscriptionInterval, data.interval, data.period]
-        .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
-        ?.trim().toLowerCase();
-      const billingInterval: 'month' | 'year' | undefined = rawInterval && /(year|annual)/.test(rawInterval)
-        ? 'year'
-        : rawInterval && /month/.test(rawInterval)
-          ? 'month'
-          : undefined;
-      const rawConcurrency = data.concurrencyLimit ?? data.concurrency_limit;
-      const concurrencyLimit = typeof rawConcurrency === 'number' && Number.isFinite(rawConcurrency) && rawConcurrency >= 1
-        ? Math.floor(rawConcurrency)
-        : typeof rawConcurrency === 'string' && /^\d+$/.test(rawConcurrency.trim()) && Number.parseInt(rawConcurrency.trim(), 10) >= 1
-          ? Number.parseInt(rawConcurrency.trim(), 10)
-          : undefined;
+      const { limits, ...billing } = parseAccountBilling(data);
       // A plan read for another key (another workspace signed in again) is not an upgrade of this one.
       const previous = this.billing?.keyId === profile.controlKeyId ? this.billing?.plan : undefined;
       const prevNorm = previous?.trim().toLowerCase();
-      const nextNorm = plan.trim().toLowerCase();
+      const nextNorm = billing.plan.trim().toLowerCase();
       let session = await this.sessionRecord();
       if (!isCurrent()) return;
-      this.billing = { plan, balance, ...(billingInterval ? { billingInterval } : {}), keyId: profile.controlKeyId, ...(concurrencyLimit !== undefined ? { concurrencyLimit } : {}) };
+      this.billing = {
+        ...billing, keyId: profile.controlKeyId,
+        ...(limits && session.id === sessionId ? { resolution: { sessionId, limits } } : {}),
+      };
       this.billingUnavailable = false; this.billingError = undefined; this.rejectedKeyId = undefined;
       if (session.id) {
         const sid = session.id;
@@ -1094,6 +1053,7 @@ export class OpenDesignAccount {
       // clear that judgement; timeouts, rate limits, 5xx and failures without a response leave it unchanged.
       if (status === 401) this.rejectedKeyId = profile.controlKeyId;
       else if (status && status < 500 && status !== 408 && status !== 429) this.rejectedKeyId = undefined;
+      if (this.billing) delete this.billing.resolution;
       this.billingUnavailable = status !== 401;
       this.billingError = status ? { status, ...(code ? { code } : {}) } : undefined;
     } finally {
@@ -1128,6 +1088,13 @@ export class OpenDesignAccount {
       studioId: validStudioId(attribution?.studioId) ?? derivedStudioId,
       modality: validModality(attribution?.modality),
       entryFrom,
+      gameId: validEntityId(attribution?.gameId),
+      templateId: validEntityId(attribution?.templateId),
+      hubId: validEntityId(attribution?.hubId),
+      skillId: validEntityId(attribution?.skillId),
+      subGate: validEntityId(attribution?.subGate),
+      placementId: validPlacementId(attribution?.placementId),
+      campaignId: validEntityId(attribution?.campaignId),
       hostContext: validHostContext(attribution?.hostContext) ? attribution.hostContext : undefined,
     };
     void this.authorize(generation).catch(error => {
@@ -1274,7 +1241,22 @@ export class OpenDesignAccount {
       OPEN_DESIGN_AMR_ENTRY_ID: attributedEntryId(clock.entryId),
       OPEN_DESIGN_AMR_ENTRY_SOURCE: clock.hookId ?? `${product}_editor_login`,
       OPEN_DESIGN_AMR_ENTRY_AT: clock.occurredAt,
-      OPEN_DESIGN_AMR_PLACEMENT_ID: buildPlacementId('gui', 'studio', clock.studioId ?? 'unknown', clock.modality ?? 'all'),
+      OPEN_DESIGN_AMR_PLACEMENT_ID:
+        clock.placementId ??
+        buildPlacementId(
+          'gui',
+          'studio',
+          clock.studioId ?? 'unknown',
+          clock.modality ?? 'all',
+          toPlacementContext({
+            gameId: clock.gameId,
+            templateId: clock.templateId,
+            hubId: clock.hubId,
+            skillId: clock.skillId,
+            subGate: clock.subGate,
+          }),
+        ),
+      ...(clock.campaignId ? { OPEN_DESIGN_AMR_CAMPAIGN_ID: clock.campaignId } : {}),
     };
     // Isolate the Windows connector from console popups and parent Ctrl-C/console-close broadcasts (exit 130).
     const child = (this.options.spawn ?? spawn)(binary, ['login', '--completion-receipt=stdin-v1'], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -1359,44 +1341,12 @@ export class OpenDesignAccount {
   }
   /** Returns a shareable Agent upgrade link without account intents or browser side effects. */
   upgradeLink(entryId: string, options: MonetizationLinkOptions = {}) {
-    if (options.telemetryEnabled === false) {
-      return { url: cleanBillingUrl('p') };
-    }
-    // Temporary hotfix: emit direct attributed pricing URLs until open-design.ai/t/:token
-    // is deployed to production (od-landing#429), then switch back to encodeMonetizationShortlink.
-    return {
-      url: directAttributedBillingUrl({
-        target: 'p',
-        entryId,
-        product: currentProductId(),
-        channel: options.channel ?? 'mcp_stdio',
-        host: options.host ?? 'unknown',
-        touchpoint: options.touchpoint ?? 'agent_media_upgrade_free',
-        studioId: options.studioId ?? 'unknown',
-        modality: options.modality ?? 'all',
-      }),
-    };
+    return buildDirectMcpBillingLink('p', 'agent_media_upgrade_free', entryId, options);
   }
 
   /** Returns a shareable Agent recharge/top-up link without account intents or browser side effects. */
   topupLink(entryId: string, options: MonetizationLinkOptions = {}) {
-    if (options.telemetryEnabled === false) {
-      return { url: cleanBillingUrl('r') };
-    }
-    // Temporary hotfix: emit direct attributed billing URLs until open-design.ai/t/:token
-    // is deployed to production (od-landing#429), then switch back to encodeMonetizationShortlink.
-    return {
-      url: directAttributedBillingUrl({
-        target: 'r',
-        entryId,
-        product: currentProductId(),
-        channel: options.channel ?? 'mcp_stdio',
-        host: options.host ?? 'unknown',
-        touchpoint: options.touchpoint ?? 'agent_media_balance_low',
-        studioId: options.studioId ?? 'unknown',
-        modality: options.modality ?? 'all',
-      }),
-    };
+    return buildDirectMcpBillingLink('r', 'agent_media_balance_low', entryId, options);
   }
 
   /**
