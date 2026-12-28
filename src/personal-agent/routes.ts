@@ -28,6 +28,7 @@ import type { RateLimiter } from '../infra/redis.ts';
 import type { PersonalAgentRuntime } from './runtime.ts';
 import { isPersonalAgentMemoryScope } from './types.ts';
 import {
+  attachPatPilotCaller,
   createInMemoryRateLimiter,
   validateCompactFocus,
   validateExportQueryParams,
@@ -109,12 +110,40 @@ export type PersonalAgentRoutesDeps = {
   forceRedactSecrets?: boolean;
   /** Optional internal maintenance token for `POST /archive/purge`. Falls back to `OPENDESIGN_INTERNAL_API_TOKEN`. */
   internalMaintenanceToken?: string;
+  /**
+   * Whether PAT callers are permitted to invoke Pilot-dispatching Personal Agent routes
+   * (requires `PAT_AUTH_ENABLED` and `mcp:tools` scope, matching `api.ts`).
+   * Defaults to `runtimeEnv.source.PAT_AUTH_ENABLED === 'true'`.
+   */
+  patAuthEnabled?: boolean;
 };
 
 export function createPersonalAgentRoutes(deps: PersonalAgentRoutesDeps): Hono<AuthEnv> {
   const app = new Hono<AuthEnv>();
   const limiter = deps.rateLimiter ?? createInMemoryRateLimiter();
   const forceRedactSecrets = deps.forceRedactSecrets ?? true;
+  const patAuthEnabled = deps.patAuthEnabled ?? (runtimeEnv.source.PAT_AUTH_ENABLED?.trim().toLowerCase() === 'true');
+
+  function requirePilotWrite(c: Context<AuthEnv>) {
+    const owner = requireWrite(c);
+    const auth = getAuthContext(c);
+    if (auth.authMethod === 'pat') {
+      if (!patAuthEnabled) {
+        throw new CloudError('FORBIDDEN', 'PAT access to Personal Agent Pilot execution is disabled.', { status: 403 });
+      }
+      if (!auth.tokenId?.trim()) {
+        throw new CloudError('FORBIDDEN', 'PAT token identity is required for Pilot execution.', { status: 403 });
+      }
+      if (!hasScope(auth, 'mcp:tools')) {
+        throw new CloudError('FORBIDDEN', "Missing required scope 'mcp:tools' for PAT Pilot execution.", {
+          status: 403,
+          details: { requiredScope: 'mcp:tools' },
+        });
+      }
+      attachPatPilotCaller(owner, { tokenId: auth.tokenId.trim() });
+    }
+    return owner;
+  }
 
   async function enforceRateLimit(
     owner: { workspaceId: string; ownerId: string },
@@ -271,7 +300,7 @@ export function createPersonalAgentRoutes(deps: PersonalAgentRoutesDeps): Hono<A
   });
 
   app.post('/schedules/:id/run', async (c) => {
-    const owner = requireWrite(c);
+    const owner = requirePilotWrite(c);
     const id = c.req.param('id');
     return c.json(await deps.runtime.runScheduleNow(owner, id, { locale: resolveRequestLocale(c) }));
   });
@@ -297,7 +326,7 @@ export function createPersonalAgentRoutes(deps: PersonalAgentRoutesDeps): Hono<A
   });
 
   app.post('/turns', async (c) => {
-    const owner = requireWrite(c);
+    const owner = requirePilotWrite(c);
     await enforceRateLimit(owner, 'turn', 60, 60);
     const body = await readJsonObject(c);
     const text = typeof body.text === 'string' ? body.text.trim() : '';
@@ -346,7 +375,7 @@ export function createPersonalAgentRoutes(deps: PersonalAgentRoutesDeps): Hono<A
   });
 
   app.post('/sessions/:chatId/action', async (c) => {
-    const owner = requireWrite(c);
+    const owner = requirePilotWrite(c);
     const chatId = c.req.param('chatId');
     const body = await readJsonObject(c);
     const locale = resolveRequestLocale(c, body);

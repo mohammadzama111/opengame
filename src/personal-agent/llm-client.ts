@@ -26,6 +26,7 @@ import type {
   PersonalAgentOwner,
 } from './types.ts';
 import { DEFAULT_CLOUD_LLM_MODEL, discoverDefaultPilotModel } from './llm-client-helpers.ts';
+import { sanitizeRecalledTextForPrompt } from './security.ts';
 
 export { DEFAULT_CLOUD_LLM_MODEL, discoverDefaultPilotModel, resetDefaultPilotModelCacheForTests } from './llm-client-helpers.ts';
 
@@ -201,7 +202,8 @@ function safeParseArgs(raw: unknown): Record<string, unknown> {
 export function buildTurnUserContent(contextBlock: string, userText: string): string {
   const trimmedContext = contextBlock.trim();
   if (!trimmedContext) return userText;
-  return `<odi_context>\n${trimmedContext}\n</odi_context>\n\n${userText}`;
+  const safeContext = sanitizeRecalledTextForPrompt(trimmedContext).text;
+  return `<odi_context>\n${safeContext}\n</odi_context>\n\n${userText}`;
 }
 
 function buildCombinedSignal(

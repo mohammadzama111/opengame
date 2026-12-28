@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AuthContext } from '../src/contracts/auth.ts';
+import { CloudError, isCloudError } from '../src/contracts/errors.ts';
 import type {
   ManagedSessionDetail,
   ManagedSessionSummary,
@@ -16,6 +17,7 @@ import {
   BUSINESS_INSTRUCTIONS_BODY,
   buildBusinessInstructions,
 } from '../shared/super-agent-business-instructions.ts';
+import { createAmrGatedBrainPort } from '../src/personal-agent/amr-billing.ts';
 import {
   buildOdiContextBlock,
   buildOdiSystemInstructions,
@@ -805,4 +807,165 @@ test('Looper P2 #4: /use continuation branch forwards attachments and persona to
   assert.equal(fake.sendCalls[0]!.attachments?.[0]?.title, 'palette-ref.png');
   assert.ok(turn.assistantMessage.artifacts && turn.assistantMessage.artifacts.length === 1);
   assert.equal(turn.assistantMessage.artifacts?.[0]?.assetId, 'asset-use-1');
+});
+
+test('A6: gateway HTTP 401 UNAUTHORIZED after passing billing preflight is fatal, rolls back user message, and dispatches 0 workers', async () => {
+  const store = createMemoryPersonalAgentStore();
+  const fake = createFakeSessions();
+
+  const innerBrain = createHttpLlmBrainPort(
+    () => ({
+      provider: 'amr-gateway',
+      protocol: 'openai',
+      baseUrl: 'https://link.internal.test/v1',
+      apiKey: 'bad-internal-token',
+      model: 'deepseek-v4.1-flash',
+      hasExplicitModel: true,
+      authMode: 'internal-token',
+    }),
+    (async () => new Response(
+      JSON.stringify({ error: { code: 'invalid_internal_token', message: 'Invalid gateway token' } }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } },
+    )) as typeof fetch,
+    { cloudMode: true },
+  );
+
+  const gatedBrain = createAmrGatedBrainPort({
+    inner: innerBrain,
+    amrBaseUrl: 'https://amr.internal.test',
+    internalToken: 'valid-billing-token',
+    fetchImpl: (async () => new Response(
+      JSON.stringify({ allowed: true, plan: 'pro' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )) as typeof fetch,
+  });
+
+  const runtime = createPersonalAgentRuntime({
+    store,
+    sessions: fake.port,
+    publicOrigin: 'https://studio.example.com',
+    brain: gatedBrain,
+  });
+
+  await assert.rejects(
+    () => runtime.handleTurn(OWNER, { text: 'Build a vibrant retro arcade racer with neon tracks and synth soundtrack' }),
+    (err: unknown) => isCloudError(err)
+      && err.code === 'UNAUTHORIZED'
+      && err.status === 401
+      && err.details?.errorCode === 'CLOUD_MODEL_AUTH_FAILED',
+  );
+
+  assert.equal(fake.startAsyncCalls.length, 0, 'gateway 401 must never trigger deterministic worker dispatch');
+  assert.equal(fake.sendCalls.length, 0);
+  const page = await store.listMessagesPage(OWNER, { limit: 20 });
+  assert.equal(page.messages.length, 0, 'gateway 401 must roll back user message and persist 0 replies');
+});
+
+test('A7: prevents duplicate worker dispatch when synthesis returns empty text or throws non-fatal error after committed side effect, while still rethrowing fatal errors', async () => {
+  // 1. Synthesis returns empty text after sessions_dispatch -> 1 dispatch only, preserves chatId/links/dispatchedBackground
+  const storeEmpty = createMemoryPersonalAgentStore();
+  const fakeEmpty = createFakeSessions();
+  const brainEmpty: PersonalAgentBrainPort = {
+    async runTurn(req) {
+      await req.executeTool('sessions_dispatch', {
+        mode: 'new',
+        title: 'Sunset Poster',
+        prompt: 'Create a minimalist sunset coffee poster',
+      });
+      return { text: '   ', provider: 'mock' };
+    },
+  };
+  const runtimeEmpty = createPersonalAgentRuntime({
+    store: storeEmpty,
+    sessions: fakeEmpty.port,
+    publicOrigin: 'https://studio.example.com',
+    brain: brainEmpty,
+  });
+  const emptyRes = await runtimeEmpty.handleTurn(OWNER, {
+    text: 'Create a minimalist sunset coffee poster with crisp typography',
+  });
+  assert.equal(fakeEmpty.startAsyncCalls.length, 1, 'empty synthesis must not trigger a 2nd worker dispatch');
+  assert.equal(emptyRes.dispatchedBackground, true);
+  assert.equal(emptyRes.assistantMessage.activeWorkerChatId, 'chat-async-1');
+  assert.ok(emptyRes.assistantMessage.text.trim().length > 0);
+  assert.ok(emptyRes.assistantMessage.links?.some((l) => l.internalPath === '/agent/chat-async-1'));
+  assert.ok(emptyRes.assistantMessage.toolCalls?.some((c) => c.name === 'sessions_dispatch' && c.ok));
+
+  // 2. Synthesis throws non-fatal error on step 2 after sessions_dispatch -> 1 dispatch only, preserves outcome
+  const storeErr = createMemoryPersonalAgentStore();
+  const fakeErr = createFakeSessions();
+  const brainNonFatal: PersonalAgentBrainPort = {
+    async runTurn(req) {
+      await req.executeTool('sessions_dispatch', {
+        mode: 'new',
+        title: 'Neon Poster',
+        prompt: 'Create a neon city poster',
+      });
+      throw new Error('Transient stream drop during final synthesis');
+    },
+  };
+  const runtimeErr = createPersonalAgentRuntime({
+    store: storeErr,
+    sessions: fakeErr.port,
+    publicOrigin: 'https://studio.example.com',
+    brain: brainNonFatal,
+  });
+  const errRes = await runtimeErr.handleTurn(OWNER, {
+    text: 'Create a neon city poster with rain reflections',
+  });
+  assert.equal(fakeErr.startAsyncCalls.length, 1, 'non-fatal synthesis failure must not spawn a 2nd worker');
+  assert.equal(errRes.dispatchedBackground, true);
+  assert.equal(errRes.assistantMessage.activeWorkerChatId, 'chat-async-1');
+  assert.ok(errRes.assistantMessage.links?.some((l) => l.internalPath === '/agent/chat-async-1'));
+
+  // 3. Committed non-dispatch side effect (memory_remember) followed by empty synthesis does not fall back to deterministic task spawn
+  const storeMem = createMemoryPersonalAgentStore();
+  const fakeMem = createFakeSessions();
+  const brainMemEmpty: PersonalAgentBrainPort = {
+    async runTurn(req) {
+      await req.executeTool('memory_remember', {
+        scope: 'user_profile',
+        key: 'brand_tone',
+        content: 'Clean Swiss editorial',
+      });
+      return { text: '' };
+    },
+  };
+  const runtimeMem = createPersonalAgentRuntime({
+    store: storeMem,
+    sessions: fakeMem.port,
+    publicOrigin: 'https://studio.example.com',
+    brain: brainMemEmpty,
+  });
+  const memRes = await runtimeMem.handleTurn(OWNER, {
+    text: 'Create a note remembering our brand tone is Clean Swiss editorial',
+  });
+  assert.equal(fakeMem.startAsyncCalls.length, 0, 'committed memory side effect must not fall back into deterministic task spawn');
+  assert.ok(memRes.assistantMessage.text.includes('brand_tone'));
+  assert.ok(memRes.assistantMessage.toolCalls?.some((c) => c.name === 'memory_upsert' && c.ok));
+
+  // 4. Fatal error thrown after a committed side effect is STILL rethrown (never swallowed)
+  const storeFatal = createMemoryPersonalAgentStore();
+  const fakeFatal = createFakeSessions();
+  const brainFatalAfterSideEffect: PersonalAgentBrainPort = {
+    async runTurn(req) {
+      await req.executeTool('sessions_dispatch', {
+        mode: 'new',
+        title: 'Fatal After Dispatch',
+        prompt: 'Create a neon icon set',
+      });
+      throw new CloudError('UNAUTHORIZED', 'Gateway token expired mid-turn', { status: 401 });
+    },
+  };
+  const runtimeFatal = createPersonalAgentRuntime({
+    store: storeFatal,
+    sessions: fakeFatal.port,
+    publicOrigin: 'https://studio.example.com',
+    brain: brainFatalAfterSideEffect,
+  });
+  await assert.rejects(
+    () => runtimeFatal.handleTurn(OWNER, { text: 'Create a neon icon set for our app' }),
+    (err: unknown) => isCloudError(err) && err.code === 'UNAUTHORIZED',
+  );
+  assert.equal(fakeFatal.startAsyncCalls.length, 1);
 });

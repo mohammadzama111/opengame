@@ -27,9 +27,8 @@ import {
   type PersonalAgentTurnInput,
   type PersonalAgentTurnResponse,
 } from '../../shared/personal-agent.ts';
-import { isCloudError } from '../contracts/errors.ts';
 import { estimateTokens } from './archive-search.ts';
-import { runOdiBrainTurn, type OdiBrainTurnOptions } from './brain.ts';
+import { isFatalBrainError, runOdiBrainTurn, type OdiBrainTurnOptions } from './brain.ts';
 import { generateProactiveBriefs } from './briefs.ts';
 import { formatPaTemplate, paRuntimeMessages } from './i18n.ts';
 import { buildMemoryDigest } from './memory-digest.ts';
@@ -111,18 +110,6 @@ export type PersonalAgentRuntimeDeps = {
 
 function ownerKey(owner: PersonalAgentOwner): string {
   return `${owner.workspaceId}::${owner.ownerId}`;
-}
-
-function isFatalBrainError(err: unknown): boolean {
-  if (!isCloudError(err)) return false;
-  if (err.details?.billingGate === 'amr_preflight') return true;
-  if (err.details?.guardrail === 'cloud_llm_direct_key_forbidden') return true;
-  return (
-    err.code === 'QUOTA_EXCEEDED'
-    || err.code === 'FORBIDDEN'
-    || err.code === 'RATE_LIMITED'
-    || err.code === 'SERVICE_UNAVAILABLE'
-  );
 }
 
 export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
@@ -326,7 +313,10 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
       requestId?: string;
     },
   ): Promise<PersonalAgentTurnResponse & { workerResult?: ChannelSuperAgentTurnResult; command?: string; dispatchedBackground?: boolean }> {
-    const text = input.text.trim();
+    const rawText = input.text.trim();
+    const cleanCmd = channelOpts?.command?.trim().replace(/^\/+/, '');
+    const cleanCmdArgs = channelOpts?.commandArgs?.trim();
+    const text = rawText || (cleanCmd ? `/${cleanCmd}${cleanCmdArgs ? ` ${cleanCmdArgs}` : ''}` : '');
     if (!text) {
       throw new Error('Message text is required.');
     }
@@ -413,6 +403,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
       };
       const isExplicitSlash = Boolean(channelOpts?.command) || Boolean(parseSlash(text));
       let outcome: Awaited<ReturnType<typeof executeIntent>> | null = null;
+      let brainDispatchedWorker = false;
 
       if (!isExplicitSlash && deps.brain) {
         try {
@@ -442,8 +433,11 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
             source,
             autoSavedMemories: autoSaved,
             turnOptions,
-            dispatchWorkerTask: (dispatchOwner, dispatchParams, dispatchSource, dispatchOpts) =>
-              dispatchWorkerTask(commandDeps, dispatchOwner, dispatchParams, dispatchSource, dispatchOpts),
+            dispatchWorkerTask: async (dispatchOwner, dispatchParams, dispatchSource, dispatchOpts) => {
+              const dispatched = await dispatchWorkerTask(commandDeps, dispatchOwner, dispatchParams, dispatchSource, dispatchOpts);
+              brainDispatchedWorker = true;
+              return dispatched;
+            },
             archiveInfo,
             compactContext: async (focus?: string) => {
               const res = await archiveCtrl.runCompactionCore(owner, {
@@ -461,67 +455,87 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
             },
           });
         } catch (err) {
-          // Billing preflight denials and cloud LLM security guardrails must fail closed (0 fallback / 0 worker spawns).
-          // Roll back the eagerly appended user message so fatal rejections never leave orphan turns persisted.
+          // Billing preflight denials, gateway auth failures, and cloud LLM security guardrails must fail closed (0 fallback / 0 worker spawns).
+          // Roll back the eagerly appended user message when no worker was dispatched so fatal rejections never leave orphan turns persisted.
           if (isFatalBrainError(err)) {
-            await deps.store.deleteMessage(owner, userMessage.id).catch((delErr) => {
-              // fail-open: preserve the original fatal error even if cleanup fails
-              void delErr;
-            });
+            if (!brainDispatchedWorker) {
+              await deps.store.deleteMessage(owner, userMessage.id).catch((delErr) => {
+                // fail-open: preserve the original fatal error even if cleanup fails
+                void delErr;
+              });
+            }
             throw err;
           }
-          console.warn('[personal-agent] Brain turn failed, falling back to deterministic router:', err instanceof Error ? err.message : err);
+          if (brainDispatchedWorker) {
+            console.warn('[personal-agent] Brain turn failed after worker dispatch; skipping deterministic fallback:', err instanceof Error ? err.message : err);
+          } else {
+            console.warn('[personal-agent] Brain turn failed, falling back to deterministic router:', err instanceof Error ? err.message : err);
+          }
           outcome = null;
         }
       }
 
       if (!outcome) {
-        const liveProfile = await deps.store.getProfile(owner);
-        const recentPage = !isExplicitSlash
-          ? (await deps.store.listMessagesPage(owner, { limit: 4 })).messages
-          : [];
-        const recentAssistantAskedClarify = !isExplicitSlash && Boolean(
-          recentPage
-            .slice(0, -1)
-            .toReversed()
-            .find((m) => m.role === 'assistant')?.text.match(/确认两个关键方向|quickly lock two details/),
-        );
-        const rawIntent = recentAssistantAskedClarify
-          ? {
-              kind: 'run_task' as const,
-              prompt: `${recentPage.filter((m) => m.role === 'user').slice(-2, -1)[0]?.text ?? ''}\n${text}`.trim(),
-            }
-          : detectIntent(text, channelOpts?.command, channelOpts?.commandArgs, {
-              hasActiveSession: Boolean(liveProfile.activeWorkerChatId),
-              hasAttachments: Boolean(channelOpts?.attachments && channelOpts.attachments.length > 0),
-              replyToWorker: Boolean(replyTarget?.source.workerChatId || replyTarget?.activeWorkerChatId),
-            });
-        const intent: DetectedIntent = !recentAssistantAskedClarify && rawIntent.kind === 'run_task' && autoSaved.length > 0 && !looksLikeTaskRequest(text)
-          ? { kind: 'casual_chat', text }
-          : rawIntent;
-
-        if (intent.kind === 'casual_chat') {
-          const [sessionsList, memList] = await Promise.all([
-            deps.sessions.listSessions(owner),
-            deps.store.listMemories(owner),
-          ]);
+        if (brainDispatchedWorker) {
+          const liveProfile = await deps.store.getProfile(owner);
           outcome = {
-            text: buildFriendlyChatReply(text, autoSaved, sessionsList.length, memList.length, liveProfile.name || DEFAULT_PERSONAL_AGENT_NAME),
+            text: formatPaTemplate(
+              paRuntimeMessages(hasChineseChars(text)).startedInBackground,
+              { title: liveProfile.activeWorkerChatId?.slice(0, 8) || 'task' },
+            ),
             toolCalls: [],
             links: [],
             actions: [],
             activeWorkerChatId: liveProfile.activeWorkerChatId,
           };
         } else {
-          outcome = await executeIntent(
-            commandDeps,
-            owner,
-            intent.kind === 'run_task' && replyTo
-              ? { ...intent, prompt: reasoningText }
-              : intent,
-            source,
-            turnOptions,
+          const liveProfile = await deps.store.getProfile(owner);
+          const recentPage = !isExplicitSlash
+            ? (await deps.store.listMessagesPage(owner, { limit: 4 })).messages
+            : [];
+          const recentAssistantAskedClarify = !isExplicitSlash && Boolean(
+            recentPage
+              .slice(0, -1)
+              .toReversed()
+              .find((m) => m.role === 'assistant')?.text.match(/确认两个关键方向|quickly lock two details/),
           );
+          const rawIntent = recentAssistantAskedClarify
+            ? {
+                kind: 'run_task' as const,
+                prompt: `${recentPage.filter((m) => m.role === 'user').slice(-2, -1)[0]?.text ?? ''}\n${text}`.trim(),
+              }
+            : detectIntent(text, channelOpts?.command, channelOpts?.commandArgs, {
+                hasActiveSession: Boolean(liveProfile.activeWorkerChatId),
+                hasAttachments: Boolean(channelOpts?.attachments && channelOpts.attachments.length > 0),
+                replyToWorker: Boolean(replyTarget?.source.workerChatId || replyTarget?.activeWorkerChatId),
+              });
+          const intent: DetectedIntent = !recentAssistantAskedClarify && rawIntent.kind === 'run_task' && autoSaved.length > 0 && !looksLikeTaskRequest(text)
+            ? { kind: 'casual_chat', text }
+            : rawIntent;
+
+          if (intent.kind === 'casual_chat') {
+            const [sessionsList, memList] = await Promise.all([
+              deps.sessions.listSessions(owner),
+              deps.store.listMemories(owner),
+            ]);
+            outcome = {
+              text: buildFriendlyChatReply(text, autoSaved, sessionsList.length, memList.length, liveProfile.name || DEFAULT_PERSONAL_AGENT_NAME),
+              toolCalls: [],
+              links: [],
+              actions: [],
+              activeWorkerChatId: liveProfile.activeWorkerChatId,
+            };
+          } else {
+            outcome = await executeIntent(
+              commandDeps,
+              owner,
+              intent.kind === 'run_task' && replyTo
+                ? { ...intent, prompt: reasoningText }
+                : intent,
+              source,
+              turnOptions,
+            );
+          }
         }
       }
       const assistantMessage = await deps.store.appendMessage(owner, {

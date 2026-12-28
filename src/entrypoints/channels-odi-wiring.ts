@@ -3,7 +3,7 @@ import type { Redis } from 'ioredis';
 import type { AmrIdentityClient } from '../auth/amr-identity.ts';
 import type { AmrPilotSession } from '../auth/amr-pilot-auth.ts';
 import type { AuthEnv } from '../auth/middleware.ts';
-import type { AuthKeyValueCache, AuthStore } from '../auth/store.ts';
+import { intersectScopesWithRole, type AuthKeyValueCache, type AuthStore } from '../auth/store.ts';
 import {
   createCloudChannelAdapters,
   type CloudChannelBridgePort,
@@ -40,17 +40,19 @@ import type {
   ChannelStorePort,
   ChannelSuperAgentRunner,
 } from '../channels/types.ts';
-import type { AuthContext } from '../contracts/auth.ts';
+import { hasMinRole, hasScope, type AuthContext } from '../contracts/auth.ts';
+import { CloudError } from '../contracts/errors.ts';
 import type { Database } from '../db/client.ts';
 import type { RateLimiter } from '../infra/redis.ts';
 import { createPgPersonalAgentStore } from '../personal-agent/pg-store.ts';
 import { createPersonalAgentRoutes } from '../personal-agent/routes.ts';
 import { createPersonalAgentRuntime, type PersonalAgentRuntime } from '../personal-agent/runtime.ts';
+import { getPatPilotCaller } from '../personal-agent/security.ts';
 import type { PersonalAgentBrainPort, PersonalAgentStorePort } from '../personal-agent/types.ts';
 import type { AssetLibraryService } from '../services/asset-library-service.ts';
 import type { CloudDataOwner } from '../../shared/cloud-data-dir.ts';
 import { amrPilotSession } from '../auth/cloud-pilot-session.ts';
-import { PAT_PILOT_SESSION_PREFIX } from '../auth/session.ts';
+import { amrPilotPatSessionKey, PAT_PILOT_SESSION_PREFIX } from '../auth/session.ts';
 import { parseChannelPilotSessionKey } from '../channels/cloud-runtime-helpers.ts';
 
 export type { CloudChannelBridgePort };
@@ -92,6 +94,7 @@ export interface ChannelsOdiApiDeps {
   readonly personalAgentStore?: PersonalAgentStorePort;
   readonly personalAgentBrain?: PersonalAgentBrainPort;
   readonly resolveChannelSession?: (owner: { workspaceId: string; ownerId: string }, channelId: string) => AmrPilotSession | undefined;
+  readonly resolvePatPilotSession?: (tokenId: string) => AmrPilotSession;
 }
 
 export interface ChannelsOdiApiServices {
@@ -113,6 +116,7 @@ export type CreateChannelsAndOdiWiringInput = {
   deps: ChannelsOdiApiDeps;
   config: ChannelCipherConfig & {
     AUTH_MODE: AuthContext['authMode'];
+    PAT_AUTH_ENABLED?: boolean;
     AMR_API_INTERNAL_URL?: string;
     OPENDESIGN_API_URL?: string;
     OPENDESIGN_INTERNAL_API_TOKEN?: string;
@@ -128,7 +132,7 @@ export type CreateChannelsAndOdiWiringInput = {
   defaultFetch: typeof fetch;
   cloudBridgeEnabled: boolean;
   loadBridge: () => Promise<CloudChannelBridgePort>;
-  authStore: Pick<AuthStore, 'findMembership'>;
+  authStore: Pick<AuthStore, 'findMembership'> & Partial<Pick<AuthStore, 'findActivePatById'>>;
   assets: Pick<AssetLibraryService, 'openAssetVersionFile'>
     & Partial<Pick<AssetLibraryService, 'getAssetVersionMetadata' | 'openAssetThumbnail'>>;
   publishApprovals: CloudPublishApprovalPort;
@@ -185,14 +189,63 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
       })
     : undefined;
 
+  const createPatBoundPilotSession = (
+    owner: { workspaceId: string; ownerId: string },
+    tokenId: string,
+  ): AmrPilotSession => {
+    if (deps.resolvePatPilotSession) {
+      return deps.resolvePatPilotSession(tokenId);
+    }
+    return {
+      key: amrPilotPatSessionKey(tokenId),
+      async readIdentity() {
+        if (!config.PAT_AUTH_ENABLED) return null;
+        if (!input.authStore.findActivePatById) return null;
+        const pat = await input.authStore.findActivePatById(tokenId);
+        if (!pat || pat.workspaceId !== owner.workspaceId || pat.userId !== owner.ownerId) {
+          return null;
+        }
+        const membership = await input.authStore.findMembership(pat.workspaceId, pat.userId);
+        if (!membership || !hasMinRole(membership, 'editor')) return null;
+        const effectiveScopes = intersectScopesWithRole(pat.scopes, membership.role);
+        const scopeCtx = { scopes: effectiveScopes };
+        if (!hasScope(scopeCtx, 'projects:write') || !hasScope(scopeCtx, 'mcp:tools')) {
+          return null;
+        }
+        if (!ownerIdentityResolver) return 'unknown';
+        const identity = await ownerIdentityResolver({
+          workspaceId: pat.workspaceId,
+          ownerId: pat.userId,
+        });
+        if (!identity || identity.effectiveWriteAccess !== 'writable') {
+          return null;
+        }
+        return {
+          actor: identity.appUserId,
+          workspace: identity.externalWorkspaceId,
+        };
+      },
+    };
+  };
+
   const cloudChannelAdapters = createCloudChannelAdapters({
     cloudBridgeEnabled: input.cloudBridgeEnabled,
     loadBridge: input.loadBridge,
-    resolveChannelSession: deps.resolveChannelSession ?? (
-      ownerIdentityResolver
-        ? (owner) => createOwnerPilotSession(owner, ownerIdentityResolver)
-        : () => undefined
-    ),
+    resolveChannelSession: (owner, channelId) => {
+      const patCaller = getPatPilotCaller(owner);
+      if (patCaller) {
+        if (!config.PAT_AUTH_ENABLED) {
+          throw new CloudError('FORBIDDEN', 'PAT access to Personal Agent Pilot execution is disabled.', { status: 403 });
+        }
+        return createPatBoundPilotSession(owner, patCaller.tokenId);
+      }
+      if (deps.resolveChannelSession) {
+        return deps.resolveChannelSession(owner, channelId);
+      }
+      return ownerIdentityResolver
+        ? createOwnerPilotSession(owner, ownerIdentityResolver)
+        : undefined;
+    },
     resolveTrackingActor: async () => undefined,
     authStore: input.authStore,
     authMode: config.AUTH_MODE,
@@ -345,6 +398,7 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
         auth: authWithWelcome,
         rateLimiter,
         forceRedactSecrets: true,
+        patAuthEnabled: Boolean(config.PAT_AUTH_ENABLED),
       });
       app.route('/motion-api/personal-agent', personalAgentRouter);
       app.route('/cloud-api/personal-agent', personalAgentRouter);

@@ -18,6 +18,7 @@ import type {
   PersonalAgentToolCallSummary,
 } from '../../shared/personal-agent.ts';
 import { PA_LABELS } from './i18n.ts';
+import { sanitizeRecalledTextForPrompt } from './security.ts';
 import type {
   ChannelDeployPort,
   ChannelDeployResult,
@@ -55,16 +56,17 @@ export type MetaToolResult<T> = {
 
 function renderMemoryPromptBlock(memories: readonly PersonalAgentMemoryItem[]): string {
   if (memories.length === 0) return '';
+  const esc = (raw: string): string => sanitizeRecalledTextForPrompt(raw).text;
   const profile = memories.filter((m) => m.scope === 'user_profile');
   const working = memories.filter((m) => m.scope === 'working_memory');
   const lines: string[] = ['<personal_agent_memory>'];
   if (profile.length > 0) {
     lines.push('User profile:');
-    for (const item of profile) lines.push(`- ${item.key}: ${item.content}`);
+    for (const item of profile) lines.push(`- ${esc(item.key)}: ${esc(item.content)}`);
   }
   if (working.length > 0) {
     lines.push('Working notes:');
-    for (const item of working) lines.push(`- ${item.key}: ${item.content}`);
+    for (const item of working) lines.push(`- ${esc(item.key)}: ${esc(item.content)}`);
   }
   lines.push('</personal_agent_memory>');
   return lines.join('\n');
@@ -75,15 +77,17 @@ export function buildWorkerHiddenInstructions(
   platform?: ChannelPlatform,
   persona?: string,
 ): string {
+  const safePlatform = platform ? sanitizeRecalledTextForPrompt(String(platform)).text : undefined;
   const parts = [
-    platform
-      ? `You are executing a delegated task from the user's Personal Agent (origin: ${platform}).`
+    safePlatform
+      ? `You are executing a delegated task from the user's Personal Agent (origin: ${safePlatform}).`
       : "You are executing a delegated task from the user's Personal Agent.",
     'Complete the deliverable cleanly using available studio MCP tools and present outputs with opendesign_present.',
     'Keep final replies concise and actionable so the Personal Agent can summarize them back to the user.',
   ];
   if (persona?.trim()) {
-    parts.push(`<personal_agent_persona>\n${persona.trim().slice(0, 1200)}\n</personal_agent_persona>`);
+    const safePersona = sanitizeRecalledTextForPrompt(persona.trim()).text.slice(0, 1200);
+    parts.push(`<personal_agent_persona>\n${safePersona}\n</personal_agent_persona>`);
   }
   const memoryBlock = renderMemoryPromptBlock(memories);
   if (memoryBlock) parts.push(memoryBlock);
@@ -431,13 +435,23 @@ export async function toolSessionsControl(
     };
   }
   const detail = await ctx.sessions.inspectSession(ctx.owner, input.chatId);
-  const targetApproval = input.approvalId
-    ? detail?.approvals.find((a) => a.id === input.approvalId) ?? detail?.approvals[0]
+  const requestedApprovalId = input.approvalId?.trim() || undefined;
+  const targetApproval = requestedApprovalId
+    ? detail?.approvals.find((a) => a.id === requestedApprovalId)
     : detail?.approvals[0];
   if (!targetApproval) {
     return {
-      data: { ok: false, message: 'No pending approval found for that session.' },
-      toolCall: { name: 'sessions_control', summary: 'No pending approval', ok: false },
+      data: {
+        ok: false,
+        message: requestedApprovalId
+          ? 'That approval request is no longer pending or has already been resolved.'
+          : 'No pending approval found for that session.',
+      },
+      toolCall: {
+        name: 'sessions_control',
+        summary: requestedApprovalId ? 'Stale approval ID' : 'No pending approval',
+        ok: false,
+      },
     };
   }
   const accepted = input.action === 'approve';

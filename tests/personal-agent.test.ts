@@ -30,7 +30,7 @@ import {
 } from '../src/personal-agent/llm-client.ts';
 import { buildMemoryDigest } from '../src/personal-agent/memory-digest.ts';
 import { createMemoryPersonalAgentStore } from '../src/personal-agent/memory-store.ts';
-import { buildSessionLinks } from '../src/personal-agent/meta-tools.ts';
+import { buildSessionLinks, toolSessionsControl } from '../src/personal-agent/meta-tools.ts';
 import { createPersonalAgentRoutes } from '../src/personal-agent/routes.ts';
 import { createPersonalAgentRuntime } from '../src/personal-agent/runtime.ts';
 import {
@@ -1494,4 +1494,133 @@ test('Web Odi billing preflight forwards full AMR 4-tuple and prefers OPENDESIGN
   const llmCall = wiringFetches.find((f) => f.url.includes('link.internal.test'));
   assert.ok(llmCall, 'Must call AMR Link LLM endpoint');
   assert.equal(llmCall.velaUserId, 'oidc-sub-web-1', 'Must forward authUserId (not local ownerId) in x-vela-user-id');
+});
+
+test('A3: toolSessionsControl rejects stale explicit approvalId without mutating newer pending approval', async () => {
+  const store = createMemoryPersonalAgentStore();
+  const fake = createFakeSessions();
+  fake.details.get('chat-vid-2')!.approvals = [{
+    id: 'approval-new',
+    title: 'Generate newer 4K trailer',
+    target: 'video-gen',
+    estimatedCredits: 25,
+  }];
+
+  let answerCalls = 0;
+  const originalAnswer = fake.port.answerSessionApproval.bind(fake.port);
+  fake.port.answerSessionApproval = async (owner, chatId, approvalId, accepted) => {
+    answerCalls += 1;
+    return originalAnswer(owner, chatId, approvalId, accepted);
+  };
+
+  // Direct meta-tool call with stale approval ID must fail cleanly with 0 mutations.
+  const staleMeta = await toolSessionsControl(
+    { owner: OWNER, store, sessions: fake.port, publicOrigin: 'https://studio.example.com' },
+    { chatId: 'chat-vid-2', action: 'approve', approvalId: 'approval-old' },
+  );
+  assert.equal(staleMeta.data.ok, false);
+  assert.equal(staleMeta.toolCall.ok, false);
+  assert.match(staleMeta.data.message, /no longer pending|resolved/i);
+  assert.equal(answerCalls, 0);
+  assert.equal(fake.details.get('chat-vid-2')!.approvals[0]?.id, 'approval-new');
+
+  // Slash command and session action with stale approval ID also refuse to approve approval-new.
+  const runtime = createPersonalAgentRuntime({
+    store,
+    sessions: fake.port,
+    publicOrigin: 'https://studio.example.com',
+  });
+  const slashRes = await runtime.handleTurn(OWNER, { text: '/approve #2 approval-old' });
+  assert.equal(answerCalls, 0);
+  assert.match(slashRes.assistantMessage.text, /no longer pending|resolved/i);
+
+  await runtime.runSessionAction(OWNER, 'chat-vid-2', { action: 'reject', approvalId: 'approval-old' });
+  assert.equal(answerCalls, 0);
+
+  // Explicit matching approval ID succeeds.
+  const validRes = await runtime.handleTurn(OWNER, { text: '/approve #2 approval-new' });
+  assert.equal(answerCalls, 1);
+  assert.equal(fake.getApprovedRecord()?.approvalId, 'approval-new');
+  assert.equal(fake.getApprovedRecord()?.accepted, true);
+  assert.match(validRes.assistantMessage.text, /Approved/);
+});
+
+test('A18: runtime handleTurn accepts action-only channel turns when channelOpts.command is set with empty text', async () => {
+  const store = createMemoryPersonalAgentStore();
+  const fake = createFakeSessions();
+  const runtime = createPersonalAgentRuntime({
+    store,
+    sessions: fake.port,
+    publicOrigin: 'https://studio.example.com',
+  });
+
+  // Action-only button interaction (empty text + explicit command & args) must not throw.
+  const channelRes = await runtime.channelPort.handleChannelTurn(OWNER, {
+    channelId: 'ch-discord',
+    channelName: 'Discord DM',
+    platform: 'discord',
+    senderId: 'user-owner',
+    text: '',
+    command: 'approve',
+    commandArgs: 'chat-vid-2 apr-1',
+    allowWebDeploy: true,
+    requireDeployApproval: true,
+  });
+  assert.equal(channelRes.command, 'approve');
+  assert.equal(fake.getApprovedRecord()?.chatId, 'chat-vid-2');
+  assert.equal(fake.getApprovedRecord()?.approvalId, 'apr-1');
+  assert.equal(fake.getApprovedRecord()?.accepted, true);
+
+  // Truly empty text with no command still throws.
+  await assert.rejects(
+    () => runtime.handleTurn(OWNER, { text: '   ' }),
+    /Message text is required\./,
+  );
+});
+
+test('B7: brain workspace_publish returns error on unresolved explicit target instead of falling back to focused project', async () => {
+  const store = createMemoryPersonalAgentStore();
+  await store.updateProfile(OWNER, { activeWorkerChatId: 'chat-game-1' });
+  const fake = createFakeSessions();
+  let publishCalls = 0;
+  let capturedToolResult: { ok: boolean; output: unknown } | null = null;
+
+  const deploy: ChannelDeployPort = {
+    async publishProject(_owner, input) {
+      publishCalls += 1;
+      return {
+        status: 'published',
+        targetKind: input.targetKind,
+        projectId: input.projectId,
+        url: `https://live.example.com/${input.projectId}`,
+      };
+    },
+    async stopPublication(_owner, input) {
+      return { status: 'stopped', targetKind: input.targetKind, projectId: input.projectId };
+    },
+    async getPublicationStatus(_owner, input) {
+      return { status: 'not_published', targetKind: input.targetKind, projectId: input.projectId };
+    },
+  };
+
+  const brain: PersonalAgentBrainPort = {
+    async runTurn(req) {
+      capturedToolResult = await req.executeTool('workspace_publish', { target: 'nonexistent-project-xyz' });
+      return { text: 'That target does not exist.' };
+    },
+  };
+
+  const runtime = createPersonalAgentRuntime({
+    store,
+    sessions: fake.port,
+    deploy,
+    publicOrigin: 'https://studio.example.com',
+    brain,
+  });
+
+  const turn = await runtime.handleTurn(OWNER, { text: 'Publish nonexistent-project-xyz' });
+  assert.equal(publishCalls, 0, 'unresolved explicit target must never publish the focused project');
+  assert.equal(capturedToolResult?.ok, false);
+  assert.match(String((capturedToolResult?.output as { error?: string })?.error ?? ''), /Could not find/i);
+  assert.equal(turn.assistantMessage.toolCalls?.[0]?.ok, false);
 });

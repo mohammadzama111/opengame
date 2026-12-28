@@ -18,6 +18,7 @@ import type {
   PersonalAgentScheduleKind,
   PersonalAgentToolCallSummary,
 } from '../../shared/personal-agent.ts';
+import { isCloudError } from '../contracts/errors.ts';
 import {
   ODI_BRAIN_TOOLS,
   buildOdiContextBlock,
@@ -68,6 +69,19 @@ export {
 };
 
 const MAX_TOOL_CALLS_PER_TURN = 8;
+
+export function isFatalBrainError(err: unknown): boolean {
+  if (!isCloudError(err)) return false;
+  if (err.details?.billingGate === 'amr_preflight') return true;
+  if (err.details?.guardrail === 'cloud_llm_direct_key_forbidden') return true;
+  return (
+    err.code === 'QUOTA_EXCEEDED'
+    || err.code === 'FORBIDDEN'
+    || err.code === 'UNAUTHORIZED'
+    || err.code === 'RATE_LIMITED'
+    || err.code === 'SERVICE_UNAVAILABLE'
+  );
+}
 
 export type WorkerDispatchParams = {
   mode: 'new' | 'continue';
@@ -231,7 +245,51 @@ export async function runOdiBrainTurn(params: {
   let dispatchedBackground = false;
   let pendingAttachments = turnOptions.attachments;
   let execCount = 0;
+  let hasCommittedSideEffect = false;
+  let lastDispatch: {
+    mode: WorkerDispatchOutcome['mode'];
+    title: string;
+    state: string;
+    assistantText?: string;
+    error?: string;
+    isContinue: boolean;
+  } | null = null;
+  const committedSummaries: string[] = [];
   const runtimeCopy = paRuntimeMessages(/[\u4e00-\u9fff]/.test(userText));
+
+  const buildCommittedFallbackOutcome = (): OdiBrainTurnOutcome => {
+    let text = '';
+    if (lastDispatch) {
+      if (lastDispatch.mode === 'started_in_background') {
+        text = formatPaTemplate(
+          lastDispatch.isContinue ? runtimeCopy.continueInBackground : runtimeCopy.startedInBackground,
+          { title: lastDispatch.title },
+        );
+      } else {
+        text = lastDispatch.assistantText?.trim()
+          || (lastDispatch.error
+            ? `Task error: ${lastDispatch.error}`
+            : lastDispatch.isContinue
+              ? `Continued "${lastDispatch.title}" (${lastDispatch.state}).`
+              : `Completed "${lastDispatch.title}" (${lastDispatch.state}).`);
+      }
+    } else if (committedSummaries.length > 0) {
+      text = committedSummaries.join('\n');
+    } else {
+      text = 'Completed your requested action.';
+    }
+    const dedupedArtifacts = dedupeArtifacts(artifacts);
+    return {
+      text,
+      toolCalls,
+      links: dedupeLinks(links),
+      ...(dedupedArtifacts.length > 0 ? { artifacts: dedupedArtifacts } : {}),
+      actions: dedupeActions(actions),
+      activeWorkerChatId,
+      workerResult,
+      ...(dispatchedBackground ? { dispatchedBackground: true } : {}),
+    };
+  };
 
   const emitProgress = async (step: string, phase: PersonalAgentProgressEvent['phase'] = 'tool') => {
     if (!turnOptions.onProgress) return;
@@ -393,6 +451,15 @@ export async function runOdiBrainTurn(params: {
           source,
           { ...turnOptions, attachments: dispatchAttachments },
         );
+        hasCommittedSideEffect = true;
+        lastDispatch = {
+          mode: dispatched.mode,
+          title: dispatched.title,
+          state: dispatched.state,
+          assistantText: dispatched.assistantText,
+          error: dispatched.error,
+          isContinue: Boolean(chatId),
+        };
         activeWorkerChatId = dispatched.chatId;
         liveProfile = { ...liveProfile, activeWorkerChatId: dispatched.chatId };
         if (dispatched.mode === 'started_in_background') {
@@ -437,6 +504,8 @@ export async function runOdiBrainTurn(params: {
         }
         if (action === 'focus') {
           await metaCtx.store.updateProfile(owner, { activeWorkerChatId: resolved.chatId });
+          hasCommittedSideEffect = true;
+          committedSummaries.push(`Focused "${resolved.title}".`);
           activeWorkerChatId = resolved.chatId;
           liveProfile = { ...liveProfile, activeWorkerChatId: resolved.chatId };
           toolCalls.push({ name: 'sessions_control', summary: `Focused ${resolved.title.slice(0, 28)}`, ok: true });
@@ -448,6 +517,10 @@ export async function runOdiBrainTurn(params: {
           if (!newTitle) return { ok: false, output: { error: 'title is required for rename.' } };
           const res = await toolSessionsRename(metaCtx, resolved.chatId, newTitle);
           toolCalls.push(res.toolCall);
+          if (res.data) {
+            hasCommittedSideEffect = true;
+            committedSummaries.push(`Renamed session to "${newTitle}".`);
+          }
           links.push(...buildSessionLinks(resolved.chatId, metaCtx.publicOrigin));
           return { ok: res.data, output: { chatId: resolved.chatId, renamed: res.data, title: newTitle } };
         }
@@ -457,6 +530,14 @@ export async function runOdiBrainTurn(params: {
           approvalId: asString(args.approvalId),
         });
         toolCalls.push(res.toolCall);
+        if (res.data.ok) {
+          hasCommittedSideEffect = true;
+          committedSummaries.push(
+            res.data.turnResult?.assistantText?.trim()
+              ? `${res.data.message}\n\n${res.data.turnResult.assistantText.trim()}`
+              : res.data.message,
+          );
+        }
         if (res.data.turnResult) {
           workerResult = res.data.turnResult;
           const mappedArtifacts = mapArtifactsForMessage(res.data.turnResult.artifacts, res.data.turnResult.assistantText);
@@ -481,7 +562,20 @@ export async function runOdiBrainTurn(params: {
           return { ok: false, output: { error: 'Publishing is disabled for this channel. Enable Web Deploy in channel settings.' } };
         }
         const target = asString(args.target);
-        const resolved = target ? await resolveSessionTarget(metaCtx, target) : null;
+        let resolved = target ? await resolveSessionTarget(metaCtx, target) : null;
+        if (target && !resolved) {
+          const allSessions = await metaCtx.sessions.listSessions(owner);
+          resolved = allSessions.find((s) => s.latestProjectId === target) ?? null;
+        }
+        if (target && !resolved) {
+          toolCalls.push({ name: 'workspace_publish', summary: 'Target not found', ok: false });
+          return {
+            ok: false,
+            output: {
+              error: `Could not find session or project "${target}". Specify a valid session from sessions_list before publishing.`,
+            },
+          };
+        }
         const rawKind = asString(args.targetKind);
         const targetKind: ChannelDeployTargetKind | undefined =
           rawKind === 'game' || rawKind === 'design' || rawKind === 'motion' ? rawKind : undefined;
@@ -494,6 +588,10 @@ export async function runOdiBrainTurn(params: {
         toolCalls.push(res.toolCall);
         const data = res.data;
         if (data.status === 'published') {
+          hasCommittedSideEffect = true;
+          committedSummaries.push(
+            `Published ${data.targetKind} live.${data.url ? `\n${data.url}` : ''}`,
+          );
           if (data.url) links.push({ label: 'Open live link', url: data.url });
           await metaCtx.store.upsertActivity(owner, {
             kind: 'publish',
@@ -504,6 +602,11 @@ export async function runOdiBrainTurn(params: {
             platform: source.platform,
           });
           return { ok: true, output: { status: 'published', targetKind: data.targetKind, url: data.url } };
+        }
+        if (data.status === 'approval_required') {
+          hasCommittedSideEffect = true;
+          committedSummaries.push(data.message || `Approval required to publish ${data.targetKind}.`);
+          if (data.approvalUrl) links.push({ label: 'Confirm publish', url: data.approvalUrl });
         }
         return {
           ok: data.status === 'approval_required',
@@ -525,6 +628,8 @@ export async function runOdiBrainTurn(params: {
           return { ok: false, output: { error: 'Both key and content are required.' } };
         }
         const res = await toolMemoryUpsert(metaCtx, { scope, key, content });
+        hasCommittedSideEffect = true;
+        committedSummaries.push(`Saved "${res.data.key}" to memory.`);
         toolCalls.push(res.toolCall);
         await metaCtx.store.upsertActivity(owner, {
           kind: 'memory',
@@ -540,6 +645,10 @@ export async function runOdiBrainTurn(params: {
         const idOrKey = asString(args.idOrKey);
         if (!idOrKey) return { ok: false, output: { error: 'idOrKey is required.' } };
         const res = await toolMemoryDelete(metaCtx, idOrKey);
+        if (res.data) {
+          hasCommittedSideEffect = true;
+          committedSummaries.push(`Removed "${idOrKey}" from memory.`);
+        }
         toolCalls.push(res.toolCall);
         return { ok: res.data, output: { deleted: res.data, idOrKey } };
       }
@@ -584,6 +693,8 @@ export async function runOdiBrainTurn(params: {
           targetPlatform: source.platform,
           nextRunAt: computeNextRunAt(cadence, new Date(), true),
         });
+        hasCommittedSideEffect = true;
+        committedSummaries.push(`Scheduled "${created.title}".`);
         toolCalls.push({ name: 'schedule_create', summary: `Scheduled "${created.title.slice(0, 28)}"`, ok: true });
         await metaCtx.store.upsertActivity(owner, {
           kind: 'schedule',
@@ -605,6 +716,8 @@ export async function runOdiBrainTurn(params: {
           ...(nextName ? { name: nextName } : {}),
           ...(nextPersona ? { persona: nextPersona } : {}),
         });
+        hasCommittedSideEffect = true;
+        committedSummaries.push('Updated assistant persona.');
         liveProfile = updated;
         toolCalls.push({ name: 'persona_update', summary: 'Updated persona', ok: true });
         return { ok: true, output: { name: updated.name, persona: updated.persona } };
@@ -669,6 +782,10 @@ export async function runOdiBrainTurn(params: {
         }
         const focus = asString(args.focus);
         const compacted = await compactContext(focus);
+        if (compacted.compacted) {
+          hasCommittedSideEffect = true;
+          committedSummaries.push(`Compacted ${compacted.coveredCount} message${compacted.coveredCount === 1 ? '' : 's'}.`);
+        }
         liveProfile = await metaCtx.store.getProfile(owner);
         toolCalls.push({
           name: 'context_compact',
@@ -688,20 +805,38 @@ export async function runOdiBrainTurn(params: {
     }
   };
 
-  const result = await brain.runTurn({
-    owner,
-    instructions,
-    contextBlock,
-    history,
-    userText,
-    tools: ODI_BRAIN_TOOLS,
-    executeTool,
-    preferredModel: turnOptions.model,
-    signal: turnOptions.signal,
-    requestId: turnOptions.requestId,
-  });
+  let result: Awaited<ReturnType<PersonalAgentBrainPort['runTurn']>>;
+  try {
+    result = await brain.runTurn({
+      owner,
+      instructions,
+      contextBlock,
+      history,
+      userText,
+      tools: ODI_BRAIN_TOOLS,
+      executeTool,
+      preferredModel: turnOptions.model,
+      signal: turnOptions.signal,
+      requestId: turnOptions.requestId,
+    });
+  } catch (err) {
+    if (isFatalBrainError(err)) {
+      throw err;
+    }
+    if (hasCommittedSideEffect) {
+      console.warn(
+        '[personal-agent] Brain synthesis failed after committed side effect; returning synthesized outcome:',
+        err instanceof Error ? err.message : err,
+      );
+      return buildCommittedFallbackOutcome();
+    }
+    throw err;
+  }
 
   if (!result || !result.text.trim()) {
+    if (hasCommittedSideEffect) {
+      return buildCommittedFallbackOutcome();
+    }
     return null;
   }
 

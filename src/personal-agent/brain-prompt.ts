@@ -296,12 +296,14 @@ export const ODI_BRAIN_TOOLS: readonly PersonalAgentBrainToolDef[] = [
 ];
 
 export function buildOdiSystemInstructions(profile: PersonalAgentProfile): string {
-  const name = profile.name?.trim() || DEFAULT_PERSONAL_AGENT_NAME;
-  const persona = profile.persona?.trim();
+  const name = sanitizeRecalledTextForPrompt(profile.name?.trim() || DEFAULT_PERSONAL_AGENT_NAME).text;
+  const persona = profile.persona?.trim()
+    ? sanitizeRecalledTextForPrompt(profile.persona.trim()).text.slice(0, 1200)
+    : '';
   const lines = [
     formatPaTemplate(PA_BRAIN_PROMPT.introLine, { name }),
     name === DEFAULT_PERSONAL_AGENT_NAME ? PA_BRAIN_PROMPT.chineseNicknameLine : '',
-    persona ? `\n<persona>\n${persona.slice(0, 1200)}\n</persona>\n` : '',
+    persona ? `\n<persona>\n${persona}\n</persona>\n` : '',
     'Architecture & role:',
     '- You are a single-threaded Personal Agent that coordinates startup & creative work across Web and connected messaging apps (Feishu / Lark, Discord, WeChat, QQ, Telegram, Slack). Cloud automatic scheduled or cron pushes are unsupported in this Phase 1 runtime. Never promise an automatic daily or recurring push. Offer a manual run or reminder instead.',
     PA_BRAIN_PROMPT.studiosWorkLine,
@@ -349,18 +351,20 @@ export function buildOdiContextBlock(params: {
   now?: Date;
 }): string {
   const { source, profile, memories, sessions, schedules, autoSavedMemories, attachments, archiveInfo } = params;
+  const esc = (raw: string | undefined | null): string =>
+    raw ? sanitizeRecalledTextForPrompt(raw).text : '';
   const nowIso = (params.now ?? new Date()).toISOString();
   const originLabel = source.kind === 'channel'
-    ? `${source.platform || 'channel'}${source.channelName ? ` (${source.channelName})` : ''}${source.senderName ? ` · sender: ${source.senderName}` : ''}`
-    : source.kind;
+    ? `${esc(source.platform || 'channel')}${source.channelName ? ` (${esc(source.channelName)})` : ''}${source.senderName ? ` · sender: ${esc(source.senderName)}` : ''}`
+    : esc(source.kind);
 
   const lines: string[] = [
     `Current time: ${nowIso}`,
     `Message origin: ${originLabel}`,
-    `Focused session ID: ${profile.activeWorkerChatId ?? 'none'}`,
+    `Focused session ID: ${profile.activeWorkerChatId ? esc(profile.activeWorkerChatId) : 'none'}`,
   ];
   if (attachments && attachments.length > 0) {
-    const labels = attachments.slice(0, 6).map((a) => `${a.title || a.filePath || a.id} (${a.mimeType || a.kind})`);
+    const labels = attachments.slice(0, 6).map((a) => `${esc(a.title || a.filePath || a.id)} (${esc(a.mimeType || a.kind)})`);
     lines.push(`Attached files on this turn (${attachments.length}, auto-forwarded on sessions_dispatch): ${labels.join(', ')}`);
   }
 
@@ -369,17 +373,17 @@ export function buildOdiContextBlock(params: {
   lines.push('', 'Saved memory — About you:');
   if (userProfileMems.length === 0) lines.push('- (none)');
   else {
-    for (const m of userProfileMems.slice(0, 20)) lines.push(`- ${m.key}: ${m.content}`);
+    for (const m of userProfileMems.slice(0, 20)) lines.push(`- ${esc(m.key)}: ${esc(m.content)}`);
   }
   lines.push('Saved memory — Working notes:');
   if (workingMems.length === 0) lines.push('- (none)');
   else {
-    for (const m of workingMems.slice(0, 20)) lines.push(`- ${m.key}: ${m.content}`);
+    for (const m of workingMems.slice(0, 20)) lines.push(`- ${esc(m.key)}: ${esc(m.content)}`);
   }
 
   if (autoSavedMemories.length > 0) {
     lines.push('', 'Just auto-saved from this message (do not re-save duplicates):');
-    for (const m of autoSavedMemories) lines.push(`- [${m.scope}] ${m.key}: ${m.content}`);
+    for (const m of autoSavedMemories) lines.push(`- [${esc(m.scope)}] ${esc(m.key)}: ${esc(m.content)}`);
   }
 
   lines.push('', `Work Agent sessions (${sessions.length} total):`);
@@ -388,12 +392,12 @@ export function buildOdiContextBlock(params: {
   } else {
     sessions.slice(0, 12).forEach((s, idx) => {
       const focused = s.chatId === profile.activeWorkerChatId ? ' [focused]' : '';
-      const flags: string[] = [s.state];
+      const flags: string[] = [esc(s.state)];
       if (s.artifactCount > 0) flags.push(`${s.artifactCount} artifact${s.artifactCount === 1 ? '' : 's'}`);
       if (s.pendingApprovalCount > 0) flags.push(`${s.pendingApprovalCount} approval pending`);
-      if (s.latestProjectKind) flags.push(s.latestProjectKind);
-      const preview = s.previewText ? ` — "${s.previewText.slice(0, 80)}"` : '';
-      lines.push(`- #${idx + 1} ${s.title}${focused} (${flags.join(', ')}) [${s.chatId.slice(0, 8)}]${preview}`);
+      if (s.latestProjectKind) flags.push(esc(s.latestProjectKind));
+      const preview = s.previewText ? ` — "${esc(s.previewText).slice(0, 80)}"` : '';
+      lines.push(`- #${idx + 1} ${esc(s.title)}${focused} (${flags.join(', ')}) [${esc(s.chatId.slice(0, 8))}]${preview}`);
     });
   }
 
@@ -403,7 +407,7 @@ export function buildOdiContextBlock(params: {
     lines.push('- (none)');
   } else {
     for (const sc of activeSchedules.slice(0, 6)) {
-      lines.push(`- ${sc.title} (${sc.scheduleLabel || sc.cadence}, ${sc.kind})`);
+      lines.push(`- ${esc(sc.title)} (${esc(sc.scheduleLabel || sc.cadence)}, ${esc(sc.kind)})`);
     }
   }
 
@@ -412,7 +416,7 @@ export function buildOdiContextBlock(params: {
       '',
       'Conversation archive & recall:',
       `- Total saved messages: ${archiveInfo.totalMessages} (${archiveInfo.archivedMessages} archived, ${archiveInfo.compactedCount} compacted across ${archiveInfo.compactionChapters} chapter${archiveInfo.compactionChapters === 1 ? '' : 's'}, ${archiveInfo.uncompactedCount} uncompacted).`,
-      ...(archiveInfo.lastCompactedAt ? [`- Last compacted: ${archiveInfo.lastCompactedAt}`] : []),
+      ...(archiveInfo.lastCompactedAt ? [`- Last compacted: ${esc(archiveInfo.lastCompactedAt)}`] : []),
       '- Tools available for on-demand recall: `history_search`, `history_timeline`, `history_read`.',
     );
   }

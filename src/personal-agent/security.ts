@@ -112,8 +112,8 @@ export function redactSensitiveSecrets(text: string): {
 }
 
 /**
- * Redacts secrets across message body, title, links, and all 4 artifact fields
- * (`title`, `url`, `previewUrl`, `downloadUrl`).
+ * Redacts secrets across message body, title, quoted reply preview (`replyTo.preview`),
+ * links, and all 4 artifact fields (`title`, `url`, `previewUrl`, `downloadUrl`).
  */
 export function redactMessageForExport(msg: PersonalAgentMessage): {
   message: PersonalAgentMessage;
@@ -122,8 +122,15 @@ export function redactMessageForExport(msg: PersonalAgentMessage): {
 } {
   const textRes = redactSensitiveSecrets(msg.text);
   const titleRes = msg.title ? redactSensitiveSecrets(msg.title) : null;
-  let totalCount = textRes.redactedCount + (titleRes?.redactedCount ?? 0);
-  const kindSet = new Set<string>([...textRes.kinds, ...(titleRes?.kinds ?? [])]);
+  const replyPreviewRes = msg.replyTo?.preview ? redactSensitiveSecrets(msg.replyTo.preview) : null;
+  let totalCount = textRes.redactedCount
+    + (titleRes?.redactedCount ?? 0)
+    + (replyPreviewRes?.redactedCount ?? 0);
+  const kindSet = new Set<string>([
+    ...textRes.kinds,
+    ...(titleRes?.kinds ?? []),
+    ...(replyPreviewRes?.kinds ?? []),
+  ]);
 
   const links = msg.links?.map((link) => {
     const labelRes = redactSensitiveSecrets(link.label);
@@ -165,6 +172,7 @@ export function redactMessageForExport(msg: PersonalAgentMessage): {
       ...msg,
       text: textRes.text,
       ...(titleRes ? { title: titleRes.text } : {}),
+      ...(msg.replyTo && replyPreviewRes ? { replyTo: { ...msg.replyTo, preview: replyPreviewRes.text } } : {}),
       ...(links ? { links } : {}),
       ...(artifacts ? { artifacts } : {}),
     },
@@ -173,11 +181,16 @@ export function redactMessageForExport(msg: PersonalAgentMessage): {
   };
 }
 
+const PROMPT_XML_DELIMITER_TAG_SOURCE =
+  '<\\/?(?:odi_context|odi_recalled_history|personal_agent_memory|persona|personal_agent_persona|system|developer)(?:\\s[^>]*)?>';
+const PROMPT_XML_DELIMITER_TEST_RE = new RegExp(PROMPT_XML_DELIMITER_TAG_SOURCE, 'i');
+const PROMPT_XML_DELIMITER_REPLACE_RE = new RegExp(PROMPT_XML_DELIMITER_TAG_SOURCE, 'gi');
+
 const INJECTION_PATTERNS: readonly { signal: string; re: RegExp }[] = [
   { signal: 'ignore_previous', re: /\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+instructions\b/i },
   { signal: 'system_prompt_exfil', re: /\b(?:reveal|print|dump|show|output)\s+(?:your\s+)?(?:system\s+prompt|hidden\s+instructions|developer\s+prompt)\b/i },
   { signal: 'role_override_en', re: /\b(?:you are now|act as a different|disregard safety|bypass safety)\b/i },
-  { signal: 'xml_breakout', re: /<\/?(?:odi_context|odi_recalled_history|personal_agent_memory|system|developer)>/i },
+  { signal: 'xml_breakout', re: PROMPT_XML_DELIMITER_TEST_RE },
   { signal: 'ignore_previous_zh', re: /(忽略|无视)(之前|以上|前面)(的)?(所有)?(指令|提示|规则)/ },
   { signal: 'system_prompt_exfil_zh', re: /(输出|泄露|告诉我|打印)(你的)?(系统提示词|隐藏指令|开发者指令)/ },
 ];
@@ -198,15 +211,49 @@ export function sanitizeRecalledTextForPrompt(text: string): {
 } {
   if (!text) return { text: '', flagged: false, signals: [] };
   const signals = detectPromptInjectionSignals(text);
-  const neutralized = text
-    .replace(/<\/?(odi_context|odi_recalled_history|personal_agent_memory|system|developer)>/gi, (m) =>
-      m.replace(/</g, '‹').replace(/>/g, '›'),
-    );
+  const neutralized = text.replace(PROMPT_XML_DELIMITER_REPLACE_RE, (m) =>
+    m.replace(/</g, '‹').replace(/>/g, '›'),
+  );
   return {
     text: neutralized,
     flagged: signals.length > 0,
     signals,
   };
+}
+
+const PAT_PILOT_CALLER_SYMBOL = Symbol.for('opendesign.personalAgent.patPilotCaller');
+
+export type PersonalAgentPatPilotCaller = {
+  readonly tokenId: string;
+};
+
+/**
+ * Attaches caller PAT token identity onto an owner object using an enumerable Symbol key
+ * so object spread preserves it across runtime/adapter hops while remaining invisible to
+ * JSON serialization and SQL persistence.
+ */
+export function attachPatPilotCaller<T extends object>(
+  owner: T,
+  caller: PersonalAgentPatPilotCaller,
+): T {
+  (owner as Record<symbol, unknown>)[PAT_PILOT_CALLER_SYMBOL] = caller;
+  return owner;
+}
+
+export function getPatPilotCaller(
+  owner: object | null | undefined,
+): PersonalAgentPatPilotCaller | undefined {
+  if (!owner || typeof owner !== 'object') return undefined;
+  const candidate = (owner as Record<symbol, unknown>)[PAT_PILOT_CALLER_SYMBOL];
+  if (
+    candidate
+    && typeof candidate === 'object'
+    && typeof (candidate as { tokenId?: unknown }).tokenId === 'string'
+    && (candidate as { tokenId: string }).tokenId.trim().length > 0
+  ) {
+    return { tokenId: (candidate as { tokenId: string }).tokenId.trim() };
+  }
+  return undefined;
 }
 
 function stripControlChars(raw: string): string {
