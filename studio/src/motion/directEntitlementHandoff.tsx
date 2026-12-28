@@ -50,6 +50,7 @@ export function delegateUpgradeToMonetizationGate(
     ...(attribution?.hubId ? { hubId: attribution.hubId } : {}),
     ...(attribution?.skillId ? { skillId: attribution.skillId } : {}),
     ...(attribution?.subGate ? { subGate: attribution.subGate } : {}),
+    ...(attribution?.placementId ? { placementId: attribution.placementId } : {}),
   };
 
   if (
@@ -174,13 +175,15 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
     let sessionVerified = false;
     let disconnected = false;
     let sessionProbe: Promise<boolean> | undefined;
-    const announceSession = () => {
+    const announceSession = (keepBriefAutoResume = false) => {
       if (sessionAnnounced) return;
       sessionAnnounced = true;
       const pending = readAuthPendingDraft();
       if (pending) {
         if (isHomeBriefDraftAction(pending.action)) {
-          if (pending.autoResume) saveAuthPendingDraft({ ...pending, autoResume: false });
+          if (pending.autoResume && !keepBriefAutoResume) {
+            saveAuthPendingDraft({ ...pending, autoResume: false });
+          }
         } else {
           clearAuthPendingDraft();
         }
@@ -237,7 +240,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
           }
           return;
         }
-        announceSession();
+        announceSession(ownsIntent && isCurrent());
         if (ownsIntent && isCurrent()) {
           try {
             await onAuthSuccess?.();

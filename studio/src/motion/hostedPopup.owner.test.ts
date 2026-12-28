@@ -1,12 +1,18 @@
 // @vitest-environment happy-dom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { resetPublicBaseCache } from '../../../shared/public-base';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { acceptVerifiedSession, resetAccountSummaryCacheForTest } from './AccountSettings';
+import { SA_GUEST_SEND_DRAFT_KEY } from './authRecoveryStore';
+import { EntitlementModalHost, preloadEntitlementPromoModal } from './EntitlementModalHost';
+import { openEntitlementModal } from './entitlementModalBus';
+import * as popupAuth from './popupAuth';
 import { beginStudioLogin } from './hostedPopupLogin';
 import { odSilentSignInFrame } from './odSilentSignIn';
 import { installPrivateSession, readPrivateView, verifyPrivateSession } from './privateSession';
-import { clearPrivateSwrCache } from './swrCache';
+import { clearPrivateSwrCache, getPrivateSwrIdentity } from './swrCache';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 
 vi.hoisted(() => {
@@ -62,6 +68,93 @@ it.each(['fresh', 'guest', 'different account', 'workspace change'])('binds host
     clearPrivateSwrCache();
     resetAccountSummaryCacheForTest();
     setCachedCloudDisklessMode(null);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(['matching', 'switched', 'mismatched first summary', 'replaced session'])('only resumes the original popup send once (%s)', async mode => {
+  safeLocalStorage()?.clear();
+  safeSessionStorage()?.clear();
+  resetPublicBaseCache();
+  setCachedCloudDisklessMode(true);
+  setCloudAuthHint('guest');
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const first = { id: 'first', appUserId: 'expected' };
+  const other = { id: 'other', appUserId: 'another' };
+  const identity = (user: typeof first) => Response.json({ authenticated: true, user, activeWorkspace: { id: 'workspace' } });
+  const probeFirst = mode === 'matching' || mode === 'switched';
+  const frame = Promise.withResolvers<boolean>();
+  let signedIn = false;
+  const send = vi.fn();
+  const cancel = vi.fn();
+  const redirect = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+  vi.spyOn(popupAuth, 'openAuthPopup').mockResolvedValue({ kind: 'success', verifiedViaSession: true });
+  vi.spyOn(odSilentSignInFrame, 'run').mockReturnValue(frame.promise);
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), location.href).pathname;
+    if (path.endsWith('/providers')) return Response.json({ providers: ['github'] });
+    if (path.endsWith('/account/resolve')) {
+      const sessionId = signedIn && mode === 'replaced session' ? 'replacement' : 'session';
+      return Response.json({ current: { ...first, sessionId } });
+    }
+    if (path.endsWith('/account/summary')) return identity(mode === 'matching' ? first : other);
+    if (path === '/auth/me') return signedIn ? identity(first) : Response.json({ errorCode: 'auth_required' }, { status: 401 });
+    return Response.json({});
+  });
+  const dispose = installPrivateSession(acceptVerifiedSession);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const readDraft = () => JSON.parse(safeSessionStorage()?.getItem(SA_GUEST_SEND_DRAFT_KEY) ?? 'null');
+  try {
+    if (probeFirst) {
+      verifyPrivateSession();
+      await vi.waitFor(() => expect(readPrivateView().guest).toBe(true));
+    }
+    await preloadEntitlementPromoModal();
+    await act(async () => root.render(createElement(EntitlementModalHost)));
+    safeSessionStorage()?.setItem(SA_GUEST_SEND_DRAFT_KEY, JSON.stringify({ text: 'guest prompt', autoSend: true }));
+    await act(async () => openEntitlementModal({ mode: 'guest', hookId: 'studio_generate', onAuthSuccess: send, onAuthCancel: cancel }));
+    expect(readDraft().autoSend).toBe(true);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-auth-provider=github]')!.click();
+      await vi.waitFor(() => expect(odSilentSignInFrame.run).toHaveBeenCalledOnce());
+      signedIn = true;
+    });
+    if (probeFirst) {
+      // Focus identifies the popup user before the final summary request.
+      await act(async () => {
+        verifyPrivateSession();
+        await vi.waitFor(() => expect(getPrivateSwrIdentity()).toBe('first:workspace'));
+      });
+      safeLocalStorage()?.setItem('motion.super-agent.read-result.first', 'private');
+      expect(cancel).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    }
+    await act(async () => {
+      frame.resolve(true);
+      await vi.waitFor(() => expect(send.mock.calls.length + cancel.mock.calls.length + redirect.mock.calls.length).toBe(1));
+    });
+    expect(redirect).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(mode === 'matching' ? 1 : 0);
+    if (mode !== 'matching') {
+      expect(cancel).toHaveBeenCalledOnce();
+      if (mode === 'switched') {
+        expect(getPrivateSwrIdentity()).toBe('other:workspace');
+        expect(safeLocalStorage()?.getItem('motion.super-agent.read-result.first')).toBeNull();
+        expect(readDraft()).toBeNull();
+      } else {
+        expect(readDraft()).toEqual({ text: 'guest prompt', autoSend: false });
+      }
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    dispose();
+    clearPrivateSwrCache();
+    resetAccountSummaryCacheForTest();
+    setCachedCloudDisklessMode(null);
+    safeSessionStorage()?.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

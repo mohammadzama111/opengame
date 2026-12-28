@@ -16,6 +16,8 @@ interface Options {
   workType?: string;
   onEmailExpired?: () => void;
   onExchanging?: () => void;
+  /** Keep an active explicit send/generate/remix auto-submit intent across this login attempt. */
+  preserveAutoSubmit?: boolean;
   disconnect: (providerFailed: boolean) => void;
   beforeRedirect: () => void;
   complete: (result: { method: 'provider' } | { method: 'email'; ownerEpoch?: number }) => void;
@@ -42,7 +44,8 @@ export function beginStudioLogin(options: Options) {
   const fallback = () => {
     if (!current()) return;
     abort();
-    cancelAuthPendingIntent();
+    // An interrupted email exchange or unrelated header sign-in must never auto-resume on fallback.
+    if (!options.preserveAutoSubmit || emailSelected) cancelAuthPendingIntent();
     options.beforeRedirect();
     const login = new URL(buildLoginUrl(options.returnTo, attribution), location.origin);
     // An interrupted email exchange must never silently adopt a different browser account.
@@ -56,7 +59,7 @@ export function beginStudioLogin(options: Options) {
     queueMicrotask(fallback);
   }
   markOdSilentSignInResolved();
-  cancelAuthPendingIntent();
+  if (!options.preserveAutoSubmit) cancelAuthPendingIntent();
   // A guest probe can confirm this exchange before its own summary is decoded.
   let expectedLogin: string | undefined;
   const unsubscribe = subscribePrivateAccountChanged(verifiedLogin => {
@@ -109,10 +112,17 @@ export function beginStudioLogin(options: Options) {
       if (!await odSilentSignInFrame.run(silentSignInFrameUrl(popupId), 12_000, signal, popupId)) return fallback();
       if (!current()) return;
       const actual = await client.account(expectedEmail);
-      if (actual.appUserId !== expected.appUserId || actual.sessionId !== expected.sessionId) return fallback();
+      // A redirect can restore an armed send under the replacement session.
+      if (actual.appUserId !== expected.appUserId || actual.sessionId !== expected.sessionId) {
+        return options.preserveAutoSubmit ? cancel() : fallback();
+      }
       const { syncHostedAccountAfterSignIn } = await import('./AccountSettings');
       if (!current()) return;
-      const confirmed = await syncHostedAccountAfterSignIn(account => current() && account.appUserId === actual.appUserId);
+      const confirmed = await syncHostedAccountAfterSignIn(account => {
+        if (account.appUserId === actual.appUserId) return current();
+        if (options.preserveAutoSubmit) cancel();
+        return false;
+      });
       if (!confirmed) return fallback();
       if (!current()) return;
       // A confirmed login can close the dialog even if there is insufficient
@@ -121,7 +131,7 @@ export function beginStudioLogin(options: Options) {
         && confirmed.user.email.trim().toLowerCase() === expectedEmail.trim().toLowerCase()
         ? getPrivateStorageEpoch() : undefined;
       abort();
-      cancelAuthPendingIntent();
+      if (!options.preserveAutoSubmit) cancelAuthPendingIntent();
       dispatchPrivateAccountChanged(false);
       options.complete(expectedEmail === undefined ? { method: 'provider' } : { method: 'email', ownerEpoch: emailOwnerEpoch });
     } catch {
