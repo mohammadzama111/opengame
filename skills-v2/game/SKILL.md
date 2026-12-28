@@ -54,7 +54,12 @@ Read the matching reference **before authoring** whenever a condition below appl
 | 9:16 Playable Ad (instant hook, CTA end-card, ad-network constraints) | [Playable Ads](references/game-playable-ad.md) |
 | In-game ads, rewarded video, or cross-platform Game SDK integration | [Game SDK Integration](references/game-sdk.md) |
 | 3D game, skeletal characters, camera/movement/combat feel (3C) | [3D Animation](references/game-3d-animation.md), [3C Modules](references/game-3c-modules.md), [Model Sourcing](references/game-model-sourcing.md) |
-| Deep 2D sprite animation, procedural motion, textures, or art stylization | [2D Animation](references/game-2d-animation.md), [Procedural Animation](references/game-procedural-animation.md), [Textures](references/game-textures.md), [Stylization](references/game-stylization.md) |
-| Game feel polish (hitstop, juice, tuning parameters) or custom audio design | [Feel & Craft](references/game-feel-craft.md), [Game Audio](references/game-audio.md), [Design System](references/game-design-system.md) |
+| Animated 2D sprites and sprite sheets | [2D Animation](references/game-2d-animation.md) |
+| Non-humanoid procedural rigs | [Procedural Animation](references/game-procedural-animation.md) |
+| Tileable textures or PBR maps | [Textures](references/game-textures.md) |
+| Art direction across multiple assets | [Stylization](references/game-stylization.md) |
+| Game feel polish (hitstop, input, feedback or tuning) | [Feel & Craft](references/game-feel-craft.md) |
+| Custom music, SFX, voice or mixing | [Game Audio](references/game-audio.md) |
+| Diagnosing progression or economy problems | [Design System](references/game-design-system.md) |
 | Complex genre architecture (roguelike deckbuilder, auto-battler, simulation, deterministic `logic.js`) | [Genres](references/game-genres.md), [Game Brief](references/game-brief.md), [Game Flow](references/game-flow.md) |
 | Strict acceptance checklist, verification gates, or pre-delivery quality audit | [Game Gates](references/game-gates.md), [Review Rubric](references/review-rubric.md) |

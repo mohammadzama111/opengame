@@ -26,7 +26,7 @@ Author, adapt, edit, and export editable multi-scene motion videos and motion-gr
 2. **Respect spend boundaries:** When the user asks for pure code / procedural motion or forbids paid media generation, execute **zero** paid image/video/audio generation calls.
 3. **Verify before export & delivery:**
    - Inspect project structure, asset references, font availability, audio sync, safe zones, and frame layout before requesting export.
-   - Request MP4 export, wait for completion via read-only status polling, and present the playable preview and download result. Never claim playback smoothness, audio quality, or visual polish without real observed evidence.
+   - For draft, editor-only or review-only requests and unchanged template openings, verify the requested stage without exporting unless explicitly asked. For finished videos and content edits, reuse a completed or pending export only for the same project, reviewed revision, version and options. Otherwise request the MP4 once. Track the job to completion, verify the render and playback, then present the preview and download result. Follow the verification guide for failures. Report only observed visual and audio quality.
    - **Cloud archive & cross-project reuse:** Completed cloud Motion exports are automatically saved to workspace Assets (`source="render"`) in the background with automatic retries (inspect `job.archive` on the export job if needed; do not invoke manual save/retry actions from the agent). To reuse a previously rendered video in another Motion project, list rendered assets (`source="render"`) via the workspace asset read tool and import the chosen asset into the target project via the workspace asset import action (`projectId`, optional `versionId`).
 
 ## 3. Hard pre-read triggers for Tier-3 references (20% specialized branches)
@@ -35,8 +35,14 @@ Read the matching reference **before authoring** whenever a condition below appl
 
 | Trigger condition | Mandatory reference to read first |
 | --- | --- |
-| Original film choreography, kinetic motion phrases, sound narrative, or storyboard examples | [Action Script](references/action-script.md), [Motion Craft](references/motion-craft.md), [Motion Phrases](references/motion-phrases.md), [Sound Narrative](references/sound-narrative.md), [Director Examples](references/examples.md) |
+| Original film choreography | [Action Script](references/action-script.md), [Motion Craft](references/motion-craft.md) |
+| Designing kinetic motion phrases | [Motion Phrases](references/motion-phrases.md) |
+| Planning the role of sound | [Sound Narrative](references/sound-narrative.md) |
+| Storyboard examples | [Director Examples](references/examples.md) |
 | Scoped edit, audio/asset swap, or troubleshooting on an existing motion project | [Production Workflow](references/workflow-production.md), [Scoped Editing](references/edit.md), [Decisions](references/decisions.md) |
 | Browsing or adapting an editable video template | [Template-to-Video Workflow](references/workflow-template.md), [Templates Reference](references/templates.md), [Template Adaptation](references/adaptation.md), [Template Recipes](references/recipes.md) |
 | Recreating a reference MP4/Reels video into an editable film | [Recreate Workflow](references/workflow-recreate.md), [Reference Video Analysis](references/reference-video.md) |
-| Kinetic typography, custom fonts, audio mixing, visual review, or export verification | [Typography](references/typography.md), [Fonts](references/fonts.md), [Sound](references/sound.md), [Review Checklist](references/review.md), [Verification](references/verification.md) |
+| Kinetic typography | [Typography](references/typography.md) |
+| Font selection or custom fonts | [Fonts](references/fonts.md) |
+| Audio mixing, synchronization or caption timing | [Sound](references/sound.md) |
+| Visual review or export verification | [Review Checklist](references/review.md), [Verification](references/verification.md) |

@@ -181,7 +181,7 @@ record them in the Design Spec:
 
 ### Quality floor
 
-Meet the following before presenting the deck (and verify every slide at `1920×1080` in headless Chromium):
+Meet the following before presenting the deck. Use the verification path in the deck Skill for every slide.
 
 - The storyline holds: the titles alone, read in sequence, tell the full
   story, and each slide's main point is clear.
@@ -230,4 +230,4 @@ To integrate with the OpenDesign deck preview (thumbnail rail, slide counter, ke
 2. Create a new deck project (`scenario="deck"`) only when starting a fresh deck; pass attached template or design system IDs so the server writes starter files (`DESIGN.md` + `tokens.css`) directly into the mounted project. When applying or switching a catalog design system on an existing deck, install `design-system:<id>` server-side directly onto that project (writing `DESIGN.md`, `tokens.css`, and linking `./tokens.css` while preserving existing slides) instead of copy-pasting raw CSS. For follow-up edits, modify the existing mounted project in place rather than creating a duplicate.
 3. Author and edit `index.html` and local `./assets/` directly inside the active mounted project directory (`/workspace/projects/<projectId>/`), keeping relative asset paths portable and never mutating read-only reference mounts.
 4. When revising from turn-attached preview annotations, apply scoped edits only to the targeted slides while preserving untouched slides, tokens, and deck-protocol handlers.
-5. Serve the mounted deck over local HTTP and verify every slide at `1920×1080` in headless Chromium (checking overflow, broken images, console errors, contrast, and speaker notes), then present the artifact to the user.
+5. Complete the deck Skill’s checks and present the mounted deck. Report any unverified behavior or rendering.

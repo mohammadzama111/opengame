@@ -4,15 +4,15 @@
 
 Generate export files only when the user explicitly asks for them. Never claim an exported file exists unless it has actually been written and verified.
 
-- Write requested export deliverables under `/workspace/exports/` using clear, path-safe filenames (preserving valid Unicode characters such as Chinese, Japanese, or Korean titles while stripping path-unsafe characters).
+- Use the active host’s supported export and delivery locations. Use `/workspace/exports/` only when the host provides it for delivery. Preserve valid Unicode titles in path-safe filenames.
 - If an export format cannot be generated cleanly in the current sandbox (for example, when a required converter library is unavailable), explain the exact limitation honestly and present the verified HTML deck as partial source delivery rather than claiming the export succeeded.
 
 | Format | Output | Notes |
 | --- | --- | --- |
-| `pptx` | PowerPoint `.pptx` in `/workspace/exports/` | Built at 16:9 (`1920×1080` aspect) from the deck slides with speaker notes attached |
-| `pdf` | Multi-page `1920×1080` PDF in `/workspace/exports/` | Rendered via headless Chromium with one slide per page and zero clipping |
-| `png` | Rendered `1920×1080` slide PNG(s) in `/workspace/exports/` | Captured via headless Chromium at full slide resolution |
-| `html` | Standalone single `.html` file in `/workspace/exports/` | Optional portable snapshot with local styles, scripts, and images inlined when requested |
+| `pptx` | PowerPoint file | Built at 16:9 (`1920×1080` aspect) from the deck slides with speaker notes attached |
+| `pdf` | Multi-page PDF | One `1920×1080` slide per page with zero clipping |
+| `png` | Slide images | Full `1920×1080` resolution |
+| `html` | Standalone HTML file | Optional portable snapshot with local styles, scripts, and images inlined when requested |
 
 ## Verifying exported deliverables
 
@@ -25,5 +25,5 @@ Before sharing an exported file:
 
 - For follow-up edits (theme swaps, slide additions or removals, copy revisions, or turn-attached preview comments), edit the existing mounted deck project (`/workspace/projects/<projectId>/`) in place — never create a duplicate project.
 - Scope edits strictly to the requested or annotated slides; preserve untouched slides, shared palette/typography tokens, relative `./assets/` paths, and the `od:slide` / `od:deck-ready` deck protocol handlers.
-- After editing, serve the mounted deck over local HTTP and re-verify affected slides at `1920×1080` in headless Chromium (checking overflow, broken images, contrast, console errors, and speaker notes).
-- If the user also requested an updated `.pptx`, `.pdf`, or `.png`, regenerate and re-verify the file in `/workspace/exports/` before presenting the updated artifact and summarizing which feedback points were addressed.
+- Verify the updated deck through the deck Skill’s host-supported checks, paying particular attention to the affected slides.
+- If the user also requested an updated `.pptx`, `.pdf` or `.png`, regenerate and verify it through the supported export path before presenting the result. Report any missing export separately.

@@ -31,7 +31,8 @@ Build responsive, genuinely interactive HTML/CSS/JS prototypes, brand websites, 
    - Design real interactive states (hover, focus, active, selected, empty, loading, error, modal/drawer toggles, tab switches, realistic mock presets/data) rather than static dead mockups.
    - Reject generic template aesthetics: establish deliberate typography scale, clear spacing rhythm, WCAG AA contrast, and intentional visual identity tailored to the domain.
    - For follow-up iterations or attached preview comments, edit the existing project in place—never recreate a duplicate project when iterating.
-4. **Verify the deliverable in a headless browser and finish:**
+4. **Verify and present the same project:**
+   - Follow the host’s verification path for this artifact, including in specialist guides. If the host explicitly restricts review to static checks, check the entry, local references and scripts within that scope, fix defects and present. Identify untested flows and layout as unverified. Otherwise perform the browser review below.
    - Before the single full review, finish the requested flows and plan the main journeys, expected outcomes and defining visual details. Include desktop 1280×768 and mobile 390×844, or portrait 390×844 for mobile-first prototypes. Check below the fold and exercise real interactions. Confirm zero horizontal overflow, console errors, page errors and broken images. Preserve scrolling and animations.
    - Run all journeys together on the same mounted project revision, with stable IDs and viewports. Give independent flows a fresh browser context each and keep dependent actions together. Use real inputs on visible and enabled targets. Assert the expected visible result or state change, including dismissal and focus return. Use host checks for routine measurements when available.
    - Record each result, continue independent checks after a failure and close resources even on timeout. Missing, skipped or interrupted checks remain unverified even on exit zero. Follow the host's recovery scope and stop when its review closes.
@@ -55,5 +56,9 @@ Read the matching reference **before authoring** whenever a condition below appl
 | Print-ready report, spec, or `@media print` PDF document | [Document Guide](references/document.md) |
 | Rebuilding a website from a reference URL or screenshots | [Website Clone Guide](references/web-clone.md) |
 | Real-time WebGL2 shader / canvas interactive demo | [WebGL2 Guide](references/webgl.md) |
-| Forms, accessibility, motion polish, anti-template craft, or RTL/BiDi layouts | [Form Validation](references/form-validation.md), [Accessibility Baseline](references/accessibility-baseline.md), [Animation Discipline](references/animation-discipline.md), [Anti-AI-Slop](references/anti-ai-slop.md), [RTL & BiDi](references/rtl-and-bidi.md) |
+| Forms and validation | [Form Validation](references/form-validation.md) |
+| Forms, accessibility, keyboard or focus behavior | [Accessibility Baseline](references/accessibility-baseline.md) |
+| Motion polish and reduced motion | [Animation Discipline](references/animation-discipline.md) |
+| Avoiding generic visual patterns | [Anti-AI-Slop](references/anti-ai-slop.md) |
+| Right-to-left layouts or bidirectional text | [RTL & BiDi](references/rtl-and-bidi.md) |
 | Iterating on user preview comment pins / region annotations | [Iterating from Annotations](references/iterate-annotations.md) |
