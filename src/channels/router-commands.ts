@@ -237,7 +237,6 @@ export async function handleChannelSlashCommand(params: {
     cmd,
     cmdArgs,
     existingSession,
-    isCollaborator,
     dryRun,
     adapter,
   } = params;
@@ -383,16 +382,17 @@ export async function handleChannelSlashCommand(params: {
       }], dryRun, adapter);
       return { handled: true, command: cmd, replies };
     }
+    const requestedApprovalId = cmdArgs.trim();
     const current = await runner.getChat(owner, approvalSessionId);
-    const targetApproval = cmdArgs
-      ? current?.approvals.find((a) => a.id === cmdArgs) ?? current?.approvals[0]
+    const targetApproval = requestedApprovalId
+      ? current?.approvals.find((a) => a.id === requestedApprovalId)
       : current?.approvals[0];
     if (!targetApproval) {
       const replies = await emitChannelReplies(deps, fetchImpl, channel, event, [{
         chatId: event.chatId,
         threadId: event.threadId,
         replyToMessageId: event.messageId,
-        text: copy.approveNonePending,
+        text: requestedApprovalId ? copy.approveAlreadyProcessed : copy.approveNonePending,
         contextMeta: event.contextMeta,
       }], dryRun, adapter, approvalSessionId);
       return { handled: true, command: cmd, superAgentChatId: approvalSessionId, replies };
@@ -415,7 +415,7 @@ export async function handleChannelSlashCommand(params: {
   }
 
   if (cmd === 'invite') {
-    if (isCollaborator) {
+    if (!dryRun && !isBoundChannelOwner(channel.config, event.senderId)) {
       const replies = await emitChannelReplies(deps, fetchImpl, channel, event, [{
         chatId: event.chatId,
         threadId: event.threadId,
@@ -529,7 +529,7 @@ export async function handleChannelSlashCommand(params: {
       ? (tokens.shift()!.toLowerCase() as 'status' | 'stop' | 'publish')
       : 'publish';
     const deployAction: ChannelActorAction = subAction === 'status' ? 'deploy_read' : 'deploy_write';
-    if (isCollaborator && subAction !== 'status') {
+    if (!dryRun && subAction !== 'status' && !isBoundChannelOwner(channel.config, event.senderId)) {
       const replies = await emitChannelReplies(deps, fetchImpl, channel, event, [{
         chatId: event.chatId,
         threadId: event.threadId,

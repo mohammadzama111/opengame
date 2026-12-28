@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chunkChannelText, normalizeChannelConfig } from '../../shared/channels.ts';
+import type { ManagedSessionDetail } from '../../shared/personal-agent.ts';
 import { formatDiscordSlashCommandText } from '../../src/channels/adapters/discord.ts';
 import { getChannelAdapter } from '../../src/channels/adapters/index.ts';
+import { createChannelRouter } from '../../src/channels/router.ts';
+import { createLocalChannelCoordinator } from '../../src/channels/stores/redis-coord.ts';
 import type { DecryptedChannel, InboundChannelEvent } from '../../src/channels/types.ts';
+import { createMemoryPersonalAgentStore } from '../../src/personal-agent/memory-store.ts';
+import { createPersonalAgentRuntime } from '../../src/personal-agent/runtime.ts';
+import type { PersonalAgentSessionsPort } from '../../src/personal-agent/types.ts';
 
 export function registerDiscordAdapterTests() {
 
@@ -391,6 +397,186 @@ test('Discord gateway preserves reconnect detail on non-fatal close and restores
   } finally {
     globalThis.WebSocket = OriginalWebSocket;
     globalThis.setTimeout = OriginalSetTimeout;
+  }
+});
+
+test('Discord button interactions validate custom_id kind, preserve slash text, and route cleanly through Odi in owner DM (P0 A18)', async () => {
+  const OriginalWebSocket = globalThis.WebSocket;
+  const sockets: EventTarget[] = [];
+  class FakeDiscordButtonSocket extends EventTarget {
+    readyState = 1;
+    static OPEN = 1;
+    constructor(_url: string) {
+      super();
+      sockets.push(this);
+      queueMicrotask(() => {
+        this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ op: 10, d: { heartbeat_interval: 60000 } }) }));
+      });
+    }
+    send() {}
+    close() { this.readyState = 3; }
+  }
+  globalThis.WebSocket = FakeDiscordButtonSocket as unknown as typeof WebSocket;
+
+  const adapter = getChannelAdapter('discord');
+  const channel = makeTestChannel({
+    id: 'ch-discord-btn-1',
+    platform: 'discord',
+    transport: 'discord_gateway',
+    credentials: { botToken: 'bot-tok-btn', applicationId: 'app-btn-1' },
+    config: normalizeChannelConfig('discord', {
+      accessPolicy: 'allowlist',
+      allowedSenders: ['owner-discord-1'],
+      routingMode: 'personal_agent',
+    }),
+  });
+
+  const apiCalls: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
+  const received: InboundChannelEvent[] = [];
+  const approvalCalls: Array<{ chatId: string; approvalId: string; accepted: boolean }> = [];
+
+  const fetchStub = (async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    apiCalls.push({ url: u, method, body });
+    if (u.endsWith('/gateway/bot')) {
+      return Response.json({ url: 'wss://discord.example.test' });
+    }
+    return Response.json({ id: 'msg-discord-btn-1' });
+  }) as typeof fetch;
+
+  const betaSession: ManagedSessionDetail = {
+    chatId: 'sess-beta',
+    title: 'Beta Session',
+    state: 'waiting',
+    updatedAt: '2026-12-01T10:01:00.000Z',
+    messageCount: 3,
+    artifactCount: 0,
+    pendingApprovalCount: 1,
+    digest: 'Waiting for approval',
+    artifacts: [],
+    approvals: [{ id: 'ap-beta-42', title: 'Generate sprite sheet', estimatedCredits: 5 }],
+  };
+  const sessionsPort: PersonalAgentSessionsPort = {
+    listSessions: async () => [betaSession],
+    inspectSession: async (_owner, chatId) => (chatId === 'sess-beta' ? betaSession : null),
+    searchSessions: async () => [betaSession],
+    createAndRunSession: async () => ({ chatId: 'sess-new', state: 'idle', assistantText: 'ok', artifacts: [], approvals: [] }),
+    sendToSession: async () => ({ chatId: 'sess-beta', state: 'idle', assistantText: 'ok', artifacts: [], approvals: [] }),
+    stopSession: async () => {},
+    answerSessionApproval: async (_owner, chatId, approvalId, accepted) => {
+      approvalCalls.push({ chatId, approvalId, accepted });
+      return {
+        chatId,
+        state: 'idle',
+        assistantText: accepted ? 'Approved via Discord button.' : 'Rejected via Discord button.',
+        artifacts: [],
+        approvals: [],
+      };
+    },
+    renameSession: async () => true,
+  };
+
+  const runtime = createPersonalAgentRuntime({
+    store: createMemoryPersonalAgentStore(),
+    sessions: sessionsPort,
+    publicOrigin: 'https://cloud.example.test',
+    cloudMode: true,
+    schedulerSupported: false,
+  });
+
+  const router = createChannelRouter({
+    store: {
+      getSession: async () => null,
+      upsertSession: async (input) => ({
+        ...input,
+        externalSenderName: input.externalSenderName ?? null,
+        contextMeta: input.contextMeta ?? null,
+        lastMessageAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+      recordMessage: async () => ({}) as never,
+      updateRuntimeState: async () => {},
+    } as never,
+    coordinator: createLocalChannelCoordinator(),
+    runner: {
+      runTurn: async () => ({ chatId: 'sa-1', state: 'idle', assistantText: '', artifacts: [], approvals: [] }),
+      stopTurn: async () => {},
+      answerApproval: async () => ({ chatId: 'sa-1', state: 'idle', assistantText: '', artifacts: [], approvals: [] }),
+      getChat: async () => null,
+    },
+    personalAgent: runtime.channelPort,
+    publicOrigin: 'https://cloud.example.test',
+    fetchImpl: fetchStub,
+  });
+
+  const dispatchButton = (ws: EventTarget, id: string, customId: string) => {
+    ws.dispatchEvent(new MessageEvent('message', {
+      data: JSON.stringify({
+        op: 0,
+        t: 'INTERACTION_CREATE',
+        d: {
+          id,
+          type: 3,
+          token: `tok-${id}`,
+          channel_id: 'dm-owner-1',
+          user: { id: 'owner-discord-1', username: 'owner' },
+          data: { component_type: 2, custom_id: customId },
+        },
+      }),
+    }));
+  };
+
+  try {
+    const transport = await adapter.startTransport!(
+      channel,
+      {
+        onInbound: async (ev) => {
+          received.push(ev);
+          if (ev.interactionAction?.kind === 'approve' || ev.interactionAction?.kind === 'reject') {
+            await router.handleInbound(channel, ev, { dryRun: false, adapter });
+          }
+        },
+      },
+      { fetchImpl: fetchStub },
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    const activeSocket = sockets[0]!;
+    assert.ok(activeSocket);
+
+    // Unknown custom_id kinds and empty targets must be ignored without callback ACK or onInbound.
+    dispatchButton(activeSocket, 'btn-unknown-1', 'delete:sess-beta:ap-beta-42');
+    dispatchButton(activeSocket, 'btn-unknown-2', 'admin:proj-1');
+    dispatchButton(activeSocket, 'btn-empty-target', 'approve:');
+
+    // Valid approve, reject, and deploy buttons emit /<kind> text and typed interactionAction.
+    dispatchButton(activeSocket, 'btn-approve-1', 'approve:sess-beta:ap-beta-42');
+    dispatchButton(activeSocket, 'btn-reject-1', 'reject:sess-beta:ap-beta-42');
+    dispatchButton(activeSocket, 'btn-deploy-1', 'deploy:proj-9');
+
+    await new Promise((r) => setTimeout(r, 60));
+    await transport.stop();
+
+    assert.equal(apiCalls.some((c) => c.url.includes('btn-unknown-1')), false, 'Unknown button kind must not send Discord ACK');
+    assert.equal(apiCalls.some((c) => c.url.includes('btn-unknown-2')), false, 'Unknown button kind must not send Discord ACK');
+    assert.equal(apiCalls.some((c) => c.url.includes('btn-empty-target')), false, 'Empty targetId must not send Discord ACK');
+
+    assert.equal(received.length, 3);
+    assert.equal(received[0]!.text, '/approve');
+    assert.deepEqual(received[0]!.interactionAction, { kind: 'approve', sessionId: 'sess-beta', targetId: 'ap-beta-42' });
+    assert.equal(received[1]!.text, '/reject');
+    assert.deepEqual(received[1]!.interactionAction, { kind: 'reject', sessionId: 'sess-beta', targetId: 'ap-beta-42' });
+    assert.equal(received[2]!.text, '/deploy');
+    assert.deepEqual(received[2]!.interactionAction, { kind: 'deploy', targetId: 'proj-9' });
+
+    assert.deepEqual(approvalCalls, [
+      { chatId: 'sess-beta', approvalId: 'ap-beta-42', accepted: true },
+      { chatId: 'sess-beta', approvalId: 'ap-beta-42', accepted: false },
+    ]);
+  } finally {
+    globalThis.WebSocket = OriginalWebSocket;
   }
 });
 

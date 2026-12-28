@@ -477,24 +477,23 @@ export function createCloudChannelAdapters(deps: {
       if (!svc) {
         return { status: 'not_published', targetKind: input.targetKind, projectId: input.projectId, message: 'Publishing is unavailable for this project type.' };
       }
-      if (input.requireApproval) {
-        const required = await deps.publishApprovals.require(deps.appOrigin, {
-          user: owner.ownerId,
-          workspace: owner.workspaceId,
-          kind: input.targetKind,
-          project: input.projectId,
-          action: 'deploy',
-          parameters: { mode: 'publish', channel: input.channelPlatform },
-        });
-        if (required) {
-          return {
-            status: 'approval_required',
-            targetKind: input.targetKind,
-            projectId: input.projectId,
-            approvalUrl: required.approvalUrl,
-            message: required.message,
-          };
-        }
+      // Always enforce browser publication consent at the cloud boundary, even for legacy configs with requireDeployApproval: false.
+      const required = await deps.publishApprovals.require(deps.appOrigin, {
+        user: owner.ownerId,
+        workspace: owner.workspaceId,
+        kind: input.targetKind,
+        project: input.projectId,
+        action: 'deploy',
+        parameters: { mode: 'publish', channel: input.channelPlatform },
+      });
+      if (required) {
+        return {
+          status: 'approval_required',
+          targetKind: input.targetKind,
+          projectId: input.projectId,
+          approvalUrl: required.approvalUrl,
+          message: required.message,
+        };
       }
       const res = await svc.change(actor, input.projectId, 'publish');
       const rec = res.publication;
@@ -522,24 +521,23 @@ export function createCloudChannelAdapters(deps: {
       };
       const svc = pickPublicationService(input.targetKind);
       if (!svc) return { status: 'not_published', targetKind: input.targetKind, projectId: input.projectId };
-      if (input.requireApproval) {
-        const required = await deps.publishApprovals.require(deps.appOrigin, {
-          user: owner.ownerId,
-          workspace: owner.workspaceId,
-          kind: input.targetKind,
-          project: input.projectId,
-          action: 'unpublish',
-          parameters: { mode: 'stop', ...(input.channelPlatform ? { channel: input.channelPlatform } : {}) },
-        });
-        if (required) {
-          return {
-            status: 'approval_required',
-            targetKind: input.targetKind,
-            projectId: input.projectId,
-            approvalUrl: required.approvalUrl,
-            message: required.message,
-          };
-        }
+      // Always enforce browser publication consent at the cloud boundary, even for legacy configs with requireDeployApproval: false.
+      const required = await deps.publishApprovals.require(deps.appOrigin, {
+        user: owner.ownerId,
+        workspace: owner.workspaceId,
+        kind: input.targetKind,
+        project: input.projectId,
+        action: 'unpublish',
+        parameters: { mode: 'stop', ...(input.channelPlatform ? { channel: input.channelPlatform } : {}) },
+      });
+      if (required) {
+        return {
+          status: 'approval_required',
+          targetKind: input.targetKind,
+          projectId: input.projectId,
+          approvalUrl: required.approvalUrl,
+          message: required.message,
+        };
       }
       try {
         await svc.change(actor, input.projectId, 'stop');

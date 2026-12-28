@@ -5,7 +5,7 @@ import { CLOUD_API_PREFIX, LEGACY_API_PREFIX } from '../../shared/api-paths.ts';
 import { assetMediaUrl } from '../../shared/asset-library.ts';
 import { normalizeChannelConfig } from '../../shared/channels.ts';
 import { buildFeishuCardPayload, uploadFeishuMedia } from '../../src/channels/adapters/feishu-cards.ts';
-import { parseFeishuEventPayload } from '../../src/channels/adapters/feishu.ts';
+import { clearFeishuTokenCache, feishuAdapter, getFeishuTenantToken, parseFeishuEventPayload } from '../../src/channels/adapters/feishu.ts';
 import { getChannelAdapter } from '../../src/channels/adapters/index.ts';
 import { createCloudChannelAdapters } from '../../src/channels/cloud-adapters.ts';
 import { createChannelInteraction, markProgressMessageFinalized } from '../../src/channels/interaction.ts';
@@ -1278,6 +1278,109 @@ test('Feishu Card 2.0 img schema, multipart image MIME/extension, thumbnail fall
   const errBody = await errRes.json() as { code: string; error: string };
   assert.equal(errBody.code, 'INTERNAL_ERROR');
   assert.equal(errBody.error, 'Unexpected asset error');
+});
+
+test('Feishu tenant token cache isolates credentials by workspace/owner/channel/secret and bypasses cache in testConnection (P0 A5)', async () => {
+  clearFeishuTokenCache();
+  try {
+    const authCalls: Array<{ appId: string; appSecret: string }> = [];
+    const fetchStub = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/open-apis/auth/v3/tenant_access_token/internal')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { app_id: string; app_secret: string };
+        authCalls.push({ appId: body.app_id, appSecret: body.app_secret });
+        if (body.app_secret === 'secret-ws-a') {
+          return Response.json({ code: 0, tenant_access_token: 'tok-ws-a', expire: 7200 });
+        }
+        if (body.app_secret === 'secret-ws-a-rotated') {
+          return Response.json({ code: 0, tenant_access_token: 'tok-ws-a-rotated', expire: 7200 });
+        }
+        if (body.app_secret === 'secret-ws-b') {
+          return Response.json({ code: 0, tenant_access_token: 'tok-ws-b', expire: 7200 });
+        }
+        return Response.json({ code: 10014, msg: 'invalid app_secret' }, { status: 400 });
+      }
+      if (u.includes('/open-apis/bot/v3/info')) {
+        const auth = new Headers(init?.headers).get('authorization') ?? '';
+        if (auth === 'Bearer tok-ws-a') {
+          return Response.json({ code: 0, bot: { open_id: 'ou_bot_a', app_name: 'Workspace A Bot' } });
+        }
+        if (auth === 'Bearer tok-ws-b') {
+          return Response.json({ code: 0, bot: { open_id: 'ou_bot_b', app_name: 'Workspace B Bot' } });
+        }
+        return Response.json({ code: 99991663, msg: 'invalid token' }, { status: 401 });
+      }
+      return Response.json({ code: 0 });
+    }) as typeof fetch;
+
+    const channelA = makeTestChannel({
+      id: 'ch-a',
+      workspaceId: 'ws-a',
+      ownerId: 'owner-a',
+      credentials: { appId: 'cli_shared_app', appSecret: 'secret-ws-a' },
+    });
+
+    // 1. Prime cache for Workspace A and confirm cache hit on identical identity + secret.
+    assert.equal(await getFeishuTenantToken(channelA, fetchStub), 'tok-ws-a');
+    assert.equal(await getFeishuTenantToken(channelA, fetchStub), 'tok-ws-a');
+    assert.equal(authCalls.length, 1);
+
+    // 2. Workspace B with the same appId + bogus secret MUST NOT hit Workspace A's cached token.
+    const channelBBadSecret = makeTestChannel({
+      id: 'ch-b',
+      workspaceId: 'ws-b',
+      ownerId: 'owner-b',
+      credentials: { appId: 'cli_shared_app', appSecret: 'bogus-secret' },
+    });
+    await assert.rejects(() => getFeishuTenantToken(channelBBadSecret, fetchStub), /invalid app_secret/);
+    assert.equal(authCalls.length, 2);
+
+    // 3. Draft testConnection with same appId + bogus secret and missing workspace/owner/id MUST fail live and never leak Workspace A's bot identity.
+    const draftBadSecret = makeTestChannel({
+      id: '',
+      workspaceId: '',
+      ownerId: '',
+      credentials: { appId: 'cli_shared_app', appSecret: 'bogus-secret' },
+    });
+    const draftBadRes = await feishuAdapter.testConnection(draftBadSecret, fetchStub);
+    assert.equal(draftBadRes.ok, false);
+    assert.equal(draftBadRes.botIdentity, undefined);
+    assert.match(draftBadRes.error ?? '', /invalid app_secret/);
+    assert.equal(authCalls.length, 3);
+
+    // 4. Secret rotation on the same saved channel invalidates the old cache partition and fetches a fresh token.
+    const channelARotated = makeTestChannel({
+      id: 'ch-a',
+      workspaceId: 'ws-a',
+      ownerId: 'owner-a',
+      credentials: { appId: 'cli_shared_app', appSecret: 'secret-ws-a-rotated' },
+    });
+    assert.equal(await getFeishuTenantToken(channelARotated, fetchStub), 'tok-ws-a-rotated');
+    assert.equal(authCalls.length, 4);
+
+    // 5. testConnection on already-cached channelA always bypasses cache and validates live against Feishu.
+    const liveTestA = await feishuAdapter.testConnection(channelA, fetchStub);
+    assert.equal(liveTestA.ok, true);
+    assert.equal(liveTestA.botIdentity?.botName, 'Workspace A Bot');
+    assert.equal(authCalls.length, 5, 'testConnection must bypass cached token and validate live');
+
+    // 6. testConnection on a valid draft does NOT pollute tokenCache for subsequent token lookups.
+    const draftValidB = makeTestChannel({
+      id: 'draft-b',
+      workspaceId: 'ws-b',
+      ownerId: 'owner-b',
+      credentials: { appId: 'cli_shared_app', appSecret: 'secret-ws-b' },
+    });
+    const liveTestB = await feishuAdapter.testConnection(draftValidB, fetchStub);
+    assert.equal(liveTestB.ok, true);
+    assert.equal(liveTestB.botIdentity?.botName, 'Workspace B Bot');
+    assert.equal(authCalls.length, 6);
+
+    assert.equal(await getFeishuTenantToken(draftValidB, fetchStub), 'tok-ws-b');
+    assert.equal(authCalls.length, 7, 'testConnection must not populate tokenCache from drafts');
+  } finally {
+    clearFeishuTokenCache();
+  }
 });
 
 

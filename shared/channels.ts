@@ -168,7 +168,7 @@ const DEFAULT_CHANNEL_CONFIG: ChannelConfig = {
   groupRequireMention: true,
   paidGenerationPolicy: 'auto',
   allowWebDeploy: true,
-  requireDeployApproval: false,
+  requireDeployApproval: true,
 };
 
 export type ChannelCredentialsInput = Partial<Record<ChannelCredentialField, string>>;

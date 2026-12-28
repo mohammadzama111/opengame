@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { chunkChannelText, type ChannelBotIdentity, type ChannelTestResult } from '../../../shared/channels.ts';
 import {
   decodePbbp2Frame,
@@ -47,9 +48,23 @@ export function stripFeishuMentions(text: string): string {
     .trim();
 }
 
+function buildFeishuTokenCacheKey(
+  base: string,
+  channel: DecryptedChannel,
+  appId: string,
+  appSecret: string,
+): string {
+  const secretHash = createHash('sha256').update(appSecret).digest('hex').slice(0, 16);
+  const workspaceId = channel.workspaceId ?? '';
+  const ownerId = channel.ownerId ?? '';
+  const channelId = channel.id ?? '';
+  return `${base}:${workspaceId}:${ownerId}:${channelId}:${appId}:${secretHash}`;
+}
+
 export async function getFeishuTenantToken(
   channel: DecryptedChannel,
   fetchImpl: typeof fetch = fetch,
+  options?: { bypassCache?: boolean },
 ): Promise<string> {
   const appId = channel.credentials.appId?.trim();
   const appSecret = channel.credentials.appSecret?.trim();
@@ -57,10 +72,13 @@ export async function getFeishuTenantToken(
     throw new Error('Feishu App ID and App Secret are required.');
   }
   const base = feishuBaseUrl(channel.config.domain);
-  const cacheKey = `${base}:${appId}`;
-  const cached = tokenCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now() + 60_000) {
-    return cached.token;
+  const bypassCache = Boolean(options?.bypassCache);
+  const cacheKey = bypassCache ? '' : buildFeishuTokenCacheKey(base, channel, appId, appSecret);
+  if (!bypassCache) {
+    const cached = tokenCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now() + 60_000) {
+      return cached.token;
+    }
   }
   const res = await fetchImpl(`${base}/open-apis/auth/v3/tenant_access_token/internal`, {
     method: 'POST',
@@ -79,15 +97,17 @@ export async function getFeishuTenantToken(
   if (!res.ok || data.code !== 0 || !data.tenant_access_token) {
     throw new Error(data.msg || `Feishu auth failed (${res.status})`);
   }
-  const ttlMs = Math.max(120, Number(data.expire ?? 7200)) * 1000;
-  if (tokenCache.size >= 256) {
-    const firstKey = tokenCache.keys().next().value;
-    if (firstKey) tokenCache.delete(firstKey);
+  if (!bypassCache) {
+    const ttlMs = Math.max(120, Number(data.expire ?? 7200)) * 1000;
+    if (tokenCache.size >= 256) {
+      const firstKey = tokenCache.keys().next().value;
+      if (firstKey) tokenCache.delete(firstKey);
+    }
+    tokenCache.set(cacheKey, {
+      token: data.tenant_access_token,
+      expiresAt: Date.now() + ttlMs,
+    });
   }
-  tokenCache.set(cacheKey, {
-    token: data.tenant_access_token,
-    expiresAt: Date.now() + ttlMs,
-  });
   return data.tenant_access_token;
 }
 
@@ -247,7 +267,7 @@ export const feishuAdapter: ChannelAdapter = {
 
   async testConnection(channel: DecryptedChannel, fetchImpl: typeof fetch = fetch): Promise<ChannelTestResult> {
     try {
-      const token = await getFeishuTenantToken(channel, fetchImpl);
+      const token = await getFeishuTenantToken(channel, fetchImpl, { bypassCache: true });
       const base = feishuBaseUrl(channel.config.domain);
       const res = await fetchImpl(`${base}/open-apis/bot/v3/info`, {
         method: 'GET',
