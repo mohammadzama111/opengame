@@ -11,8 +11,9 @@ import { AssetComposer, type AssetDraft } from './AssetComposer';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { resetAccountSummaryCacheForTest } from './AccountSettings';
+import { buildOpenDesignPreviewModels } from '../../../shared/opendesign-preview-catalog';
 import { account, completeRedirect, startRedirect } from '../../tests/guestLoginTestHarness';
-import { clearGuestStudioAutoSubmit, clearPersistedStudioDraft, hasPendingGuestStudioAutoSubmit, readPersistedStudioDrafts } from './authRecoveryStore';
+import { armGuestStudioAutoSubmit, clearGuestStudioAutoSubmit, clearPersistedStudioDraft, hasPendingGuestStudioAutoSubmit, readPersistedStudioDrafts } from './authRecoveryStore';
 import { subscribeEntitlementModal } from './entitlementModalBus';
 import { V2RouteContext } from '../router/V2RouteContext';
 import { buildBrowserTrackingRuntimeConfig } from '../../../shared/tracking-runtime-config';
@@ -1203,7 +1204,7 @@ it.each(['free', 'plus'])('keeps the background removal draft through sign-in an
   await act(async () => provider.click());
   expect(optionNames()).toEqual(['OpenDesign', 'OpenDesign Cloud']);
   await act(async () => provider.click());
-  expect(container.querySelector('[aria-label="Generation model"] .om-account-offer')?.textContent).toBe('Plus and above');
+  expect(container.querySelector('[aria-label="Generation model"] .om-account-offer')?.textContent).toBe('Sign in');
   const submit = () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!;
   expect(submit().disabled).toBe(true);
   expect(container.querySelector('[data-generation-offer]')).toBeNull();
@@ -1266,7 +1267,7 @@ it.each([
     expect(container.querySelector('.om-creation-prompt-footer, .om-creation-save-note, .om-creation-billing')).toBeNull();
     expect(picker('Provider').querySelector('.om-picker-trigger-label')?.textContent).toBe('OpenDesign');
     expect(picker('Generation model').textContent).toMatch(
-      state === 'guest' ? /Plus and above/ : modality === 'image' ? /(Plus|Pro \/ Max)/ : /Requires upgrade to Plus/,
+      modality === 'image' ? (state === 'guest' ? /Sign in/ : /Upgrade/) : state === 'guest' ? /Plus and above/ : /Requires upgrade to Plus/,
     );
     expect(container.querySelector('[data-generation-offer]')).toBeNull();
     expect(container.querySelector('[data-testid="studio-free-gate"]')).toBeNull();
@@ -1362,7 +1363,7 @@ it.each(['free', 'go'])('previews locked account models and lets a %s account sw
     await choose('OpenDesign');
   }
   expect(picker('Provider').textContent).toBe('OpenDesign');
-  expect(picker('Generation model').querySelector('[data-testid="picker-lock-plus"]')?.textContent).toBe('Plus');
+  expect(picker('Generation model').querySelector('[data-testid="picker-lock-upgrade"]')?.textContent).toBe('Upgrade');
   await click(picker('Generation model'));
   expect(optionNames()).toContain('GPT Image 2.6 Flare');
   expect([...document.querySelectorAll('[role="option"]')].every(el =>
@@ -2341,7 +2342,7 @@ it('unlocks live AMR-entitled account models like Magi-2 on Go in Cinema Studio 
   />));
   const imageTrigger = container.querySelector('button[aria-label="Generation model"]')!;
   expect(imageTrigger.querySelector('[data-testid="picker-free-badge"]')).toBeNull();
-  expect(imageTrigger.querySelector('[data-testid="picker-lock-plus"]')?.textContent).toBe('Plus');
+  expect(imageTrigger.querySelector('[data-testid="picker-lock-upgrade"]')?.textContent).toBe('Upgrade');
   expect(container.querySelector('.om-creation-submit-button')!.hasAttribute('disabled')).toBe(true);
 });
 
@@ -2399,7 +2400,7 @@ it('keeps submission blocked when a Free unified-cloud account pins un-entitled 
   const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Generation model"]')!;
   expect(trigger.textContent).toContain('GPT Image 2.6 Flare');
   expect(trigger.querySelector('[data-testid="picker-free-badge"]')).toBeNull();
-  expect(trigger.querySelector('[data-testid="picker-lock-plus"]')?.textContent).toBe('Plus');
+  expect(trigger.querySelector('[data-testid="picker-lock-upgrade"]')?.textContent).toBe('Upgrade');
   const submitButton = container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!;
   expect(submitButton.disabled).toBe(true);
   await act(async () => submitButton.click());
@@ -2645,7 +2646,7 @@ it('retains compatible preview parameters across account-to-Cloud activation, pr
   closeMonetizationGate();
 });
 
-it('allows 2K and locks 4K for Plus on GPT Image 2, while opening the 2K Pro gate on other Plus models', async () => {
+it('uses the account model override before the default resolution limit', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
   const { generationOptions } = await import('../../../shared/generation-options');
   const { closeMonetizationGate, getMonetizationGateSnapshot } = await import('./monetization/monetizationGateBus');
@@ -2657,7 +2658,7 @@ it('allows 2K and locks 4K for Plus on GPT Image 2, while opening the 2K Pro gat
   };
   const gptImage2: Model = { ...base, generationOptions: generationOptions(base) };
   const seedream: Model = { ...base, id: 'account:seedream-5.5', modelId: 'seedream-5.5', label: 'Seedream 5.5', generationOptions: generationOptions(base) };
-  const plusCatalog = { models: [gptImage2, seedream], status: { routes: { image: gptImage2.id }, providers: [{ id: 'account', label: 'OpenDesign', available: true, plan: 'plus', mediaEntitlement: 'included' as const }] } };
+  const plusCatalog = { models: [gptImage2, seedream], status: { routes: { image: gptImage2.id }, providers: [{ id: 'account', label: 'OpenDesign', available: true, plan: 'plus', imageResolutionLimits: { default: '1K' as const, models: { 'gpt-image-2': '2K' as const } }, mediaEntitlement: 'included' as const }] } };
   const studioProps = { catalog: { catalog: plusCatalog, failed: false, retry: vi.fn() }, chooseModel: vi.fn(), remember: vi.fn(), destination: mediaEditorDestination('text-to-image') };
 
   await act(async () => root.render(<AssetComposer {...props} draft={{ modality: 'image', model: gptImage2.id, prompt: 'Porcelain cup', references: [] }} studio={studioProps} />));
@@ -3412,7 +3413,6 @@ it.each([
   ['not-covered', false, 'This signup gift does not cover Nano Banana 3 Lite.'],
 ] as const)('handles a scoped live NB3 Lite model for a Free hub draft with gift state %s', async (state, runnable, message) => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
   const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
   const lite: Model = { ...preview, source: 'live', supportsImageReference: true, maxInputImages: 5 };
   const provider: ProviderState = {
@@ -3420,7 +3420,7 @@ it.each([
     mediaEntitlement: state === 'billing-unavailable' ? 'unknown' : 'not-included',
     signupGrantState: state === 'not-covered' ? 'active' : state === 'billing-unavailable' ? 'unknown' : state,
     ...(state === 'active' || state === 'not-covered' ? { signupGrantCoversLite: state === 'active', signupGrantExpiresAt: new Date(Date.now() + 3600_000).toISOString() } : {}),
-    entitledModelIds: state === 'active' ? [lite.id] : [],
+    entitledModelIds: runnable ? [lite.id] : [], signupGrantOnlyModelIds: state === 'active' ? [lite.id] : [],
   };
   const draft: AssetDraft = { modality: 'image', prompt: 'A glass orchid', preferredModel: 'hub:nano-banana-3', references: [], shotPreferences: { aspect: '4:3' } };
   generate.mockResolvedValue({ job: { id: 'nb3-job' } });
@@ -3438,7 +3438,7 @@ it.each([
   }
   await act(async () => submit.click());
   if (runnable) {
-    expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: lite.id, prompt: 'A glass orchid' }));
+    expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: lite.id, prompt: 'A glass orchid', ...(state === 'active' ? { requireSignupGrant: true } : {}) }));
     const parameters = generate.mock.calls[0][0].parameters;
     expect(JSON.stringify(parameters)).toContain('1K');
     expect(JSON.stringify(parameters)).toContain('4:3');
@@ -3448,7 +3448,6 @@ it.each([
 
 it('explains unavailable NB3 Lite without a gift warning or sync action when the authenticated catalog contains only a preview', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
   const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
   const provider: ProviderState = {
     ...unifiedCloudProvider, available: false, plan: 'free', mediaEntitlement: 'not-included',
@@ -3470,21 +3469,22 @@ it('explains unavailable NB3 Lite without a gift warning or sync action when the
   expect(generate).not.toHaveBeenCalled();
 });
 
-it.each(['active', 'unknown', 'billing-unavailable', 'billing-unavailable-pinned-flagship'] as const)('handles a restored NB3 hub auto-submit when the live gift is %s', async grantState => {
-  const { armGuestStudioAutoSubmit, clearGuestStudioAutoSubmit } = await import('./authRecoveryStore');
+it.each(['active', 'unknown', 'wallet', 'wallet-legacy', 'billing-unavailable', 'billing-unavailable-pinned-flagship'] as const)('handles a restored NB3 hub auto-submit when the live gift is %s', async grantState => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
   const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
-  const lite: Model = { ...preview, source: 'live' };
+  const lite: Model = { ...preview, source: 'live', ...(grantState === 'wallet' ? { imageAccess: 'catalog' as const } : {}) };
   const flagship: Model = { ...lite, id: 'opendesign:nano-banana-3', modelId: 'nano-banana-3', label: 'Nano Banana 3' };
   const billingUnavailable = grantState.startsWith('billing-unavailable');
   const pinnedFlagship = grantState === 'billing-unavailable-pinned-flagship';
+  const wallet = grantState.startsWith('wallet');
   const provider: ProviderState = {
     ...unifiedCloudProvider, plan: billingUnavailable ? undefined : 'free',
+    hasWalletBalance: wallet,
     mediaEntitlement: billingUnavailable ? 'unknown' : 'not-included',
     signupGrantState: grantState === 'active' ? 'active' : 'unknown',
     ...(grantState === 'active' ? { signupGrantExpiresAt: new Date(Date.now() + 3600_000).toISOString() } : {}),
-    entitledModelIds: grantState === 'active' ? [lite.id] : billingUnavailable ? [flagship.id] : [],
+    entitledModelIds: pinnedFlagship ? [flagship.id] : [lite.id],
+    signupGrantOnlyModelIds: grantState === 'active' ? [lite.id] : [],
   };
   const draftKey = 'nb3-test-draft';
   const restoredDraft: AssetDraft = {
@@ -3505,11 +3505,12 @@ it.each(['active', 'unknown', 'billing-unavailable', 'billing-unavailable-pinned
     await act(async () => renderCatalog([preview], []));
     expect(generate).not.toHaveBeenCalled();
     await act(async () => renderCatalog([flagship, lite], [provider]));
-    if (grantState !== 'active') {
+    if (grantState !== 'active' && !wallet) {
       expect(generate).not.toHaveBeenCalled();
       await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
     }
     expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'generate', model: pinnedFlagship ? flagship.id : lite.id, prompt: restoredDraft.prompt }));
+    if (wallet) expect(generate.mock.calls[0][0]).not.toHaveProperty('requireSignupGrant');
     if (!pinnedFlagship) {
       const parameters = generate.mock.calls[0][0].parameters;
       expect(JSON.stringify(parameters)).toContain('3:2');
@@ -3758,7 +3759,6 @@ it('persists and auto-submits a cloud library AI Create draft after direct sign-
 
 it('keeps NB3 hub model unpinned and single-image when a cloud guest signs in directly', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
   const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
   const draftKey = 'design/nb3-hub-guest';
   const prompt = 'Glass banana sculpture';
@@ -3922,10 +3922,11 @@ it('falls back cleanly with an inline notice when a paid user opens Nano Banana 
   );
 });
 
-it('passes requiredPlan=pro when a Plus user clicks a Pro/Max-locked Seedream 5.5 model in the picker', async () => {
+it('allows a live Seedream model without inferring a lock from the model or plan name', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
   const modelPickerMenu = await import('./ModelPickerMenu');
   const openPricing = vi.spyOn(modelPickerMenu, 'openModelPickerPricing').mockImplementation(() => {});
+  const chooseModel = vi.fn();
   const plusProvider: ProviderState = {
     ...unifiedCloudProvider,
     plan: 'plus',
@@ -3959,7 +3960,7 @@ it('passes requiredPlan=pro when a Plus user clicks a Pro/Max-locked Seedream 5.
         draft={{ modality: 'image', prompt: 'cyber cat', references: [] }}
         studio={{
           catalog: { catalog: { models: [flare, seedream], mode: 'opendesign', status: { routes: {}, providers: [plusProvider], agents: [], capabilities: [] } }, failed: false, retry: vi.fn() },
-          chooseModel: vi.fn(),
+          chooseModel,
           remember: vi.fn(),
           destination: mediaEditorDestination('text-to-image'),
         }}
@@ -3970,10 +3971,8 @@ it('passes requiredPlan=pro when a Plus user clicks a Pro/Max-locked Seedream 5.
     const seedreamOption = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(btn => btn.textContent?.includes('Seedream 5.5'))!;
     expect(seedreamOption).not.toBeUndefined();
     await act(async () => seedreamOption.click());
-    expect(openPricing).toHaveBeenCalledWith(expect.objectContaining({
-      recommendedPlan: 'pro',
-      modality: 'image',
-    }));
+    expect(openPricing).not.toHaveBeenCalled();
+    expect(chooseModel).toHaveBeenCalledWith(seedream.id);
   } finally {
     openPricing.mockRestore();
     setCachedCloudDisklessMode(null);

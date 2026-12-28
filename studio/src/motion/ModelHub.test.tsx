@@ -725,7 +725,7 @@ it('keeps the BF pill impression entry_id aligned with the first click when acco
   }
 });
 
-it('prefers Lite for a Free hub draft, never substitutes another model, and prefers flagship for paid accounts', async () => {
+it('resolves the hub against live authorization and keeps scoped grants in the requested family', async () => {
   const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
   const { isModelRunnableOnProvider } = await import('../../../shared/gateway');
   const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
@@ -744,23 +744,45 @@ it('prefers Lite for a Free hub draft, never substitutes another model, and pref
   }, 'image', null, destination, 0, 'hub:nano-banana-3');
   expect(resolve([flagship, other, lite]).selected?.id).toBe(lite.id);
   expect(resolve([flagship, other]).selected).toBeUndefined();
+  expect(resolve([lite, flagship], { ...free, hasWalletBalance: true }).selected?.id).toBe(flagship.id);
   expect(isModelRunnableOnProvider(preview, [free])).toBe(false);
   expect(isModelRunnableOnProvider(lite, [{ ...free, plan: undefined, mediaEntitlement: 'unknown', signupGrantState: undefined, entitledModelIds: undefined }])).toBe(false);
   expect(isModelRunnableOnProvider(flagship, [free])).toBe(false);
   expect(isModelRunnableOnProvider(lite, [{ ...free, signupGrantExpiresAt: '2020-01-01T00:00:00Z' }])).toBe(false);
   expect(resolve([flagship, lite], { ...free, plan: undefined, mediaEntitlement: 'unknown',
-    signupGrantState: 'unknown', entitledModelIds: [flagship.id] }).selected?.id).toBe(lite.id);
+    signupGrantState: 'unknown', entitledModelIds: [flagship.id] }).selected?.id).toBe(flagship.id);
+  expect(resolve([lite], { ...free, entitledModelIds: [], signupGrantState: 'unknown' }).selected).toBeUndefined();
+  expect(resolve([other], { ...free, plan: 'plus', mediaEntitlement: 'included' }).selected?.id).toBe(other.id);
+  const usage = {
+    enabled: true, status: 'active' as const, expiresAt: null, balanceUsd: '0.08', defaultImageModelId: lite.modelId,
+    models: [{ publicModelId: lite.modelId, requestKind: 'image_generations' as const }],
+  };
+  const scoped = { ...free, plan: 'go', signupGrantOnlyModelIds: [lite.id], entitledModelIds: [lite.id, flagship.id] };
+  const fromHub = (models: typeof lite[], pin?: string) => creationModels({
+    mode: 'opendesign', models, status: { routes: {}, providers: [scoped], agents: [], capabilities: [] },
+  }, 'image', pin, destination, 0, 'hub:nano-banana-3', usage);
+  expect(fromHub([flagship, lite]).selected?.id).toBe(lite.id);
+  expect(fromHub([flagship]).selected).toBeUndefined();
+  expect(fromHub([flagship, lite], flagship.id).selected?.id).toBe(flagship.id);
+  expect(fromHub([lite], flagship.id).selected).toBeUndefined();
+  expect(fromHub([lite], 'account:nano-banana-3').selected).toBeUndefined();
+  expect(resolve([flagship], { ...free, credentialSource: 'stored', entitledModelIds: [] }).selected?.id).toBe(flagship.id);
+  expect(resolve([flagship, lite], { ...free, entitledModelIds: [flagship.id], signupGrantOnlyModelIds: [flagship.id] }).selected?.id).toBe(flagship.id);
   expect(resolve([lite, flagship], { ...free, plan: 'plus', mediaEntitlement: 'included' }).selected?.id).toBe(flagship.id);
 });
 
-it.each(['missing', 'failed', 'none', 'active'] as const)('shows signup gift copy only for a known signed-in account gift (%s)', async state => {
+it.each(['missing', 'failed', 'none', 'active', 'wallet'] as const)('shows signup gift copy only for a known signed-in account gift (%s)', async state => {
   const { setCachedCloudDisklessMode } = await import('../utils/cloudRuntime');
   setCachedCloudDisklessMode(true);
   try {
     account.state = 'signed-in';
     account.plan = 'free';
     account.error = state === 'failed';
-    account.signupGrant = state === 'none' ? null : state === 'missing' ? undefined : {
+    if (state === 'wallet') catalogState.catalog = { ...defaultCatalog, status: { ...defaultCatalog.status, providers: [{
+      id: 'opendesign', credentialSource: 'environment', available: true, plan: 'free',
+      mediaEntitlement: 'not-included', hasWalletBalance: true,
+    }] } };
+    account.signupGrant = state === 'none' || state === 'wallet' ? null : state === 'missing' ? undefined : {
       status: 'active', remainingUsd: '0.08', expiresAt: new Date(Date.now() + 3600_000).toISOString(),
       allowedModels: ['nano-banana-3-lite'],
     };
@@ -792,8 +814,8 @@ it('hands a hosted guest NB3 template to the login-return composer without pinni
     await act(async () => root!.render(<I18nProvider initialLocale="en">
       <ModelHub id="nano-banana-3" onExplore={() => {}} onProvider={() => {}} onModel={() => {}} onUse={() => {}} onScene={onScene} onSettings={() => {}} />
     </I18nProvider>));
-    expect(container.textContent).toContain('Nano Banana 3 Lite generates 1K images');
-    expect(container.textContent).toContain('shared with other eligible models');
+    expect(container.textContent).not.toContain('Nano Banana 3 Lite generates 1K images');
+    expect(container.textContent).not.toContain('Standard Free signup gift:');
     await act(async () => container.querySelector<HTMLButtonElement>('.om-hub-showcase-open')!.click());
     const prompt = document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!.value;
     await act(async () => document.querySelector<HTMLButtonElement>('.om-hub-lightbox-cta')!.click());
