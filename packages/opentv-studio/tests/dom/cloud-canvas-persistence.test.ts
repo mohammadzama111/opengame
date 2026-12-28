@@ -50,6 +50,45 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it('reports a stale cloud rename as an ApiError 409 without writing the old revision', async () => {
+  vi.spyOn(api, 'getCanvas').mockResolvedValue(result('2', 'first'));
+  const request = vi.fn();
+  vi.stubGlobal('fetch', request);
+  const rename = api.renameCanvas('project', 'canvas', 'Edited', '1');
+  await expect(rename).rejects.toBeInstanceOf(ApiError);
+  await expect(rename).rejects.toMatchObject({ status: 409 });
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('refreshes the tab and project list after a stale rename and keeps intervening worker takes', async () => {
+  const latest = { ...result('3', 'first', 'second'), name: 'Remote' };
+  const read = vi.spyOn(api, 'getCanvas')
+    .mockResolvedValueOnce(result('2', 'first'))
+    .mockResolvedValueOnce(latest);
+  const list = vi.spyOn(api, 'listProjects').mockResolvedValue([]);
+  await act(async () => {
+    await expect(useAppStore.getState().renameCanvas(base, 'Edited')).resolves.toEqual(latest);
+  });
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(list).toHaveBeenCalledOnce();
+  expect(useAppStore.getState().getActiveCanvas()).toEqual(latest);
+});
+
+it('writes a matching rename once with the current graph and revision', async () => {
+  vi.spyOn(api, 'getCanvas').mockResolvedValue(base);
+  const request = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({
+    id: 'canvas', revision: '2', graph: { name: 'Edited', nodes: [node] }, nodePositions: {},
+  }));
+  vi.stubGlobal('fetch', request);
+  await expect(api.renameCanvas('project', 'canvas', 'Edited', '1')).resolves.toMatchObject({
+    name: 'Edited', revision: '2',
+  });
+  expect(request).toHaveBeenCalledOnce();
+  const init = request.mock.calls[0][1]!;
+  expect(init.method).toBe('PUT');
+  expect(JSON.parse(String(init.body))).toMatchObject({ revision: '1', graph: { name: 'Edited', nodes: [node] } });
+});
+
 it('replays edits on both worker takes after 409 and stays unsynced until the merged PUT is acknowledged', async () => {
   const latest = result('3', 'first', 'second');
   const read = Promise.withResolvers<typeof latest>();

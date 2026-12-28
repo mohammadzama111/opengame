@@ -291,8 +291,8 @@ export async function writeTake(
        ELSE '{}'::jsonb END END)
     FROM target t WHERE c.workspace_id=$1 AND c.project_id=$2 AND c.canvas_id=$3`,
     [ws, project, canvas, node, take, seq, job]);
-  // Throw inside the job transaction so recovery can replay the provider result.
-  if (updated.rowCount !== 1) throw new MediaTargetMissing('Media completion target no longer exists');
+  if (updated.rowCount === 0) throw new MediaTargetMissing('Media completion target no longer exists');
+  if (updated.rowCount !== 1) throw new Error('Unexpected media completion update count');
   return { projectId: project, canvasId: canvas };
 }
 

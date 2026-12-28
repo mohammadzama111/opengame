@@ -1105,14 +1105,22 @@ describe('OPEND-8361 generation recovery', () => {
     const assets: unknown[][] = [];
     const takes: unknown[] = [];
     const outputs: string[] = [];
-    const canvas = { exists: true, committedAsset: false };
+    const canvas = { exists: true };
+    const pendingAssets: unknown[][] = [];
     let originalJob = { ...job };
+    let originalOrder = { ...order };
     const client = {
       async query(sql: string, args: unknown[] = []) {
-        if (sql === 'BEGIN') originalJob = { ...job };
-        if (sql.includes('INSERT INTO tv_project_assets')) canvas.committedAsset = true;
-        if (sql === 'ROLLBACK') canvas.committedAsset = false;
-        if (sql === 'ROLLBACK') Object.assign(job, originalJob);
+        if (sql === 'BEGIN') {
+          originalJob = { ...job };
+          originalOrder = { ...order };
+        }
+        if (sql === 'COMMIT') assets.push(...pendingAssets.splice(0));
+        if (sql === 'ROLLBACK') {
+          pendingAssets.length = 0;
+          Object.assign(job, originalJob);
+          Object.assign(order, originalOrder);
+        }
         if (sql.includes('WITH due AS') && ['failed', 'succeeded', 'cancelled'].includes(order.status)) {
           return { rows: [], rowCount: 0 };
         }
@@ -1126,7 +1134,8 @@ describe('OPEND-8361 generation recovery', () => {
         if (sql.includes('SELECT auth_user_id,app_user_id')) return { rows: [{ auth_user_id: 'user', app_user_id: 'app' }] };
         if (sql.includes('SELECT j.job_id AS id') && sql.includes('j.run_id=$2')) return { rows: [{ ...job }, ...dependents] };
         if (sql.includes('SELECT status FROM tv_jobs') || sql.includes('SELECT j.job_id AS id')) return { rows: [{ ...job }] };
-        if (sql.includes('INSERT INTO tv_project_assets')) assets.push(args);
+        if (sql.includes('INSERT INTO tv_project_assets')) pendingAssets.push(args);
+        if (sql.includes('UPDATE tv_canvases') && !canvas.exists) return { rows: [], rowCount: 0 };
         if (sql.includes("jsonb_build_object('takes'")) takes.push(args[4]);
         if (sql.includes("UPDATE tv_jobs SET status='submitting'")) job.status = 'submitting';
         if (sql.includes("UPDATE tv_video_orders SET status='submitting'")) {
@@ -1135,6 +1144,11 @@ describe('OPEND-8361 generation recovery', () => {
         }
         if (sql.includes('UPDATE tv_video_orders SET status=$2, task_id=$3')) {
           Object.assign(order, { status: args[1], task_id: args[2] });
+        }
+        if (sql.includes("UPDATE tv_video_orders SET status='failed' WHERE idempotency_key=$1 AND status='succeeded'")) {
+          assert.equal(order.status, 'succeeded');
+          assert.equal(args[0], order.idempotency_key);
+          order.status = 'failed';
         }
         if (sql.includes('UPDATE tv_video_orders o SET task_id=$2')) {
           Object.assign(order, { task_id: args[1], status: args[2] });
@@ -1150,7 +1164,6 @@ describe('OPEND-8361 generation recovery', () => {
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           return { rows: [{ project_id: 'p', canvas_id: 'c', node_id: 'node' }] };
         }
-        if (sql.includes('UPDATE tv_canvases') && !canvas.exists) return { rows: [], rowCount: 0 };
         if (sql.includes("'outputText'")) {
           outputs.push(String(args[4]));
         }
@@ -1534,10 +1547,55 @@ describe('OPEND-8361 generation recovery', () => {
     const f = fixture('image');
     f.canvas.exists = false;
     await f.send(() => Response.json({ assets: [{ b64_json: 'YWJj' }] }));
-    assert.equal(f.canvas.committedAsset, true);
+    assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64), 'image', 'image/png']]);
+    assert.equal(f.order.status, 'failed');
     assert.equal(f.job.status, 'failed');
     assert.equal(f.job.errorCode, 'GENERATION_PERSIST_FAILED');
     assert.equal(f.calls.length, 1);
+  });
+
+  it('commits a paid async image and terminates the order without publishing a missing canvas update', async t => {
+    const f = fixture('image');
+    f.canvas.exists = false;
+    f.job.status = f.order.status = 'running';
+    f.order.task_id = 'img-paid';
+    const publish = t.mock.method(f.bus.client, 'publish');
+    const release = t.mock.method(f.bus, 'release');
+    await f.inspect(() => Response.json({
+      task_id: 'img-paid', status: 'succeeded', assets: [{ b64_json: 'YWJj', content_type: 'image/png' }],
+    }));
+    assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64), 'image', 'image/png']]);
+    assert.deepEqual(f.takes, []);
+    assert.equal(f.order.task_id, 'img-paid');
+    assert.equal(f.order.status, 'failed');
+    assert.equal(f.job.status, 'failed');
+    assert.equal(f.job.errorCode, 'GENERATION_PERSIST_FAILED');
+    assert.match(String(f.job.errorMessage), /project assets/);
+    assert.equal(release.mock.callCount(), 1);
+    const events = publish.mock.calls.map(call => JSON.parse(String(call.arguments[1])));
+    assert.partialDeepStrictEqual(events, [
+      { type: 'job:progress', payload: { job: { status: 'failed', errorCode: 'GENERATION_PERSIST_FAILED' } } },
+      { type: 'run:completed', payload: { status: 'failed' } },
+    ]);
+    assert.ok(!events.some(event => event.type === 'canvas:updated'));
+    await f.inspect(() => assert.fail('a terminal order must not be polled or submitted again'));
+    assert.equal(f.calls.length, 1);
+    assert.match(f.calls[0], /img-paid/);
+    assert.equal(f.assets.length, 1);
+  });
+
+  it('does not claim project asset recovery when the missing node has no stored output', async () => {
+    const f = fixture('image');
+    f.canvas.exists = false;
+    f.job.status = f.order.status = 'running';
+    f.order.task_id = 'img-incomplete';
+    await assert.rejects(f.inspect(() => Response.json({
+      task_id: 'img-incomplete', status: 'succeeded',
+    })), /Media completion target no longer exists/);
+    assert.deepEqual(f.assets, []);
+    assert.equal(f.order.status, 'running');
+    assert.equal(f.job.status, 'running');
+    assert.doesNotMatch(String(f.job.errorMessage), /project assets/);
   });
 
   it('records a persistence failure if the text node vanished before completion', async () => {

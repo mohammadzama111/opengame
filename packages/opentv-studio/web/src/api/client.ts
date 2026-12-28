@@ -558,7 +558,8 @@ export const api = {
   async renameCanvas(projectId: string, canvasId: string, name: string, expectedRevision: string): Promise<CanvasDocument> {
     if (isCloud()) {
       const base = await api.getCanvas(projectId, canvasId);
-      return writeCloudCanvas(request, { ...base, name, revision: expectedRevision }, base);
+      if (base.revision !== expectedRevision) throw new ApiError('Canvas revision conflict', 409);
+      return writeCloudCanvas(request, { ...base, name }, base);
     }
     const data = await request<unknown>(
       `/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`,

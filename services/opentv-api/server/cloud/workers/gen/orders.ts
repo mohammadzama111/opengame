@@ -986,9 +986,9 @@ async function finish(
         try {
           updatedCanvas = await writeTake(cx, ws, job, seq, blob, takeKind);
         } catch (error) {
-          // Inline responses have no provider task to fetch again. Keep the
-          // generated asset available for reattachment without another charge.
-          if (!(error instanceof MediaTargetMissing) || !blob || task !== `sync-${job}`) throw error;
+          // Both inline and polled results already have a project asset at this
+          // point. Replaying a paid result cannot restore a deleted node.
+          if (!(error instanceof MediaTargetMissing) || !blob) throw error;
           const failed = await cx.query(
             "UPDATE tv_video_orders SET status='failed' WHERE idempotency_key=$1 AND status='succeeded'",
             [order.idempotency_key],
