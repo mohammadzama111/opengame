@@ -1250,12 +1250,15 @@ test('OPEND-8148 SOTA: Odi sessions_dispatch preserves multi-turn briefs, verbat
   assert.equal(fake5.startAsyncCalls.length, 0);
   await runtime5.handleTurn(OWNER, { text: '2' });
   assert.equal(fake5.startAsyncCalls.length, 1);
+  assert.equal(fake5.startAsyncCalls[0]?.title, '帮我做一个游戏');
+  assert.doesNotMatch(fake5.startAsyncCalls[0]?.title ?? '', /Clarification options asked/i);
   assert.ok(fake5.startAsyncCalls[0]?.text.includes('帮我做一个游戏'));
   assert.ok(fake5.startAsyncCalls[0]?.text.includes('Clarification options asked:'));
   assert.ok(fake5.startAsyncCalls[0]?.text.includes(clarifyTurn5.assistantMessage.text));
   assert.ok(fake5.startAsyncCalls[0]?.text.includes('User reply:\n2'));
 
-  // Quoted reply (`replyToMessageId`) to the clarification message MUST preserve the original request + options too.
+  // Quoted reply (`replyToMessageId`) to the clarification message preserves original request + options,
+  // while quoting a clarification message with an explicit slash command (`/help`) still runs the slash command.
   const store5Quoted = createMemoryPersonalAgentStore();
   const fake5Quoted = createFakeSessions();
   const runtime5Quoted = createPersonalAgentRuntime({
@@ -1264,14 +1267,39 @@ test('OPEND-8148 SOTA: Odi sessions_dispatch preserves multi-turn briefs, verbat
     publicOrigin: 'https://studio.example.com',
   });
   const quotedClarify = await runtime5Quoted.handleTurn(OWNER, { text: '帮我做一个游戏' });
+  const slashReply = await runtime5Quoted.handleTurn(OWNER, {
+    text: '/help',
+    replyToMessageId: quotedClarify.assistantMessage.id,
+  });
+  assert.equal(fake5Quoted.startAsyncCalls.length, 0);
+  assert.ok(slashReply.assistantMessage.text.includes('/sessions'));
   await runtime5Quoted.handleTurn(OWNER, {
     text: '2',
     replyToMessageId: quotedClarify.assistantMessage.id,
   });
   assert.equal(fake5Quoted.startAsyncCalls.length, 1);
+  assert.equal(fake5Quoted.startAsyncCalls[0]?.title, '帮我做一个游戏');
   assert.ok(fake5Quoted.startAsyncCalls[0]?.text.includes('帮我做一个游戏'));
   assert.ok(fake5Quoted.startAsyncCalls[0]?.text.includes(quotedClarify.assistantMessage.text));
   assert.ok(fake5Quoted.startAsyncCalls[0]?.text.includes('User reply:\n2'));
+
+  // Plain cancel reply after clarification returns a concise cancellation ack (never generic greeting).
+  const store5Cancel = createMemoryPersonalAgentStore();
+  const fake5Cancel = createFakeSessions();
+  const runtime5Cancel = createPersonalAgentRuntime({
+    store: store5Cancel,
+    sessions: fake5Cancel.port,
+    publicOrigin: 'https://studio.example.com',
+  });
+  await runtime5Cancel.handleTurn(OWNER, { text: '帮我做一个游戏' });
+  const cancelTurn = await runtime5Cancel.handleTurn(OWNER, { text: '取消' });
+  assert.equal(fake5Cancel.startAsyncCalls.length, 0);
+  assert.match(cancelTurn.assistantMessage.text, /已取消/);
+  assert.doesNotMatch(cancelTurn.assistantMessage.text, /嗨！我是/);
+
+  // Embedded "暂缓" / "先暂停" inside legitimate build requests MUST still route to run_task!
+  assert.equal(detectIntent('帮我做一张暂缓上市的公告海报').kind, 'run_task');
+  assert.equal(detectIntent('帮我做一个先暂停再播放的网页动画').kind, 'run_task');
 
   for (const refinement of ['换个像素风的，竖屏', '取消横屏，改成竖屏', '不用做太复杂，简单一点']) {
     const s = createMemoryPersonalAgentStore();

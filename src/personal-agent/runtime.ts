@@ -500,10 +500,11 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
                 .toReversed()
                 .find((m) => m.role === 'assistant')
             : undefined;
-          const clarifyAssistant =
-            replyTarget?.role === 'assistant' && replyTarget.clarifyingMessageId?.trim()
-              ? replyTarget
-              : recentAssistant;
+          const clarifyAssistant = !isExplicitSlash
+            ? (replyTarget?.role === 'assistant' && replyTarget.clarifyingMessageId?.trim()
+                ? replyTarget
+                : recentAssistant)
+            : undefined;
           const explicitClarifyOriginId = clarifyAssistant?.clarifyingMessageId?.trim();
           const isExplicitAbandonment =
             /^(?:算了|不用了|不用做了|先别做|先不做|暂时不要?做|别做了|别做这个|不要做了|先不做了|取消(?:这个|刚才|任务)?$|never\s*mind|scratch that|forget that|cancel\s*(?:it|this|that)?$)/i.test(text)
@@ -521,6 +522,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
           const rawIntent = hasClarificationContinuation
             ? {
                 kind: 'run_task' as const,
+                title: clarifyOriginText.trim().slice(0, 48),
                 prompt: [
                   clarifyOriginText,
                   clarifyQuestionText ? `Clarification options asked:\n${clarifyQuestionText}` : '',

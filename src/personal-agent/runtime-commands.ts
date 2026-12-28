@@ -736,7 +736,7 @@ export async function executeIntent(
       owner,
       isContinue
         ? { mode: 'continue', chatId: profile.activeWorkerChatId ?? undefined, prompt }
-        : { mode: 'new', prompt },
+        : { mode: 'new', prompt, ...(intent.kind === 'run_task' && intent.title ? { title: intent.title } : {}) },
       source,
       options,
     );

@@ -527,6 +527,9 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     const personaProse = container.querySelector('.om-pa-persona-prose')?.textContent ?? '';
     expect(personaProse).toContain('我是 Odi');
     expect(personaProse).toContain('飞书 / Lark');
+    expect(personaProse).toContain('TV Studio');
+    expect(personaProse).toContain('独立 AI 素材');
+    expect(personaProse).not.toContain('Motion 工作室与音频');
     expect(personaProse).not.toContain("I'm Odi, the Personal AI Creative Agent");
     expect(container.textContent).toContain('飞书 / Lark');
     expect(container.textContent).not.toContain('Feishu / Lark');
