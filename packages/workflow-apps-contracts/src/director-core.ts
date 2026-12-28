@@ -201,6 +201,7 @@ export function estimateNaturalShotDurationSec(
     readonly requestedDurationSec?: number;
   },
   lang: DramaScriptLanguage,
+  estimateSpeechSeconds?: (lines: readonly string[]) => number,
 ): number {
   const spokenText =
     input.lines && input.lines.length > 0
@@ -215,6 +216,11 @@ export function estimateNaturalShotDurationSec(
       : 5;
   if (!trimmed) {
     return Math.max(4, Math.min(10, baseRequested));
+  }
+  if (estimateSpeechSeconds) {
+    const spoken = input.lines?.length ? input.lines.map((l) => l.text) : [trimmed];
+    const estimated = Math.ceil(estimateSpeechSeconds(spoken) + 0.25);
+    return Math.max(4, Math.min(10, Math.max(baseRequested, estimated)));
   }
   const cjkCount = (trimmed.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? []).length;
   const wordCount = trimmed.split(/\s+/).filter(Boolean).length;

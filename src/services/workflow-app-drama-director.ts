@@ -3,7 +3,7 @@ import {
   compileDramaAdVideoPromptWithSkill,
   detectDramaScriptLanguage,
   dialogueFromBeatLines,
-  estimateNaturalShotDurationSec as estimateNaturalShotDurationSecV1,
+  estimateNaturalShotDurationSec as estimateNaturalShotDurationSecCore,
   expandChineseSpokenNumbersWithSkill,
   fitBeatLinesToDuration,
   normalizeBeatLines,
@@ -100,26 +100,11 @@ export function estimateNaturalShotDurationSec(
   lang: DramaScriptLanguage,
   timingVersion: 1 | 2 = 2,
 ): number {
-  if (timingVersion === 1) {
-    return estimateNaturalShotDurationSecV1(input, lang);
-  }
-  const spokenText =
-    input.lines && input.lines.length > 0
-      ? input.lines.map((l) => l.text).join(' ')
-      : (input.dialogue ?? '');
-  const trimmed = spokenText.trim();
-  const baseRequested =
-    typeof input.requestedDurationSec === 'number' &&
-    Number.isFinite(input.requestedDurationSec) &&
-    input.requestedDurationSec > 0
-      ? Math.round(input.requestedDurationSec)
-      : 5;
-  if (!trimmed) {
-    return Math.max(4, Math.min(10, baseRequested));
-  }
-  const spoken = input.lines?.length ? input.lines.map((l) => l.text) : [trimmed];
-  const estimated = Math.ceil(estimateDramaSpeechSeconds(spoken) + 0.25);
-  return Math.max(4, Math.min(10, Math.max(baseRequested, estimated)));
+  return estimateNaturalShotDurationSecCore(
+    input,
+    lang,
+    timingVersion === 2 ? estimateDramaSpeechSeconds : undefined,
+  );
 }
 
 /**
