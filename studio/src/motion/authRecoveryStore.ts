@@ -1,7 +1,10 @@
 import { GUEST_STUDIO_AUTOSUBMIT_KEY, STUDIO_DRAFTS_STORAGE_KEY, revokeStudioIntent, studioSessionStorage } from './studioDraftSession';
 import { localizedModelHubRedirect, parseLocalizedModelHubPath } from '../../../shared/localized-model-hub';
+import { claimGuestAction, revokeGuestAction, takeGuestLoginReturn } from './guestAction';
 import { safeSessionStorage } from '../utils/safeStorage';
 import { studioPathname, studioHref } from '../utils/publicBase';
+
+if (typeof window !== 'undefined') takeGuestLoginReturn();
 
 export const AUTH_PENDING_DRAFT_KEY = 'openmotion.auth.pending-draft.v1';
 export const SA_GUEST_SEND_DRAFT_KEY = 'om:sa-guest-send-draft';
@@ -237,6 +240,7 @@ export function disarmGuestSendDraftAutoSend(): void {
  * user-entered drafts stay available for a manual resume.
  */
 export function cancelAuthPendingIntent(): void {
+  revokeGuestAction();
   clearGuestStudioAutoSubmit();
   disarmGuestSendDraftAutoSend();
   const existing = readAuthPendingDraft();
@@ -323,7 +327,7 @@ export function saveAuthPendingDraft(
   };
   if (typeof window !== 'undefined') {
     try {
-      window.sessionStorage.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify(draft));
+      studioSessionStorage()?.setItem(AUTH_PENDING_DRAFT_KEY, JSON.stringify(draft));
     } catch {
       // Ignore storage quota / private mode failures.
     }
@@ -335,7 +339,7 @@ export function saveAuthPendingDraft(
 export function readAuthPendingDraft(nowMs = Date.now()): AuthPendingDraft | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.sessionStorage.getItem(AUTH_PENDING_DRAFT_KEY);
+    const raw = studioSessionStorage()?.getItem(AUTH_PENDING_DRAFT_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AuthPendingDraft>;
     if (!parsed || typeof parsed !== 'object' || typeof parsed.idempotencyKey !== 'string') return null;
@@ -392,8 +396,6 @@ export function clearAuthPendingDraft(): void {
   notifyAuthPendingDraftChanged();
 }
 
-const consumedAutoResumeKeys = new Set<string>();
-
 /**
  * Atomically claim a matching pending draft that was explicitly armed with `autoResume: true`.
  * Deletes the storage entry before returning and deduplicates by `idempotencyKey` so a page
@@ -411,11 +413,7 @@ export function claimAutoResumePendingDraft(
   if (!pending?.autoResume) return null;
   if (!matchesAuthReturnPath(pending.returnTo)) return null;
   if (!predicate(pending)) return null;
-  if (consumedAutoResumeKeys.has(pending.idempotencyKey)) {
-    clearAuthPendingDraft();
-    return null;
-  }
-  consumedAutoResumeKeys.add(pending.idempotencyKey);
+  if (!claimGuestAction(pending.idempotencyKey)) return null;
   clearAuthPendingDraft();
   return pending;
 }
@@ -429,6 +427,7 @@ export function disarmAutoResumePendingDraft(
 ): void {
   const pending = readAuthPendingDraft();
   if (!pending?.autoResume || !matchesAuthReturnPath(pending.returnTo) || !predicate(pending)) return;
+  revokeGuestAction(pending.idempotencyKey);
   saveAuthPendingDraft({ ...pending, autoResume: false });
 }
 
@@ -474,6 +473,7 @@ export function clearGuestStudioAutoSubmit(draftKey?: string): void {
       const parsed = JSON.parse(raw) as Partial<GuestStudioAutoSubmitEntry>;
       if (parsed.draftKey !== draftKey) return;
     }
+    if (draftKey) revokeGuestAction(draftKey);
     revokeStudioIntent(storage);
   } catch {
     // Ignore storage failures.
