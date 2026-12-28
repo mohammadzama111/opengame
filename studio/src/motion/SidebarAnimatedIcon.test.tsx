@@ -78,7 +78,11 @@ describe('SidebarAnimatedIcon', () => {
     expect(motionCss).not.toContain('.om-app-sidebar-hover-pill');
     expect(appSidebarCss).toContain(".om-app-sidebar[data-workspace-only='true'] .om-app-sidebar-item:hover");
     expect(sumeHubCss).not.toContain('.om-app-sidebar-item[data-active="true"]');
+    expect(sumeHubCss).not.toContain(') .om-app-sidebar-slot {');
+    expect(sumeHubCss).not.toContain(') .om-app-sidebar {');
     expect(sumeHubCss).not.toContain('border-right-color: transparent;');
+    expect(adsCinemaCss).not.toContain(') .om-app-sidebar-slot');
+    expect(adsCinemaCss).not.toContain(') .om-app-sidebar {');
     expect(adsCinemaCss).not.toContain('border-right-color: transparent;');
   });
 });
