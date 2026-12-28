@@ -12,6 +12,7 @@ import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRunt
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { resetAccountSummaryCacheForTest } from './AccountSettings';
 import { buildOpenDesignPreviewModels } from '../../../shared/opendesign-preview-catalog';
+import { account, completeRedirect, startRedirect } from '../../tests/guestLoginTestHarness';
 import { armGuestStudioAutoSubmit, clearGuestStudioAutoSubmit, clearPersistedStudioDraft, hasPendingGuestStudioAutoSubmit, readPersistedStudioDrafts } from './authRecoveryStore';
 import { subscribeEntitlementModal } from './entitlementModalBus';
 import { V2RouteContext } from '../router/V2RouteContext';
@@ -3497,6 +3498,8 @@ it.each(['active', 'unknown', 'wallet', 'wallet-legacy', 'billing-unavailable', 
   }} />);
   generate.mockResolvedValue({ job: { id: 'restored-job' } });
   armGuestStudioAutoSubmit(draftKey, pinnedFlagship ? flagship.id : lite.id);
+  startRedirect(draftKey);
+  await completeRedirect();
   try {
     // Public preview cannot submit, despite having the same ID and complete parameter controls.
     await act(async () => renderCatalog([preview], []));
@@ -3625,9 +3628,10 @@ it('signs in a known cloud guest directly before account resolves, preserves pre
     await act(async () => { root.unmount(); });
     root = createRoot(container);
     gatewayRequest.mockImplementation(async (route: string) =>
-      route === 'account/summary' ? { authenticated: true, state: 'signed-in', plan: 'plus' } : undefined);
+      route === 'account/summary' ? { ...account, authenticated: true, state: 'signed-in', plan: 'plus' } : undefined);
     resetAccountSummaryCacheForTest();
     setCloudAuthHint('authenticated');
+    await completeRedirect();
     await act(async () => root.render(<AssetComposer
       {...props}
       draft={reloadedDraft}
@@ -3640,14 +3644,7 @@ it('signs in a known cloud guest directly before account resolves, preserves pre
       }}
     />));
     expect(generate).toHaveBeenCalledTimes(2);
-    expect(generate).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      action: 'generate',
-      modality: 'image',
-      prompt,
-      model: flare.id,
-      parameters: { quality: 'high' },
-    }));
-    expect(generate).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    for (const index of [1, 2]) expect(generate).toHaveBeenNthCalledWith(index, expect.objectContaining({
       action: 'generate',
       modality: 'image',
       prompt,
@@ -3734,9 +3731,10 @@ it('persists and auto-submits a cloud library AI Create draft after direct sign-
     await act(async () => { root.unmount(); });
     root = createRoot(container);
     gatewayRequest.mockImplementation(async (route: string) =>
-      route === 'account/summary' ? { authenticated: true, state: 'signed-in', plan: 'plus' } : undefined);
+      route === 'account/summary' ? { ...account, authenticated: true, state: 'signed-in', plan: 'plus' } : undefined);
     resetAccountSummaryCacheForTest();
     setCloudAuthHint('authenticated');
+    await completeRedirect();
     await act(async () => root.render(<AssetComposer
       {...props}
       draft={persisted}

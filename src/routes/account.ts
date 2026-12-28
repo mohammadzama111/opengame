@@ -73,30 +73,10 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
           : Promise.resolve(null),
         deps.gateway.listMediaModels(gatewayCtx, { refresh }).catch(() => null),
       ]);
-      let resolvedActiveWorkspace = activeWorkspace;
-      let resolvedRole = auth.role;
-      if (
-        deps.config.AUTH_MODE === 'oidc' &&
-        deps.amrIdentity &&
-        workspaces.length > 0 &&
-        !workspaces.some((ws) => ws.id === auth.workspaceId)
-      ) {
-        const fallbackWs = workspaces.find((ws) => ws.workspaceType !== 'team') ?? workspaces[0]!;
-        if (auth.authMethod === 'session_cookie' && auth.sessionId) {
-          await deps.authStore.updateSessionWorkspace(auth.sessionId, fallbackWs.id, auth.workspaceId).catch(() => {});
-          const sessionTokenHash = c.get('sessionTokenHash');
-          await syncSessionCachesAfterWorkspaceSwitch(
-            deps.cache,
-            sessionTokenHash,
-            fallbackWs.externalWorkspaceId,
-          );
-        }
-        resolvedActiveWorkspace = (await deps.authStore.findWorkspaceById(fallbackWs.id)) ?? activeWorkspace;
-        resolvedRole = fallbackWs.role;
-      }
-
-      const activeWorkspaceIdForMatch = resolvedActiveWorkspace?.id ?? auth.workspaceId;
-      const activeExternalIdForMatch = resolvedActiveWorkspace?.externalWorkspaceId ?? auth.externalWorkspaceId ?? null;
+      // Directory reads can be partial or predate a switch in another tab.
+      // Only explicit switches and verified revocation recovery change the session.
+      const activeWorkspaceIdForMatch = activeWorkspace?.id ?? auth.workspaceId;
+      const activeExternalIdForMatch = activeWorkspace?.externalWorkspaceId ?? auth.externalWorkspaceId ?? null;
       const liveActiveMeta = workspaces.find(
         (ws) =>
           ws.id === activeWorkspaceIdForMatch ||
@@ -106,7 +86,7 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
         liveActiveMeta?.lifecycleState ??
         (activeWorkspaceIdForMatch === auth.workspaceId ? auth.amrWorkspaceLifecycleState ?? undefined : undefined);
       const fallbackWriteAccess: EffectiveWriteAccess =
-        resolvedRole === 'viewer' ? 'read_only' : 'writable';
+        auth.role === 'viewer' ? 'read_only' : 'writable';
       const effectiveWriteAccess = resolveEffectiveWriteAccess(
         liveActiveMeta?.effectiveWriteAccess ??
           (activeWorkspaceIdForMatch === auth.workspaceId ? auth.effectiveWriteAccess : undefined) ??
@@ -133,14 +113,14 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
           avatarUrl: user?.avatarUrl ?? null,
           planTier: billing?.plan ?? user?.planTier ?? null,
         },
-        activeWorkspace: resolvedActiveWorkspace
+        activeWorkspace: activeWorkspace
           ? {
-              id: resolvedActiveWorkspace.id,
-              slug: resolvedActiveWorkspace.slug,
-              name: resolvedActiveWorkspace.name,
-              role: resolvedRole,
-              externalWorkspaceId: resolvedActiveWorkspace.externalWorkspaceId,
-              workspaceType: resolvedActiveWorkspace.workspaceType === 'team' ? 'team' : 'personal',
+              id: activeWorkspace.id,
+              slug: activeWorkspace.slug,
+              name: activeWorkspace.name,
+              role: auth.role,
+              externalWorkspaceId: activeWorkspace.externalWorkspaceId,
+              workspaceType: activeWorkspace.workspaceType === 'team' ? 'team' : 'personal',
               ...(activeLifecycleState ? { lifecycleState: activeLifecycleState } : {}),
               effectiveWriteAccess,
             }
@@ -148,7 +128,7 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
               id: auth.workspaceId,
               slug: 'workspace',
               name: 'Workspace',
-              role: resolvedRole,
+              role: auth.role,
               externalWorkspaceId: auth.externalWorkspaceId ?? null,
               workspaceType: auth.workspaceType === 'team' ? 'team' : 'personal',
               ...(activeLifecycleState ? { lifecycleState: activeLifecycleState } : {}),
