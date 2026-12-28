@@ -10,12 +10,13 @@ const steps = [
   { tag: '0031_studio_products', when: 1798272000000, objects: ['studio_products', 'pk_studio_products', 'idx_studio_products_owner_created'] },
   { tag: '0032_reconcile_workspace_library_shards', when: 1798358400000, objects: [] },
   { tag: '0033_library_quota_ledger', when: 1798444800000, objects: ['library_quota_ledger', 'library_quota_reservations'] },
-  { tag: '0034_game_task_resume', when: 1798531200000, objects: ['game_tasks', 'game_task_events', 'game_task_events_created'] },
+  { tag: '0034_workflow_apps', when: 1798531200000, objects: ['workflow_apps'] },
+  { tag: '0035_game_task_resume', when: 1798617600000, objects: ['game_tasks', 'game_task_events', 'game_task_events_created'] },
 ];
 
 interface Entry { idx: number; tag: string; when: number }
 
-/** Drizzle only compares the highest timestamp. A guard inside 0034 alone would never run on an out-of-order database. */
+/** Drizzle only compares the highest timestamp. A guard inside the draft alone would never run on an out-of-order database. */
 export async function checkGameTaskMigrations(client: PoolClient, migrationsFolder: string) {
   const { entries }: { entries: Entry[] } = JSON.parse(await readFile(join(migrationsFolder, 'meta/_journal.json'), 'utf8'));
   if (!entries.some(entry => entry.tag === steps.at(-1)!.tag)) return;

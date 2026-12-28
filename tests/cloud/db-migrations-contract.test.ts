@@ -44,6 +44,8 @@ const CORE_CLOUD_TABLES = [
   'game_interaction_stats',
   'user_feedback',
   'studio_products',
+  'workflow_apps',
+  'workflow_app_runs',
 ];
 
 function stripSqlComments(sqlText: string): string {
@@ -246,7 +248,7 @@ describe('auth_sessions.lineage_root (merged-site sign-in lineage)', () => {
  */
 const ROLLBACK_SQL = [
   'DROP TABLE IF EXISTS "studio_products"',
-  `DELETE FROM drizzle."__drizzle_migrations" WHERE created_at IN (1798272000000, 1798358400000, 1798444800000)`,
+  `DELETE FROM drizzle."__drizzle_migrations" WHERE created_at IN (1798272000000, 1798358400000, 1798444800000, 1798531200000)`,
 ];
 
 const product = (id: string, overrides: Partial<StudioProduct> = {}): StudioProduct => ({
@@ -329,7 +331,10 @@ describe('studio_products table', { skip: !ONLINE_DB_URL }, () => {
           await runMigrations({ connectionString });
           const migrated = await journalRows();
           assert.deepEqual(migrated.slice(0, original.length), original);
-          assert.deepEqual(migrated.slice(-2).map(row => Number(row.created_at)), [1798358400000, 1798444800000]);
+          assert.deepEqual(
+            migrated.slice(-3).map(row => Number(row.created_at)),
+            [1798358400000, 1798444800000, 1798531200000],
+          );
           await runMigrations({ connectionString });
           assert.deepEqual(await journalRows(), migrated);
           assert.deepEqual(await products(), existing);
@@ -473,7 +478,7 @@ it('Game task migration order and database objects', { skip: !ONLINE_DB_URL }, a
   const broken = path.join(folder, 'out-of-order');
   await cp(staged, broken, { recursive: true });
   await writeFile(path.join(broken, 'meta/_journal.json'), JSON.stringify({
-    ...journal, entries: [...entries.slice(0, 33), { ...entries[34], idx: 33 }],
+    ...journal, entries: [...entries.slice(0, 33), ...entries.slice(34).map((entry: { idx: number }) => ({ ...entry, idx: entry.idx - 1 }))],
   }));
   for (const scenario of ['fresh', 'main', 'out-of-order', 'missing-object']) {
     await t.test(scenario, async sub => {
@@ -525,7 +530,7 @@ it('Game task migration order and database objects', { skip: !ONLINE_DB_URL }, a
         await apply(MIGRATIONS_DIR);
         const before = await inventory();
         sub.diagnostic(JSON.stringify({ before }));
-        assert.equal(before.history.length, 6);
+        assert.equal(before.history.length, 7);
         assert.deepEqual(before.objects, expected.filter(name => !name.startsWith('game_')));
       }
       if (scenario === 'missing-object') {

@@ -10,11 +10,11 @@ export async function stageGameMigrations(directory: string) {
   await cp(source, folder, { recursive: true });
   const journal = join(folder, 'meta/_journal.json');
   const plan = JSON.parse(await readFile(journal, 'utf8'));
-  assert.equal(plan.entries.length, 34);
-  assert.equal(plan.entries.at(-1).tag, '0033_library_quota_ledger');
-  const tag = '0034_game_task_resume';
-  await copyFile(join(source, '../pending', tag + '.sql'), join(folder, tag + '.sql'));
-  plan.entries.push({ idx: 34, version: '7', when: 1798531200000, tag, breakpoints: true });
+  assert.equal(plan.entries.length, 35);
+  assert.equal(plan.entries.at(-1).tag, '0034_workflow_apps');
+  const tag = '0035_game_task_resume';
+  await copyFile(join(source, '../pending/0034_game_task_resume.sql'), join(folder, tag + '.sql'));
+  plan.entries.push({ idx: 35, version: '7', when: 1798617600000, tag, breakpoints: true });
   await writeFile(journal, JSON.stringify(plan));
   return folder;
 }

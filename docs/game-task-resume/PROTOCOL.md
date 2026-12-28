@@ -55,7 +55,7 @@ Account changes and unmounts abort reads and discard the in-memory cursor. Disco
 
 ## Migration order
 
-**Merge and enablement remain blocked.** The active journal ends at `0033_library_quota_ledger`. The [0034 draft](../../src/db/pending/0034_game_task_resume.sql) stays outside the migration directory. Neither API nor Studio requires the task tables with the defaults. The draft number is provisional. Recheck the next available index and timestamp before activation, and update the guard and tests together if another migration lands first.
+**Merge and enablement remain blocked.** The [draft](../../src/db/pending/0034_game_task_resume.sql) stays outside the migration directory. Renumber it at activation using the next available index and timestamp. Neither API nor Studio requires the task tables with the defaults.
 
 Main reconciles legacy workspace and site histories. Its shared sequence begins at 0030. When the Game migration is registered, the migration entry point checks this sequence and the applied records under the migration lock before asking Drizzle to advance. Drizzle skips timestamps at or below its watermark, so a missing prerequisite needs separate review even if no new SQL would run. The guard never repairs a database.
 
@@ -65,6 +65,6 @@ Main reconciles legacy workspace and site histories. Its shared sequence begins 
 | 31 | `0031_studio_products.sql` | 1798272000000 |
 | 32 | `0032_reconcile_workspace_library_shards.sql` | 1798358400000 |
 | 33 | `0033_library_quota_ledger.sql` | 1798444800000 |
-| 34 (test copy only) | `0034_game_task_resume.sql` | 1798531200000 |
+| 34 | `0034_workflow_apps.sql` | 1798531200000 |
 
 Run `node --test tests/cloud/db-migrations-contract.test.ts` with `OPENMOTION_TEST_DATABASE_URL` pointing to a disposable local PostgreSQL instance. The migration tests stage the pending file in a temporary copy for fresh installs, upgrades, retries and invalid histories. The replica suites use local Docker images `postgres:16` and `redis:7-alpine` and the `waitfor` command. Run `node --test tests/game-task-resume/{recovery,client,shutdown}.mjs` in Bash. The legacy shutdown case uses the active journal alone.
