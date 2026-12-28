@@ -22,7 +22,7 @@ import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { studioApiFetch } from '../../utils/studioApiFetch';
 import type { DetailPinContext } from './HtmlDetailStage';
-import { isLocalHtmlPreviewUrl } from './HtmlItemThumb';
+import { HtmlRelatedThumb, isLocalHtmlPreviewUrl, orderRelatedByVisual } from './HtmlItemThumb';
 import { localizeHtmlItem } from './htmlCommunityClient';
 import { CATEGORY_VISUAL_META, CreatorAvatar, type PixelAvatarSpec } from './htmlCommunityVisuals';
 
@@ -489,7 +489,7 @@ export function HtmlDetailComments(props: HtmlDetailCommentsProps) {
               <div className="om-html-detail-related">
                 <h3 className="om-html-detail-comments-title">{t('Related HTML works')}</h3>
                 <div className="om-html-detail-related-list">
-                  {relatedItems.slice(0, 4).map(rel => {
+                  {orderRelatedByVisual(relatedItems).slice(0, 4).map(rel => {
                     const relLoc = localizeHtmlItem(rel, locale);
                     const relKey = rel.slug || rel.id;
                     return (
@@ -504,13 +504,7 @@ export function HtmlDetailComments(props: HtmlDetailCommentsProps) {
                           }
                         }}
                       >
-                        <span className="om-html-detail-related-thumb" aria-hidden="true">
-                          {rel.coverUrl ? (
-                            <img src={rel.coverUrl} alt="" loading="lazy" />
-                          ) : (
-                            <RemixIcon name={CATEGORY_VISUAL_META[rel.category].lineIcon as never} size={16} />
-                          )}
-                        </span>
+                        <HtmlRelatedThumb item={rel} />
                         <span className="om-html-detail-related-copy">
                           <span className="om-html-detail-related-title">{relLoc.title}</span>
                           <span className="om-html-detail-related-meta">

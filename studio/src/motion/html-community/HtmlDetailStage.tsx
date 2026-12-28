@@ -14,7 +14,7 @@ import { Tooltip } from '../../components/ui/Tooltip';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { useDeferredIframeSource } from '../../utils/useDeferredIframeSource';
-import { resolveHtmlCoverSrc } from './HtmlItemThumb';
+import { htmlCoverFit, resolveHtmlCoverSrc } from './HtmlItemThumb';
 import { isExternalDemoReachable } from './htmlCommunityClient';
 import { CATEGORY_VISUAL_META, formatCompactMetric } from './htmlCommunityVisuals';
 import type { HtmlFeedTransitionDirection } from './htmlFeedEngine';
@@ -417,7 +417,7 @@ export function HtmlDetailStage(props: HtmlDetailStageProps) {
                       <img src={coverSrc} alt="" aria-hidden="true" className="om-html-detail-loader-ambient" onError={() => setBrokenCoverSrc(coverSrc)} />
                       <div className="om-html-detail-loader-scrim" aria-hidden="true" />
                       <div className="om-html-detail-loader-card">
-                        <img src={coverSrc} alt={localizedTitle} className="om-html-detail-loader-cover" onError={() => setBrokenCoverSrc(coverSrc)} />
+                        <img src={coverSrc} alt={localizedTitle} className="om-html-detail-loader-cover" data-fit={htmlCoverFit(activeItem?.sourceKind)} onError={() => setBrokenCoverSrc(coverSrc)} />
                       </div>
                     </>
                   ) : (
