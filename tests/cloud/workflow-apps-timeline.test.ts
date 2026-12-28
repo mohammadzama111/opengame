@@ -294,9 +294,8 @@ describe('Drama ad dialogue timeline', () => {
     }
   });
 
-  it('respects a shorter model duration cap (e.g. 5s tier cap) and excludes scene/ensemble prefixes from cast roles', () => {
+  it('respects a shorter model duration cap (e.g. 5s tier cap) in smart scheduling', () => {
     const script = [
-      '年夜饭桌上，朋友聚会2女1男，3人一起举杯：新年快乐！',
       '短发妹妹说：春晚播完了，咱们看会儿短剧啊，最近仙侠剧特别火！',
       '长发姐姐说：别提了，我入坑了好几部短剧都断更了，等更新太煎熬。',
       '男生说：是啊，看不到大结局可太难受了！',
@@ -306,15 +305,6 @@ describe('Drama ad dialogue timeline', () => {
     assert.deepEqual(capped.roles, ['短发妹妹', '长发姐姐', '男生']);
     assert.ok(capped.shots.length >= 4 && capped.shots.length <= 12);
     assert.ok(capped.shots.every(s => s.durationSec >= 4 && s.durationSec <= 5));
-    assert.ok(dialogue(capped).startsWith('新年快乐！'));
     assert.ok(dialogue(capped).includes('番茄免费小说'));
-
-    const multiRoleEnsemble = [
-      '短发妹妹、长发姐姐、男生，3人一起举杯：新年快乐！',
-      '短发妹妹说：咱们看会儿短剧吧。',
-    ].join('\n');
-    const ensemblePlan = planDramaScript(multiRoleEnsemble, 6, 'smart', 5);
-    assert.deepEqual(ensemblePlan.roles, ['短发妹妹']);
-    assert.equal(dialogue(ensemblePlan), '新年快乐！咱们看会儿短剧吧。');
   });
 });

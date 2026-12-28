@@ -27,13 +27,6 @@ const TOTAL = /^(?:(?:预估|预计|建议)?(?:总|视频|成片|脚本)?时长|
 const META = /^(?:画面(?:描述)?|场景|镜头|动作|音效|字幕|背景音乐|标题|脚本|时间|scene|camera|sfx|music|title|action)\s*\d*$/iu;
 const SPEECH_CUE = /(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$/u;
 const ACTION = /(?<=.)(?:身穿|穿着|西装|手持|拿着|看向|望向|面向|转向|跑向|走向|走进|从侧面|[红黄蓝绿白黑紫灰橙棕粉]色|[，,])/u;
-const NON_CAST_CUE = /(?:[0-9一二两三四五六七八九十百千万]+\s*[人名位个男女]|众人|大家|全员|全体|合声|合唱|齐声|一起(?:举杯|喊|笑|说|拍|鼓掌|欢呼|开口|回应)|[，,、].*(?:聚会|举杯|齐声|一起|合唱|合声|[0-9一二两三四五六七八九十]+\s*[男女人])|^[^，,]{1,16}(?:桌上|桌前|桌边|餐桌|客厅|厨房|卧室|室内|室外|门口|门前|门外|街边|街头|路边|车里|车内|房里|房间|店里|店内|办公室|餐厅|食堂|商场|超市|公园里|现场)[，,])/u;
-
-export const DRAMA_ENSEMBLE_SPEAKER = 'Group';
-
-export function isDramaNonCastCue(prefix: string): boolean {
-  return NON_CAST_CUE.test(prefix.trim());
-}
 
 function matchSectionHeader(line: string) {
   return SECTION.exec(line.replace(/([)）]|段)\s*[:：]\s*/u, '$1'));
@@ -276,8 +269,7 @@ export function planDramaScript(
       if (section) section.visual = true;
       continue;
     }
-    const nonCastCue = Boolean(match && current && isDramaNonCastCue(match[1]));
-    const speaker = nonCastCue ? DRAMA_ENSEMBLE_SPEAKER : match && (smart ? dramaSpeakerName(match[1]) : speakerSubject(match[1]));
+    const speaker = match && (smart ? dramaSpeakerName(match[1]) : speakerSubject(match[1]));
     if (!match || !speaker) {
       unparsed = true;
       continue;
@@ -286,7 +278,7 @@ export function planDramaScript(
     if (!words.length) unparsed = true;
     plan.turns++;
     const offscreen = smart ? isDramaVoiceOnly(match[1]) : OFFSCREEN_CUE.test(match[1]) || VOICE_OVER.test(speaker);
-    if (!offscreen && !nonCastCue && !plan.roles.includes(speaker)) {
+    if (!offscreen && !plan.roles.includes(speaker)) {
       plan.roles.push(speaker);
     }
     const previous = (section?.units ?? units).at(-1);

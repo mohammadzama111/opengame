@@ -37,7 +37,6 @@ it('adapts untimed drafts to a 5s tier/model duration cap and formats concurrenc
   expect(maxDramaClipSeconds(short, true)).toBe(5);
   expect(maxDramaClipSeconds(long, true)).toBe(10);
   const script = [
-    '年夜饭桌上，朋友聚会2女1男，3人一起举杯：新年快乐！',
     '短发妹妹说：春晚播完了，咱们看会儿短剧啊，最近仙侠剧特别火！',
     '长发姐姐说：别提了，我入坑了好几部短剧都断更了，等更新太煎熬。',
     '男生说：是啊，看不到大结局可太难受了！',

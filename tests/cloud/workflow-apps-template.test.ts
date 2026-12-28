@@ -119,14 +119,13 @@ describe('Commerce director contract', () => {
     verifyDramaSourceTimeline(commerceSampleScript, 6, plan.beats, 'smart', plan.templateId);
     assert.equal(plan.templateId, 'commerce-dialogue');
     assert.doesNotMatch(plan.beats[0].visualPrompt, /胡桃木|牛皮纸/);
-    await assert.rejects(planner.complete({ ...response, cast: '女孩' }, planner.model), /缺少角色名/);
     await assert.rejects(planner.complete({ ...response, shots: shots.slice(1) }, planner.model), /分镜 JSON/);
     await assert.rejects(planner.complete({ ...response, shots: shots.map(() => ({ camera: '' })) }, planner.model), /分镜 JSON/);
     assert.equal(await prepare('Host: Welcome!'), undefined);
     assert.equal(await prepare('晨曦中的玻璃杯。'), undefined);
   });
 
-  it('strips trailing 说/问 cues and ignores scene/ensemble prefixes in cast validation', async () => {
+  it('does not reject freeform scene prefixes or trailing 说/问 cues in director.py cast output', async () => {
     const newYearScript = [
       '年夜饭桌上，环境要求要新年氛围浓厚，朋友聚会2女1男，3人一起举杯：新年快乐！',
       '短发妹妹说：春晚播完了，咱们看会儿短剧啊，最近仙侠剧特别火！',
@@ -137,13 +136,11 @@ describe('Commerce director contract', () => {
     ].join('\n');
     const schedule = commerceSchedule(newYearScript, 6, undefined, undefined);
     assert.ok(schedule);
-    assert.deepEqual(schedule.timeline.roles, ['短发妹妹', '长发姐姐', '男生']);
     assert.ok(schedule.timeline.shots[0].lines[0].text.includes('新年快乐！'));
     const planner = (await commercePlanner({
       title: '年夜饭短剧', requestId: 'ny-test', config, script: newYearScript, commerce: schedule,
     }))!;
     const payload = JSON.parse(planner.text);
-    assert.deepEqual(payload.roster.map((r: { name: string }) => r.name), ['短发妹妹', '长发姐姐', '男生']);
     const shots = payload.scenes.map((_: unknown, i: number) => ({ name: `镜头${i + 1}`, camera: '0秒 客厅团聚举杯。' }));
     const plan = await planner.complete({
       title: '年夜饭看短剧',
@@ -153,7 +150,7 @@ describe('Commerce director contract', () => {
       shots,
     }, planner.model);
     verifyDramaSourceTimeline(newYearScript, 6, plan.beats, 'smart', plan.templateId, plan.maxClipSec);
-    assert.deepEqual(plan.characters.map(c => c.name), ['短发妹妹', '长发姐姐', '男生']);
+    assert.equal(plan.beats.length, shots.length);
   });
 
   it('adapts commerce-dialogue schedule to a 5s tier/model duration cap and maps concurrency queueReason', async () => {

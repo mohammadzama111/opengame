@@ -19,8 +19,6 @@ def run(request):
             for line in scene['lines']:
                 name = line.pop('actor')
                 voice = line.pop('offscreen')
-                if name == 'Group' or director.is_non_cast_cue(name):
-                    continue
                 role = roles.setdefault(name, dict(name=name, cues=[], voice_only=True))
                 if line['speaker'] not in role['cues']:
                     role['cues'].append(line['speaker'])

@@ -2,7 +2,7 @@ import { speechUnits } from '../../shared/drama-ad-speech.ts';
 import { templateTimeline } from '../../shared/drama-ad-template.ts';
 import { maxDramaClipSeconds, supportsDramaReference } from '../../shared/drama-ad-video-options.ts';
 export { snapVideoDurationToModel } from '../../shared/drama-ad-video-options.ts';
-import { splitDramaDialogue, isDramaNonCastCue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaTimelineMode } from '../../shared/drama-ad-timeline.ts';
+import { splitDramaDialogue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaTimelineMode } from '../../shared/drama-ad-timeline.ts';
 import { commerceSchedule } from '../../shared/drama-ad-template.ts';
 import { readFileSync } from 'node:fs';
 import {
@@ -148,7 +148,6 @@ export function extractSoftRoleRoster(script: string): DramaSoftRoleHint[] {
     const match = /^([^:\uff1a]{1,64})[:\uff1a]\s*(.+)$/.exec(line);
     if (!match) continue;
     const rawPrefix = match[1].trim();
-    if (isDramaNonCastCue(rawPrefix)) continue;
     const speakers = extractDramaScriptSpeakers(rawPrefix);
     for (const speaker of speakers) {
       const isOffscreen = isDramaVoiceOnly(rawPrefix) || isDramaVoiceOnly(speaker);

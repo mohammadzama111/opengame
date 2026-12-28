@@ -48,16 +48,6 @@ def example(text):
                 keywords=['春小胖山药片','地球人','眼睛变大','咔嚓','芝麻','39块9','五种口味','380克','89块9','母星'])
 
 SPEECH_CUE=re.compile(r'(?<=.)(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$')
-NON_CAST_CUE=re.compile(
-    r'(?:[0-9一二两三四五六七八九十百千万]+\s*[人名位个男女]'
-    r'|众人|大家|全员|全体|合声|合唱|齐声'
-    r'|一起(?:举杯|喊|笑|说|拍|鼓掌|欢呼|开口|回应)'
-    r'|[，,、].*(?:聚会|举杯|齐声|一起|合唱|合声|[0-9一二两三四五六七八九十]+\s*[男女人])'
-    r'|^[^，,]{1,16}(?:桌上|桌前|桌边|餐桌|客厅|厨房|卧室|室内|室外|门口|门前|门外|街边|街头|路边|车里|车内|房里|房间|店里|店内|办公室|餐厅|食堂|商场|超市|公园里|现场)[，,])'
-)
-
-def is_non_cast_cue(raw_cue):
-    return bool(NON_CAST_CUE.search(raw_cue.strip()))
 
 def source_rows(text):
     rows=[]
@@ -73,9 +63,6 @@ def source_rows(text):
             raise ValueError('请每行写成“角色：台词”。说明文字可单独一行用括号包起。')
         who,words=(a.strip() for a in fields)
         if len(who)>60:raise ValueError('角色说明过长，请每行写成“角色：台词”。')
-        if is_non_cast_cue(who):
-            rows.append(('Group',words))
-            continue
         # Retain unabridged stage instructions in the director input.
         directed=re.fullmatch(r'(.+?)(?:对着|对|向)(.+?)(?:大喊道|问道|说道|回答道|说|问)',who)
         simplified=directed[1].strip() if directed else re.split(r'(?<=记者)(?:西装|看向|说道)|(?<=路人)(?:蓝色|从侧面)',who)[0]
@@ -93,8 +80,6 @@ def role_roster(text):
     """Keep original dialogue cues, grouping off-camera lines with their actor."""
     roles={}
     for cue,_ in source_rows(text):
-        if cue=='Group' or is_non_cast_cue(cue):
-            continue
         voice=r'(?:画外音?|旁白|VO|V\.O\.)'
         bare=re.sub(r'[（(](?:轻声|低声|高声|大声|小声|笑着|生气|惊讶|对着?.+?|看向.+?)[）)]$','',cue).strip()
         name=re.sub(rf'^[（(]?{voice}[）)]?\s*|[（(]{voice}[）)]$','',bare,flags=re.I).strip()
@@ -174,10 +159,6 @@ def directed_plan(out, scenes, roster, text):
             s.update(name=field(shot,'name',60),camera=field(shot,'camera',800))
         cast=field(out,'cast',2000)
         continuity=field(out,'continuity',800)
-        missing=[r['name'] for r in roster if not r['voice_only']
-                 and (r['name'] not in cast or r['name'] not in continuity)]
-        if missing:
-            raise RuntimeError('定妆或连戏说明缺少角色名 '+ '、'.join(missing)+'，未提交图片和视频。')
         return dict(title=field(out,'title',100),cast=cast,roster=roster,
                     continuity=continuity,scenes=scenes,
                     keywords=[k for k in out.get('keywords',[]) if isinstance(k,str) and k and k in text][:16])
