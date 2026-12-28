@@ -74,7 +74,7 @@ export type MediaGenerationEntrySurface = typeof mediaGenerationEntrySurfaces[nu
 export const mediaGenerationDestinations = ['library', 'project'] as const;
 export type MediaGenerationDestination = typeof mediaGenerationDestinations[number];
 export const mediaGenerationModes = [
-  'text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech',
+  'text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech',
   'text-to-3d', 'image-to-3d', 'rig-3d', 'retarget-3d', 'edit-3d',
   'text-to-world', 'image-to-world', 'edit-world',
 ] as const;

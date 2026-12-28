@@ -138,6 +138,21 @@ export function DramaTurnaroundTab({
             </div>
           )}
         </div>
+        {selectedRun.status === 'awaiting_confirmation' && (
+          <Button
+            variant="primary"
+            size="lg"
+            type="button"
+            className="od-wa-cta-full od-wa-render-button"
+            icon={<RemixIcon name="check-line" size={15} />}
+            onClick={() => onConfirmRun(selectedRun)}
+          >
+            <span className="od-wa-render-label">
+              <span>{t('Confirm & render')}</span>
+              <span className="od-wa-mono">{[summary, videoEstimate].filter(Boolean).join(' · ')}</span>
+            </span>
+          </Button>
+        )}
       </div>
 
       <div className="od-wa-tray-grid">
@@ -216,21 +231,6 @@ export function DramaTurnaroundTab({
               {t('Reroll')}
             </Button>
           </div>
-          {selectedRun.status === 'awaiting_confirmation' && (
-            <Button
-              variant="primary"
-              size="lg"
-              type="button"
-              className="od-wa-cta-full od-wa-render-button"
-              icon={<RemixIcon name="check-line" size={15} />}
-              onClick={() => onConfirmRun(selectedRun)}
-            >
-              <span className="od-wa-render-label">
-                <span>{t('Confirm & render')}</span>
-                <span className="od-wa-mono">{[summary, videoEstimate].filter(Boolean).join(' · ')}</span>
-              </span>
-            </Button>
-          )}
         </div>
       </div>
     </>

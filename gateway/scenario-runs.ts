@@ -1193,7 +1193,7 @@ export class ScenarioRuns {
       stepId: string;
       modality: 'image' | 'video' | 'audio';
       model: string;
-      mode?: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+      mode?: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
       prompt: string;
       parameters?: Record<string, unknown>;
       referencePoolItemIds?: string[];

@@ -1533,10 +1533,22 @@ export class ModelGateway {
       // All MCP generation tools share the defaults and validation advertised by discovery.
       if (model && entrySurface.startsWith('mcp_')) model = imageToolModel(model);
       resolvedModel = model;
-      if (input.mode !== undefined && !['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(input.mode)) failSubmit('INVALID_MODE', 'client_validation', 'Unsupported generation mode');
-      if (input.mode && input.mode !== `text-to-${input.modality}` && !(input.modality === 'audio' && input.mode === 'text-to-speech')) failSubmit('INVALID_MODE', 'client_validation', 'Generation mode does not match modality');
-      // Account and Cloud catalogues select distinct operations for speech and other audio.
-      if (model && ['account', 'opendesign'].includes(model.provider) && input.mode && input.mode !== model.mode) failSubmit('INVALID_MODE', 'client_validation', `Generation mode does not match the selected ${model.provider === 'account' ? 'account' : 'Cloud'} model`);
+      if (input.mode !== undefined && !['text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech'].includes(input.mode)) failSubmit('INVALID_MODE', 'client_validation', 'Unsupported generation mode');
+      if (
+        input.mode
+        && input.mode !== `text-to-${input.modality}`
+        && !(input.modality === 'video' && input.mode === 'image-to-video')
+        && !(input.modality === 'audio' && input.mode === 'text-to-speech')
+      ) failSubmit('INVALID_MODE', 'client_validation', 'Generation mode does not match modality');
+      // Account and Cloud catalogues select distinct operations for speech and other audio,
+      // while video models with catalog mode `text-to-video` also accept `image-to-video`.
+      if (
+        model
+        && ['account', 'opendesign'].includes(model.provider)
+        && input.mode
+        && input.mode !== model.mode
+        && !(input.modality === 'video' && input.mode === 'image-to-video' && model.mode === 'text-to-video')
+      ) failSubmit('INVALID_MODE', 'client_validation', `Generation mode does not match the selected ${model.provider === 'account' ? 'account' : 'Cloud'} model`);
       if (model && input.mode) {
         const nextAudioKind = input.mode === 'text-to-speech'
           ? 'speech' as const

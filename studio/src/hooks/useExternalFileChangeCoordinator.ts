@@ -65,7 +65,7 @@ interface ExternalFileChangeCoordinatorOptions {
   pendingTimelineEditPathRef: MutableRefObject<Set<string>>;
   drainPendingChanges: () => Promise<ExternalChangeDrainResult>;
   getPendingCandidate?: () => { path: string; content: string } | null;
-  discardPendingChanges: () => void;
+  discardPendingChanges: (path: string) => void;
   reloadPreview: (path?: string | readonly string[]) => void;
   /** Accept synchronously after capturing the displayed source and before opening the next revision. */
   refreshFileViews: (payload: unknown, acceptChange: (unaffectedPreview?: string) => void) => Promise<boolean> | "unaffected" | void;
@@ -799,7 +799,7 @@ export function useExternalFileChangeCoordinator({
         !projectId ||
         projectIdRef.current !== projectId ||
         (conflictProjectId !== undefined && conflictProjectId !== projectIdRef.current) ||
-        !error.attemptedContent ||
+        (!error.attemptedContent && !error.syncLatest) ||
         (error.currentContent != null && error.attemptedContent === error.currentContent)
       ) {
         return false;
@@ -863,7 +863,7 @@ export function useExternalFileChangeCoordinator({
       const latestPayload = blockedRef.current?.payload ?? current.payload;
       const forceReload = Boolean(current.retained);
       generationRef.current += 1;
-      discardPendingChanges();
+      discardPendingChanges(path);
       resetSaveQueues?.();
       onUseExternalFile?.(path, external);
       // Clear blocked and deliver owed updates synchronously before awaiting snapshot deletion so
@@ -963,7 +963,7 @@ export function useExternalFileChangeCoordinator({
       const latestPayload = blockedRef.current?.payload ?? current.payload;
       const forceReload = Boolean(current.retained);
       generationRef.current += 1;
-      discardPendingChanges();
+      discardPendingChanges(conflict.filePath);
       resetSaveQueues?.();
       setBlocked(null);
       const owedPayload = stripSettledFileMetadata(
