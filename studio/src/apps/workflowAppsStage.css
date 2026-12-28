@@ -10,17 +10,6 @@
   margin-left: 4px;
 }
 
-.od-wa-cast-body {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.od-wa-review-foot {
-  padding-block: var(--motion-space-8) max(var(--motion-space-8), env(safe-area-inset-bottom, 0px));
-}
-
 .od-wa-stage-body {
   flex: 1;
   min-height: 0;
@@ -217,6 +206,23 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--wa-strong);
+}
+
+/* Fit the sheet and its approval action in the visible stage before the details tray. */
+.od-wa-cinema-card:has(> .od-wa-render-button) {
+  flex: none;
+  max-height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.od-wa-cinema-card:has(> .od-wa-render-button) .od-wa-cinema-viewport {
+  min-height: 0;
+}
+
+.od-wa-cinema-card:has(> .od-wa-render-button) .od-wa-cast-img {
+  height: 100%;
 }
 
 .od-wa-stage .od-wa-render-button {

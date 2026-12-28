@@ -18,6 +18,7 @@ import {
   clampPercent,
   clipSummary,
   dramaJobError,
+  dramaMediaLabel,
   dramaVideoWarning,
   fmtUsd,
   dramaRunLabel,
@@ -339,7 +340,7 @@ export function DramaAdStagePanel({
         </div>
       </div>
 
-      <div className={stageTab === 'cast' && selectedRun ? 'od-wa-cast-body' : 'od-wa-stage-body'} key={`${selectedRun?.runId}-${stageTab}-${selectedRun?.status === 'succeeded'}`}>
+      <div className="od-wa-stage-body" key={`${selectedRun?.runId}-${stageTab}-${selectedRun?.status === 'succeeded'}`}>
         {!selectedRun ? (
           <div className="od-wa-cinema-card">
             <div className="od-wa-cinema-viewport">
@@ -410,7 +411,7 @@ export function DramaAdStagePanel({
                     className="od-wa-media-el"
                   />
                 ) : deliveryArtifact?.kind === 'image' ? (
-                  <TurnaroundImage run={selectedRun} sheet={deliveryArtifact} label={deliveryArtifact.label} onZoom={onOpenLightbox} />
+                  <TurnaroundImage run={selectedRun} sheet={deliveryArtifact} label={dramaMediaLabel(deliveryArtifact.label, t)} onZoom={onOpenLightbox} />
                 ) : (
                   <div className="od-wa-stage-empty">
                     <span className={statusTagClass(selectedRun.status)}>
@@ -422,7 +423,7 @@ export function DramaAdStagePanel({
                         ? t('{done}/{total} clips ready', { done: doneCount, total: allShots.length })
                         : reconciling.length ? t('Checking the original job without resubmitting') : runError) ||
                           t('Current step: {step}. Persisted on server; closing this page will not interrupt the run.', {
-                            step: getRunStepLabel(selectedRun.currentStep, t),
+                            step: getRunStepLabel(selectedRun, t),
                           })}
                     </div>
                     {(selectedRun.status === 'running' || selectedRun.status === 'queued') && (
@@ -430,7 +431,7 @@ export function DramaAdStagePanel({
                         <div className="od-wa-shot-progress-row">
                           <span className="od-wa-shot-progress-label">
                             <RemixIcon name="loader-4-line" size={13} className="od-wa-spin" />
-                            <span>{getRunStepLabel(selectedRun.currentStep, t)}</span>
+                            <span>{getRunStepLabel(selectedRun, t)}</span>
                           </span>
                           <span className="od-wa-shot-progress-pct od-wa-mono">
                             {`${runProgressPercent(selectedRun)}%`}
@@ -506,14 +507,14 @@ export function DramaAdStagePanel({
               <div className="od-wa-tray-card">
                 <div className="od-wa-tray-hd">
                   <span>{t('Shots')}</span>
-                  <span>{summary || getRunStepLabel(selectedRun.currentStep, t)}</span>
+                  <span>{summary || getRunStepLabel(selectedRun, t)}</span>
                 </div>
                 {cast && <div className="od-wa-shot-line">{t('Cast: {roles}', { roles: cast })}</div>}
                 <div className="od-wa-chip-wrap">
                   {allShots.map((shot) => (
                     <span key={shot.slot} className={statusTagClass(shot.status === 'pending' || shot.status === 'skipped'
                       ? 'queued' : shot.status)}>
-                      {`${shot.label} · ${shot.durationSec}s`}
+                      {`${dramaMediaLabel(shot.label, t)} · ${t('{duration}s', { duration: shot.durationSec })}`}
                     </span>
                   ))}
                 </div>
@@ -537,7 +538,7 @@ export function DramaAdStagePanel({
                       download
                     >
                       <RemixIcon name="download-2-line" size={13} />
-                      <span>{t(artifact.label)}</span>
+                      <span>{dramaMediaLabel(artifact.label, t)}</span>
                     </a>
                   ))}
                 </div>
@@ -666,7 +667,7 @@ export function DramaAdStagePanel({
                   >
                     <div className="od-wa-shot-head">
                       <span className="od-wa-shot-title">
-                        {`${shot.label} · ${shot.durationSec}s`}
+                        {`${dramaMediaLabel(shot.label, t)} · ${t('{duration}s', { duration: shot.durationSec })}`}
                       </span>
                       <span
                         className={
@@ -699,7 +700,7 @@ export function DramaAdStagePanel({
                       {shot.lines?.length
                         ? shot.lines.map((line, index) => (
                             <div key={index}>
-                              <span className="od-wa-mono od-wa-field-dim">{`${line.startSec}s · `}</span>
+                              <span className="od-wa-mono od-wa-field-dim">{`${t('{duration}s', { duration: line.startSec })} · `}</span>
                               {line.speaker && <strong>{line.speaker} </strong>}
                               {line.text}
                             </div>
@@ -748,7 +749,7 @@ export function DramaAdStagePanel({
                           download
                         >
                           <RemixIcon name="download-2-line" size={12} />
-                          <span>{shot.label}</span>
+                          <span>{dramaMediaLabel(shot.label, t)}</span>
                         </a>
                       ) : (
                         <span className="od-wa-field-dim od-wa-mono">{shot.slot}</span>

@@ -41,6 +41,7 @@ import {
   type DramaAdQueueFilter,
   type DramaAdStageTab,
 } from './dramaAdHelpers';
+import { scriptImportErrorMessage } from './workflowAppErrors';
 import { useDramaAdModels } from './useDramaAdModels';
 import { useDramaClipRecovery } from './useDramaClipRecovery';
 import { useWorkflowAppActionError, useWorkflowAppSessionOwners } from './useWorkflowAppSessionOwners';
@@ -51,7 +52,6 @@ import {
   confirmWorkflowAppRun,
   getWorkflowAppBootstrap,
   importScriptsLocally,
-  scriptImportErrorMessage,
   isWorkflowAppAuthError,
   listWorkflowAppRuns,
   listWorkflowApps,
@@ -161,9 +161,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
         setAuthRequired(true);
         return;
       }
-      showToast(error instanceof Error ? error.message : String(error));
+      reportActionError(error);
     }
-  }, [showToast]);
+  }, [reportActionError]);
 
   const refreshBootstrap = useCallback(async () => {
     const version = ++bootstrapVersion.current;
@@ -190,9 +190,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
         setAuthRequired(true);
         return;
       }
-      showToast(error instanceof Error ? error.message : String(error));
+      reportActionError(error);
     }
-  }, [activeSlug, queueScope, showToast]);
+  }, [activeSlug, queueScope, reportActionError]);
 
   const reloadWorkspace = useCallback(
     (force = false) => {
@@ -450,7 +450,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     const parsed: DraftScriptItem[] = [];
     for (const file of fileArray) {
       try {
-        const scripts = await importScriptsLocally(file);
+        const scripts = await importScriptsLocally(file, t('Untitled Script'));
         for (const script of scripts) {
           parsed.push({
             id: `draft_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -501,10 +501,10 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   };
 
   const triggerSignIn = useCallback((hookId: 'header_signin' | 'studio_generate' = 'header_signin') => {
-    void startAccountLogin({ hookId, entryId: newTrackingId() }).catch((err) => {
-      showToast(err instanceof Error ? err.message : String(err));
+    void startAccountLogin({ hookId, entryId: newTrackingId() }).catch(() => {
+      showToast(t('Sign-in failed. Choose another sign-in method or try again.'), 'error', 'feedback');
     });
-  }, [showToast]);
+  }, [showToast, t]);
 
   const handleProductPhoto = async (files: readonly File[] | null, key: 'productPhoto' | 'scenePhoto' = 'productPhoto') => {
     if (!activeDraft || submitting || files?.length === 0) return;

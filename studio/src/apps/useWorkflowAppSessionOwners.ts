@@ -3,6 +3,7 @@ import type { WorkflowAppBootstrapInfo } from '../../../shared/workflow-apps';
 import type { useToast } from '../hooks/useToast';
 import { useI18n } from '../i18n/I18n';
 import type { CloudAccountSummary } from '../motion/AccountSettings';
+import { workflowRequestErrorMessage } from './workflowAppErrors';
 import type { DraftScriptItem } from './dramaAdHelpers';
 import {
   getWorkflowAppSessionMismatch,
@@ -91,7 +92,7 @@ export function useWorkflowAppActionError(showToast: ReturnType<typeof useToast>
     }
     const mismatch = getWorkflowAppSessionMismatch(error);
     if (!mismatch) {
-      showToast(error instanceof Error ? error.message : String(error));
+      showToast(workflowRequestErrorMessage(error, t));
       return;
     }
     const message = mismatch.kind === 'workspace'

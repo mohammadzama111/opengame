@@ -59,8 +59,8 @@ export function DramaTurnaroundTab({
     : !pending ? selectedRunCastUsd
     : selectedRunPreset && selectedRunCastUsd + estimateDramaVideoUsd(selectedRunPreset, pending);
 
-  const preview = (
-    <div className="od-wa-stage-body">
+  return (
+    <>
       <div className="od-wa-cinema-card">
         <div className="od-wa-cinema-top">
           <span className="od-wa-stage-meta">
@@ -99,9 +99,9 @@ export function DramaTurnaroundTab({
               </span>
               <div className="od-wa-stage-empty-desc">
                 {runError ||
-                  dramaJobError(selectedRun.state.turnaround?.error, t) ||
+                  dramaJobError(turnaround?.error, t) ||
                   t('Current step: {step}. Persisted on server; closing this page will not interrupt the run.', {
-                    step: getRunStepLabel(selectedRun.currentStep, t),
+                    step: getRunStepLabel(selectedRun, t),
                   })}
               </div>
             </div>
@@ -134,6 +134,22 @@ export function DramaTurnaroundTab({
             </div>
           )}
         </div>
+        {selectedRun.status === 'awaiting_confirmation' && (
+          <Button
+            variant="primary"
+            size="lg"
+            type="button"
+            className="od-wa-cta-full od-wa-render-button"
+            icon={<RemixIcon name="check-line" size={15} />}
+            disabled={historical || blocked(selectedRun)}
+            onClick={() => onConfirmRun(selectedRun)}
+          >
+            <span className="od-wa-render-label">
+              <span>{t('Confirm & render')}</span>
+              <span className="od-wa-mono">{[selectedRun.input.aspectRatio ?? '9:16', summary, videoEstimate].filter(Boolean).join(' · ')}</span>
+            </span>
+          </Button>
+        )}
       </div>
 
       <div className="od-wa-tray-grid">
@@ -214,29 +230,6 @@ export function DramaTurnaroundTab({
           </div>
         </div>
       </div>
-    </div>
-  );
-  return (
-    <>
-      {preview}
-      {selectedRun.status === 'awaiting_confirmation' && (
-        <div className="od-wa-pane-foot od-wa-review-foot">
-          <Button
-            variant="primary"
-            size="lg"
-            type="button"
-            className="od-wa-cta-full od-wa-render-button"
-            icon={<RemixIcon name="check-line" size={15} />}
-            disabled={historical || blocked(selectedRun)}
-            onClick={() => onConfirmRun(selectedRun)}
-          >
-            <span className="od-wa-render-label">
-              <span>{t('Confirm & render')}</span>
-              <span className="od-wa-mono">{[selectedRun.input.aspectRatio ?? '9:16', summary, videoEstimate].filter(Boolean).join(' · ')}</span>
-            </span>
-          </Button>
-        </div>
-      )}
     </>
   );
 }

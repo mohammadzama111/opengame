@@ -170,7 +170,7 @@ function ScriptTiming({ draft }: { draft: PlannedDraft }) {
   if (!shots.length) return <span>{t('The director will plan the clips and timing.')}</span>;
 
   const adjusted = requestedSec !== undefined && requestedSec !== sec && !plan.warnings.length;
-  const formatSections = (times: number[]) => times.map((seconds) => `${seconds}s`).join(' + ');
+  const formatSections = (times: number[]) => times.map((duration) => t('{duration}s', { duration })).join(' + ');
   const original = requestedSections?.length === sections.length ? formatSections(requestedSections) : '';
   const planned = formatSections(sections);
   const timing = original && original !== planned ? `${original} → ${planned}` : planned;
@@ -349,7 +349,7 @@ export function DramaAdIntakePanel({
                     <RemixIcon name="error-warning-line" size={13} />
                   )}
                   {item.aspectRatio === '16:9' && <span className="od-wa-mono">{item.aspectRatio}</span>}
-                  {item.sec > 0 && <span className="od-wa-draft-dur od-wa-mono">{`≈${item.sec}s`}</span>}
+                  {item.sec > 0 && <span className="od-wa-draft-dur od-wa-mono">{`≈${t('{duration}s', { duration: item.sec })}`}</span>}
                 </Button>
               </div>
             ))}

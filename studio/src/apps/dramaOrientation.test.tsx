@@ -15,7 +15,8 @@ import { WorkflowAppPage } from './WorkflowAppPage';
 import {
   analyzeDraft, analyzeDraftsForVideoModel, draftRunItem, dramaVideoWarning, getRunStepLabel,
 } from './dramaAdHelpers';
-import { importScriptsLocally, scriptImportErrorMessage } from './workflowAppsClient';
+import { scriptImportErrorMessage } from './workflowAppErrors';
+import { importScriptsLocally } from './workflowAppsClient';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const actor = { userId: 'test', workspaceId: 'test' };
@@ -180,14 +181,17 @@ it('keeps the approved ratio when reopening a run and blocks retries on an incom
 
 it('localizes a cancelled step and never surfaces a parser exception in an upload toast', async () => {
   const zh = translate.bind(undefined, 'zh-CN');
-  expect(getRunStepLabel('cancelled', zh)).toBe('已取消');
-  for (const file of [new File(['bad archive'], 'bad.docx'), new File([], 'empty.txt')]) {
+  expect(getRunStepLabel({ status: 'cancelled', currentStep: 'cancelled' }, zh)).toBe('已取消');
+  for (const [file, expected] of [
+    [new File(['bad archive'], 'bad.docx'), '无法解析 DOCX'],
+    [new File([], 'empty.txt'), '可读取的脚本内容'],
+  ] as const) {
     const failure = await importScriptsLocally(file).catch(error => error);
     expect(failure).toBeInstanceOf(Error);
     const label = scriptImportErrorMessage(failure, file.name, zh);
     expect(label).toContain(file.name);
     expect(label).not.toContain(failure.message);
-    expect(label).toMatch(/读取/);
+    expect(label).toContain(expected);
   }
 });
 

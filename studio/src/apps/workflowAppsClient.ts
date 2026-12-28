@@ -10,7 +10,6 @@ import {
   type WorkflowAppQueueScope,
   type WorkflowAppRunRecord,
 } from '../../../shared/workflow-apps';
-import type { Translate } from '../i18n/manifest';
 import { studioApiFetch } from '../utils/studioApiFetch';
 
 export interface WorkflowAppSessionOwner {
@@ -324,28 +323,20 @@ export function workflowExportZipUrl(slug: string, runId: string, include: reado
   return `${base}?include=${encodeURIComponent(include.join(','))}`;
 }
 
-class ScriptImportError extends Error {
-  constructor(readonly reason: 'size' | 'uncompressed' | 'legacy' | 'empty' | 'compression', message: string) {
-    super(message);
-  }
-}
+type ScriptImportFailure = 'too_large' | 'legacy_doc' | 'empty' | 'invalid_docx' | 'unsupported_compression' | 'expanded_too_large';
 
-export function scriptImportErrorMessage(error: unknown, name: string, t: Translate): string {
-  if (error instanceof ScriptImportError) {
-    switch (error.reason) {
-      case 'size': return t('{name} exceeds the 8 MB limit. Choose a smaller file.', { name });
-      case 'uncompressed': return t('The contents of {name} exceed 32 MB. Split the document before importing.', { name });
-      case 'legacy': return t('Older Word files are unsupported. Save {name} as DOCX or TXT.', { name });
-      case 'empty': return t('No readable script text found in {name}.', { name });
-      case 'compression': return t('Cannot unpack {name}. Save the document as TXT and try again.', { name });
-    }
+export class ScriptImportError extends Error {
+  readonly code: ScriptImportFailure;
+
+  constructor(code: ScriptImportFailure, diagnostic: string) {
+    super(diagnostic);
+    this.code = code;
   }
-  return t('Could not read {name}. Check the file or save it as DOCX or TXT.', { name });
 }
 
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
-    throw new ScriptImportError('compression', 'This browser does not support built-in DOCX decompression; please upload TXT instead.');
+    throw new ScriptImportError('unsupported_compression', 'This browser does not support built-in DOCX decompression; please upload TXT instead.');
   }
   const stream = new DecompressionStream('deflate-raw');
   const writer = stream.writable.getWriter();
@@ -377,7 +368,7 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
           total += value.byteLength;
           if (total > 32 * 1024 * 1024) {
             await reader.cancel();
-            throw new ScriptImportError('uncompressed', 'Uncompressed Word document exceeds 32 MB.');
+            throw new ScriptImportError('expanded_too_large', 'Uncompressed Word document exceeds 32 MB.');
           }
         }
       }
@@ -526,17 +517,17 @@ function readZip64Offsets(
  * Extracts plain text from an uploaded `.txt`, `.md`, or `.docx` file locally in the browser
  * using ZIP central-directory scanning + streaming Web `DecompressionStream('deflate-raw')`.
  */
-export async function parseScriptFileLocally(file: File): Promise<{ title: string; script: string }> {
+export async function parseScriptFileLocally(file: File, untitled = 'Untitled Script'): Promise<{ title: string; script: string }> {
   const maxBytes = 8 * 1024 * 1024;
   if (file.size > maxBytes) {
-    throw new ScriptImportError('size', `File "${file.name}" exceeds the 8 MB limit.`);
+    throw new ScriptImportError('too_large', `File "${file.name}" exceeds the 8 MB limit.`);
   }
-  const baseTitle = file.name.replace(/\.(?:docx|doc|txt|md)$/i, '').trim() || 'Untitled Script';
+  const baseTitle = file.name.replace(/\.(?:docx|doc|txt|md)$/i, '').trim() || untitled;
   const buffer = await file.arrayBuffer();
   const bytes = new Uint8Array(buffer);
 
   if (isLegacyOleDoc(bytes)) {
-    throw new ScriptImportError('legacy', `Legacy .doc file "${file.name}" is not supported; please re-save as .docx or .txt.`);
+    throw new ScriptImportError('legacy_doc', `Legacy .doc file "${file.name}" is not supported; please re-save as .docx or .txt.`);
   }
 
   const looksLikeZip = bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
@@ -562,7 +553,7 @@ export async function parseScriptFileLocally(file: File): Promise<{ title: strin
     }
   }
   if (eocdOffset < 0) {
-    throw new Error(`Could not parse DOCX "${file.name}": invalid archive header.`);
+    throw new ScriptImportError('invalid_docx', `Could not parse DOCX "${file.name}": invalid archive header.`);
   }
 
   const cdSize = view.getUint32(eocdOffset + 12, true);
@@ -627,17 +618,17 @@ export async function parseScriptFileLocally(file: File): Promise<{ title: strin
 
   const targetEntry = matchedEntry ?? fallbackEntry;
   if (!targetEntry) {
-    throw new Error(`DOCX "${file.name}" does not contain word/document.xml.`);
+    throw new ScriptImportError('invalid_docx', `DOCX "${file.name}" does not contain word/document.xml.`);
   }
   if (targetEntry.localHeaderOffset + 30 > bytes.length) {
-    throw new Error(`Could not parse DOCX "${file.name}": corrupted document entry offset.`);
+    throw new ScriptImportError('invalid_docx', `Could not parse DOCX "${file.name}": corrupted document entry offset.`);
   }
   const localNameLen = view.getUint16(targetEntry.localHeaderOffset + 26, true);
   const localExtraLen = view.getUint16(targetEntry.localHeaderOffset + 28, true);
   const dataStart = targetEntry.localHeaderOffset + 30 + localNameLen + localExtraLen;
   const dataEnd = dataStart + targetEntry.compressedSize;
   if (dataStart < 0 || dataEnd > bytes.length) {
-    throw new Error(`Could not parse DOCX "${file.name}": truncated document entry.`);
+    throw new ScriptImportError('invalid_docx', `Could not parse DOCX "${file.name}": truncated document entry.`);
   }
   const slice = bytes.subarray(dataStart, dataEnd);
   const rawXmlBytes =
@@ -647,7 +638,7 @@ export async function parseScriptFileLocally(file: File): Promise<{ title: strin
         ? await inflateRawBytes(slice)
         : null;
   if (!rawXmlBytes) {
-    throw new ScriptImportError('compression', `DOCX "${file.name}" uses an unsupported compression method (${targetEntry.method}).`);
+    throw new ScriptImportError('unsupported_compression', `DOCX "${file.name}" uses an unsupported compression method (${targetEntry.method}).`);
   }
   const xml = decoder.decode(rawXmlBytes);
   const script = extractTextFromWordXml(xml).trim();
@@ -700,7 +691,7 @@ function splitImportedScripts(title: string, script: string): ImportedScript[] {
   return drafts.length > 1 ? drafts : [{ title, script }];
 }
 
-export async function importScriptsLocally(file: File): Promise<ImportedScript[]> {
-  const { title, script } = await parseScriptFileLocally(file);
+export async function importScriptsLocally(file: File, untitled?: string): Promise<ImportedScript[]> {
+  const { title, script } = await parseScriptFileLocally(file, untitled);
   return splitImportedScripts(title, script);
 }
