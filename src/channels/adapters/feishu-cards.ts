@@ -389,25 +389,23 @@ export function buildFeishuCardPayload(
   }
 
   if (safeLinks.length > 0) {
-    // Render at most 2 link buttons per row (2x2 bisect grid for 3-4 links) so narrow
-    // Feishu panes never clip or crush button copy (OPEND-8922).
+    // Keep pairs together at the left edge without stretching them across wide cards.
     const formatButtonLabel = (raw: string): string => {
       const cleaned = raw.trim();
       return cleaned.length > 24 ? `${cleaned.slice(0, 23)}…` : cleaned;
     };
     for (let rowStart = 0; rowStart < safeLinks.length; rowStart += 2) {
       const row = safeLinks.slice(rowStart, rowStart + 2);
-      const isTwoUp = row.length === 2;
       elements.push({
         tag: 'column_set',
-        flex_mode: isTwoUp ? 'bisect' : 'none',
+        flex_mode: 'none',
+        horizontal_align: 'left',
         horizontal_spacing: '8px',
         columns: row.map((link, offset) => {
           const idx = rowStart + offset;
           return {
             tag: 'column',
-            width: isTwoUp ? 'weighted' : 'auto',
-            ...(isTwoUp ? { weight: 1 } : {}),
+            width: 'auto',
             vertical_align: 'center',
             elements: [
               {

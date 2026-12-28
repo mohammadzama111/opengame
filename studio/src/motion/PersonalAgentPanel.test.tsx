@@ -180,6 +180,29 @@ async function flushMicrotasks() {
 }
 
 describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
+  it('shows the Odi avatar on the first reply of a group and dismisses a nested popup before the drawer', async () => {
+    const snapshot = makeSnapshot();
+    snapshot.messages.push({ ...snapshot.messages[0]!, id: 'followup', text: 'One more thing.' });
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(snapshot)));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    const slots = container.querySelectorAll('.om-pa-msg-avatar-slot');
+    expect(Array.from(slots, slot => slot.childElementCount)).toEqual([1, 0]);
+
+    await act(async () => container.querySelector<HTMLButtonElement>('.om-pa-drawer-trigger-wrap button')!.click());
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.om-pa-drawer-tab')[2]!.click());
+    const filter = container.querySelector<HTMLElement>('.om-pa-archive-search-controls [role="combobox"]')!;
+    const escape = () => { filter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); };
+    filter.setAttribute('data-popup-open', '');
+    await act(async () => escape());
+    expect(filter.isConnected).toBe(true);
+    filter.removeAttribute('data-popup-open');
+    await act(async () => escape());
+    expect(filter.isConnected).toBe(false);
+  });
+
   it('renders cloud-only UI without LLM API key inputs or legacy channel copy, and forwards locale on chat and all mutating endpoints', async () => {
     const calls: RecordedFetchCall[] = [];
     const snapshot = makeSnapshot();

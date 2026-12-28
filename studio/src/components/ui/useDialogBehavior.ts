@@ -57,6 +57,8 @@ export function useDialogBehavior({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // Let portalled menus, selects and popovers handle Escape before their dialog.
+        if (e.defaultPrevented || e.isComposing || containerRef.current?.querySelector("[data-popup-open]")) return;
         e.stopPropagation();
         requestClose();
         return;

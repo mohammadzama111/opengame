@@ -6,6 +6,7 @@ import type {
   PersonalAgentMemoryScope,
   PersonalAgentStateSnapshot,
 } from '../../../../shared/personal-agent';
+import { FieldInput } from '../../components/ui/FormField';
 import { Select } from '../../components/ui/Select';
 import { Tooltip } from '../../components/ui/Tooltip';
 import { useI18n } from '../../i18n/I18n';
@@ -272,13 +273,20 @@ export function PersonalAgentDrawerMemoryTab({
           )}
           {onSearchArchive && (
             <form className="om-pa-archive-search-form" onSubmit={(e) => void handleArchiveSearchSubmit(e)}>
-              <div className="om-pa-archive-search-controls">
-                <div className="om-pa-search-wrap">
+              <div className="om-control-row om-pa-archive-search-controls">
+                <div className="om-field">
                   <RemixIcon name="search-line" size={13} />
-                  <input
+                  <FieldInput
+                    appearance="embedded"
                     type="text"
+                    aria-label={t('Search past messages…')}
                     data-panel-search-input
                     value={archiveQuery}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                      event.preventDefault();
+                      event.currentTarget.form?.requestSubmit();
+                    }}
                     placeholder={t('Search past messages…')}
                     onChange={(e) => {
                       const nextVal = e.target.value;
