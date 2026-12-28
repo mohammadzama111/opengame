@@ -19,6 +19,7 @@ import { LocalizedModelHubRoute } from './LocalizedModelHubRoute';
 import { LegacyQueryRedirect } from './LegacyQueryRedirect';
 import { getRouteDefinition, type WorkspaceRouteId } from './routeRegistry';
 import { isSpaRoutePath, openTemplateTarget } from '../../../shared/spa-routes';
+import { notifyRouteMetadataChange } from '../i18n/I18n';
 
 // Only the SPA routes move under the merged-site page prefix; public-site pages such as /pricing stay at the root.
 registerStudioRoutes(isSpaRoutePath);
@@ -210,7 +211,7 @@ function ShellSlot() {
     if (target && target !== studioPathname() + location.search + location.hash) location.replace(publicUrl(target));
   }, [target]);
   useEffect(() => {
-    window.dispatchEvent(new Event('od:route-change'));
+    notifyRouteMetadataChange();
   }, [route.pathname]);
   if (target) return null;
   return (

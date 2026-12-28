@@ -44,7 +44,7 @@ export const designSystemDocuments = Object.freeze([
 ]);
 
 export const designSystemRuntimeFiles = Object.freeze([
-  ...publicDesignFiles, 'index.js', 'metadata.js', 'route-metadata.js', 'route-metadata-core.js', 'route-metadata-verticals.js', 'route-metadata-tools.js', 'provider-icons.js', 'platform-icons.js', 'package.json', 'tailwind.css', 'inline-feedback.ts',
+  ...publicDesignFiles, 'index.js', 'metadata.js', 'route-metadata.js', 'route-metadata-core.json', 'route-metadata-verticals.json', 'route-metadata-tools.json', 'provider-icons.js', 'platform-icons.js', 'package.json', 'tailwind.css', 'inline-feedback.ts',
   'studio/shell.css', 'studio/theme.css', 'studio/tokens.css', 'studio/palette-reset.css',
 ]);
 

@@ -1,5 +1,4 @@
-/** Localized 11-locale TDK tuples [title, description, keywords] for Studio routes. */
-export const studioVerticalRouteMetadata = Object.freeze({
+{
   "/shorts": {
     "en": [
       "Shorts Studio — AI Short-Form Video Creator | OpenMotion",
@@ -456,4 +455,4 @@ export const studioVerticalRouteMetadata = Object.freeze({
       "AI relight, sahne ışık düzenleyici, fotoğraf ışıklandırma, OpenDesign"
     ]
   }
-});
+}

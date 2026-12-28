@@ -59,6 +59,12 @@ const I18nContext = createContext({
 });
 export const useI18n = () => useContext(I18nContext);
 
+const routeMetadataListeners = new Set<() => void>();
+
+export function notifyRouteMetadataChange(): void {
+  for (const listener of routeMetadataListeners) listener();
+}
+
 export function I18nProvider({ children, initialLocale, initialRouteLocale }: {
   children: ReactNode;
   initialLocale?: Locale;
@@ -174,7 +180,7 @@ export function I18nProvider({ children, initialLocale, initialRouteLocale }: {
     };
     syncMetadata();
     window.addEventListener('popstate', syncMetadata);
-    window.addEventListener('od:route-change', syncMetadata);
+    routeMetadataListeners.add(syncMetadata);
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== localStorage) return;
       if (event.key === LOCALE_STORAGE_KEY || event.key === null) {
@@ -196,7 +202,7 @@ export function I18nProvider({ children, initialLocale, initialRouteLocale }: {
     window.addEventListener('storage', onStorage);
     return () => {
       window.removeEventListener('popstate', syncMetadata);
-      window.removeEventListener('od:route-change', syncMetadata);
+      routeMetadataListeners.delete(syncMetadata);
       window.removeEventListener('storage', onStorage);
     };
   }, [locale, applyLocale, cloudDiskless]);

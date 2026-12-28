@@ -1,5 +1,4 @@
-/** Localized 11-locale TDK tuples [title, description, keywords] for Studio routes. */
-export const studioCoreRouteMetadata = Object.freeze({
+{
   "/agent": {
     "en": [
       "AI Agent Workspace — OpenDesign",
@@ -456,4 +455,4 @@ export const studioCoreRouteMetadata = Object.freeze({
       "OpenDesign, AI ses stüdyosu, ses tasarımı, AI müzik, AI seslendirme"
     ]
   }
-});
+}

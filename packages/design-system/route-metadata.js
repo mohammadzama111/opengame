@@ -1,6 +1,6 @@
-import { studioCoreRouteMetadata } from './route-metadata-core.js';
-import { studioVerticalRouteMetadata } from './route-metadata-verticals.js';
-import { studioToolRouteMetadata } from './route-metadata-tools.js';
+import studioCoreRouteMetadata from './route-metadata-core.json' with { type: 'json' };
+import studioVerticalRouteMetadata from './route-metadata-verticals.json' with { type: 'json' };
+import studioToolRouteMetadata from './route-metadata-tools.json' with { type: 'json' };
 
 const ROUTE_ALIASES = Object.freeze({
   '/studios/design': '/design',

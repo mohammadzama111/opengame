@@ -1,5 +1,4 @@
-/** Localized 11-locale TDK tuples [title, description, keywords] for Studio routes. */
-export const studioToolRouteMetadata = Object.freeze({
+{
   "/create/text-to-video": {
     "en": [
       "AI Text to Video Generator | OpenDesign",
@@ -513,4 +512,4 @@ export const studioToolRouteMetadata = Object.freeze({
       "OpenDesign ayarları, çalışma alanı tercihleri"
     ]
   }
-});
+}
