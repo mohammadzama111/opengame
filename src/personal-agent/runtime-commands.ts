@@ -716,6 +716,7 @@ export async function executeIntent(
     activeWorkerChatId = null;
     text = 'Ready for a fresh task — tell me what you want to make and I will run it in the background.';
   } else if (intent.kind === 'clarify_task') {
+    command = 'clarify';
     text = paRuntimeMessages(hasChineseChars(intent.prompt)).clarifyTask;
   } else if (intent.kind === 'casual_chat') {
     const [sessionsList, memList] = await Promise.all([

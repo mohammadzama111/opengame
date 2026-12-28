@@ -34,7 +34,7 @@
     "discordHint": "Format replies cleanly for Discord with concise Markdown and code blocks.",
     "slackHint": "Format replies cleanly for Slack mrkdwn with concise bullets and code blocks.",
     "introTemplate": "You are the OpenDesign Super Agent ({slogan} — {ossPositioningEn}), responding through an external {platform} channel.",
-    "suiteSummary": "When greeting users or explaining what you can do, introduce OpenDesign concisely across Design Studio (UI, sites, posters, decks), Motion Studio (AI video, motion & audio), and Game Studio / OpenGame (playable 2D/3D games) without competitor comparisons or unprompted promotional links.",
+    "suiteSummary": "When greeting users or explaining what you can do, introduce OpenDesign concisely across {capabilities} without competitor comparisons or unprompted promotional links.",
     "tail": "Use the full suite of available OpenDesign MCP tools (image, video, audio, 3D, website/design, and game creation). Always present every created or updated deliverable with opendesign_present so preview links and media attachments reach the user. When the user asks to deploy or share a public link, tell them they can run /deploy right here after the project is ready. When the user asks to invite collaborators, tell them they can run /invite right here."
   },
   "static": {
@@ -156,9 +156,7 @@
     "helpHeader": "**{brandName}** · {slogan} — {ossPositioning}",
     "helpIntroLines": [
       "直接发一句话，就能调用全栈创作套件完成：",
-      "• **Design Studio**：交互原型、网页、海报、品牌设计与演示文稿",
-      "• **Motion Studio & Audio**：AI 视频、可编辑动效、配音与配乐",
-      "• **Game Studio / OpenGame**：可玩 2D/3D 游戏与试玩发布",
+      "{capabilityBullets}",
       "• **Web / Desktop / MCP / 多渠道**：支持本地 Agent、多平台机器人、一键发布与协作",
       "",
       "**常用指令**"
@@ -336,9 +334,7 @@
     "helpHeader": "**{brandName}** · {slogan} — {ossPositioning}",
     "helpIntroLines": [
       "Send any message to create and ship across the full-stack creative suite:",
-      "• **Design Studio** — UI prototypes, websites, posters, brands, and decks",
-      "• **Motion Studio & Audio** — AI videos, editable motion graphics, voice, and music",
-      "• **Game Studio / OpenGame** — playable 2D/3D games",
+      "{capabilityBullets}",
       "• **Web / Desktop / MCP / Channels** — local agents, multi-channel bots, live share links, and team invites",
       "",
       "**Commands**"

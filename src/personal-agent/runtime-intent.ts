@@ -36,7 +36,7 @@ export type DetectedIntent =
   | { kind: 'casual_chat'; text: string }
   | { kind: 'run_task'; prompt: string };
 
-const BRAINSTORM_OR_HOLD_RE = /(先别(做|生图|生成|建|写|动)|不用(生图|生成|做)|只聊|先聊聊|聊聊(进度|想法|方向|创意)?|顺便聊聊|想(几个|三个|一些).*(方向|创意|点子|方案)|don'?t\s+(build|generate|create|make)\s+yet|do\s+not\s+(build|generate|create|make)\s+yet|brainstorm\b|just\s+(ideas|chat|discuss)\b)/i;
+export const BRAINSTORM_OR_HOLD_RE = /(?:先(?:别|不)(?:做|生图|生成|建|写|动|开始)|暂时(?:别|不要?)(?:做|生图|生成|建|写|动|开始)|暂缓|先暂停|先不用做|不用(?:生图|生成)|不用做(?:了|这个)|只聊|先聊聊|聊聊(?:进度|想法|方向|创意)?|顺便聊聊|想(?:几个|三个|一些).*(?:方向|创意|点子|方案)|don'?t\s+(?:build|generate|create|make)\s+yet|do\s+not\s+(?:build|generate|create|make)\s+yet|hold\s+off\b|not\s+now\b|brainstorm\b|just\s+(?:ideas|chat|discuss)\b)/i;
 const FOLLOWUP_EDIT_RE = /^(?:把|将|改成|改为|修改|调整|换成|替换|加上|增加|去掉|删掉|放大|缩小|优化一下|润色一下|change\b|modify\b|update\b|adjust\b|replace\b|make\s+(?:it|the)\b|tweak\b|fix\b|add\s+(?:a|an|the|more)\b|remove\s+(?:the)\b)/i;
 const UNDERSPECIFIED_ZERO_BACKBONE_RE = /^(?:(?:帮我|请)?(?:做个?|做一个|搞个?|建个?|生成个?|来个?)\s*(?:关于\S{1,8}的)?(?:东西|项目|作品)|something\s+about\s+\S+|(?:帮我|请)?(?:做个?|做一个|建个?)\s*(?:赛博朋克|古风|科幻|二次元|极简)?\s*(?:游戏|网站|网页|视频|应用|app)|(?:make|build|create)\s+(?:a|an)\s+(?:cyberpunk\s+|sci-fi\s+|minimal\s+)?(?:game|site|website|app|video))[!！.。?？\s]*$/i;
 
@@ -272,7 +272,7 @@ export function detectIntent(
     return { kind: 'casual_chat', text: trimmed };
   }
 
-  const hasBuildVerb = /(生成|制作|创建|画|写|做一个|做个|帮我做|帮我建|帮我写|帮我画|设计|渲染|build\b|create\b|make\b|generate\b|design\b|render\b|write\b|deploy\b|publish\b)/i.test(trimmed);
+  const hasBuildVerb = /(生成|制作|创建|画|写|做一?[个张条部款份套集段首支]|帮我做|帮我建|帮我写|帮我画|设计|渲染|build\b|create\b|make\b|generate\b|design\b|render\b|write\b|deploy\b|publish\b)/i.test(trimmed);
   if (BRAINSTORM_OR_HOLD_RE.test(trimmed)) {
     return { kind: 'casual_chat', text: trimmed };
   }

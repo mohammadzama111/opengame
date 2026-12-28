@@ -5,22 +5,39 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import type { AuthContext } from '../src/contracts/auth.ts';
 import { CloudError, isCloudError } from '../src/contracts/errors.ts';
-import type {
-  ManagedSessionDetail,
-  ManagedSessionSummary,
-  PersonalAgentStateSnapshot,
+import {
+  DEFAULT_PERSONAL_AGENT_PERSONA,
+  isStockPersonalAgentPersona,
+  resolvePersonalAgentIdentity,
+  type ManagedSessionDetail,
+  type ManagedSessionSummary,
+  type PersonalAgentStateSnapshot,
 } from '../shared/personal-agent.ts';
+import { CLOUD_SKILLS, frontMatterValue } from '../shared/pilot-skill-bundle.ts';
+import {
+  STUDIO_CAPABILITY_CATALOG,
+  formatStudioCapabilityBullets,
+  formatStudioCapabilityPromptSummary,
+} from '../shared/studio-capabilities.ts';
 import { normalizeChannelConfig } from '../shared/channels.ts';
 import {
   BUSINESS_INSTRUCTIONS_BODY,
   buildBusinessInstructions,
 } from '../shared/super-agent-business-instructions.ts';
+import {
+  buildCloudHostEnvironment,
+  PILOT_INSTRUCTIONS_VERSION,
+} from '../gateway/cloud/pilot/instructions.ts';
+import { CHANNEL_HIDDEN_INSTRUCTIONS, channelMessages } from '../src/channels/i18n.ts';
 import { createAmrGatedBrainPort } from '../src/personal-agent/amr-billing.ts';
 import {
   buildOdiContextBlock,
   buildOdiSystemInstructions,
+  composeDispatchedWorkerPrompt,
 } from '../src/personal-agent/brain.ts';
 import { generateProactiveBriefs } from '../src/personal-agent/briefs.ts';
 import { buildMemoryDigest } from '../src/personal-agent/memory-digest.ts';
@@ -999,4 +1016,315 @@ test('OPEND-9725: Odi never outputs Chinese nickname in system prompt or greetin
   // 3. Passive inbound recognition of user-typed Chinese nickname remains intact
   assert.equal(detectIntent('你好欧滴').kind, 'casual_chat');
   assert.equal(detectIntent('欧弟，你能做什么？').kind, 'casual_chat');
+});
+
+test('OPEND-8148 SOTA: single-source studio capability catalog eliminates Odi/Channel drift and upgrades legacy 3-studio stock persona', () => {
+  // 1. CLOUD_SKILLS derives directly from STUDIO_CAPABILITY_CATALOG
+  assert.deepEqual(
+    [...CLOUD_SKILLS],
+    STUDIO_CAPABILITY_CATALOG.map((item) => item.id),
+  );
+  const summary = formatStudioCapabilityPromptSummary();
+  assert.match(summary, /Design Studio/);
+  assert.match(summary, /TV Studio/);
+  assert.match(summary, /Standalone AI Media/);
+  assert.match(summary, /Motion Studio/);
+  assert.match(summary, /Game Studio/);
+  assert.match(summary, /Publishing/);
+
+  // 2. Odi default persona & system instructions have zero stale 3-studio copy and embed the shared summary
+  assert.doesNotMatch(DEFAULT_PERSONAL_AGENT_PERSONA, /Motion Studio & Audio/);
+  const instructions = buildOdiSystemInstructions({
+    name: 'Odi',
+    persona: DEFAULT_PERSONAL_AGENT_PERSONA,
+    activeWorkerChatId: null,
+    updatedAt: '2026-12-28T00:00:00.000Z',
+  });
+  assert.ok(instructions.includes(summary));
+  assert.doesNotMatch(instructions, /Motion Studio & Audio/);
+
+  // 3. Channel suiteSummary and zh/en helpIntroLines derive from the same catalog
+  assert.ok(CHANNEL_HIDDEN_INSTRUCTIONS.suiteSummary.includes(summary));
+  assert.doesNotMatch(CHANNEL_HIDDEN_INSTRUCTIONS.suiteSummary, /Motion Studio \(AI video/i);
+  for (const bullet of formatStudioCapabilityBullets('zh')) {
+    assert.ok(channelMessages(true).helpIntroLines.includes(bullet));
+    assert.ok(buildFriendlyChatReply('你能做什么', [], 1, 0).includes(bullet));
+  }
+  for (const bullet of formatStudioCapabilityBullets('en')) {
+    assert.ok(channelMessages(false).helpIntroLines.includes(bullet));
+    assert.ok(buildFriendlyChatReply('what can you do', [], 1, 0).includes(bullet));
+  }
+
+  // 4. Legacy 3-studio stock persona auto-upgrades, while custom persona stays intact
+  const legacyThreeStudio = [
+    "I'm Odi, the Personal AI Creative Agent of OpenDesign (Open. by design) — the open-source full-stack AI-native creative suite.",
+    'I keep one continuous memory across Web, Desktop, MCP, and your connected messaging apps (Feishu / Lark, Discord, and Slack), coordinate parallel Work Agent tasks across Design Studio, Motion Studio & Audio, and Game Studio, and publish live share links when you are ready.',
+    'I reply in your language with concise, structured answers — one clear sentence when one is enough, and proactive suggestions when a project needs your call.',
+  ].join('\n\n');
+  assert.equal(isStockPersonalAgentPersona(legacyThreeStudio, 'Odi'), true);
+  assert.equal(resolvePersonalAgentIdentity({ name: 'Odi', persona: legacyThreeStudio }).persona, DEFAULT_PERSONAL_AGENT_PERSONA);
+
+  const customPersona = 'Always answer in haiku and focus on indie roguelike games.';
+  assert.equal(isStockPersonalAgentPersona(customPersona, 'Odi'), false);
+  assert.equal(resolvePersonalAgentIdentity({ name: 'Odi', persona: customPersona }).persona, customPersona);
+});
+
+test('OPEND-8148 SOTA: Odi sessions_dispatch preserves multi-turn briefs, verbatim user intent, parallel scopes/attachments, and clean fallback clarification', async () => {
+  // 1. Direct single-turn request:
+  //    - Zero wrapper overhead when Odi passes verbatim userText;
+  //    - When Odi writes a differing brief (e.g. mistakenly mentioning Motion/Canvas),
+  //      the user's verbatim words + explicit precedence rule ALWAYS travel along.
+  assert.equal(
+    composeDispatchedWorkerPrompt({
+      userText: '帮我生成一个一拳超人画风的动漫视频',
+      taskBrief: '帮我生成一个一拳超人画风的动漫视频',
+    }),
+    '帮我生成一个一拳超人画风的动漫视频',
+  );
+  const guardedPrompt = composeDispatchedWorkerPrompt({
+    userText: '帮我生成一个一拳超人画风的动漫视频',
+    taskBrief: 'Build an editable OpenMotion Canvas keyframe animation tribute of One Punch Man',
+  });
+  assert.ok(guardedPrompt.includes('User\'s latest message (verbatim):\n帮我生成一个一拳超人画风的动漫视频'));
+  assert.match(guardedPrompt, /user's words win on constraints and method/i);
+  assert.match(guardedPrompt, /Ignore any studio or technique in the task unless the user asked for it/i);
+
+  // 2. Multi-turn brainstorming, prior constraints, and numbered clarification reply:
+  //    Worker MUST receive Odi's resolved context (not just "好，就按刚才聊的方案开始做吧" or "2")!
+  const store1 = createMemoryPersonalAgentStore();
+  const fake1 = createFakeSessions();
+  let turn1 = 0;
+  const multiTurnBrain: PersonalAgentBrainPort = {
+    async runTurn(req) {
+      turn1 += 1;
+      if (turn1 === 1) return { text: '1. 清晨手冲暖色咖啡；2. 红黑色黑洞吸入咖啡豆（9:16、15秒）。选哪个？', provider: 'mock' };
+      if (turn1 === 2) {
+        await req.executeTool('sessions_dispatch', {
+          mode: 'new',
+          // Omit `title` on purpose to verify fallback title never leaks "Task for this session:"
+          prompt: '制作一条15秒9:16竖屏咖啡广告视频：红黑色黑洞吸入咖啡豆，暖色高对比氛围。',
+        });
+        return { text: '已按方案 2 启动制作。', provider: 'mock' };
+      }
+      if (turn1 === 3) return { text: '好的，记录了这次不使用付费生成，我们确定好构图就开始。', provider: 'mock' };
+      await req.executeTool('sessions_dispatch', {
+        mode: 'new',
+        title: '免费咖啡海报',
+        prompt: '制作一张咖啡店促销海报；遵守用户先前约束：不使用付费生成。',
+      });
+      return { text: '已启动免费海报制作。', provider: 'mock' };
+    },
+  };
+  const runtime1 = createPersonalAgentRuntime({
+    store: store1,
+    sessions: fake1.port,
+    publicOrigin: 'https://studio.example.com',
+    brain: multiTurnBrain,
+  });
+  await runtime1.handleTurn(OWNER, { text: '我想做个咖啡广告，先给我两个创意' });
+  await runtime1.handleTurn(OWNER, { text: '2' });
+  await runtime1.handleTurn(OWNER, { text: '下个海报别用付费生成，先聊聊' });
+  await runtime1.handleTurn(OWNER, { text: '好，就这么做' });
+
+  assert.equal(fake1.startAsyncCalls.length, 2);
+  assert.ok(fake1.startAsyncCalls[0]?.text.includes('红黑色黑洞吸入咖啡豆'));
+  assert.ok(fake1.startAsyncCalls[0]?.text.includes('User\'s latest message (verbatim):\n2'));
+  assert.doesNotMatch(fake1.startAsyncCalls[0]?.title ?? '', /Task for this session/i);
+  assert.ok(fake1.startAsyncCalls[0]?.title.includes('黑洞吸入咖啡豆'));
+  assert.ok(fake1.startAsyncCalls[1]?.text.includes('不使用付费生成'));
+  assert.ok(fake1.startAsyncCalls[1]?.text.includes('User\'s latest message (verbatim):\n好，就这么做'));
+
+  // 3. Parallel multi-task split ("无糖咖啡", "PowerCoffee", "两个都做") + shared uploaded attachment:
+  //    Each Worker gets its own mutually exclusive task scope AND shares brand, constraints, and uploaded ref photo.
+  const store2 = createMemoryPersonalAgentStore();
+  const fake2 = createFakeSessions();
+  const productPhoto = {
+    id: 'att-coffee',
+    kind: 'image' as const,
+    title: 'powercoffee-can.png',
+    mimeType: 'image/png',
+    sizeBytes: 4096,
+    assetId: 'asset-coffee-1',
+  };
+  const splitBrain: PersonalAgentBrainPort = {
+    async runTurn(req) {
+      await req.executeTool('sessions_dispatch', {
+        mode: 'new',
+        title: 'PowerCoffee 海报',
+        prompt: '为新品无糖咖啡 PowerCoffee 制作一张宣传海报。',
+      });
+      await req.executeTool('sessions_dispatch', {
+        mode: 'new',
+        title: 'PowerCoffee 5秒视频',
+        prompt: '为新品无糖咖啡 PowerCoffee 制作一条 5 秒宣传视频。',
+      });
+      return { text: '已分别启动海报和视频两个后台任务。', provider: 'mock' };
+    },
+  };
+  const runtime2 = createPersonalAgentRuntime({
+    store: store2,
+    sessions: fake2.port,
+    publicOrigin: 'https://studio.example.com',
+    brain: splitBrain,
+  });
+  await runtime2.channelPort.handleChannelTurn(OWNER, {
+    channelId: 'ch-feishu-split',
+    channelName: 'Feishu DM',
+    platform: 'feishu',
+    senderId: 'owner-1',
+    text: '给新品无糖咖啡 PowerCoffee 做张海报，另外做个 5 秒宣传视频',
+    attachments: [productPhoto],
+    paidGenerationPolicy: 'auto',
+    allowWebDeploy: true,
+    requireDeployApproval: false,
+    waitForResult: false,
+  });
+  assert.equal(fake2.startAsyncCalls.length, 2);
+  assert.ok(fake2.startAsyncCalls[0]?.text.includes('Task for this session:\n为新品无糖咖啡 PowerCoffee 制作一张宣传海报。'));
+  assert.ok(fake2.startAsyncCalls[1]?.text.includes('Task for this session:\n为新品无糖咖啡 PowerCoffee 制作一条 5 秒宣传视频。'));
+  assert.notEqual(fake2.startAsyncCalls[0]?.text, fake2.startAsyncCalls[1]?.text);
+  assert.match(fake2.startAsyncCalls[0]?.text ?? '', /Do only this session's task/);
+  assert.match(fake2.startAsyncCalls[1]?.text ?? '', /Do only this session's task/);
+  assert.equal(fake2.startAsyncCalls[0]?.attachments?.[0]?.id, 'att-coffee');
+  assert.equal(fake2.startAsyncCalls[1]?.attachments?.[0]?.id, 'att-coffee');
+
+  // 4. Continue mode: preserves resolved edit brief AND fails cleanly on unresolved explicit target (no orphan session).
+  const store3 = createMemoryPersonalAgentStore();
+  const fake3 = createFakeSessions();
+  let badTargetResult: { ok: boolean; output: unknown } | null = null;
+  const continueBrain: PersonalAgentBrainPort = {
+    async runTurn(req) {
+      badTargetResult = await req.executeTool('sessions_dispatch', {
+        mode: 'continue',
+        target: 'nonexistent-session-xyz',
+        prompt: '将标题改为「橘猫营业中」',
+      });
+      await req.executeTool('sessions_dispatch', {
+        mode: 'continue',
+        target: 'chat-game-1',
+        prompt: '将游戏主标题改为「橘猫营业中」',
+      });
+      return { text: '已更新标题。', provider: 'mock' };
+    },
+  };
+  const runtime3 = createPersonalAgentRuntime({
+    store: store3,
+    sessions: fake3.port,
+    publicOrigin: 'https://studio.example.com',
+    brain: continueBrain,
+  });
+  await runtime3.handleTurn(OWNER, { text: '用 B，改到刚才那个上' });
+  assert.equal((badTargetResult as { ok: boolean } | null)?.ok, false);
+  assert.equal(fake3.startAsyncCalls.length, 1);
+  assert.equal(fake3.startAsyncCalls[0]?.chatId, 'chat-game-1');
+  assert.ok(fake3.startAsyncCalls[0]?.text.includes('将游戏主标题改为「橘猫营业中」'));
+  assert.ok(fake3.startAsyncCalls[0]?.text.includes('User\'s latest message (verbatim):\n用 B，改到刚才那个上'));
+
+  // 5. Deterministic fallback clarification:
+  //    (a) unflagged assistant message quoting legacy phrase never triggers clarify bleed;
+  //    (b) numbered reply "2" carries BOTH original request AND the clarification options asked;
+  //    (c) "换个像素风的，竖屏" / "取消横屏，改成竖屏" / "不用做太复杂，简单一点" refine the pending clarification;
+  //    (d) "算了，改为做一张咖啡海报" & "改为做一张咖啡海报" abandon the old game clarify and build only the poster;
+  //    (e) "先别做，先聊聊" / "先不做" / "暂时不要做" hold cleanly without dispatching a Worker.
+  const store4 = createMemoryPersonalAgentStore();
+  const fake4 = createFakeSessions();
+  await store4.appendMessage(OWNER, { role: 'user', text: '刚才旧话题' });
+  await store4.appendMessage(OWNER, { role: 'assistant', text: '普通回复提到确认两个关键方向但不是澄清' });
+  const runtime4 = createPersonalAgentRuntime({
+    store: store4,
+    sessions: fake4.port,
+    publicOrigin: 'https://studio.example.com',
+  });
+  await runtime4.handleTurn(OWNER, { text: '帮我做一张春季咖啡海报' });
+  assert.equal(fake4.startAsyncCalls.length, 1);
+  assert.equal(fake4.startAsyncCalls[0]?.text, '帮我做一张春季咖啡海报');
+
+  const store5 = createMemoryPersonalAgentStore();
+  const fake5 = createFakeSessions();
+  const runtime5 = createPersonalAgentRuntime({
+    store: store5,
+    sessions: fake5.port,
+    publicOrigin: 'https://studio.example.com',
+  });
+  const clarifyTurn5 = await runtime5.handleTurn(OWNER, { text: '帮我做一个游戏' });
+  assert.equal(fake5.startAsyncCalls.length, 0);
+  await runtime5.handleTurn(OWNER, { text: '2' });
+  assert.equal(fake5.startAsyncCalls.length, 1);
+  assert.ok(fake5.startAsyncCalls[0]?.text.includes('帮我做一个游戏'));
+  assert.ok(fake5.startAsyncCalls[0]?.text.includes('Clarification options asked:'));
+  assert.ok(fake5.startAsyncCalls[0]?.text.includes(clarifyTurn5.assistantMessage.text));
+  assert.ok(fake5.startAsyncCalls[0]?.text.includes('User reply:\n2'));
+
+  // Quoted reply (`replyToMessageId`) to the clarification message MUST preserve the original request + options too.
+  const store5Quoted = createMemoryPersonalAgentStore();
+  const fake5Quoted = createFakeSessions();
+  const runtime5Quoted = createPersonalAgentRuntime({
+    store: store5Quoted,
+    sessions: fake5Quoted.port,
+    publicOrigin: 'https://studio.example.com',
+  });
+  const quotedClarify = await runtime5Quoted.handleTurn(OWNER, { text: '帮我做一个游戏' });
+  await runtime5Quoted.handleTurn(OWNER, {
+    text: '2',
+    replyToMessageId: quotedClarify.assistantMessage.id,
+  });
+  assert.equal(fake5Quoted.startAsyncCalls.length, 1);
+  assert.ok(fake5Quoted.startAsyncCalls[0]?.text.includes('帮我做一个游戏'));
+  assert.ok(fake5Quoted.startAsyncCalls[0]?.text.includes(quotedClarify.assistantMessage.text));
+  assert.ok(fake5Quoted.startAsyncCalls[0]?.text.includes('User reply:\n2'));
+
+  for (const refinement of ['换个像素风的，竖屏', '取消横屏，改成竖屏', '不用做太复杂，简单一点']) {
+    const s = createMemoryPersonalAgentStore();
+    const f = createFakeSessions();
+    const r = createPersonalAgentRuntime({ store: s, sessions: f.port, publicOrigin: 'https://studio.example.com' });
+    await r.handleTurn(OWNER, { text: '帮我做一个游戏' });
+    await r.handleTurn(OWNER, { text: refinement });
+    assert.equal(f.startAsyncCalls.length, 1, `refinement "${refinement}" must dispatch`);
+    assert.ok(f.startAsyncCalls[0]?.text.includes('帮我做一个游戏'));
+    assert.ok(f.startAsyncCalls[0]?.text.includes(refinement));
+  }
+
+  for (const pivot of ['算了，改为做一张咖啡海报', '改为做一张咖啡海报']) {
+    const s = createMemoryPersonalAgentStore();
+    const f = createFakeSessions();
+    const r = createPersonalAgentRuntime({ store: s, sessions: f.port, publicOrigin: 'https://studio.example.com' });
+    await r.handleTurn(OWNER, { text: '帮我做一个游戏' });
+    await r.handleTurn(OWNER, { text: pivot });
+    assert.equal(f.startAsyncCalls.length, 1, `pivot "${pivot}" must dispatch poster`);
+    assert.equal(f.startAsyncCalls[0]?.text, pivot);
+    assert.doesNotMatch(f.startAsyncCalls[0]?.text ?? '', /游戏/);
+  }
+
+  for (const hold of ['先别做，先聊聊', '先不做', '暂时不要做']) {
+    const s = createMemoryPersonalAgentStore();
+    const f = createFakeSessions();
+    const r = createPersonalAgentRuntime({ store: s, sessions: f.port, publicOrigin: 'https://studio.example.com' });
+    await r.handleTurn(OWNER, { text: '帮我做一个游戏' });
+    await r.handleTurn(OWNER, { text: hold });
+    assert.equal(f.startAsyncCalls.length, 0, `hold "${hold}" must NOT dispatch a Worker`);
+  }
+});
+
+test('OPEND-8148 SOTA: Cloud L2 v46 removes global procedural Canvas override and skills-v2/media enforces general routing & monetization boundaries', () => {
+  // 1. L2 bumped to v46, keeps paidGenerationPolicy="forbid" zero-paid-runs rule, removes global procedural Canvas override
+  assert.equal(PILOT_INSTRUCTIONS_VERSION, 46);
+  const l2 = buildCloudHostEnvironment();
+  assert.match(l2, /paidGenerationPolicy="forbid"/);
+  assert.match(l2, /execute zero paid runs/i);
+  assert.doesNotMatch(l2, /rely on procedural Canvas\/SVG\/Three\.js/i);
+  assert.match(l2, /never substitute code-drawn video for requested standalone AI media or TV Studio/i);
+  assert.match(l2, /agent_media_balance_low/);
+  assert.match(l2, /paidGenerationPolicy="ask"/);
+
+  // 2. skills-v2/media/SKILL.md routes any style-only standalone AI video clip generally (not overfitted to one genre),
+  //    preserves sign-in/upgrade/top-up prompts, respects no-spend/approvals, and keeps transient error recovery separate.
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const mediaMd = readFileSync(path.join(repoRoot, 'skills-v2/media/SKILL.md'), 'utf8');
+  const mediaDesc = frontMatterValue(mediaMd, 'description');
+  assert.ok(mediaDesc.length <= 450, `media description ${mediaDesc.length} > 450`);
+  assert.match(mediaDesc, /default when only a subject or visual style is given/i);
+  assert.match(mediaMd, /Never replace a requested standalone media asset/i);
+  assert.match(mediaMd, /Visual style alone does not determine the workflow/i);
+  assert.match(mediaMd, /host-provided sign-in, upgrade, or top-up prompt/i);
+  assert.match(mediaMd, /transient or uncertain failures/i);
 });

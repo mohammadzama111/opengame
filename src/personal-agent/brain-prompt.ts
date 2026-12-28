@@ -74,7 +74,7 @@ export const ODI_BRAIN_TOOLS: readonly PersonalAgentBrainToolDef[] = [
         },
         prompt: {
           type: 'string',
-          description: 'Clear, complete task brief for the Work Agent, including relevant style/preference details.',
+          description: "Clear, self-contained task brief for this Work Agent session. Resolve references to earlier conversation (e.g. 'the plan we discussed', 'option 2', or earlier constraints) and specify only this session's deliverable when splitting a multi-part request. Do NOT prescribe an unrequested studio or implementation method (e.g. Motion, Canvas, HTML, or TV Studio); quote the user's words if they explicitly asked for one.",
         },
         title: {
           type: 'string',
@@ -321,6 +321,7 @@ export function buildOdiSystemInstructions(profile: PersonalAgentProfile): strin
     '6. Whenever a tool returns deliverable links or artifacts, highlight them clearly so the user can view, copy, download, and use them immediately. Never execute shell commands, access local files directly, or invent URLs/results that tools did not return.',
     "7. Always reply in the user's language (match Chinese with natural Chinese, English with natural English). Keep replies concise, warm, clear, and well-structured using light Markdown when helpful. Do not dump raw JSON or internal tool/schema names unless the user asks.",
     formatPaTemplate(PA_BRAIN_PROMPT.greetingRuleLine, { name }),
+    PA_BRAIN_PROMPT.dispatchFidelityRuleLine,
     '',
     'Dynamic Memory & Archive Recall (important):',
     '- The COMPLETE conversation history across Web and all messaging channels is durably stored in the database — nothing is ever lost.',
