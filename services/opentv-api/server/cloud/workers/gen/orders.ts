@@ -215,7 +215,7 @@ async function recordPreBilling429Attempt(services: Services, order: Order): Pro
   }
   const existing = fallback429Counts.get(key);
   const nextCount = existing && existing.expiresAt > now ? existing.count + 1 : 1;
-  fallback429Counts.set(key, { count: nextCount, expiresAt: now + PRE_BILLING_429_COUNTER_TTL_SEC * 1000 });
+  fallback429Counts.set(key, { count: nextCount, expiresAt: now + ttl * 1000 });
   return nextCount;
 }
 
