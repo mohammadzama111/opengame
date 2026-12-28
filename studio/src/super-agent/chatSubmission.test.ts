@@ -143,3 +143,30 @@ it('rejects a cloud turn when a successful account response lacks an owner', asy
   expect(read).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledWith(expect.stringContaining('/account/summary'), expect.objectContaining({ method: 'GET' }));
 });
+
+it('pins a file batch and its failed retries to the owner at selection', async () => {
+  const { selectUploads, uploadBatch } = await import('./composerUploads');
+  const { uploadSuperAgentFile } = await import('./superAgentClient');
+  const owners: (string | null)[][] = [];
+  const first = Promise.withResolvers<Response>();
+  const ok = () => Response.json({ attachment: { kind: 'file', id: 'one', title: 'one' } });
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    owners.push([headers.get('x-studio-draft-user-id'), headers.get('x-studio-draft-workspace-id')]);
+    if (owners.length === 1) return first.promise;
+    return owners.length < 4 ? Response.json({ error: 'Account changed' }, { status: 409 }) : ok();
+  });
+  bind('first', 'shared');
+  const files = ['one', 'two'].map(name => new File(['content'], name));
+  const options = { id: 1, signal: new AbortController().signal, t: (key: string) => key, insert: vi.fn() };
+  const batch = uploadBatch(selectUploads({ files }), options);
+  await vi.waitFor(() => expect(owners).toHaveLength(1));
+  bind('second', 'next');
+  first.resolve(ok());
+  const { failed } = await batch;
+  expect(failed).toHaveLength(1);
+  await uploadBatch(selectUploads({ retry: failed }), options);
+  await uploadSuperAgentFile(files[0]!);
+  expect(owners).toEqual([['first', 'shared'], ['first', 'shared'], ['first', 'shared'], ['second', 'next']]);
+  expect(options.insert).toHaveBeenCalledOnce();
+});

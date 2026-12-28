@@ -70,7 +70,7 @@ async function fixture(mode: 'single' | 'split' | 'legacy') {
 }
 
 for (const mode of ['single', 'split', 'legacy'] as const) {
-  for (const kind of ['chats', 'turn', 'image', 'audio'] as const) {
+  for (const kind of ['chats', 'turn', 'uploads', 'image', 'audio'] as const) {
     it(mode + ' checks ' + kind + ' ownership before dispatch and preserves untagged callers', async t => {
       const { a, b, switched, other, post, calls, store, env, app } = await fixture(mode);
       const root = await createMergedSiteTestRuntime();
@@ -80,7 +80,7 @@ for (const mode of ['single', 'split', 'legacy'] as const) {
         'x-studio-draft-state': 'owned', 'x-studio-draft-user-id': a.user.id, 'x-studio-draft-workspace-id': a.workspace.id,
       };
       const media = kind === 'image' || kind === 'audio';
-      const path = apiUrl(media ? 'phase1/call' : kind === 'chats' ? 'super-agent/chats' : 'super-agent/chats/id/turn');
+      const path = apiUrl(media ? 'phase1/call' : kind === 'turn' ? 'super-agent/chats/id/turn' : `super-agent/${kind}`);
       const turn = { text: 'Test message', requestId: 'test-turn' };
       const body = media ? {
         name: 'openmotion_assets_use', channel: 'gui',

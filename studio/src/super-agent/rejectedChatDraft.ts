@@ -4,9 +4,14 @@ import type { CloudSummaryApiResponse } from '../motion/cloudAccountTypes';
 import { gatewayRequest } from '../motion/gatewayClient';
 import { getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch } from '../motion/swrCache';
 import type { ChatOwner, ChatSubmission } from '../../../shared/chat-submission';
+import type { SuperAgentPromptSegment, SuperAgentQueuedMessage } from '../../../shared/super-agent';
 import type { SuperAgentDraftSeed } from './optimisticHandoff';
 
-type Draft = Omit<SuperAgentDraftSeed, 'id'>;
+type Draft = Omit<SuperAgentDraftSeed, 'id'> & {
+  queueId?: string;
+  segments?: SuperAgentPromptSegment[];
+  workingDir?: string;
+};
 type Held = { draft: Draft; revision: number; expires: number; verifiedEpoch?: number };
 
 // Never serialize rejected text, instructions or attachment references into another account's storage.
@@ -77,4 +82,25 @@ export function takeRejectedDraft(route: string) {
   if (!saved || (session.revision <= saved.revision && saved.verifiedEpoch !== epoch)) return;
   drafts!.delete(id);
   if (Date.now() < saved.expires) return { ...saved.draft, submission };
+}
+
+export function restoreRejectedChatDraft(route: string, queue: SuperAgentQueuedMessage[], actions: {
+  applySeed: (draft: Draft) => void;
+  edit: (item: SuperAgentQueuedMessage, submission?: ChatSubmission) => void;
+  missing: () => void;
+}) {
+  const saved = takeRejectedDraft(route);
+  if (!saved) return false;
+  if (!saved.queueId) {
+    actions.applySeed(saved);
+    return true;
+  }
+  const item = queue.find(message => message.id === saved.queueId);
+  if (item) {
+    actions.edit({ ...item, ...saved }, saved.submission);
+  } else {
+    actions.applySeed({ text: saved.text });
+    actions.missing();
+  }
+  return true;
 }

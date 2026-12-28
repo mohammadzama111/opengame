@@ -1,5 +1,6 @@
 import { AcceptedChatOutsideScope, captureChatResponseScope } from '../utils/chatResponseScope';
 import type { NewChat } from './chatSend';
+import { captureChatSubmission } from '../motion/chatOwner';
 import { chatHeaders, type ChatSubmission } from '../../../shared/chat-submission';
 import type { BrowserScreenshotResult } from '../../../shared/browser';
 import type { PreviewKind } from '../../../shared/game-asset-preview';
@@ -774,7 +775,7 @@ function uploadPath(file: File): string {
 export async function uploadSuperAgentFile(
   file: File,
   relativePath?: string,
-  options?: { chatId?: string; signal?: AbortSignal },
+  options?: { chatId?: string; signal?: AbortSignal; submission?: ChatSubmission },
 ): Promise<SuperAgentResourceAttachment> {
   if (!getCachedCloudDisklessMode() && isMediaLibraryCandidate(file)) {
     try {
@@ -801,9 +802,11 @@ export async function uploadSuperAgentFile(
     throw new Error('Uploaded file cannot be empty');
   }
   const chatId = options?.chatId?.trim();
+  const submission = options?.submission ?? captureChatSubmission();
   const response = await gameFetch(`${SUPER_AGENT_API}/uploads`, {
     method: 'POST',
     headers: {
+      ...(submission ? await chatHeaders(submission) : {}),
       'Content-Type': file.type || 'application/octet-stream',
       'X-File-Name': encodeURIComponent(file.name || 'uploaded-file.txt'),
       'X-File-Path': encodeURIComponent(relativePath || uploadPath(file)),

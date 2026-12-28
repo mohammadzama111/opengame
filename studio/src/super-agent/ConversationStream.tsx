@@ -1,5 +1,5 @@
 import type { ChatSend, ChatQueueEdit } from './chatSend';
-import { draftRoute, takeRejectedDraft } from './rejectedChatDraft';
+import { draftRoute, restoreRejectedChatDraft } from './rejectedChatDraft';
 import { manualSubmission, type ChatSubmission } from '../../../shared/chat-submission';
 import { captureChatSubmission } from '../motion/chatOwner';
 import { SuspenseMountSignal } from './SuspenseMountSignal';
@@ -1612,10 +1612,14 @@ export function ConversationStream({
 
   const readyForRecovery = active && !cloudGuest && !loading && (!activeUploadChatId || activeUploadChatId === chat?.id);
   useDraftRecovery(readyForRecovery, effectiveScopeKey, draftSeed, composerRef, attachmentsRef, setText, () => {
-    const saved = takeRejectedDraft(draftRoute(activeUploadChatId, draftStudio));
-    if (!saved) return false;
-    applySeed(saved);
-    return true;
+    return restoreRejectedChatDraft(draftRoute(activeUploadChatId, draftStudio), queuedMessages, {
+      applySeed,
+      edit: (item, submission) => {
+        draftSubmission.current = submission;
+        handleStartEditQueued(item);
+      },
+      missing: () => (onNotify ?? onError)(t('This message is no longer queued. Your edits are in the composer. Nothing was sent.')),
+    });
   });
 
   // Back from the sign-in page started by the send button: put the guest's draft back once (OPEND-6277),
@@ -1898,6 +1902,7 @@ export function ConversationStream({
     sampleUploadAbortRef.current?.abort();
     const sampleController = new AbortController();
     sampleUploadAbortRef.current = sampleController;
+    const submission = captureChatSubmission();
     const uploadTask = (async () => {
       try {
         let res = await gameFetch(ref.url, { signal: sampleController.signal }).catch(() => null);
@@ -1912,7 +1917,7 @@ export function ConversationStream({
         const mime = blob.type && blob.type !== 'application/octet-stream' ? blob.type : inferSampleMime(ref.filename);
         const file = new File([blob], ref.filename, { type: mime });
         const uploaded = await uploadSuperAgentFile(file, undefined, {
-          chatId: sampleChatId,
+          chatId: sampleChatId, submission,
           signal: sampleController.signal,
         });
         const titled: SuperAgentResourceAttachment = ref.title

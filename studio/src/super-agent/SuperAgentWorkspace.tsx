@@ -2266,7 +2266,7 @@ export function SuperAgentWorkspace({
       return true;
     } catch (error) {
       if (error instanceof AcceptedChatOutsideScope) return true;
-      if (accountMismatch(error)) holdRejectedDraft(returnRoute, { ...patch, mode: patch.mode ?? undefined, submission });
+      if (accountMismatch(error)) holdRejectedDraft(returnRoute, { queueId, ...patch, mode: patch.mode ?? undefined, submission });
       if (!showConflict(error, submission, patch.text)) showToast(error instanceof Error ? error.message : t('Could not update queued message'));
       return false;
     } finally {

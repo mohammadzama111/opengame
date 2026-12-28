@@ -401,6 +401,69 @@ export function registerChatSubmissionTests(
     },
   );
 
+  it.each([true, false])('restores a rejected queue edit without creating a turn (still queued: %s)', async present => {
+    const harness = setup();
+    const chat = harness.handoffChat;
+    const path = SUPER_AGENT_API + '/chats/' + chat.id;
+    const target = path + '/queue/q1';
+    chat.queuedMessages = [{
+      id: 'q1', requestId: 'queued', createdAt: 1, updatedAt: 1, text: 'Keep the reference',
+      attachments: [{ kind: 'asset', id: 'source', title: 'source.png', versionId: 'v1', modality: 'image' }],
+      segments: [{ type: 'text', text: 'Keep the reference ' },
+        { type: 'mention', attachmentKey: 'asset:source:v1', label: 'source.png', kind: 'asset' }],
+    }];
+    const bind = (userId: string) => {
+      bindChatAccount({ state: 'signed-in', userId, activeWorkspace: { id: 'shared' } } as Parameters<typeof bindChatAccount>[0]);
+      setPrivateSwrIdentity({ userId, workspaceId: 'shared' });
+    };
+    onTestFinished(() => { bindChatAccount(null); setPrivateSwrIdentity(null); setCachedCloudDisklessMode(null); });
+    setCachedCloudDisklessMode(true);
+    bind('first');
+    const fallback = globalThis.fetch;
+    const writes: string[] = [];
+    const patches: unknown[] = [];
+    const rejected = Promise.withResolvers<Response>();
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('/agent-runtimes')) return cloudRuntimes();
+      if (url.startsWith(SUPER_AGENT_API + '/chats') && ['POST', 'PATCH'].includes(init?.method ?? '')) {
+        writes.push(init!.method + ' ' + url);
+        patches.push(JSON.parse(String(init?.body)));
+        if (writes.length === 1) return rejected.promise;
+      }
+      if (url.startsWith(path)) return Response.json({ conversation: chat });
+      return fallback(input, init);
+    };
+    const container = getContainer();
+    const save = () => container.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.click();
+    await harness.render(chat.id);
+    const edit = '.om-sa-queue-actions [aria-label="Edit"]';
+    await vi.waitFor(() => expect(container.querySelector(edit)).toBeTruthy());
+    await act(async () => container.querySelector<HTMLButtonElement>(edit)!.click());
+    await act(async () => save());
+    await vi.waitFor(() => expect(writes).toEqual(['PATCH ' + target]));
+    await act(async () => bind('second'));
+    await act(async () => rejected.resolve(Response.json({
+      code: 'DRAFT_OWNER_MISMATCH', current: { user: 'second', workspace: 'shared', label: 'Second' },
+    }, { status: 409 })));
+    expect(getComposerEditor(container).textContent).not.toContain('Keep the reference');
+    await harness.unmount();
+    const original = chat.queuedMessages[0]!;
+    chat.queuedMessages = present ? [{ ...original, text: 'Server copy', segments: [], attachments: [] }] : [];
+    bind('first');
+    await harness.render(chat.id);
+    await vi.waitFor(() => expect(getComposerEditor(container).textContent).toContain('Keep the reference'));
+    expect(writes).toEqual(['PATCH ' + target]);
+    if (!present) {
+      expect(document.body.textContent).toContain('This message is no longer queued');
+      return;
+    }
+    await act(async () => save());
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1]).toBe('PATCH ' + target);
+    expect(patches[1]).toMatchObject({ segments: original.segments, attachments: original.attachments });
+  });
+
   it.each(['account', 'workspace', 'logout', 'stale tab', 'new input'])('isolates the rejected brief and attachment during chat creation (%s)', async change => {
     const container = getContainer();
     const bind = (userId: string, id: string) => bindChatAccount({
