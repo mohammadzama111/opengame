@@ -1,9 +1,8 @@
-import { createChatOwners } from '../../../shared/chat-submission';
-import { getCachedCloudDisklessMode, hasDocumentCloudAuthMeta, isKnownCloudGuest } from '../utils/cloudRuntime';
-import { isDesktopApp } from '../utils/platformHost';
+import { captureChatSubmission as capture, owners } from './chatOwnerBinding';
+import type { ChatOwner } from '../../../shared/chat-submission';
 import type { CloudAccountSummary } from './cloudAccountTypes';
 
-const owners = createChatOwners(async observed => {
+async function resolveOwner(observed: () => ChatOwner | undefined) {
   const { readHostedAccountSummary } = await import('./AccountSettings');
   let account: CloudAccountSummary;
   try {
@@ -19,7 +18,7 @@ const owners = createChatOwners(async observed => {
   if (account?.state === 'signed-in' && account.userId && account.activeWorkspace?.id) {
     return { user: account.userId, workspace: account.activeWorkspace.id };
   }
-});
+}
 
 const accountBoundListeners = new Set<() => void>();
 
@@ -43,6 +42,5 @@ export function bindChatAccount(account: CloudAccountSummary | null) {
 }
 
 export function captureChatSubmission(observeOnly = false) {
-  if (isDesktopApp() || !(getCachedCloudDisklessMode() || hasDocumentCloudAuthMeta())) return;
-  return owners.capture(observeOnly || isKnownCloudGuest());
+  return capture(observeOnly, resolveOwner);
 }

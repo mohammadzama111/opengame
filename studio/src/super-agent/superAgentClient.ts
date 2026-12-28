@@ -1,6 +1,6 @@
 import { AcceptedChatOutsideScope, captureChatResponseScope } from '../utils/chatResponseScope';
 import type { NewChat } from './chatSend';
-import { captureChatSubmission } from '../motion/chatOwner';
+import { captureChatSubmission } from '../motion/chatOwnerBinding';
 import { chatHeaders, type ChatSubmission } from '../../../shared/chat-submission';
 import type { BrowserScreenshotResult } from '../../../shared/browser';
 import type { PreviewKind } from '../../../shared/game-asset-preview';

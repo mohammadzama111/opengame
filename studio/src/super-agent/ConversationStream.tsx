@@ -2049,7 +2049,7 @@ export function ConversationStream({
     try {
       if (showMotionMedia && localMotionFiles.length) {
         // Only an explicit Send after sign-in should transfer the guest's selected files.
-        const complete = await runUploads({ files: localMotionFiles }, 'draft');
+        const complete = await runUploads({ files: localMotionFiles, submission }, 'draft');
         if (!mountedRef.current || effectiveScopeKeyRef.current !== scopeAtStart) return;
         if (complete === undefined) return;
         setLocalMotionFiles([]);

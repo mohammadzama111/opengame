@@ -93,7 +93,7 @@ export async function collectDroppedFiles(dataTransfer: DataTransfer | null): Pr
 
 type BatchEntry = { upload: PendingUpload; key?: string };
 export type UploadRequest =
-  | { files: File[] | FileList | null; dropped?: Awaited<ReturnType<typeof collectDroppedFiles>> }
+  | { files: File[] | FileList | null; submission?: ChatSubmission; dropped?: Awaited<ReturnType<typeof collectDroppedFiles>> }
   | { retry: UploadBatchItem[]; targetKey?: string };
 
 export function selectUploads(request: UploadRequest): BatchEntry[] {
@@ -104,7 +104,7 @@ export function selectUploads(request: UploadRequest): BatchEntry[] {
         : [],
     );
   }
-  const files = request.dropped?.uploads ?? (request.files ? pendingUploads(request.files) : []);
+  const files = request.dropped?.uploads ?? (request.files ? pendingUploads(request.files, request.submission) : []);
   return files.map(upload => ({ upload }));
 }
 
