@@ -34,7 +34,7 @@ import { cloudMcpBenefits, cloudMcpCapabilities, cloudMcpFaq } from './mcpCloudG
 import { mcpClients as clients, supportsConnection, supportsLocalConnection, type McpClient } from './mcpClients';
 import { readMcpGalleryPosition } from './mcpGallery';
 import { mcpAdvantagePillars, mcpQuickFaq, type McpCaseTarget } from './mcpShowcaseData';
-import { SiteFooter, type SiteFooterNavigation } from './SiteFooter';
+import { SiteFooter } from './SiteFooter';
 import * as tracking from './pageTracking';
 import { trackV2ElementClicked } from './trackingV2';
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
@@ -42,7 +42,7 @@ import { McpError, McpLoading } from './McpLoadState';
 import { localizedSkillPrompt, motionSkills, skillShotPrompt, studioSkillDefaults } from './skillCatalog';
 import { useIntegrationInfo } from './useIntegrationInfo';
 import { readWorkspacePage, type WorkspacePage } from './workspacePageRouting';
-import type { WorkspaceChrome } from './WorkspaceChromeContext';
+import type { McpConnectionPageProps } from './mcpConnectionTypes';
 import { useAccountSummary } from './AccountSettings';
 import { hasEntitlementModalListeners, openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
 import { McpPostCopyUpsellCard } from './monetization/McpPostCopyUpsellCard';
@@ -68,19 +68,7 @@ export function McpConnectionPage({
   breadcrumb,
   inSettings = false,
   footerNav,
-}: {
-  openLibrary: WorkspaceChrome['openLibrary'];
-  openProviders: (provider?: string) => void;
-  previewsEnabled?: boolean;
-  route?: WorkspacePage;
-  onRouteChange?: (patch: Partial<WorkspacePage>) => void;
-  entry?: tracking.McpEntry;
-  hasProject?: boolean;
-  projectId?: string;
-  breadcrumb?: ReactNode;
-  inSettings?: boolean;
-  footerNav?: SiteFooterNavigation;
-}) {
+}: McpConnectionPageProps) {
   const { t, locale } = useI18n();
   const toast = useToast();
   const community = useCommunityLink();
