@@ -349,9 +349,10 @@ describe('createAppRouter semantic route handles', () => {
       return null;
     }
 
-    // opentvCloud disabled in cloud mode: stay on /short-drama
+    // opentvCloud disabled in cloud mode: stay on /short-drama and resolve legacy ?page=short-drama to /short-drama
     setCachedCloudDisklessMode(true);
     setCloudFeatureOverridesForTest({ opentvCloud: false });
+    expect(resolveLegacyQueryRedirect('/', '?page=short-drama&from=legacy#h')).toBe('/short-drama?from=legacy#h');
     await act(async () =>
       root.render(
         <StudioRouterProvider memory initialEntries={['/short-drama?from=nav#s1']}>
@@ -361,12 +362,21 @@ describe('createAppRouter semantic route handles', () => {
     );
     expect(observedHref).toBe('/short-drama?from=nav#s1');
 
-    // opentvCloud enabled: replace-navigate to /studios/tv preserving search, hash, and state
+    // opentvCloud enabled: replace-navigate to /studios/tv preserving search, hash, and state without mounting shell on /short-drama
     setCloudFeatureOverridesForTest({ opentvCloud: true });
+    expect(resolveLegacyQueryRedirect('/', '?page=short-drama&from=legacy#h')).toBe('/studios/tv?from=legacy#h');
+    const seenShellPaths: string[] = [];
+    function ShellProbe() {
+      const loc = useLocation();
+      seenShellPaths.push(loc.pathname);
+      observedHref = `${loc.pathname}${loc.search}${loc.hash}`;
+      observedState = loc.state;
+      return null;
+    }
     await act(async () =>
       root.render(
         <StudioRouterProvider key="enabled" memory initialEntries={['/explore']}>
-          <Probe />
+          <ShellProbe />
         </StudioRouterProvider>,
       ),
     );
@@ -377,6 +387,7 @@ describe('createAppRouter semantic route handles', () => {
       });
     });
     expect(observedHref).toBe('/studios/tv?from=nav&x=1#s1');
+    expect(seenShellPaths).not.toContain('/short-drama');
     expect(workspaceHistoryIndex()).toBe(1);
     expect(readLocationWorkspaceSource(observedState)?.href).toBe(`${location.origin}/explore`);
 
