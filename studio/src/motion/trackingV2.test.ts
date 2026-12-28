@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRACKING_RUNTIME_CONFIG_ELEMENT_ID, buildBrowserTrackingRuntimeConfig } from '../../../shared/tracking-runtime-config.ts';
+import { TEMPLATE_ATTRIBUTION_TTL_MS } from '../../../shared/template-attribution.ts';
 import {
   appendV2AuthHandoffParams,
   appendV2CheckoutParams,
@@ -424,7 +425,7 @@ describe('OpenDesign Tracking v2 — Frontend SDK, Cookies, Direct Replacement &
     expect(settingsGeneral?.arrivalKey).toBe('settings');
     expect(settingsModels?.arrivalKey).toBe(settingsGeneral?.arrivalKey);
 
-    // Rule 3: EntitlementModalHost emits element_viewed ONCE; inner EntitlementPromoModal only emits direct button clicks
+    // Rule 3: EntitlementModalHost emits element_viewed ONCE; inner EntitlementPromoModal only emits direct handoff clicks
     const sent: Array<Record<string, unknown>> = [];
     vi.stubGlobal(
       'fetch',
@@ -434,6 +435,7 @@ describe('OpenDesign Tracking v2 — Frontend SDK, Cookies, Direct Replacement &
         return Response.json({ ok: true });
       }),
     );
+    const assignSpy = vi.spyOn(location, 'assign').mockImplementation(() => {});
     configureTrackingV2(v2RuntimeConfig());
     await preloadEntitlementPromoModal();
 
@@ -446,9 +448,6 @@ describe('OpenDesign Tracking v2 — Frontend SDK, Cookies, Direct Replacement &
         rememberActiveTemplateAttribution({ gameId: 'game-template-4' });
         openEntitlementModal({ mode: 'guest', hookId: 'assets_empty' });
       });
-      act(() => {
-        document.querySelector<HTMLButtonElement>('.om-epm-close')?.click();
-      });
       await flushTrackingV2();
 
       const views = sent.filter((e) => e.event_name === 'element_viewed');
@@ -460,15 +459,15 @@ describe('OpenDesign Tracking v2 — Frontend SDK, Cookies, Direct Replacement &
       expect((views[0]!.properties as Record<string, unknown>).entry_id).toBe(
         (clicks[0]!.properties as Record<string, unknown>).entry_id,
       );
-      expect((clicks[0]!.properties as Record<string, unknown>).element).toBe('dismiss');
-      expect((clicks[0]!.properties as Record<string, unknown>).option_value).toBe('close_button');
+      expect((clicks[0]!.properties as Record<string, unknown>).element).toBe('sign_in');
     } finally {
+      assignSpy.mockRestore();
       clearActiveTemplateAttribution();
       act(() => root.unmount());
     }
   });
 
-  it('stamps the Pricing entry with the same click ID and expires template attribution after 30 minutes', async () => {
+  it('stamps the Pricing entry with the same click ID and expires template attribution after 24 hours', async () => {
     const sent: Array<{ event_name: string; properties: Record<string, unknown> }> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
       sent.push(...JSON.parse(String(init?.body)).events);
@@ -495,11 +494,9 @@ describe('OpenDesign Tracking v2 — Frontend SDK, Cookies, Direct Replacement &
       await flushTrackingV2();
       // The pill also reports its exposure (element_viewed) once the account is read; only clicks are checked here.
       const clicks = () => sent.filter(event => event.event_name === 'element_clicked');
-      expect(clicks()[0]?.properties).toMatchObject({
-        element: 'pricing_entry', entry_id: checkout.get('entry_id'), template_id: 'saved-motion-template',
-      });
+      expect(clicks()[0]?.properties).toMatchObject({ element: 'pricing_entry', entry_id: checkout.get('entry_id'), template_id: 'saved-motion-template' });
 
-      now.mockReturnValue(began + 30 * 60 * 1000 + 1);
+      now.mockReturnValue(began + TEMPLATE_ATTRIBUTION_TTL_MS + 1);
       act(() => link.click());
       expect(new URL(link.href).searchParams.has('template_id')).toBe(false);
       await flushTrackingV2();
@@ -1681,31 +1678,31 @@ describe('OpenDesign Tracking v2 — Frontend SDK, Cookies, Direct Replacement &
   it('resolves Super Agent 12 modes, work_detail arrivals, /explore/community, and Emerald Atelier studio scenes', () => {
     const baseCtx = { templatesPage: false, standaloneMcp: false };
 
-    const modeExpectations: ReadonlyArray<[string, string, string]> = [
-      ['game', 'game', 'game'],
-      ['design', 'design', 'design'],
-      ['motion', 'video', 'motion'],
-      ['media', 'video', 'motion'],
-      ['website', 'website', 'website'],
-      ['deck', 'deck', 'ppt'],
-      ['image', 'image', 'none'],
-      ['audio', 'audio', 'none'],
-      ['document', 'document', 'none'],
-      ['coding', 'coding', 'none'],
-      ['research', 'research', 'none'],
-      ['visualization', 'visualization', 'none'],
+    const modeExpectations: ReadonlyArray<[string, 'home' | 'studio', string, string, string]> = [
+      ['game', 'studio', 'game', 'game', 'game'],
+      ['design', 'studio', 'design', 'design', 'design'],
+      ['motion', 'studio', 'video', 'motion', 'motion'],
+      ['media', 'home', 'video', 'super_agent', 'motion'],
+      ['website', 'home', 'website', 'super_agent', 'website'],
+      ['deck', 'home', 'deck', 'super_agent', 'ppt'],
+      ['image', 'home', 'image', 'super_agent', 'none'],
+      ['audio', 'home', 'audio', 'super_agent', 'none'],
+      ['document', 'home', 'document', 'super_agent', 'none'],
+      ['coding', 'home', 'coding', 'super_agent', 'none'],
+      ['research', 'home', 'research', 'super_agent', 'none'],
+      ['visualization', 'home', 'visualization', 'super_agent', 'none'],
     ];
-    for (const [mode, expectedScene, expectedWorkType] of modeExpectations) {
+    for (const [mode, expectedPage, expectedScene, expectedStudio, expectedWorkType] of modeExpectations) {
       const arrival = resolveV2PageArrival(
         { ...readWorkspacePage('', '', '/agent'), superAgent: true, superAgentMode: mode as never },
         baseCtx,
       );
       expect(arrival).toMatchObject({
-        page: 'home',
+        page: expectedPage,
         scene: expectedScene,
-        studio: 'super_agent',
+        studio: expectedStudio,
         workType: expectedWorkType,
-        arrivalKey: `home:agent:${mode}`,
+        arrivalKey: expectedPage === 'studio' ? `studio:agent:${mode}` : `home:agent:${mode}`,
       });
     }
 
@@ -1751,26 +1748,22 @@ describe('OpenDesign Tracking v2 — Frontend SDK, Cookies, Direct Replacement &
       workId: 'game-88',
       arrivalKey: 'work_detail:game:game-88',
     });
-    expect(
-      resolveV2PageArrival(
-        { ...readWorkspacePage('', '', '/studios/game'), gameNews: true },
-        baseCtx,
-      ),
-    ).toMatchObject({
-      page: 'studio',
-      scene: 'community',
-      arrivalKey: 'studio:game:community',
-    });
-    expect(
-      resolveV2PageArrival(
-        { ...readWorkspacePage('', '', '/studios/game'), gameTemplates: true },
-        baseCtx,
-      ),
-    ).toMatchObject({
-      page: 'studio',
-      scene: 'templates',
-      arrivalKey: 'studio:game:templates',
-    });
+    for (const newsPage of [
+      { ...readWorkspacePage('', '', '/studios/game'), gameNews: true },
+      readWorkspacePage('?mode=game&view=news', '', '/agent'),
+    ]) {
+      expect(resolveV2PageArrival(newsPage, baseCtx)).toMatchObject({
+        page: 'studio', scene: 'community', studio: 'game', workType: 'game', arrivalKey: 'studio:game:community',
+      });
+    }
+    for (const templatesPage of [
+      { ...readWorkspacePage('', '', '/studios/game'), gameTemplates: true },
+      readWorkspacePage('?mode=game&view=templates', '', '/agent'),
+    ]) {
+      expect(resolveV2PageArrival(templatesPage, baseCtx)).toMatchObject({
+        page: 'studio', scene: 'templates', studio: 'game', workType: 'game', arrivalKey: 'studio:game:templates',
+      });
+    }
     expect(
       resolveV2PageArrival(
         { ...readWorkspacePage('', '', '/design'), designScene: 'prototype', designProject: 'proj-7' },

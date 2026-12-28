@@ -1,13 +1,16 @@
 import { LEGACY_STORAGE_NAMESPACE } from '../../../shared/product-identity';
 import { safeLocalStorage } from '../utils/safeStorage';
 import { Button } from 'open-design-ui/button';
-import { Fragment, useEffect, useState, type MouseEvent } from 'react';
+import { Fragment, useState, type MouseEvent } from 'react';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { isDesktopApp } from '../utils/platformHost';
 import { defaultSignupGrantImageModel } from '../../../shared/signup-grant';
+import { useIsActiveSignupGrantCardVisible } from './SidebarLoginBonusCard';
 import { useSignupGrantOffer } from './useSignupGrantOffer';
-import { useAccountSummary } from './AccountSettings';
+import { useAccountSummary, type CloudAccountSummary } from './AccountSettings';
+import { getHostedSubscriptionAccount } from './accountOffer';
+import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import {
   campaignPricingHref,
   campaignPricingUrl,
@@ -43,11 +46,6 @@ const STRATEGY_VARIANT = {
 } as const;
 
 const COLLAPSED_STORAGE_KEY = `${LEGACY_STORAGE_NAMESPACE}.sidebar-upgrade.collapsed`;
-const AUTO_COLLAPSE_DELAY_MS = 60_000;
-
-// The sidebar can remount during navigation. Only a page reload resets this choice.
-type CreateCardMode = 'pending' | 'collapsed' | 'expanded';
-let createCardMode: CreateCardMode = 'pending';
 
 function readCollapsed(): boolean {
   try {
@@ -80,19 +78,15 @@ export function SidebarUpgradeCard({
   trackingPage,
   onCheckout,
   visible = true,
-  isCreatePage = false,
 }: {
   trackingPage: CreativePage;
   onCheckout?: (entryId: string) => void;
-  isCreatePage?: boolean;
   /** False while the docked sidebar holding the card is collapsed (still mounted, but not shown). */
   visible?: boolean;
 }) {
   const { locale, t } = useI18n();
   const [entryId, setEntryId] = useState(newCampaignEntryId);
-  const [manuallyCollapsed, setManuallyCollapsed] = useState(readCollapsed);
-  const [createMode, setCreateMode] = useState(createCardMode);
-  const collapsed = manuallyCollapsed || (isCreatePage && createMode === 'collapsed');
+  const [collapsed, setCollapsed] = useState(readCollapsed);
   const markCheckoutReturn = useCheckoutReturnRefresh(trackingPage, 'header_pricing', undefined, { enabled: !onCheckout });
   const campaign = useBlackFridayActive();
   const { account } = useAccountSummary();
@@ -112,18 +106,12 @@ export function SidebarUpgradeCard({
   const isGoOrPlusPlan = isGoOrPlusPlanTier(rawPlan);
   const isPaidPlan = isGoOrPlusPlan || isProPlan || isMaxPlan || isUltraPlan;
 
+  const isTeamNonOwner = resolveWorkspaceBillingNotice(account as CloudAccountSummary | null).isTeamNonOwner;
+  const awaitingCloudAccount = cloudWeb && !account && !getHostedSubscriptionAccount();
   const guestOffer = useSignupGrantOffer(cloudWeb && account?.state === 'signed-out');
-  const hidden = Boolean(defaultSignupGrantImageModel(guestOffer)) || (isUltraPlan && billingInterval !== 'month');
+  const activeGrantCardVisible = useIsActiveSignupGrantCardVisible(account, !cloudWeb);
+  const hidden = isTeamNonOwner || awaitingCloudAccount || Boolean(defaultSignupGrantImageModel(guestOffer)) || activeGrantCardVisible || (isUltraPlan && billingInterval !== 'month');
   const isYearEndActive = campaign;
-
-  useEffect(() => {
-    if (!isCreatePage || hidden || manuallyCollapsed || createMode !== 'pending') return;
-    const timer = window.setTimeout(() => {
-      createCardMode = 'collapsed';
-      setCreateMode(createCardMode);
-    }, AUTO_COLLAPSE_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [isCreatePage, hidden, manuallyCollapsed, createMode]);
 
   const binding = signedIn ? { requireAuth: true, expectedAppUserId: account.appUserId, expectedExternalWorkspaceId: account.activeWorkspace?.externalWorkspaceId } : undefined;
   const href = handoff
@@ -193,7 +181,7 @@ export function SidebarUpgradeCard({
           : [
               t('**Nano Banana 3 2K & HappyWan** unlimited'),
               t('**High-speed queue** & larger monthly pool'),
-              t('**Higher concurrency** for batch game builds'),
+              t('**Higher concurrency** for parallel cloud builds'),
             ];
       case 'annual-low':
         return isYearEndActive
@@ -218,7 +206,7 @@ export function SidebarUpgradeCard({
         return isYearEndActive
           ? [
               t('**Nano Banana 3 & HappyWan** up to 365d unlimited'),
-              t('**10 flagships unlimited** for art, video & 3D'),
+              t('**10 flagships unlimited** across all studios'),
               t('**Go from $7/mo** · instant cloud access'),
             ]
           : [
@@ -256,6 +244,10 @@ export function SidebarUpgradeCard({
   const ariaLabel = `${heading} · ${ctaLabel}`;
 
   function open(event: MouseEvent<HTMLAnchorElement>) {
+    if (isTeamNonOwner) {
+      event.preventDefault();
+      return;
+    }
     const clickedEntryId = entryId;
     (onCheckout ?? markCheckoutReturn)(clickedEntryId);
     const method = interactionMethod(event);
@@ -293,11 +285,7 @@ export function SidebarUpgradeCard({
 
   // Collapsing is a layout preference outside the upgrade funnel, so it is not tracked.
   function toggleCollapsed() {
-    if (collapsed && isCreatePage) {
-      createCardMode = 'expanded';
-      setCreateMode(createCardMode);
-    }
-    setManuallyCollapsed(!collapsed);
+    setCollapsed(!collapsed);
     saveCollapsed(!collapsed);
   }
 
