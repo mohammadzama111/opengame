@@ -396,7 +396,7 @@ export async function runOdiBrainTurn(params: {
         if (!res.data) {
           return { ok: false, output: { error: 'Session not found.' } };
         }
-        const mappedArtifacts = mapArtifactsForMessage(res.data.artifacts, res.data.digest);
+        const mappedArtifacts = mapArtifactsForMessage(res.data.artifacts, res.data.digest, metaCtx.publicOrigin);
         artifacts.push(...mappedArtifacts);
         links.push(...buildSessionLinks(res.data.chatId, metaCtx.publicOrigin, mappedArtifacts));
         actions.push(...buildSessionActions(
@@ -570,7 +570,7 @@ export async function runOdiBrainTurn(params: {
         }
         if (res.data.turnResult) {
           workerResult = res.data.turnResult;
-          const mappedArtifacts = mapArtifactsForMessage(res.data.turnResult.artifacts, res.data.turnResult.assistantText);
+          const mappedArtifacts = mapArtifactsForMessage(res.data.turnResult.artifacts, res.data.turnResult.assistantText, metaCtx.publicOrigin);
           artifacts.push(...mappedArtifacts);
           links.push(...buildSessionLinks(resolved.chatId, metaCtx.publicOrigin, mappedArtifacts));
         } else {

@@ -76,7 +76,7 @@ export function createRuntimeMutations(deps: RuntimeMutationsDeps) {
         if (res.data) {
           title = res.data.title;
           text = res.data.digest.trim() || `State: ${res.data.state} · Messages: ${res.data.messageCount} · Artifacts: ${res.data.artifactCount}`;
-          artifacts = mapArtifactsForMessage(res.data.artifacts, text);
+          artifacts = mapArtifactsForMessage(res.data.artifacts, text, deps.publicOrigin);
           links = buildSessionLinks(chatId, deps.publicOrigin, artifacts);
           actions = buildSessionActions(chatId, res.data.state, res.data.approvals, Boolean(res.data.latestProjectKind && res.data.latestProjectId));
         } else {
@@ -91,7 +91,7 @@ export function createRuntimeMutations(deps: RuntimeMutationsDeps) {
         });
         toolCalls = [res.toolCall];
         text = res.data.assistantText || `Sent message to session (${res.data.state}).`;
-        artifacts = mapArtifactsForMessage(res.data.artifacts, text);
+        artifacts = mapArtifactsForMessage(res.data.artifacts, text, deps.publicOrigin);
         links = buildSessionLinks(res.data.chatId, deps.publicOrigin, artifacts);
       } else if (input.action === 'stop') {
         const res = await toolSessionsControl(ctx, { chatId, action: 'stop' });
@@ -111,7 +111,7 @@ export function createRuntimeMutations(deps: RuntimeMutationsDeps) {
         text = res.data.turnResult?.assistantText
           ? `${res.data.message}\n\n${res.data.turnResult.assistantText}`
           : res.data.message;
-        artifacts = mapArtifactsForMessage(res.data.turnResult?.artifacts, text);
+        artifacts = mapArtifactsForMessage(res.data.turnResult?.artifacts, text, deps.publicOrigin);
         links = buildSessionLinks(chatId, deps.publicOrigin, artifacts);
       } else if (input.action === 'deploy') {
         const res = await toolWorkspacePublish(ctx, { chatId });
