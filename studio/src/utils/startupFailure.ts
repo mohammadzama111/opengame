@@ -1,3 +1,4 @@
+import { RELOAD_GRACE_MS } from './chunkLoadRecovery';
 import type { Locale } from '../i18n/manifest';
 
 // Keep the pre-React entry independent of locale dictionary chunks. The unit
@@ -30,7 +31,10 @@ export function showStartupFailure(
   retry.textContent = failureMessages[locale] ?? failureMessages.en;
   retry.addEventListener('click', () => {
     retry.disabled = true;
-    try { reload(); } catch { retry.disabled = false; }
+    try {
+      reload();
+      setTimeout(() => { retry.disabled = false; }, RELOAD_GRACE_MS);
+    } catch { retry.disabled = false; }
   });
   shell.lang = locale;
   shell.setAttribute('role', 'alert');

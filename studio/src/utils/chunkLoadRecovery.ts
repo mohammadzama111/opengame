@@ -1,10 +1,11 @@
-import { chunkFailureCategory } from '../../../packages/observability/chunk-failure.ts';
+import { chunkFailureCategory, isViteCssPreload } from '../../../packages/observability/chunk-failure.ts';
 
 const RELOAD_STORAGE_KEY = 'openmotion.chunk-reload';
 const RELOAD_COOLDOWN_MS = 15_000;
+export const RELOAD_GRACE_MS = 3_000;
 
 // WebKit cancels pending imports while the old document can still interrupt navigation.
-let handoff: { release: () => void; retry?: () => void; startup?: () => void } | undefined;
+let handoff: { release: () => void; retry?: () => void; after: Array<() => void> } | undefined;
 
 export function beginLegacyHandoff(onStart?: () => () => void): () => void {
   if (handoff) return handoff.release;
@@ -20,26 +21,27 @@ export function beginLegacyHandoff(onStart?: () => () => void): () => void {
     handoff = undefined;
     onRelease?.();
     pending.retry?.();
-    pending.startup?.();
+    for (const resume of pending.after) resume();
   };
   const timer = window.setTimeout(release, 30000);
   window.addEventListener('pageshow', onShow);
-  handoff = { release };
+  handoff = { release, after: [] };
   return release;
 }
 
 export function afterLegacyHandoff(onFailure: () => void): void {
-  if (handoff) handoff.startup = onFailure;
+  if (handoff) handoff.after.push(onFailure);
   else onFailure();
 }
 
-export function isChunkLoadError(error: unknown): boolean {
+export function isChunkLoadError(error: unknown, mode: 'any' | 'native' = 'any'): boolean {
   const seen = new Set<unknown>();
   let current: unknown = error;
   while (current !== undefined && current !== null && !seen.has(current)) {
     seen.add(current);
-    const message = current instanceof Error ? current.message : String(current);
-    if (chunkFailureCategory(message)) return true;
+    const message = current instanceof Error ? current.message : current;
+    // Only the Vite event may initiate recovery for its CSS preload error.
+    if (chunkFailureCategory(message) && !(mode === 'native' && isViteCssPreload(message))) return true;
     current = current instanceof Error ? (current as Error & { cause?: unknown }).cause : undefined;
   }
   return false;
@@ -59,7 +61,7 @@ export type ReloadDeps = {
  * recently for the same URL (preventing reload loops when offline).
  */
 export function attemptChunkReload(deps: ReloadDeps = {}, onReloadInitiated?: () => void): boolean {
-  if (typeof window === 'undefined' && !deps.reload) return false;
+  if (globalThis.navigator?.onLine === false || (typeof window === 'undefined' && !deps.reload)) return false;
   const href = deps.href ?? window.location.href;
   const now = (deps.now ?? Date.now)();
   const reload = deps.reload ?? (() => window.location.reload());
@@ -101,7 +103,12 @@ export function attemptChunkReload(deps: ReloadDeps = {}, onReloadInitiated?: ()
     return false;
   }
 
-  reload();
+  try {
+    reload();
+  } catch {
+    // fail-open: retain the original failure for manual recovery if navigation is blocked.
+    return false;
+  }
   onReloadInitiated?.();
   return true;
 }
@@ -137,7 +144,14 @@ export function bindVitePreloadErrorReload(
 ): () => void {
   const reload = () => attemptChunkReload(deps, onReloadInitiated);
   const onPreloadError = (event: Event) => {
-    const error = (event as Event & { payload?: Error }).payload;
+    const error = (event as Event & { payload?: unknown }).payload;
+    // Vite checks CSS before calling baseModule. Only cancel this specific
+    // failure so the script can still run, even when a reload is unavailable.
+    if (error instanceof Error && isViteCssPreload(error.message)) {
+      event.preventDefault();
+      if (!warming) reload();
+      return;
+    }
     if (warming && error && typeof error === "object") {
       // Vite emits this before rejecting import(). Let the caller identify the
       // actual rejection, even if another, required import failed concurrently.
@@ -149,7 +163,6 @@ export function bindVitePreloadErrorReload(
     // Preserve the rejection through named-export adapters and let the lazy
     // component suspend for the reload already started by this listener.
     if (error && typeof error === 'object') reloadingImports.add(error);
-    else event.preventDefault();
   };
   target.addEventListener('vite:preloadError', onPreloadError);
   return () => target.removeEventListener('vite:preloadError', onPreloadError);

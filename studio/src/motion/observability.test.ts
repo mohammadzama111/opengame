@@ -265,6 +265,8 @@ describe('@openmotion/observability/browser', () => {
       ['/settings/private', new Error('Unable to preload CSS for https://private.test'), '/settings/:section', 'Error', 'css_load'],
       ['/agent/private', new TypeError('Failed to fetch dynamically imported module: private'), '/agent/:id', 'TypeError', 'chunk_load'],
       ['/studio/studios/private/private', Object.assign(new Error('private'), { name: 'private' }), '/studios/:studio/:scene', 'Error', 'render'],
+      ['/studio/ads/private', new Error('private'), '/ads/:id', 'Error', 'render'],
+      ['/studio/mcp', new Error('private'), '/mcp', 'Error', 'render'],
       ['/private', hostile, '/:unknown', 'unknown', 'render'],
       ['/explore', 'private', '/explore', 'unknown', 'render'],
     ] as const;

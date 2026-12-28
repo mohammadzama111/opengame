@@ -8,7 +8,7 @@ import { studioPathname } from './utils/publicBase';
 import { parseLocalizedModelHubPath } from '../../shared/localized-model-hub';
 import { readInitialLocaleChoice } from './i18n/initialLocale';
 import { importLocaleChunk } from './i18n/importLocaleChunk';
-import { afterLegacyHandoff, attemptChunkReload, bindVitePreloadErrorReload, isChunkLoadError, warmModule } from './utils/chunkLoadRecovery';
+import { RELOAD_GRACE_MS, afterLegacyHandoff, attemptChunkReload, bindVitePreloadErrorReload, isChunkLoadError, warmModule } from './utils/chunkLoadRecovery';
 import { showStartupFailure } from './utils/startupFailure';
 import { initialLandingPage } from './router/initialExplore';
 import { loadExplorePage, loadSuperAgentPage } from './router/pageImports';
@@ -37,9 +37,9 @@ void import('./main').catch(error => {
   // example a native dynamic import failure), attempt a single bounded chunk
   // reload before exposing manual recovery (OPEND-6657).
   setTimeout(() => afterLegacyHandoff(() => {
-    if (reloadInitiated) return;
-    if (isChunkLoadError(error) && attemptChunkReload()) {
-      reloadInitiated = true;
+    if (reloadInitiated || (isChunkLoadError(error, 'native') && attemptChunkReload())) {
+      // A beforeunload prompt can leave this same document alive.
+      setTimeout(() => showStartupFailure(initialShell, locale), RELOAD_GRACE_MS);
       return;
     }
     showStartupFailure(initialShell, locale);

@@ -51,6 +51,7 @@ export interface SentryBrowserSdkLike {
 }
 
 export interface InitBrowserObservabilityOptions {
+  readonly publicBase?: { readonly assetPrefix: string; readonly pagePrefix: string } | null;
   readonly config?: BrowserObservabilityConfig | null;
   readonly sdk?: SentryBrowserSdkLike;
   readonly loader?: () => Promise<SentryBrowserSdkLike>;
@@ -103,6 +104,7 @@ type QueuedOperation =
   | { readonly kind: 'breadcrumb'; readonly breadcrumb: ObservabilityBreadcrumbInput };
 
 let activeSdk: SentryBrowserSdkLike | null = null;
+let studioBase: InitBrowserObservabilityOptions['publicBase'];
 let renderCrashClient: ReturnType<typeof SentryTypes.init>;
 let activeMonitorReset: (() => void) | null = null;
 let activeConfig: BrowserObservabilityConfig | null = null;
@@ -411,6 +413,7 @@ export function initBrowserObservability(
   options: InitBrowserObservabilityOptions = {},
 ): boolean {
   if (enabled) return true;
+  studioBase = options.publicBase;
 
   const config =
     options.config !== undefined ? options.config : readBrowserObservabilityConfig();
@@ -548,7 +551,10 @@ export function rememberStudioCrashFrame(error: unknown): void {
       const lineno = site.getLineNumber();
       const colno = site.getColumnNumber();
       if (!url || !lineno || !colno || !url.startsWith(location.origin + '/')) continue;
-      const match = /^\/(?:studio\/)?editor-assets\/((?!vendor-)[\w.-]+-[\w-]{8}\.js)$/.exec(url.slice(location.origin.length));
+      const pathname = url.slice(location.origin.length);
+      const prefix = studioBase?.assetPrefix ?? '/studio';
+      const path = pathname.startsWith(prefix + '/') ? pathname.slice(prefix.length) : pathname;
+      const match = /^\/editor-assets\/((?!vendor-)[\w.-]+-[\w-]{8}\.js)$/.exec(path);
       if (!match || !isStudioModule(url)) continue;
       studioCrashFrames.set(error, { filename: match[1], lineno, colno, in_app: true });
       break;
@@ -590,7 +596,7 @@ export function captureStudioRenderCrash(
       level: 'error',
       environment: activeConfig.environment,
       release: activeConfig.release,
-      tags: { app: resolveBrowserAppName(), app_surface: 'studio-web', error_boundary: boundary, ...renderCrashTags(error) },
+      tags: { app: resolveBrowserAppName(), app_surface: 'studio-web', error_boundary: boundary, ...renderCrashTags(error, studioBase?.pagePrefix) },
       fingerprint: ['StudioRenderError', boundary, site],
       exception: { values: [{
         type: 'StudioRenderError',
@@ -734,6 +740,7 @@ export function resetBrowserObservabilityForTests(): void {
   removeEarlyBootListeners = null;
   activeSdk = null;
   renderCrashClient = undefined;
+  studioBase = undefined;
   activeConfig = null;
   enabled = false;
   loadPromise = null;

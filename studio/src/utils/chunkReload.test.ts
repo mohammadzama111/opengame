@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { warmModule } from './chunkLoadRecovery';
+import { beginLegacyHandoff, warmModule } from './chunkLoadRecovery';
 import { describe, expect, it, vi } from 'vitest';
 import { attemptChunkReload, bindVitePreloadErrorReload, isChunkLoadError, preloadableLazyWithChunkReload } from './chunkReload';
 
@@ -88,12 +88,13 @@ describe('chunkReload', () => {
   it('keeps a rejected Vite import out of named export adapters while reloading', async () => {
     const reload = vi.fn();
     const deps = { storage: memoryStorage(), reload };
-    const cleanup = bindVitePreloadErrorReload(window, deps);
+    const target = new EventTarget();
+    const cleanup = bindVitePreloadErrorReload(target, deps);
     const select = vi.fn((module: { ExecutionTimeline: () => null }) => ({ default: module.ExecutionTimeline }));
     const fail = async (): Promise<{ ExecutionTimeline: () => null }> => {
       const error = new TypeError('Failed to fetch dynamically imported module');
       const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload: error });
-      window.dispatchEvent(event);
+      target.dispatchEvent(event);
       // Vite's catch handler returns undefined if the listener cancels the event.
       if (!event.defaultPrevented) throw error;
       return undefined!;
@@ -116,26 +117,87 @@ describe('chunkReload', () => {
     }
   });
 
-  it('handles vite:preloadError by preventing default and reloading once', () => {
-    const storage = memoryStorage();
+  it.each(['cancelled', 'storage blocked', 'offline', 'cooldown'])('continues to the module after a CSS failure (%s)', async mode => {
     const reload = vi.fn();
-    const cleanup = bindVitePreloadErrorReload(window, {
-      href: 'http://127.0.0.1:62280/?project=project',
-      now: () => 5_000,
-      storage,
-      reload,
-    });
+    const deps = { storage: mode === 'storage blocked' ? null : memoryStorage(), reload };
+    const target = new EventTarget();
+    const dispose = bindVitePreloadErrorReload(target, deps);
+    vi.useFakeTimers();
+    try {
+      if (mode === 'offline') vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      if (mode === 'cooldown') attemptChunkReload(deps);
+      const baseModule = vi.fn(async () => ({ default: () => null }));
+      const lazy = preloadableLazyWithChunkReload(async () => {
+        const payload = new Error('Unable to preload CSS for /editor-assets/settings.css');
+        const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload });
+        if (target.dispatchEvent(event)) throw payload;
+        return baseModule();
+      }, deps);
+      const settled = vi.fn();
+      void lazy.preload().then(() => settled('loaded'), () => settled('rejected'));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(settled).toHaveBeenCalledWith('loaded');
+      expect(baseModule).toHaveBeenCalledOnce();
+      expect(reload).toHaveBeenCalledTimes(mode === 'cancelled' || mode === 'cooldown' ? 1 : 0);
+    } finally {
+      dispose();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
 
-    const first = new Event('vite:preloadError', { cancelable: true });
-    window.dispatchEvent(first);
-    expect(first.defaultPrevented).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(1);
+  it.each([undefined, null, 'module failed', 42])('preserves a non-object import rejection (%s)', payload => {
+    const target = new EventTarget();
+    const reload = vi.fn();
+    const dispose = bindVitePreloadErrorReload(target, { storage: memoryStorage(), reload });
+    try {
+      const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload });
+      target.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+    }
+  });
 
-    const second = new Event('vite:preloadError', { cancelable: true });
-    window.dispatchEvent(second);
-    expect(second.defaultPrevented).toBe(false);
-    expect(reload).toHaveBeenCalledTimes(1);
+  it.each(['cancelled', 'handoff storage failure', 'offline', 'blocked storage', 'reload throws'])('releases pending imports after %s and allows a fresh attempt', async mode => {
+    vi.useFakeTimers();
+    const release = mode === 'handoff storage failure' ? beginLegacyHandoff() : undefined;
+    try {
+      const reload = vi.fn(() => { if (mode === 'reload throws') throw new Error('blocked'); });
+      const storage = memoryStorage();
+      const deps = { storage: mode === 'blocked storage' ? null : storage, reload };
+      if (mode === 'offline') vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      const error = new TypeError('Failed to fetch dynamically imported module');
+      const importer = vi.fn(async () => ({ default: () => null })).mockRejectedValueOnce(error);
+      const lazy = preloadableLazyWithChunkReload(importer, deps);
+      const settled = vi.fn();
+      void lazy.preload().then(settled, settled);
+      await vi.advanceTimersByTimeAsync(0);
+      if (release) {
+        storage.setItem = () => { throw new Error('storage blocked after handoff'); };
+        release();
+      }
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(settled).toHaveBeenCalledWith(error);
+      expect(reload).toHaveBeenCalledTimes(mode === 'cancelled' || mode === 'reload throws' ? 1 : 0);
+      await expect(lazy.preload()).resolves.toHaveProperty('default');
+      expect(importer).toHaveBeenCalledTimes(2);
+    } finally {
+      release?.();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
 
-    cleanup();
+  it('does not add automatic reloads for CSS errors outside the Vite listener', async () => {
+    const reload = vi.fn();
+    const error = new Error('Unable to preload CSS for /editor-assets/settings.css');
+    const lazy = preloadableLazyWithChunkReload(async () => { throw error; }, { storage: memoryStorage(), reload });
+    const settled = vi.fn();
+    void lazy.preload().catch(settled);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(reload).not.toHaveBeenCalled();
+    expect(settled).toHaveBeenCalledWith(error);
   });
 });

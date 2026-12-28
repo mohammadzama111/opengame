@@ -3,14 +3,17 @@ import { chunkFailureCategory } from './chunk-failure.ts';
 // Keep in sync with Studio's workspace URLs. Only constants from the route
 // table may appear in an event, even for malformed paths and unknown slugs.
 const routes = new Set([
+  '3d', 'ads', 'explainer', 'marketing', 'mcp', 'shorts',
   '404', 'account', 'agent', 'apps', 'assets', 'audio', 'brand-kit', 'cinema',
   'create', 'design', 'editor', 'explore', 'game', 'image', 'mcp-setup',
   'model-hub', 'models', 'motion', 'open', 'plugins', 'scenarios', 'settings',
   'short-drama', 'skills', 'sound', 'studios', 'templates', 'tv', 'video',
 ]);
 
-function routeTemplate(): string {
-  const path = globalThis.location?.pathname?.replace(/^\/studio(?=\/|$)/, '') ?? '';
+function routeTemplate(prefix = '/studio'): string {
+  const pathname = globalThis.location?.pathname ?? '';
+  if (pathname === prefix) return '/';
+  const path = pathname.startsWith(prefix + '/') ? pathname.slice(prefix.length) : pathname;
   if (!path || path === '/') return '/';
   const [, root, child, detail] = path.split('/', 4);
   if (!routes.has(root)) return '/:unknown';
@@ -28,7 +31,7 @@ const errorNames = new Set([
   'ChunkLoadError', 'DOMException', 'AbortError', 'NetworkError', 'SecurityError',
 ]);
 
-export function renderCrashTags(error: unknown) {
+export function renderCrashTags(error: unknown, pagePrefix?: string) {
   let name = 'unknown';
   let category = 'render';
   try {
@@ -39,6 +42,7 @@ export function renderCrashTags(error: unknown) {
     }
   } catch {
     // A thrown value may expose hostile getters. Never serialize the value.
+    name = 'unknown';
   }
-  return { error_name: name, error_category: category, route_template: routeTemplate() };
+  return { error_name: name, error_category: category, route_template: routeTemplate(pagePrefix) };
 }

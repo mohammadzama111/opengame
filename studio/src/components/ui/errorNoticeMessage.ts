@@ -1,4 +1,4 @@
-import { chunkFailureCategory } from '@openmotion/observability/chunk-failure';
+import { chunkFailureCategory } from '../../../../packages/observability/chunk-failure.ts';
 import { isKnownMessage, sourceMessage } from '../../i18n/messages';
 
 export type ErrorContext = 'operation' | 'export';

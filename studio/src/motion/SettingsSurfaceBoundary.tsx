@@ -1,3 +1,4 @@
+import { resetFailedImport } from '../utils/chunkReload';
 import { Component, type ReactNode } from 'react';
 import { captureStudioRenderCrash, rememberStudioCrashFrame } from '@openmotion/observability/browser';
 import { SettingsError } from './settingsPrimitives';
@@ -11,6 +12,7 @@ export class SettingsSurfaceBoundary extends Component<{ children: ReactNode }, 
     return { failed: true };
   }
   componentDidCatch(error: unknown) {
+    resetFailedImport(error);
     const site = captureStudioRenderCrash(error, 'SettingsSurfaceBoundary');
     recordBrowserDiagnostic('settings_error', 'Settings render failed', site, 'settings_error:' + site);
   }

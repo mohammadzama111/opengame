@@ -1,3 +1,4 @@
+import { resetFailedImport } from '../utils/chunkReload';
 import { Component, type ReactNode } from 'react';
 import { captureStudioRenderCrash, rememberStudioCrashFrame } from '../../../packages/observability/browser';
 import { Button } from 'open-design-ui/button';
@@ -23,6 +24,7 @@ export class SectionErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: unknown) {
+    resetFailedImport(error);
     captureStudioRenderCrash(error, 'SectionErrorBoundary');
     this.props.onFailure?.();
   }

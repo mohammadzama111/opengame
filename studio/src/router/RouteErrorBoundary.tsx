@@ -1,3 +1,4 @@
+import { resetFailedImport } from '../utils/chunkReload';
 import { Button } from 'open-design-ui/button';
 import { Component, type ReactNode } from 'react';
 import { captureStudioRenderCrash, rememberStudioCrashFrame } from '@openmotion/observability/browser';
@@ -27,6 +28,7 @@ export class RouteErrorBoundary extends Component<{ children: ReactNode }, { mes
     return { message: 'Something went wrong' };
   }
   componentDidCatch(error: unknown) {
+    resetFailedImport(error);
     const site = captureStudioRenderCrash(error, 'RouteErrorBoundary');
     recordBrowserDiagnostic('route_error', 'Route render failed', site, 'route_error:' + site);
   }
