@@ -389,13 +389,14 @@ export function buildFeishuCardPayload(
   }
 
   if (safeLinks.length > 0) {
-    // Keep pairs together at the left edge without stretching them across wide cards.
+    // Keep up to 3 links on a single left-aligned row (1x3), and split 4+ into compact rows of 2.
     const formatButtonLabel = (raw: string): string => {
       const cleaned = raw.trim();
       return cleaned.length > 24 ? `${cleaned.slice(0, 23)}…` : cleaned;
     };
-    for (let rowStart = 0; rowStart < safeLinks.length; rowStart += 2) {
-      const row = safeLinks.slice(rowStart, rowStart + 2);
+    const rowSize = safeLinks.length <= 3 ? safeLinks.length : 2;
+    for (let rowStart = 0; rowStart < safeLinks.length; rowStart += rowSize) {
+      const row = safeLinks.slice(rowStart, rowStart + rowSize);
       elements.push({
         tag: 'column_set',
         flex_mode: 'none',

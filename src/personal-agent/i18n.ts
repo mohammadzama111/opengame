@@ -127,7 +127,7 @@ type PersonalAgentCatalog = {
   };
   brainPrompt: {
     introLine: string;
-    chineseNicknameLine: string;
+    chineseNicknameLine?: string;
     studiosWorkLine: string;
     clarificationRuleLine: string;
     greetingRuleLine: string;

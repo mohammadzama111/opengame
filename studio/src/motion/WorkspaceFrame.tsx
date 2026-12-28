@@ -144,7 +144,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const workflowsEnabled = useCloudFeatureEnabled('workflows');
   const openAdsEnabled = useCloudFeatureEnabled('openAds');
   const designStudioEnabled = useCloudFeatureEnabled('designStudio');
-  const opendesignCloudEnabled = cloudDiskless && useCloudFeatureEnabled('opendesignCloud');
+  const opendesignCloudFeatureEnabled = useCloudFeatureEnabled('opendesignCloud');
+  const opendesignCloudEnabled = cloudDiskless && opendesignCloudFeatureEnabled;
   const brandKitEnabled = useCloudFeatureEnabled('brandKit');
   const soundEffectsEnabled = useCloudFeatureEnabled('soundEffects');
   const routerLocation = useLocation();

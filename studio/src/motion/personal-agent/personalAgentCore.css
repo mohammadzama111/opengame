@@ -434,7 +434,7 @@
   padding: var(--motion-space-12) var(--motion-space-16);
   border: 0;
   border-radius: var(--motion-radius-step-18) var(--motion-radius-step-18) var(--motion-radius-step-18) var(--motion-radius-step-5);
-  background: var(--motion-inset);
+  background: light-dark(var(--motion-inset), var(--motion-panel));
   color: var(--motion-text);
   min-width: 0;
   flex-shrink: 0;
@@ -460,7 +460,7 @@
 .om-pa-msg[data-role='user'] {
   padding: var(--motion-space-10) var(--motion-space-16);
   border-radius: var(--motion-radius-step-18) var(--motion-radius-step-18) var(--motion-radius-step-5) var(--motion-radius-step-18);
-  background: color-mix(in srgb, var(--motion-text) 10%, var(--motion-inset));
+  background: light-dark(color-mix(in srgb, var(--motion-text) 10%, var(--motion-inset)), var(--motion-raised));
 }
 
 .om-pa-msg[data-role='user'][data-grouped-prev='true'] {
@@ -472,7 +472,7 @@
 }
 
 .om-pa-msg[data-role='event'] {
-  background: var(--motion-inset);
+  background: light-dark(var(--motion-inset), var(--motion-panel));
 }
 
 .om-pa-msg-row[data-highlighted='true'] .om-pa-msg {

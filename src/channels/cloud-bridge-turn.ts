@@ -16,7 +16,7 @@ import type { CloudChannelBridgePort } from './cloud-adapters.ts';
 import { humanizeWorkerStep, isChinesePrompt } from './interaction.ts';
 import type { ChannelSuperAgentTurnResult, ChannelUploadedAttachment } from './types.ts';
 
-const CHANNEL_TURN_WAIT_TIMEOUT_MS = 15 * 60_000;
+export const CHANNEL_TURN_WAIT_TIMEOUT_MS = 35 * 60_000;
 const CHANNEL_TURN_POLL_INTERVAL_MS = 600;
 
 export interface ChannelSuperAgentTurnInput {
@@ -374,7 +374,7 @@ export function createCloudChannelBridgeMethods(deps: {
               chatId: started.id,
               state: 'failed',
               assistantText: '',
-              error: 'This task is still running after the 15-minute wait window. Continue monitoring it in OpenDesign Web.',
+              error: 'This task is still running after the 35-minute wait window. Continue monitoring it in OpenDesign Web.',
               artifacts: [],
               approvals: [],
             });

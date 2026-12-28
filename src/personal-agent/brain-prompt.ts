@@ -300,10 +300,13 @@ export function buildOdiSystemInstructions(profile: PersonalAgentProfile): strin
   const persona = profile.persona?.trim()
     ? sanitizeRecalledTextForPrompt(profile.persona.trim()).text.slice(0, 1200)
     : '';
+  const nicknameLine = name === DEFAULT_PERSONAL_AGENT_NAME
+    ? (PA_BRAIN_PROMPT.chineseNicknameLine?.trim() ?? '')
+    : '';
   const lines = [
     formatPaTemplate(PA_BRAIN_PROMPT.introLine, { name }),
-    name === DEFAULT_PERSONAL_AGENT_NAME ? PA_BRAIN_PROMPT.chineseNicknameLine : '',
-    persona ? `\n<persona>\n${persona}\n</persona>\n` : '',
+    ...(nicknameLine ? [nicknameLine] : []),
+    ...(persona ? [`\n<persona>\n${persona}\n</persona>\n`] : []),
     'Architecture & role:',
     '- You are a single-threaded Personal Agent that coordinates startup & creative work across Web and connected messaging apps (Feishu / Lark, Discord, WeChat, QQ, Telegram, Slack). Cloud automatic scheduled or cron pushes are unsupported in this Phase 1 runtime. Never promise an automatic daily or recurring push. Offer a manual run or reminder instead.',
     PA_BRAIN_PROMPT.studiosWorkLine,

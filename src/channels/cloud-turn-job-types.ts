@@ -113,7 +113,7 @@ export type TurnJobPayload =
 
 const SYNC_JOB_POLL_MS = 40;
 export const SYNC_JOB_TIMEOUT_MS = 30_000;
-export const DEFAULT_ASYNC_JOB_WATCH_TIMEOUT_MS = 15 * 60_000;
+export const DEFAULT_ASYNC_JOB_WATCH_TIMEOUT_MS = 35 * 60_000;
 export const ASYNC_JOB_POLL_INTERVAL_MS = 120;
 
 export function watchAsyncTurnJob(

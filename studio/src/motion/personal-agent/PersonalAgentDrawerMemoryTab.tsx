@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Modal } from 'open-design-ui-studio/modal';
+import { Modal } from 'open-design-ui/modal';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type {

@@ -480,7 +480,7 @@
 .om-pa-msg-body .om-sa-inline-code {
   padding: var(--motion-space-2) var(--motion-space-5);
   border-radius: var(--motion-radius-sm);
-  background: var(--motion-panel);
+  background: light-dark(var(--motion-panel), var(--motion-inset));
   font-family: var(--motion-font-mono);
   font-size: var(--motion-text-md);
 }
@@ -500,7 +500,7 @@
 .om-pa-msg-body .om-sa-md-table-wrap {
   overflow-x: auto;
   border-radius: var(--motion-radius-md);
-  background: var(--motion-panel);
+  background: light-dark(var(--motion-panel), var(--motion-inset));
 }
 
 .om-pa-msg-body .om-sa-md-table {
@@ -545,7 +545,7 @@
   margin: 0;
   border: 0;
   border-radius: var(--motion-radius-step-14);
-  background: var(--motion-panel);
+  background: light-dark(var(--motion-panel), var(--motion-inset));
   overflow: hidden;
   max-width: 520px;
 }
@@ -579,7 +579,7 @@
   padding: var(--motion-space-10) var(--motion-space-12);
   border: 0;
   border-radius: var(--motion-radius-lg);
-  background: var(--motion-panel);
+  background: light-dark(var(--motion-panel), var(--motion-inset));
 }
 
 .om-pa-art-audio {
@@ -671,7 +671,7 @@
   padding: var(--motion-space-10) var(--motion-space-12);
   border: 0;
   border-radius: var(--motion-radius-lg);
-  background: var(--motion-panel);
+  background: light-dark(var(--motion-panel), var(--motion-inset));
   max-width: 520px;
 }
 
@@ -753,7 +753,7 @@
   padding: var(--motion-space-10) var(--motion-space-16);
   border: 0;
   border-radius: var(--motion-radius-step-18) var(--motion-radius-step-18) var(--motion-radius-step-18) var(--motion-radius-step-5);
-  background: var(--motion-inset);
+  background: light-dark(var(--motion-inset), var(--motion-panel));
   color: var(--motion-muted);
 }
 

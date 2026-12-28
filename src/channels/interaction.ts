@@ -199,6 +199,7 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
   let workingReactionPromise: Promise<void> | null = null;
   let progressMessageId: string | null = null;
   let sendingInitialCard: Promise<void> | null = null;
+  let pendingPatch: Promise<void> | null = null;
   let initialCardAttempted = false;
   let ackHandedOffProgressId: string | null = null;
   let ackHandedOffReaction = false;
@@ -308,11 +309,23 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
       return;
     }
     if (isProgressMessageFinalized(progressMessageId)) return;
-    lastPatchAt = Date.now();
+    const targetMessageId = progressMessageId;
+    const previousPatch = pendingPatch;
+    const runPatch = (async () => {
+      if (previousPatch) await previousPatch;
+      if (!canEdit || finished || isProgressMessageFinalized(targetMessageId)) return;
+      lastPatchAt = Date.now();
+      try {
+        await adapter.updateMessage!(channel, targetMessageId, buildProgressMessage(), fetchImpl);
+      } catch {
+        // fail-open: ignore transient card PATCH errors; finish() delivers final result
+      }
+    })();
+    pendingPatch = runPatch;
     try {
-      await adapter.updateMessage!(channel, progressMessageId, buildProgressMessage(), fetchImpl);
-    } catch {
-      // fail-open: ignore transient card PATCH errors; finish() delivers final result
+      await runPatch;
+    } finally {
+      if (pendingPatch === runPatch) pendingPatch = null;
     }
   };
 
@@ -539,6 +552,7 @@ export function createChannelInteraction(opts: ChannelInteractionOptions) {
 
       if (dryRun) return;
       if (sendingInitialCard) await sendingInitialCard;
+      if (pendingPatch) await pendingPatch;
 
       const tone = finalOutbound.cardTone && finalOutbound.cardTone !== 'working' && finalOutbound.cardTone !== 'info'
         ? finalOutbound.cardTone

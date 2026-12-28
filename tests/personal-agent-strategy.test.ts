@@ -29,6 +29,7 @@ import { createHttpLlmBrainPort } from '../src/personal-agent/llm-client.ts';
 import { createMemoryPersonalAgentStore } from '../src/personal-agent/memory-store.ts';
 import { createPersonalAgentRoutes } from '../src/personal-agent/routes.ts';
 import { createPersonalAgentRuntime } from '../src/personal-agent/runtime.ts';
+import { buildFriendlyChatReply, detectIntent } from '../src/personal-agent/runtime-intent.ts';
 import type {
   ChannelUploadedAttachment,
   PersonalAgentBrainPort,
@@ -968,4 +969,34 @@ test('A7: prevents duplicate worker dispatch when synthesis returns empty text o
     (err: unknown) => isCloudError(err) && err.code === 'UNAUTHORIZED',
   );
   assert.equal(fakeFatal.startAsyncCalls.length, 1);
+});
+
+test('OPEND-9725: Odi never outputs Chinese nickname in system prompt or greetings while passively understanding inbound nickname', async () => {
+  const store = createMemoryPersonalAgentStore();
+  const profile = await store.getProfile(OWNER);
+
+  // 1. System prompt omits Chinese nickname cleanly without introducing a double blank line
+  const instructions = buildOdiSystemInstructions(profile);
+  assert.doesNotMatch(instructions, /欧滴|欧弟/);
+  const instructionsNoPersona = buildOdiSystemInstructions({ ...profile, persona: '' });
+  assert.doesNotMatch(instructionsNoPersona, /欧滴|欧弟/);
+  assert.equal(
+    instructionsNoPersona.includes('suite).\n\nArchitecture & role:'),
+    false,
+    'Empty nickname line must be omitted cleanly without injecting a stray blank line',
+  );
+  assert.ok(instructionsNoPersona.includes('suite).\nArchitecture & role:'));
+
+  // 2. Outbound Chinese capability & greeting replies never append "(欧滴)"
+  const capReply = buildFriendlyChatReply('你是谁', [], 2, 1);
+  assert.ok(capReply.includes('Odi'));
+  assert.doesNotMatch(capReply, /欧滴|欧弟/);
+
+  const greetReply = buildFriendlyChatReply('你好 Odi', [], 2, 1);
+  assert.ok(greetReply.includes('Odi'));
+  assert.doesNotMatch(greetReply, /欧滴|欧弟/);
+
+  // 3. Passive inbound recognition of user-typed Chinese nickname remains intact
+  assert.equal(detectIntent('你好欧滴').kind, 'casual_chat');
+  assert.equal(detectIntent('欧弟，你能做什么？').kind, 'casual_chat');
 });

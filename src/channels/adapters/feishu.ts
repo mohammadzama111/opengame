@@ -111,6 +111,46 @@ export async function getFeishuTenantToken(
   return data.tenant_access_token;
 }
 
+const FEISHU_NON_TEXT_MESSAGE_TYPES = new Set(['image', 'file', 'audio', 'media']);
+const FEISHU_POST_ATTACHMENT_TAGS = new Set(['img', 'media', 'file']);
+
+function postContentRowsHaveAttachment(rows: unknown): boolean {
+  if (!Array.isArray(rows)) return false;
+  for (const row of rows) {
+    if (!Array.isArray(row)) continue;
+    for (const node of row) {
+      if (!node || typeof node !== 'object') continue;
+      const tag = (node as { tag?: unknown }).tag;
+      if (typeof tag === 'string' && FEISHU_POST_ATTACHMENT_TAGS.has(tag.toLowerCase())) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function feishuPostHasAttachment(contentRaw: string | undefined): boolean {
+  if (!contentRaw) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(contentRaw);
+  } catch {
+    // fail-open: malformed post JSON carries no parseable attachment nodes
+    return false;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const record = parsed as Record<string, unknown>;
+  if (postContentRowsHaveAttachment(record.content)) return true;
+  for (const value of Object.values(record)) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      if (postContentRowsHaveAttachment((value as Record<string, unknown>).content)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function parseFeishuContentText(messageType: string | undefined, contentRaw: string | undefined): string {
   if (!contentRaw) return '';
   let parsed: Record<string, unknown> = {};
@@ -212,7 +252,11 @@ export function parseFeishuEventPayload(
   if (!message?.chat_id || !message.message_id) return null;
 
   const text = parseFeishuContentText(message.message_type, message.content);
-  if (!text && message.message_type !== 'image' && message.message_type !== 'file') return null;
+  const isNonTextAttachment = Boolean(
+    (message.message_type && FEISHU_NON_TEXT_MESSAGE_TYPES.has(message.message_type))
+    || (message.message_type === 'post' && feishuPostHasAttachment(message.content)),
+  );
+  if (!text && !isNonTextAttachment) return null;
 
   const chatType: 'dm' | 'group' = message.chat_type === 'p2p' ? 'dm' : 'group';
   const mentions = Array.isArray(message.mentions) ? message.mentions : [];
@@ -234,7 +278,6 @@ export function parseFeishuEventPayload(
     ? `${message.chat_id}:${fallbackRootId}`
     : undefined;
   const senderId = sender?.sender_id?.open_id || sender?.sender_id?.user_id || sender?.sender_id?.union_id || 'unknown';
-  const isNonTextAttachment = message.message_type === 'image' || message.message_type === 'file';
   const isZhChannel = channel.config.domain !== 'lark';
   const syntheticPlaceholder = isZhChannel
     ? CHANNEL_STATIC_COPY.feishuImageUnsupported
