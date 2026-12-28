@@ -48,6 +48,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -229,7 +230,8 @@ it('requires separate consent for a landscape scene, ties the result to the righ
     script: '', description, imageModel: image.id, requestId: expect.any(String), aspectRatio: '16:9', confirmed: true,
   });
   expect(button('Generate turnarounds & queue').disabled).toBe(true);
-  expect(button('Portrait 9:16').disabled).toBe(true);
+  await act(async () => button('Portrait 9:16').click());
+  expect(button('Landscape 16:9').getAttribute('aria-selected')).toBe('true');
   await act(async () => button('New script').click());
   await typeScript();
   await act(async () => finish(Response.json(sceneResult)));
@@ -243,6 +245,25 @@ it('requires separate consent for a landscape scene, ties the result to the righ
   expect(items[0]).toMatchObject({ aspectRatio: '16:9', sceneReference: reference });
   expect(items[1]).not.toHaveProperty('sceneReference');
   expect(order).toHaveBeenCalledTimes(1);
+});
+
+it('polls pending scenes using the original receipt and stops as soon as the image is available', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const scene = vi.fn((_url: string, init: RequestInit) => Response.json(
+    init.method === 'POST' ? { state: 'pending', jobId: sceneResult.jobId } : sceneResult,
+  ));
+  const submitted = await start([image, dual], [], scene);
+  await typeScript();
+  const dialog = await openScene();
+  await act(async () => button('Confirm and generate', dialog).click());
+  expect(container.textContent).toContain('Generating scene image...');
+  expect(scene).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(scene.mock.calls.map(([url, init]) => [url, init.method ?? 'GET'])).toEqual([
+    [scenePath, 'POST'], [scenePath + '/job_1', 'GET'],
+  ]);
+  expect(scenePreview()?.src).toContain('/counter/versions/still-v1/file');
+  expect(submitted).toHaveLength(0);
 });
 
 it('uses only the existing receipt to recover an unconfirmed scene and infers the setting from the original text', async () => {

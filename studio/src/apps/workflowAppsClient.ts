@@ -24,17 +24,19 @@ interface WorkflowAppSessionConflictCurrent {
   readonly label?: string;
 }
 
-class WorkflowAppHttpError extends Error {
+export class WorkflowAppHttpError extends Error {
   readonly status: number;
   readonly code?: string;
   readonly current?: WorkflowAppSessionConflictCurrent;
+  readonly reason?: string;
 
-  constructor(message: string, status: number, code?: string, current?: WorkflowAppSessionConflictCurrent) {
+  constructor(message: string, status: number, code?: string, current?: WorkflowAppSessionConflictCurrent, reason?: string) {
     super(message);
     this.name = 'WorkflowAppHttpError';
     this.status = status;
     this.code = code;
     this.current = current;
+    this.reason = reason;
   }
 }
 
@@ -80,13 +82,16 @@ async function requestJson<T>(suffix = '', init: RequestInit = {}): Promise<T> {
     let message = `Request failed (${response.status})`;
     let code: string | undefined;
     let current: WorkflowAppSessionConflictCurrent | undefined;
+    let reason: string | undefined;
     try {
       const payload = (await response.json()) as {
         code?: string;
         error?: string;
         message?: string;
         current?: WorkflowAppSessionConflictCurrent;
+        details?: { reason?: string };
       };
+      if (typeof payload.details?.reason === 'string') reason = payload.details.reason;
       if (typeof payload.code === 'string' && payload.code) code = payload.code;
       if (typeof payload.error === 'string' && payload.error) message = payload.error;
       else if (typeof payload.message === 'string' && payload.message) message = payload.message;
@@ -94,7 +99,7 @@ async function requestJson<T>(suffix = '', init: RequestInit = {}): Promise<T> {
     } catch {
       // fail-open: fall back to HTTP status when error payload is non-JSON.
     }
-    throw new WorkflowAppHttpError(message, response.status, code, current);
+    throw new WorkflowAppHttpError(message, response.status, code, current, reason);
   }
   return (await response.json()) as T;
 }

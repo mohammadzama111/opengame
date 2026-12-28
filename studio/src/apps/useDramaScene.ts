@@ -4,7 +4,7 @@ import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import { useI18n } from '../i18n/I18n';
 import { dramaVideoWarning, type DraftScriptItem, type PlannedDraft } from './dramaAdHelpers';
 import type { useDramaAdModels } from './useDramaAdModels';
-import { generateDramaScene, readDramaScene, type WorkflowAppSessionOwner } from './workflowAppsClient';
+import { generateDramaScene, readDramaScene, WorkflowAppHttpError, WorkflowAppSessionUnavailable, type WorkflowAppSessionOwner } from './workflowAppsClient';
 
 interface SceneOptions {
   activeDraft: PlannedDraft | null;
@@ -84,11 +84,16 @@ export function useDramaScene(options: SceneOptions) {
       } });
     } catch (error) {
       if (signal.aborted) return;
-      if (!jobId && error instanceof Error && 'status' in error && Number(error.status) < 500) {
+      if (error instanceof WorkflowAppSessionUnavailable) {
         finish({});
-        if (error.message === 'Choose an image model supporting the requested aspect ratio.') {
+        reportActionError(error);
+      } else if (!jobId && error instanceof WorkflowAppHttpError && error.status < 500) {
+        finish({});
+        if (error.reason === 'scene_aspect_ratio') {
           reportActionError(new Error(t('Choose an image model supporting the requested aspect ratio.')));
-        } else if (error.message === 'Enter a shorter scene description.') {
+        } else if (error.reason === 'scene_image_model') {
+          reportActionError(new Error(t('Select an available image model.')));
+        } else if (error.reason === 'scene_description_length') {
           reportActionError(new Error(t('Enter a shorter scene description.')));
         } else reportActionError(error);
       } else pending();

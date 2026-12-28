@@ -1,6 +1,6 @@
+import { uploadDramaReference } from './uploadDramaReference';
 import { useDramaScene } from './useDramaScene';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { assetVersion } from '../../../shared/asset-library';
 import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import {
   BUILTIN_WORKFLOW_APPS,
@@ -11,15 +11,12 @@ import {
   type WorkflowAppRunMode,
   type WorkflowAppRunRecord,
 } from '../../../shared/workflow-apps';
-import { inferUploadMimeType } from '../hooks/cloudDirectUpload';
 import { useToast } from '../hooks/useToast';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { useI18n } from '../i18n/I18n';
 import { useAccountSummary } from '../motion/AccountSettings';
 import { useOptionalWorkspaceChrome } from '../motion/WorkspaceFrame';
 import { startAccountLogin } from '../motion/accountLogin';
-import { uploadLibraryAsset } from '../motion/assetClient';
-import { AssetUploadError } from '../motion/assetUploadError';
 import { useCloudWebMode } from '../motion/entitlementModalBus';
 import { newTrackingId } from '../motion/reporting';
 import { isPrivateAccountSignOutDispatch, subscribePrivateAccountChanged, subscribePrivateStorageInvalidation } from '../motion/swrCache';
@@ -38,7 +35,6 @@ import {
   productPhotoWarning,
   runPricingPreset,
   turnaroundUnitUsd,
-  type DraftProductPhoto,
   type DraftScriptItem,
   type PlannedDraft,
   type DramaAdDeliverMode,
@@ -60,13 +56,8 @@ import {
   listWorkflowAppRuns,
   listWorkflowApps,
   rerollWorkflowAppCast,
-  stageDramaProductPhoto,
   submitWorkflowAppBatch,
 } from './workflowAppsClient';
-
-function isValidProductPhoto(mimeType: string, sizeBytes: number) {
-  return sizeBytes > 0 && sizeBytes <= 10 * 1024 * 1024 && ['image/jpeg', 'image/png', 'image/webp'].includes(mimeType);
-}
 
 export function useWorkflowAppWorkbench(slug?: string | null) {
   const { t } = useI18n();
@@ -524,39 +515,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     if (key === 'scenePhoto' && activeDraft.sceneJob) return;
     const current = activeDraft[key];
     if (current?.status === 'uploading') current.controller.abort();
-    const file = files?.[0];
-    const valid = files?.length === 1 && file && isValidProductPhoto(inferUploadMimeType(file), file.size);
-    const photo: DraftProductPhoto | undefined = !file ? undefined : valid
-      ? { status: 'uploading', controller: new AbortController() }
-      : { status: 'invalid' };
-    setDrafts((prev) => prev.map((d) => d.id === activeDraft.id ? { ...d, [key]: photo } : d));
-    if (!file || photo?.status !== 'uploading') return;
-
-    // Match this specific upload even if the editor switched scripts, replaced the photo or removed it.
-    const finish = (result: DraftProductPhoto) => {
-      setDrafts((prev) => prev.map((d) => d[key] === photo ? { ...d, [key]: result } : d));
-    };
-    try {
-      const asset = await uploadLibraryAsset(file, {
-        signal: photo.controller.signal,
-        stageFallback: stageDramaProductPhoto,
-      });
-      const version = assetVersion(asset);
-      if (asset.modality !== 'image' || !version || !isValidProductPhoto(version.mimeType, version.bytes)) {
-        finish({ status: 'invalid' });
-        return;
-      }
-      finish({
-        status: 'ready',
-        name: file.name,
-        mimeType: version.mimeType,
-        sizeBytes: version.bytes,
-        reference: { assetId: asset.id, versionId: asset.currentVersionId },
-      });
-    } catch (error) {
-      if (error instanceof AssetUploadError && error.reason) finish({ status: 'invalid' });
-      else finish({ status: 'failed', name: file.name, unconfirmed: error instanceof AssetUploadError && error.outcome === 'unknown' });
-    }
+    await uploadDramaReference(files, key, activeDraft.id, setDrafts);
   };
 
   const scene = useDramaScene({

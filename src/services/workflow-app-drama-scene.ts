@@ -28,10 +28,10 @@ export async function dramaScene(
       throw new CloudError('INVALID_ARGUMENT', 'Confirm one scene image and provide the setting or script.', { status: 400 });
     }
     const model = (await deps.listModels?.(actor))?.find(m => m.modality === 'image' && m.id === imageModel);
-    if (!model) throw new CloudError('INVALID_ARGUMENT', 'Choose an available scene image model.', { status: 400 });
+    if (!model) throw new CloudError('INVALID_ARGUMENT', 'Choose an available scene image model.', { status: 400, details: { reason: 'scene_image_model' } });
     const { parameters } = resolveLiveImageModel(model.modelId, [model], aspectRatio);
     if (parameters.aspect_ratio && parameters.aspect_ratio !== aspectRatio) {
-      throw new CloudError('INVALID_ARGUMENT', 'Choose an image model supporting the requested aspect ratio.', { status: 400 });
+      throw new CloudError('INVALID_ARGUMENT', 'Choose an image model supporting the requested aspect ratio.', { status: 400, details: { reason: 'scene_aspect_ratio' } });
     }
     const prompt = [
       'Create one cinematic empty location reference for a narrative film in ' + aspectRatio + ' framing.',
@@ -40,7 +40,7 @@ export async function dramaScene(
       description.trim() ? 'Location description\n' + description.trim() : 'Script\n' + script.trim(),
     ].join('\n');
     if (prompt.length > MAX_GENERATION_PROMPT_LENGTH) {
-      throw new CloudError('INVALID_ARGUMENT', 'Enter a shorter scene description.', { status: 400 });
+      throw new CloudError('INVALID_ARGUMENT', 'Enter a shorter scene description.', { status: 400, details: { reason: 'scene_description_length' } });
     }
     raw = await deps.mediaJobs.submitGeneration(actor, {
       modality: 'image', mode: 'text-to-image', model: model.modelId, prompt, parameters,
