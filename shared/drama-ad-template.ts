@@ -1,17 +1,18 @@
 import sample from './drama-ad-example.json' with { type: 'json' };
-import { dramaCastMembers, isDramaDirection, unwrapDialogueRow } from './drama-ad-cues.ts';
+import {
+  dramaCastMembers, dramaLineBreak, isDramaDirection, isWrappedNote, splitDialogueRow, unwrapDialogueRow,
+} from './drama-ad-cues.ts';
 import { fitDramaTimeline } from './drama-ad-duration-fit.ts';
 import { incompatibleDramaClip } from './drama-ad-video.ts';
 import { snapVideoDurationToModel } from './drama-ad-video-options.ts';
 import type { Model } from './gateway.ts';
 import {
-  dramaSpeakerName, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan,
+  dialogueTurn, isDramaTimingHeader, planDramaScript, type DramaScriptPlan,
 } from './drama-ad-timeline.ts';
 
 // Example text for previews and historical jobs. Join cues belonging to one turn.
 export const commerceSampleScript = sample.turns
   .map(({ speaker, cues }) => speaker + '：' + cues.map(cue => cue.text).join('')).join('\n');
-const lineBreak = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u;
 
 type Turn = { speaker: string; text: string; offscreen?: true };
 type Unit = { turn: number; text: string; weight: number };
@@ -27,23 +28,19 @@ function sourceRows(script: string): Turn[] | undefined {
   let text = script.trim();
   if (text.startsWith('“') && text.endsWith('”') && !text.slice(1, -1).includes('”')) text = text.slice(1, -1);
   const rows: Turn[] = [];
-  for (const raw of text.split(lineBreak)) {
+  for (const raw of text.split(dramaLineBreak)) {
     const line = unwrapDialogueRow(raw.trim().replace(/\\$/u, '').trimEnd());
     if (!line) continue;
     if (isDramaTimingHeader(line)) return undefined;
-    if (/^[（(【[].+[）)】\]]$/u.test(line)) {
+    if (isWrappedNote(line)) {
       const note = line.slice(1, -1).trim();
       if (isDramaTimingHeader(note) || /^\d+(?:\.\d+)?\s*(?:秒|s|sec)$/iu.test(note)) return undefined;
       continue;
     }
-    const split = line.search(/[：:]/u);
-    if (split <= 0) return undefined;
-    const cue = line.slice(0, split).trim();
-    if (isDramaDirection(cue)) continue;
-    const words = line.slice(split + 1).trim();
-    const speaker = dramaSpeakerName(cue);
-    if (!speaker || !words || Array.from(cue).length > 60) return undefined;
-    rows.push({ speaker, text: words, ...(isDramaVoiceOnly(cue) ? { offscreen: true } : {}) });
+    const row = splitDialogueRow(line);
+    if (!row) return undefined;
+    if (isDramaDirection(row.cue)) continue;
+    rows.push(dialogueTurn(row.cue, row.text, rows.length));
   }
   return hasChineseDialogue(rows.map(r => r.text).join('')) ? rows : undefined;
 }

@@ -16,17 +16,7 @@ def run(request):
     if 'answer' in request:
         plan = director.directed_plan(request['answer'], scenes, text)
         return dict(**plan, videos=[director.compile_video(plan, scene) for scene in plan['scenes']])
-    roles = {}
-    for scene in scenes:
-        for line in scene['lines']:
-            voice = line.pop('offscreen')
-            for name in line.pop('actors'):
-                role = roles.setdefault(name, dict(name=name, cues=[], voice_only=True))
-                if line['speaker'] not in role['cues']:
-                    role['cues'].append(line['speaker'])
-                if not voice:
-                    role['voice_only'] = False
-    req = director.planner_input(text, direction, scenes, list(roles.values()))
+    req = director.planner_input(text, direction, scenes)
     system, user = req['messages']
     return dict(model=req['model'], instructions=system['content'], text=user['content'])
 

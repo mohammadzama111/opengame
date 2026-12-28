@@ -1,4 +1,4 @@
-import { directorReadings, withDirectorVoices } from './workflow-app-drama-casting.ts';
+import { directorReadings, directorSlots, withDirectorVoices } from './workflow-app-drama-casting.ts';
 import { planDramaScript } from '../../shared/drama-ad-timeline.ts';
 import { commercePlanner } from './workflow-app-drama-template.ts';
 import { formatPilotFailureMessage, runStoryboardTurn } from './workflow-app-pilot-turn.ts';
@@ -16,7 +16,6 @@ import {
   detectDramaScriptLanguage,
   dialogueFromBeatLines,
   estimateNaturalShotDurationSec,
-  extractSoftRoleRoster,
   loadDramaAdDirectorSkill,
   normalizeBeatLines,
 } from './workflow-app-drama-director.ts';
@@ -148,7 +147,24 @@ export function normalizeParsedDramaPlan(
     : 10;
   const maxShots = Math.max(1, Math.min(12, input.config.shotCount || 6));
   const preview = planDramaScript(input.script ?? '', maxShots, input.timingMode, input.maxClipSec);
-  const voiceReadings = directorReadings(input.script ?? '', preview, rawBeats);
+  // The director sees the full script. A speaker cue can be an alias, a
+  // location or a shared line, and a voice can also appear in a silent shot.
+  const rawCharacters = Array.isArray(parsed.characters) ? parsed.characters : [];
+  const characters: WorkflowAppPlanCharacter[] = rawCharacters
+    .filter(raw => raw && typeof raw === 'object' && raw.voiceOnly !== true)
+    .map((raw) => {
+      const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+      return {
+        name: cleanString(item.name, 80),
+        appearance: cleanString(item.appearance, 400),
+        wardrobe: cleanString(item.wardrobe, 300),
+      };
+    })
+    .filter((ch) => ch.name && (ch.appearance || ch.wardrobe))
+    .filter((ch, i, all) => all.findIndex((item) => item.name === ch.name) === i);
+
+  const names = characters.map(ch => ch.name);
+  const voiceReadings = directorReadings(input.script ?? '', preview, rawBeats, names, lang === 'zh');
   const timeline = withDirectorVoices(preview, voiceReadings);
   const effectiveMaxShots = clipCap < 10 ? Math.min(12, Math.max(maxShots, timeline.shots.length)) : maxShots;
   const locked = timeline.shots.length > 0;
@@ -171,7 +187,7 @@ export function normalizeParsedDramaPlan(
           : input.config.shotDurationSec;
     const rawDialogue = cleanString(item.dialogue, 800);
     const provisionalDur = Math.max(4, Math.min(clipCap, rawDur));
-    const lines = scheduled?.lines ?? normalizeBeatLines(item.lines, provisionalDur, rawDialogue);
+    const lines = scheduled?.lines ?? normalizeBeatLines(item.lines, provisionalDur, rawDialogue, names);
     const dialogue = scheduled ? dialogueFromBeatLines(lines) : rawDialogue || dialogueFromBeatLines(lines);
     const durationSec = scheduled?.durationSec ?? Math.min(
       clipCap,
@@ -195,22 +211,6 @@ export function normalizeParsedDramaPlan(
       visualPrompt,
     };
   });
-
-  // The director sees the full script. A speaker cue can be an alias, a
-  // location or a shared line, and a voice can also appear in a silent shot.
-  const rawCharacters = Array.isArray(parsed.characters) ? parsed.characters : [];
-  const characters: WorkflowAppPlanCharacter[] = rawCharacters
-    .filter(raw => raw && typeof raw === 'object' && raw.voiceOnly !== true)
-    .map((raw) => {
-      const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-      return {
-        name: cleanString(item.name, 80),
-        appearance: cleanString(item.appearance, 400),
-        wardrobe: cleanString(item.wardrobe, 300),
-      };
-    })
-    .filter((ch) => ch.name && (ch.appearance || ch.wardrobe))
-    .filter((ch, i, all) => all.findIndex((item) => item.name === ch.name) === i);
 
   const title = cleanString(parsed.title, 200) || input.title;
   const visualStyle = cleanString(parsed.visualStyle, 400) || 'Cinematic 9:16 vertical short drama';
@@ -255,7 +255,6 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
   const skill = loadDramaAdDirectorSkill();
   const customPrompt = input.config.systemPrompt.trim();
   const scriptLang = detectDramaScriptLanguage(input.script || input.title);
-  const candidateRoster = extractSoftRoleRoster(input.script);
   const timeline = planDramaScript(input.script, maxShots, input.timingMode, input.maxClipSec);
   const clipCap = typeof input.maxClipSec === 'number' && Number.isFinite(input.maxClipSec)
     ? Math.max(4, Math.min(10, Math.floor(input.maxClipSec)))
@@ -278,7 +277,7 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
   const text = [
     'Analyze the following script and return ONLY one valid JSON object matching the schema below (no markdown fences, no extra prose).',
     langDirective,
-    'Use the entire original script to resolve the cast. Speaker labels and advisoryRoleRoster are hints. Apply production notes to the scene and wardrobe, never as dialogue.',
+    'Use the entire original script to resolve the cast. Distinguish the speaker from locations, action, listeners and offscreen sounds. Apply production notes to the scene and wardrobe, never as dialogue.',
     timingDirection,
     '',
     'Input metadata JSON:',
@@ -289,11 +288,10 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
         maxShots: Math.max(maxShots, timeline.shots.length),
         timingMode: timeline.timingMode,
         ...(locked ? {
-          lockedTimeline: timeline.shots.map((shot, i) => ({ index: i + 1, ...shot })),
+          lockedTimeline: directorSlots(timeline),
           requiredBeatCount: timeline.shots.length,
           plannedTotalSec: timeline.shots.reduce((sum, shot) => sum + shot.durationSec, 0),
         } : { preferredDurationPerShotSec: `4-${clipCap} (adapt flexibly to dialogue length so no line is rushed or cut off)` }),
-        ...(candidateRoster.length > 0 ? { advisoryRoleRoster: candidateRoster } : {}),
         ...(input.hasProductReference ? { hasProductReference: true } : {}),
         ...(input.adaptationNote?.trim() ? { adaptationDirection: input.adaptationNote.trim() } : {}),
       },
@@ -333,12 +331,13 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
               '2-4 timed actionable camera beats inside this shot duration (e.g. 0-2s ... 2-5s ... 5-7s ...) with action within 0.5s, shot-reverse-shot eyelines, expressive close-up reactions, causal prop/product macro when relevant, and concrete Foley SFX cues. Do NOT repeat dialogue text verbatim here; never show the turnaround reference sheet or on-screen text.',
             action: 'Concise beat action summary',
             ...(locked ? {
-              voices: [{ speaker: 'Resolved speaker or group from the full script', delivery: 'on' }],
+              voices: [{ id: '1.1', speaker: 'Canonical speaker or group from the full script', delivery: 'on' }],
             } : {
               dialogue: 'Verbatim dialogue line(s) spoken during this shot (empty string if purely visual silent beat)',
               lines: [
                 {
                   speaker: 'Short character name (or narrator/VO)',
+                  offscreen: false,
                   text: 'Exact verbatim spoken line without altering words, brands, or prices',
                   startSec: 0.1,
                 },

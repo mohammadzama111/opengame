@@ -18,7 +18,6 @@ import {
   detectDramaScriptLanguage,
   estimateNaturalShotDurationSec,
   expandChineseSpokenNumbers,
-  extractSoftRoleRoster,
   loadDramaAdDirectorSkill,
   shouldSendGenerateAudioTrue,
   snapVideoDurationToModel,
@@ -245,7 +244,13 @@ describe('Workflow Apps user-billed Pilot LLM planner & prompt de-poisoning', ()
     const prompt = String((inputReq.body as Record<string, unknown>).text);
     assert.equal(pilotRequests.filter(r => r.url.endsWith('/inputs') && r.method === 'POST').length, 1);
     assert.ok(prompt.includes(FAIRY_TALE_SCRIPT));
-    assert.match(prompt, /"advisoryRoleRoster"/);
+    assert.doesNotMatch(prompt, /advisoryRoleRoster/);
+    const metadata = JSON.parse(prompt.split('Input metadata JSON:')[1].split('\n\n')[0]);
+    assert.ok(metadata.lockedTimeline.length > 0);
+    for (const shot of metadata.lockedTimeline) for (const line of shot.lines) {
+      assert.ok(line.id && line.text);
+      assert.equal('speaker' in line, false);
+    }
     assert.match(prompt, /"voices"/);
     assert.doesNotMatch(prompt, /key prop\/product appearance/);
     assert.doesNotMatch([createBody.instructions, prompt].join('\n'), /requiredOnScreenSpeakers|skincare|knitwear/i);
@@ -847,25 +852,6 @@ describe('Workflow Apps user-billed Pilot LLM planner & prompt de-poisoning', ()
     assert.equal(detectDramaScriptLanguage('Girl: Hey what are you doing?\nAlien: Trying yam chips.'), 'en');
     assert.equal(detectDramaScriptLanguage('おばあさん：こんにちは、オオカミさん。'), 'other');
 
-    // Soft role roster extracts speakers + offscreen VO and never rejects freeform/short scripts
-    const roster = extractSoftRoleRoster(
-      '外星人（画外）：欢迎莅临月球。\n外星人：老板能赊账不？\n航天员老板：不能！\n旁白：精彩继续。',
-    );
-    assert.deepEqual(roster, [
-      { name: '外星人', voiceOnly: false },
-      { name: '航天员老板', voiceOnly: false },
-      { name: '旁白', voiceOnly: true },
-    ]);
-    assert.deepEqual(extractSoftRoleRoster('一段没有任何冒号的纯画面意境描写，也不应报错。'), []);
-
-    assert.deepEqual(extractSoftRoleRoster('总时长：18秒\n第1段：10秒\n记者：十秒就够了？\n第2段：8秒\n旁白：够！'), [
-      { name: '记者', voiceOnly: false },
-      { name: '旁白', voiceOnly: true },
-    ]);
-    assert.deepEqual(extractSoftRoleRoster('Duration: 18 seconds\nAlex: Hello!'), [
-      { name: 'Alex', voiceOnly: false },
-    ]);
-
     // Chinese spoken number expansion for native-audio models
     assert.equal(expandChineseSpokenNumbers('今天39块9四袋380克，1元带回家，限时9.9元'), '今天三十九块九四袋三百八十克，一元带回家，限时九点九元');
 
@@ -1171,7 +1157,6 @@ describe('Script-owned dialogue and timing', () => {
     assert.deepEqual(plan.beats.map(b => b.durationSec), preview.shots.map(s => s.durationSec));
     assert.ok(plan.beats.every(b => b.durationSec <= 5));
     verifyDramaSourceTimeline(source, 6, plan.beats, plan.timingMode, undefined, plan.maxClipSec, plan.voiceReadings);
-    assert.deepEqual(extractSoftRoleRoster('（Alex：Come in!）'), [{ name: 'Alex', voiceOnly: false }]);
   });
 
   it('keeps the director cast independent of scene cues, aliases and shared or off-camera lines', () => {

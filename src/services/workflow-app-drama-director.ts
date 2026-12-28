@@ -1,5 +1,5 @@
 import { withDirectorVoices } from './workflow-app-drama-casting.ts';
-import { isDramaDirection, unwrapDialogueRow } from '../../shared/drama-ad-cues.ts';
+import { dramaLineBreak, isDramaDirection, splitDialogueRow } from '../../shared/drama-ad-cues.ts';
 import { speechUnits } from '../../shared/drama-ad-speech.ts';
 import { fitDramaTimeline } from '../../shared/drama-ad-duration-fit.ts';
 import { commerceSampleScript, commerceSchedule, templateTimeline } from '../../shared/drama-ad-template.ts';
@@ -12,7 +12,6 @@ import {
 } from '../../shared/drama-ad-timeline.ts';
 import { readFileSync } from 'node:fs';
 import {
-  extractDramaScriptSpeakers,
   type WorkflowAppDramaPlan,
   type WorkflowAppPlanLine,
   type WorkflowAppShotState,
@@ -28,11 +27,6 @@ export function estimateDramaSpeechSeconds(lines: readonly string[]): number {
 }
 
 export type DramaScriptLanguage = 'zh' | 'en' | 'other';
-
-export interface DramaSoftRoleHint {
-  readonly name: string;
-  readonly voiceOnly: boolean;
-}
 
 interface ZhVideoMeta {
   readonly offscreenPrefix: string;
@@ -140,32 +134,6 @@ export function detectDramaScriptLanguage(text: string): DramaScriptLanguage {
   return 'en';
 }
 
-/**
- * Soft, zero-rejection advisory role roster extracted from optional `Speaker: dialogue` lines.
- * Never throws on free-form scripts, short lines, or unconventional formatting.
- */
-export function extractSoftRoleRoster(script: string): DramaSoftRoleHint[] {
-  const roster = new Map<string, { voiceOnly: boolean }>();
-  for (const rawLine of script.split(/\r?\n/)) {
-    const line = unwrapDialogueRow(rawLine.trim());
-    if (!line || isDramaTimingHeader(line) || /^[(\uff08[].+[)\uff09\]]$/.test(line)) continue;
-    const match = /^([^:\uff1a]{1,64})[:\uff1a]\s*(.+)$/.exec(line);
-    if (!match) continue;
-    const rawPrefix = match[1].trim();
-    const speakers = extractDramaScriptSpeakers(rawPrefix);
-    for (const speaker of speakers) {
-      const isOffscreen = isDramaVoiceOnly(rawPrefix) || isDramaVoiceOnly(speaker);
-      const existing = roster.get(speaker);
-      if (!existing) {
-        roster.set(speaker, { voiceOnly: isOffscreen });
-      } else if (!isOffscreen) {
-        existing.voiceOnly = false;
-      }
-    }
-  }
-  return [...roster.entries()].slice(0, 10).map(([name, info]) => ({ name, voiceOnly: info.voiceOnly }));
-}
-
 function integerToChineseSpoken(num: number, digits: readonly string[], units: readonly string[]): string {
   if (!Number.isInteger(num) || num < 0 || num > 99_999) return String(num);
   if (num === 0) return digits[0];
@@ -266,21 +234,21 @@ export function shouldSendGenerateAudioTrue(model: Model | undefined, hasInputs:
   return Boolean(opts?.fields.some((f) => f.key === 'generate_audio' && f.kind === 'boolean'));
 }
 
-function buildFallbackLinesFromDialogue(dialogue: string, durationSec: number): WorkflowAppPlanLine[] {
+function buildFallbackLinesFromDialogue(dialogue: string, durationSec: number, names: readonly string[]): WorkflowAppPlanLine[] {
   const trimmed = dialogue.trim();
   if (!trimmed) return [];
   const rawSegments = trimmed
-    .split(/\r?\n/)
+    .split(dramaLineBreak)
     .map((s) => s.trim())
     .filter(Boolean);
   const count = Math.max(1, rawSegments.length);
   const span = Math.max(1, durationSec - 0.3);
   return rawSegments.map((seg, idx) => {
-    const match = /^([^:\uff1a]{1,24})[:\uff1a]\s*(.+)$/.exec(seg);
-    const speaker = match ? (extractDramaScriptSpeakers(match[1])[0] ?? match[1].trim()) : '';
-    const text = match ? match[2].trim() : seg;
+    const row = splitDialogueRow(seg);
+    const speaker = row && names.includes(row.cue) ? row.cue : '';
+    const text = row?.text ?? seg;
     const startSec = Number((0.1 + (span * idx) / count).toFixed(2));
-    return { speaker, text, startSec };
+    return { speaker, text, startSec, ...(row && isDramaVoiceOnly(row.cue) && { offscreen: true as const }) };
   });
 }
 
@@ -326,7 +294,7 @@ export function compileDramaAdVideoPrompt(input: {
   const rawLines: readonly WorkflowAppPlanLine[] =
     input.shot.lines && input.shot.lines.length > 0
       ? input.shot.lines.filter((l) => l.text.trim().length > 0)
-      : buildFallbackLinesFromDialogue(input.shot.dialogue ?? '', input.shot.durationSec || 5);
+      : buildFallbackLinesFromDialogue(input.shot.dialogue ?? '', input.shot.durationSec || 5, input.plan.characters.map(c => c.name));
   const hasDialogue = rawLines.length > 0;
 
   const guide =
@@ -442,6 +410,7 @@ export function normalizeBeatLines(
   rawLines: unknown,
   durationSec: number,
   fallbackDialogue: string,
+  names: readonly string[] = [],
 ): WorkflowAppPlanLine[] {
   if (Array.isArray(rawLines) && rawLines.length > 0) {
     const parsed: WorkflowAppPlanLine[] = [];
@@ -461,11 +430,11 @@ export function normalizeBeatLines(
       const startSec = Number(
         Math.max(0, Math.min(Math.max(0.1, durationSec - 0.1), Number.isFinite(rawStart) ? rawStart : 0.1)).toFixed(2),
       );
-      parsed.push({ speaker, text, startSec });
+      parsed.push({ speaker, text, startSec, ...(rec.offscreen === true && { offscreen: true as const }) });
     }
     if (parsed.length > 0) return enforceMonotonicBeatLines(parsed, durationSec);
   }
-  return buildFallbackLinesFromDialogue(fallbackDialogue, durationSec);
+  return buildFallbackLinesFromDialogue(fallbackDialogue, durationSec, names);
 }
 
 /**

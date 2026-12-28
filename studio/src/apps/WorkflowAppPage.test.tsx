@@ -79,13 +79,8 @@ function makeSampleRun(overrides: Partial<WorkflowAppRunRecord> = {}): WorkflowA
       },
       traces: [
         {
-          id: 'trace_1',
-          stepId: 'plan',
-          operation: 'atomic_llm',
-          model: 'deepseek-v3',
-          requestId: 'run_test_001:llm_plan',
-          status: 'succeeded',
-          startedAt: now,
+          id: 'trace_1', stepId: 'plan', operation: 'atomic_llm', model: 'deepseek-v3',
+          requestId: 'run_test_001:llm_plan', status: 'succeeded', startedAt: now,
         },
       ],
     },
@@ -347,22 +342,22 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     const summary = () => intake.querySelector('.od-wa-editor-foot')?.textContent;
     const estimate = () => intake.querySelector('.od-wa-pane-foot')?.textContent;
     await enterDialogue(editor, '（1）12S\n画面：站台\n店主：上车了吗？\n（2）15S\n旅客：到了。\n（3）6秒\n旁白：下一站。');
-    expect(summary()).toContain('Estimated cast: 店主, 旅客');
-    expect(summary()).not.toContain('旁白');
-    expect(summary()).not.toContain('画面');
-    expect(summary()).toContain('Dialogue turns: 3');
+    expect(summary()).toContain('The AI director identifies the cast during storyboarding.');
+    expect(summary()).not.toMatch(/店主|旅客|旁白|画面/);
+    expect(summary()).toContain('Estimated dialogue turns: 3');
     expect(summary()).toContain('Clips: 5 · 33s');
     expect(estimate()).toContain('Est. video: $0.35 · Total: $0.39');
     await act(async () => intake.querySelector<HTMLInputElement>('.od-wa-editor-foot input[type="checkbox"]')!.click());
     expect(summary()).toContain('Script timing: 12s + 15s + 6s → 4s + 4s + 4s');
     expect(summary()).toContain('Original 33s → recommended 12s · Clips 3');
+    expect(summary()).not.toMatch(/店主|旅客|旁白|画面/);
     expect(estimate()).toContain('Est. per clip: $0.07');
     expect(estimate()).toContain('Est. video: $0.21 · Total: $0.25');
 
     await act(async () => button('New script', intake).click());
     await enterDialogue(editor, 'An open-ended description with no speaker cues.');
     expect(summary()).toContain('The director will plan the clips and timing.');
-    expect(summary()).not.toContain('Dialogue turns');
+    expect(summary()).not.toMatch(/dialogue turns/i);
     expect(estimate()).toContain('Est. video: $0.59 · Total: $0.67');
 
     await enterDialogue(editor, '（1）4秒\n售票员：这段台词在指定的时间以内很难以自然语速完整地读完。');
@@ -490,12 +485,18 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
 
   it('keeps a manually opened task on cast review while planning finishes', async () => {
     const queued = makeSampleRun({ status: 'queued', currentStep: 'plan' });
-    const { server } = await renderWorkbench([queued]);
+    const previous = makeSampleRun({ runId: 'previous', title: 'Earlier run' });
+    const characters = [{ name: '小雨', appearance: '短发', wardrobe: '蓝色外套' }];
+    const plan = { title: queued.title, visualStyle: 'Film', characters, beats: [], srt: '' };
+    const { server } = await renderWorkbench([queued, previous]);
     await act(async () => button('24h Queue').click());
     await act(async () => button(queued.title, queue()!).click());
-    server.runs = [makeSampleRun()];
+    server.runs = [makeSampleRun({ state: { ...queued.state, plan } }), previous];
     await act(async () => queue()!.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click());
     expect(button('Confirm & render', stage()!).textContent).toContain('Clips: 2 · 13s');
+    expect(stage()?.textContent).toContain('Cast: 小雨');
+    await act(async () => button(previous.title, queue()!).click());
+    expect(stage()?.textContent).not.toMatch(/Cast:|小雨/);
   });
 
   it('opens the final video once for a newly completed personal run while the queue stays closed', async () => {
@@ -704,14 +705,17 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
   it('quotes shorter clips after a manual model change and waits for approval before sending the original script', async () => {
     const { requests } = await renderWorkbench([], videoCatalog);
     const script = [
-      '队长：今天是决赛，我带了幸运手环，大家不要紧张，先听我说两句。',
-      '队员：好久没有回母校踢球了，我们再练一次，一会儿能跑得更快。',
-      '教练：记得呼吸，队形不要散，盯紧自己的位置，先站到这边来。',
-      '队长：是啊，我们只要团结起来，肯定能够赢的。', '队员：我们出发吧！',
+      '年夜饭桌上，朋友聚会2女1男，3人一起举杯：新年快乐！',
+      '短发妹妹说：春晚播完了，咱们看会儿短剧啊，最近仙侠剧特别火！',
+      '长发姐姐说：别提了，我入坑了好几部短剧都断更了，等更新太煎熬。', '男生说：是啊，看不到大结局可太难受了！',
+      '短发妹妹说：好多热门短剧都是从小说改编的，想看大结局直接找原著就行！',
     ].join('\n');
     await enterDialogue(container.querySelector('textarea')!, script);
+    const preview = container.querySelector('.od-wa-editor-foot')!;
+    expect(preview.textContent).not.toMatch(/年夜饭桌上|短发妹妹|齐声|男生/);
     expect(container.textContent).not.toContain('Adjusted for');
     await selectVideo('Magi 2');
+    expect(preview.textContent).toContain('Estimated dialogue turns: 5');
     expect(container.textContent).toContain('Adjusted for Magi 2 · Clips: 5 · 45s → Clips: 9 · 45s');
     const submit = button('Generate turnarounds & queue');
     await act(async () => submit.click());

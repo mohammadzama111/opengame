@@ -1,11 +1,10 @@
-import { directorCast, directorReadings, withDirectorVoices } from './workflow-app-drama-casting.ts';
+import { directorCast, directorReadings, directorSlots, withDirectorVoices } from './workflow-app-drama-casting.ts';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { commerceSchedule, fitCommerceSchedule } from '../../shared/drama-ad-template.ts';
 import { incompatibleDramaClip } from '../../shared/drama-ad-video.ts';
 import type { Model } from '../../shared/gateway.ts';
 import { isDramaVoiceOnly } from '../../shared/drama-ad-timeline.ts';
-import { dramaCastMembers } from '../../shared/drama-ad-cues.ts';
 import type { WorkflowAppDramaAdConfig, WorkflowAppDramaPlan } from '../../shared/workflow-apps.ts';
 import { dialogueFromBeatLines, estimateDramaSpeechSeconds, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
 import { buildSrtFromBeats, type WorkflowAppLlmPlanInput } from './workflow-app-runner-helpers.ts';
@@ -166,7 +165,7 @@ function lockedScenes(timeline: Schedule['timeline']) {
   return timeline.shots.map(shot => ({
     duration: shot.durationSec,
     lines: shot.lines.map(line => ({
-      actors: dramaCastMembers(line.speaker), offscreen: Boolean(line.offscreen), text: line.text, start: line.startSec,
+      text: line.text, start: line.startSec,
       speaker: line.offscreen && !isDramaVoiceOnly(line.speaker) ? loadDramaAdDirectorSkill().meta.zh.offscreenPrefix + line.speaker : line.speaker,
     })),
   }));
@@ -176,7 +175,11 @@ function lockedScenes(timeline: Schedule['timeline']) {
 export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
   const schedule = input.commerce;
   if (!schedule) return undefined;
-  const source = { script: input.script, direction: input.adaptationNote, locked: lockedScenes(schedule.timeline) };
+  const locked = directorSlots(schedule.timeline).map(shot => ({
+    duration: shot.durationSec,
+    lines: shot.lines.map(({ id, text, startSec }) => ({ id, text, start: startSec })),
+  }));
+  const source = { script: input.script, direction: input.adaptationNote, locked };
   const request = await invoke<{ model: string; instructions: string; text: string }>(source);
   const meta = loadDramaAdDirectorSkill().meta.zh.pacing;
   const cues = guidePacing(schedule.timeline.shots);
@@ -188,11 +191,20 @@ export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
     ...request,
     text: JSON.stringify(payload),
     async complete(answer: Record<string, unknown>, model: string) {
-      const voiceReadings = directorReadings(input.script, schedule.timeline, Array.isArray(answer.shots) ? answer.shots : []);
+      const roles = directorCast(answer.characters);
+      // Older answers omitted the name array. Reuse a credit for delivery only
+      // when the director independently used it in both descriptions.
+      const { cast, continuity } = answer;
+      const credits = answer.characters === undefined && typeof cast === 'string' && typeof continuity === 'string'
+        ? schedule.timeline.shots.flatMap(shot => shot.lines.map(line => line.speaker))
+          .filter(name => cast.includes(name) && continuity.includes(name))
+        : roles;
+      const voiceReadings = directorReadings(input.script, schedule.timeline,
+        Array.isArray(answer.shots) ? answer.shots : [], credits, true);
       const timeline = withDirectorVoices(schedule.timeline, voiceReadings);
       const plan = await invoke<DirectedPlan>({ ...source, locked: lockedScenes(timeline), answer });
       const delivery = guidePacing(timeline.shots).map(cue => cue && meta.performance + cue);
-      const resolved = { ...timeline, roles: directorCast(answer.characters) };
+      const resolved = { ...timeline, roles };
       return {
         ...toPlan({ ...schedule, timeline: resolved }, plan, model, delivery),
         ...(voiceReadings && { voiceReadings }),

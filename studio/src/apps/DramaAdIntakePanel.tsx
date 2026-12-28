@@ -395,8 +395,10 @@ export function DramaAdIntakePanel({
             />
             {activeDraft.script.trim() && plan && (
               <div className="od-wa-editor-foot" id={summaryId}>
-                {plan.roles.length > 0 && <span>{t('Estimated cast: {roles}', { roles: plan.roles.join(', ') })}</span>}
-                {plan.turns > 0 && <span>{t('Dialogue turns: {turns}', { turns: plan.turns })}</span>}
+                <span>{t('The AI director identifies the cast during storyboarding.')}</span>
+                {plan.shots.length > 0 && plan.turns > 0 && (
+                  <span>{t('Estimated dialogue turns: {turns}', { turns: plan.turns })}</span>
+                )}
                 <ScriptTiming draft={activeDraft} />
                 {activeDraft.canUseOriginal && (
                   <Checkbox

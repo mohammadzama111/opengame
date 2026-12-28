@@ -15,8 +15,8 @@ def compile_video(plan, scene):
     return dict(duration=scene['duration'], ratio='9:16', prompt=prompt)
 
 
-def planner_input(text, prompt, scenes, roster):
-    user=json.dumps(dict(source=text,scenes=scenes,direction=prompt,roster=roster),ensure_ascii=False)
+def planner_input(text, prompt, scenes):
+    user=json.dumps(dict(source=text,scenes=scenes,direction=prompt),ensure_ascii=False)
     return dict(model='deepseek-v4-flash',messages=[
         dict(role='system',content=(SKILL/'SKILL.md').read_text().split('---',2)[-1]),
         dict(role='user',content=user)])

@@ -1,8 +1,8 @@
-import { directorReadings, withDirectorVoices } from '../../src/services/workflow-app-drama-casting.ts';
+import { directorReadings, directorSlots, withDirectorVoices } from '../../src/services/workflow-app-drama-casting.ts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { commerceSchedule } from '../../shared/drama-ad-template.ts';
-import { dialogueFromBeatLines, extractSoftRoleRoster, verifyDramaSourceTimeline } from '../../src/services/workflow-app-drama-director.ts';
+import { dialogueFromBeatLines, normalizeBeatLines, verifyDramaSourceTimeline } from '../../src/services/workflow-app-drama-director.ts';
 import { commercePlanner } from '../../src/services/workflow-app-drama-template.ts';
 import { DEFAULT_DRAMA_AD_CONFIG as config } from '../../src/services/workflow-app-runner-helpers.ts';
 
@@ -19,13 +19,13 @@ async function checkPlan(script: string) {
   const payload = JSON.parse(planner.text);
   const cast = '队长、摄影师和队员';
   const answer = {
-    title: '赛后合影', cast, continuity: cast, keywords: [],
+    title: '赛后合影', characters: ['队长', '摄影师', '队员'], cast, continuity: cast, keywords: [],
     shots: commerce.timeline.shots.map(() => ({ name: '拍照', camera: '全体面向镜头。' })),
   };
   const plan = await planner.complete(answer, 'offline');
-  verifyDramaSourceTimeline(script, 6, plan.beats, plan.timingMode, plan.templateId);
+  verifyDramaSourceTimeline(script, 6, plan.beats, plan.timingMode, plan.templateId, undefined, plan.voiceReadings);
   assert.equal(payload.source, script);
-  assert.deepEqual(payload.roster.map((role: { name: string }) => role.name), commerce.timeline.roles);
+  assert.equal('roster' in payload, false);
   assert.deepEqual(commerce.timeline.roles, ['队长', '摄影师', '队员']);
   assert.equal(plan.srt.match(/我们赢了/g)?.length, 1);
   assert.doesNotMatch(plan.srt, /运动服|指示牌/);
@@ -36,13 +36,60 @@ async function checkPlan(script: string) {
 }
 
 describe('Shared dialogue and direction parsing', () => {
-  it('passes named joint lines to the director once with an advisory roster', async () => {
+  it('passes named joint lines to the director once without suggesting a cast', async () => {
     const source = ['队长、摄影师、队员，三人一起挥手：我们赢了！', ...dialogue, '备注：队员穿蓝色运动服。'].join('\n');
     const { commerce, payload } = await checkPlan(source);
     assert.equal(commerce.templateId, 'commerce-dialogue');
     assert.equal(commerce.timeline.turns, 5);
-    assert.equal(payload.scenes[0].lines[0].speaker, '队长、摄影师、队员（齐声）');
-    assert.deepEqual(extractSoftRoleRoster(source).map(r => r.name), commerce.timeline.roles);
+    assert.equal(payload.scenes[0].lines[0].id, '1.1');
+    assert.equal(payload.scenes[0].lines[0].text, '我们赢了！');
+    assert.ok(!('speaker' in payload.scenes[0].lines[0]));
+  });
+
+  it('binds repeated words by ID even if the reply is reordered, incomplete or ambiguous', () => {
+    const script = '(1) 8s\n远处传来提醒：快走。\n门后有人低声回应：快走。\n小黎：出发！\n（小黎画外音：到啦。）';
+    const { timeline } = commerceSchedule(script)!;
+    const slots = directorSlots(timeline)[0].lines;
+    assert.deepEqual(slots.map(slot => slot.id), ['1.1', '1.2', '1.3', '1.4']);
+    assert.deepEqual(Object.keys(slots[0]).sort(), ['id', 'startSec', 'text']);
+    const read = (voices: unknown[]) => withDirectorVoices(timeline, directorReadings(
+      script, timeline, [{ voices }], ['小黎', '小肖'], true,
+    )).shots[0].lines;
+    const first = { id: '1.1', speaker: '小黎', delivery: 'off' };
+    const second = { id: '1.2', speaker: '小肖', delivery: 'on' };
+    const lines = read([second, first, { id: '1.3', direction: '小黎：出发！' }]);
+    assert.deepEqual(lines.map(l => [l.text, l.startSec]), slots.map(l => [l.text, l.startSec]));
+    assert.deepEqual(lines.slice(0, 3).map(l => l.speaker), ['小黎', '小肖', '小黎']);
+    for (const voices of [
+      [second, first, first], [second, { ...first, id: '2.1' }], [null, second],
+      [second, { speaker: '小黎', delivery: 'on' }], [second, { ...first, speaker: '未知', delivery: 'on' }],
+    ]) {
+      assert.deepEqual(read(voices).slice(0, 2).map(l => l.speaker), ['对白', '小肖']);
+    }
+  });
+
+  it('treats unparseable timing markers as anonymous and keeps explicit voiceover off camera', () => {
+    const script = '(1) 8s\n' + '背对镜头慢慢转身'.repeat(10) + '：收到。\n小黎（画外）：还有一班车。';
+    const { timeline } = commerceSchedule(script)!;
+    assert.ok(timeline.shots[0].lines[0].speaker.startsWith('#'));
+    const readings = directorReadings(script, timeline, [{ voices: [
+      { id: '1.2', speaker: '小黎', delivery: 'on' },
+    ] }], ['小黎'], true);
+    assert.deepEqual(readings, [[{ speaker: '对白', delivery: 'on' }, { speaker: '小黎', delivery: 'off' }]]);
+    assert.doesNotMatch(JSON.stringify(directorSlots(timeline)), /#1|背对镜头/);
+  });
+
+  it('preserves off-camera delivery in loose prose and never promotes an unconfirmed prefix', () => {
+    const lines = [{ speaker: '店长', text: '等等我。', offscreen: true, startSec: 0.2 }];
+    assert.deepEqual(normalizeBeatLines(lines, 5, ''), lines);
+    assert.deepEqual(normalizeBeatLines(null, 5, '厨房里传来一声：等等我。\n小黎：好呀。', ['小黎'])
+      .map(l => [l.speaker, l.text]), [['', '等等我。'], ['小黎', '好呀。']]);
+    const script = '(1) 8s\n[00:01] 店长：等等我。\n小黎：好呀。';
+    const { timeline } = commerceSchedule(script)!;
+    const readings = directorReadings(script, timeline, [{ voices: [
+      { id: '1.1', direction: '[00:01] 店长：等等我。' },
+    ] }], ['店长', '小黎'], true);
+    assert.deepEqual(withDirectorVoices(timeline, readings).shots[0].lines.map(l => l.text), ['等等我。', '好呀。']);
   });
 
   it('keeps a shared action attached to a list of names out of the cast', () => {
@@ -111,7 +158,9 @@ describe('Shared dialogue and direction parsing', () => {
     }
     for (const voices of [[], [{ direction: '开饭' }, { direction: '落日' }], [{ speaker: 'a\nb', delivery: 'off' }, null]]) {
       const fallback = await planner.complete({ ...answer, shots: [{ ...answer.shots[0], voices }, answer.shots[1]] }, 'offline');
-      assert.deepEqual(fallback.beats[0].lines, commerce.timeline.shots[0].lines);
+      assert.deepEqual(fallback.beats[0].lines?.map(l => [l.text, l.startSec]),
+        commerce.timeline.shots[0].lines.map(l => [l.text, l.startSec]));
+      assert.doesNotMatch(fallback.beats[0].visualPrompt, /厨房里传来一声|布光方案/);
     }
   });
 
@@ -137,7 +186,7 @@ describe('Shared dialogue and direction parsing', () => {
     for (const direction of ['（布光方案：高亮冷光。）', '布光方案：高亮冷光。']) {
       const readings = directorReadings(script, timeline, [{ voices: [
         { speaker: '场记', delivery: 'off' }, { direction }, { speaker: '导演', delivery: 'on' },
-      ] }]);
+      ] }], ['场记', '导演'], true);
       const resolved = withDirectorVoices(timeline, readings);
       assert.deepEqual(resolved.shots[0].lines.map(l => l.text), ['第三场，第二次，开始！', '先等等！']);
       assert.equal(resolved.shots[0].lines[0].offscreen, true);
@@ -153,7 +202,7 @@ describe('Shared dialogue and direction parsing', () => {
     const readings = directorReadings(script, timeline, [
       { voices: [{ speaker: '甲', delivery: 'on' }, { direction: '乙：上午八点，车站集合。' }, { speaker: '甲', delivery: 'on' }] },
       { voices: [{ direction: '乙：上午八点，车站集合。' }] },
-    ]);
+    ], ['甲', '乙'], true);
     assert.deepEqual(withDirectorVoices(timeline, readings), timeline);
   });
 

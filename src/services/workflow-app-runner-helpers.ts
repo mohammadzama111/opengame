@@ -1,9 +1,11 @@
 import type { commerceSchedule } from '../../shared/drama-ad-template.ts';
-import { planDramaScript, type DramaScriptPlan } from '../../shared/drama-ad-timeline.ts';
+import { dramaLineBreak, splitDialogueRow } from '../../shared/drama-ad-cues.ts';
+import { isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan } from '../../shared/drama-ad-timeline.ts';
 import { timedCaptionCues } from './workflow-app-captions.ts';
-import { dialogueFromBeatLines, extractSoftRoleRoster, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
+import { dialogueFromBeatLines, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
 import {
   BUILTIN_WORKFLOW_APPS,
+  extractDramaScriptSpeakers,
   workflowAppsApiPath,
   type WorkflowAppAtomicTrace,
   type WorkflowAppDefinition,
@@ -253,9 +255,14 @@ export function compileDramaAdPlanFallback(input: {
 }): WorkflowAppDramaPlan {
   const maxShots = Math.max(1, Math.min(12, input.config.shotCount || 6));
   const timeline = planDramaScript(input.script, maxShots, input.timingMode, input.maxClipSec);
-  const characters: WorkflowAppPlanCharacter[] = extractSoftRoleRoster(input.script)
-    .filter((role) => !role.voiceOnly)
-    .map(({ name }) => ({
+  // The offline planner has no director. Preserve addressees in its local preview.
+  const roles = new Set(input.script.split(dramaLineBreak).flatMap(raw => {
+    const row = splitDialogueRow(raw);
+    if (!row || isDramaTimingHeader(raw.trim()) || isDramaVoiceOnly(row.cue)) return [];
+    return extractDramaScriptSpeakers(row.cue);
+  }));
+  const characters: WorkflowAppPlanCharacter[] = [...roles].slice(0, 10)
+    .map(name => ({
       name,
       appearance: `Distinctive appearance faithful to character "${name}" in the story`,
       wardrobe: `Story-appropriate costume and styling matching "${name}"`,

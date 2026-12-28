@@ -30,16 +30,17 @@ describe('Commerce director contract', () => {
     assert.equal(planner.instructions, skill.split('---').slice(2).join('---'));
     assert.equal(planner.model, 'deepseek-v4-flash');
     const payload = JSON.parse(planner.text);
-    assert.deepEqual(Object.keys(payload), ['source', 'scenes', 'direction', 'roster']);
+    assert.deepEqual(Object.keys(payload), ['source', 'scenes', 'direction']);
     assert.match(payload.scenes[0].pacing, /camera/);
-    assert.deepEqual(payload.roster.map((r: { name: string }) => r.name), ['店主', '客人']);
-    assert.equal(payload.scenes[1].lines[0].speaker, '画外店主');
+    assert.equal(payload.scenes[1].lines[0].id, '2.1');
+    assert.equal('speaker' in payload.scenes[1].lines[0], false);
+    assert.equal(payload.source, script);
     const plan = await planner.complete(output, planner.model);
     assert.equal(plan.templateId, 'commerce-dialogue/locked');
     assert.deepEqual(plan.characters.map(ch => ch.name), output.characters);
     assert.equal(buildDramaAdTurnaroundPrompt({ plan, config }), output.cast);
     assert.deepEqual(plan.lockedKeywords, ['水滴']);
-    verifyDramaSourceTimeline(script, 6, plan.beats, 'original', plan.templateId);
+    verifyDramaSourceTimeline(script, 6, plan.beats, 'original', plan.templateId, plan.maxClipSec, plan.voiceReadings);
     assert.deepEqual(plan.beats.map(scene => scene.durationSec), [8, 5]);
     const [a, b] = plan.beats.map(shot => compileDramaAdVideoPrompt({ shot, plan, hasProductReference: true }));
     assert.equal(a.split('\n')[2], output.shots[0].camera);
@@ -57,7 +58,7 @@ describe('Commerce director contract', () => {
     const { scenes, direction } = JSON.parse(planner.text);
     assert.equal(direction, '轻松自然');
     assert.deepEqual(scenes.map((s: { duration: number }) => s.duration), [9, 9, 9, 9, 9]);
-    assert.deepEqual(scenes[0].lines, [{ speaker: '店主', text: read, start: 0.08 }]);
+    assert.deepEqual(scenes[0].lines, [{ id: '1.1', text: read, start: 0.08 }]);
     assert.match(scenes[0].pacing, /camera/);
     assert.ok(scenes[0].pacing.includes('0.08–1.20s, 1.20–3.86s, 3.86–6.52s, 6.52–8.92s'));
     assert.match(scenes[0].pacing, /下段接着说/);
@@ -66,7 +67,7 @@ describe('Commerce director contract', () => {
     assert.doesNotMatch(scenes[3].pacing, /承接上段/); // Same speaker, complete previous sentence.
     const shots = Array.from({ length: 5 }, () => ({ name: '口播', camera: '0秒 店主示范。' }));
     const plan = await planner.complete({ ...output, shots }, planner.model);
-    verifyDramaSourceTimeline(source, 6, plan.beats, 'smart', plan.templateId);
+    verifyDramaSourceTimeline(source, 6, plan.beats, 'smart', plan.templateId, plan.maxClipSec, plan.voiceReadings);
     assert.equal(plan.beats[0].camera, shots[0].camera);
     assert.doesNotMatch(plan.beats[0].visualPrompt, /承接上段|分组连读|下段接着说/);
     const prompts = plan.beats.map(shot => compileDramaAdVideoPrompt({ plan, shot }));
@@ -93,7 +94,7 @@ describe('Commerce director contract', () => {
     const fixed = `第1段 9秒\n店主：${price}\n第2段 4秒\n店主：${price}\n第3段 6秒\n客人：好。`;
     const planner = (await prepare(fixed))!;
     const plan = await planner.complete({ ...output, shots: [...output.shots, output.shots[0]] }, planner.model);
-    verifyDramaSourceTimeline(fixed, 6, plan.beats, 'original', plan.templateId);
+    verifyDramaSourceTimeline(fixed, 6, plan.beats, 'original', plan.templateId, plan.maxClipSec, plan.voiceReadings);
     assert.deepEqual(plan.beats.map(b => b.durationSec), [9, 4, 6]);
     const [regular, dense, sparse] = plan.beats.map(shot => compileDramaAdVideoPrompt({ plan, shot }));
     assert.equal(regular.match(/\d+\.\d+–\d+\.\d+s/gu)?.length, 4);
@@ -125,7 +126,7 @@ describe('Commerce director contract', () => {
     assert.equal(plan.turnaroundPrompt, cast);
     assert.equal(plan.continuityNote, continuity);
     assert.deepEqual(plan.beats.flatMap(b => b.lines!.map(line => line.text)), ['等一下！', '马上！', '门要关了。']);
-    verifyDramaSourceTimeline(source, 6, plan.beats, 'original', plan.templateId);
+    verifyDramaSourceTimeline(source, 6, plan.beats, 'original', plan.templateId, plan.maxClipSec, plan.voiceReadings);
   });
 
   it('sends the example and its variants to the same planner and validates all required shot fields', async () => {
@@ -143,7 +144,7 @@ describe('Commerce director contract', () => {
       ...output, characters: ['女孩', '外星人'], cast: '女孩和外星人三视图', continuity: '女孩和外星人在营地。', shots,
     };
     const plan = await planner.complete(response, planner.model);
-    verifyDramaSourceTimeline(commerceSampleScript, 6, plan.beats, 'smart', plan.templateId);
+    verifyDramaSourceTimeline(commerceSampleScript, 6, plan.beats, 'smart', plan.templateId, plan.maxClipSec, plan.voiceReadings);
     assert.equal(plan.templateId, 'commerce-dialogue');
     assert.doesNotMatch(plan.beats[0].visualPrompt, /胡桃木|牛皮纸/);
     const legacy = await planner.complete({ ...response, characters: undefined }, planner.model);
@@ -183,7 +184,7 @@ describe('Commerce director contract', () => {
       keywords: ['番茄免费小说'],
       shots,
     }, planner.model);
-    verifyDramaSourceTimeline(newYearScript, 6, plan.beats, 'smart', plan.templateId, plan.maxClipSec);
+    verifyDramaSourceTimeline(newYearScript, 6, plan.beats, 'smart', plan.templateId, plan.maxClipSec, plan.voiceReadings);
     assert.equal(plan.beats.length, shots.length);
     assert.deepEqual(plan.characters.map(c => c.name), ['短发妹妹', '长发姐姐', '男生']);
     assert.equal(plan.beats[0].lines?.[0]?.speaker, '齐声');
@@ -220,7 +221,7 @@ describe('Commerce director contract', () => {
       shots,
     }, planner.model);
     assert.equal(plan.maxClipSec, 5);
-    verifyDramaSourceTimeline(newYearScript, 6, plan.beats, 'smart', plan.templateId, plan.maxClipSec);
+    verifyDramaSourceTimeline(newYearScript, 6, plan.beats, 'smart', plan.templateId, plan.maxClipSec, plan.voiceReadings);
 
     const conc = parseMediaJobPayload({ job: { id: 'j1', state: 'queued', stage: 'queued_busy', queueReason: 'concurrency_limit', progress: 0 } });
     assert.equal(conc.stage, 'queued_concurrency');

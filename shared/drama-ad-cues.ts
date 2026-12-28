@@ -13,25 +13,67 @@ export function isDramaDirection(cue: string): boolean {
   return DIRECTION.test(cue.trim());
 }
 
-/** Unwrap complete dialogue rows or speaker labels, never strip a trailing aside from spoken words. */
-export function unwrapDialogueRow(row: string): string {
-  const pair = ['（）', '()', '【】', '[]'].find(([open]) => row[0] === open);
-  if (!pair || !/[：:]/u.test(row)) return row;
+export const dramaLineBreak = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u;
+
+const delimiters = new Map(['（）', '()', '【】', '[]', '{}', '“”', '‘’', '「」', '『』', '《》', '""'].map(pair =>
+  [pair[0], pair[1]] as const));
+
+/** Only a top-level colon separates a cue. Keep every later colon in the spoken text. */
+function splitOuter(row: string): { cue: string; text: string } | undefined {
+  const closing: string[] = [];
+  for (let i = 0; i < row.length; i++) {
+    const char = row[i];
+    if (char === closing.at(-1)) {
+      closing.pop();
+      continue;
+    }
+    const close = delimiters.get(char);
+    if (close) closing.push(close);
+    if (closing.length || (char !== ':' && char !== '：')) continue;
+    if (row.startsWith('//', i + 1)) return;
+    // Clock tokens can precede the actual cue. A numbered actor can also
+    // start a line with a price, so check the entire numeric token.
+    if (/(?:^|\s|[:：])\d{1,2}$/u.test(row.slice(Math.max(0, i - 3), i)) &&
+        /^\d{2}(?!\d)/u.test(row.slice(i + 1))) continue;
+    const cue = row.slice(0, i).trim();
+    const text = row.slice(i + 1).trim();
+    if (cue && !/^\d+$/u.test(cue) && text) return { cue, text };
+    return;
+  }
+}
+
+export function splitDialogueRow(row: string) {
+  return splitOuter(unwrapDialogueRow(row.trim()));
+}
+
+function wrapperEnd(row: string): number {
+  if (!'（(【['.includes(row[0])) return -1;
+  const close = delimiters.get(row[0]);
   let depth = 1;
   for (let i = 1; i < row.length; i++) {
-    if (row[i] === pair[0]) depth++;
-    if (row[i] !== pair[1] || --depth > 0) continue;
-    const inner = row.slice(1, i).trim();
-    const tail = row.slice(i + 1).trimStart();
-    if (!tail && /^[^：:]+[：:]\s*\S/u.test(inner)) return inner;
-    return inner && /^[：:]\s*\S/u.test(tail) ? inner + tail : row;
+    if (row[i] === row[0]) depth++;
+    if (row[i] === close && --depth === 0) return i;
   }
-  return row;
+  return -1;
+}
+
+export function isWrappedNote(row: string): boolean {
+  return row.length > 1 && wrapperEnd(row) === row.length - 1;
+}
+
+/** Unwrap complete dialogue rows or speaker labels, never strip a trailing aside from spoken words. */
+export function unwrapDialogueRow(row: string): string {
+  const end = wrapperEnd(row);
+  if (end < 0 || !/[：:]/u.test(row)) return row;
+  const inner = row.slice(1, end).trim();
+  const tail = row.slice(end + 1).trimStart();
+  if (!tail && splitOuter(inner)) return inner;
+  return inner && /^[：:]\s*\S/u.test(tail) ? inner + tail : row;
 }
 
 /** A joint line has one timing and subtitle even when several actors speak. */
 export function dramaCastMembers(speaker: string): string[] {
-  if (!speaker) return [];
+  if (!speaker || speaker.startsWith('#')) return [];
   for (const { chorus, join, suffix } of Object.values(lexicon)) {
     if (speaker === chorus) return [];
     if (speaker.endsWith(suffix)) return speaker.slice(0, -suffix.length).split(join);
