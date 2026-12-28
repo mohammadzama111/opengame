@@ -23,24 +23,15 @@ import { isReadyBuiltInTemplate, type GameCard } from '../../../shared/game-cont
 import type { GatewayStatus, Model } from '../../../shared/gateway';
 import type { LocalAgent } from '../../../shared/local-agents';
 import {
-  findChoiceCardOriginTurn,
-  modeToSuperAgentIntent,
-  summarizeChoiceCardSelections,
+  findChoiceCardOriginTurn, modeToSuperAgentIntent, summarizeChoiceCardSelections,
   superAgentChatPresentation, superAgentIntentMeta,
-  type SuperAgentActionCard,
-  type SuperAgentArtifact,
-  type SuperAgentChat, type SuperAgentChatSummary,
-  type SuperAgentChoiceCardResponse,
-  type SuperAgentContextTag,
-  type SuperAgentDesignModuleId,
-  type SuperAgentEngine,
-  type SuperAgentFileOperation,
-  type SuperAgentFollowUpMode,
-  type SuperAgentInteractionTrack,
-  type SuperAgentPermissionMode,
-  type SuperAgentPromptSegment,
-  type SuperAgentQueuedMessage,
-  type SuperAgentResourceAttachment, type SuperAgentResourceCounts,
+  type SuperAgentActionCard, type SuperAgentArtifact,
+  type SuperAgentChat,
+  type SuperAgentChatSummary, type SuperAgentChoiceCardResponse, type SuperAgentContextTag,
+  type SuperAgentDesignModuleId, type SuperAgentEngine, type SuperAgentFileOperation,
+  type SuperAgentFollowUpMode, type SuperAgentInteractionTrack, type SuperAgentPermissionMode,
+  type SuperAgentPromptSegment, type SuperAgentQueuedMessage, type SuperAgentResourceAttachment,
+  type SuperAgentResourceCounts,
 } from '../../../shared/super-agent';
 import { OpenDesignLoadingMark } from '../components/ui/OpenDesignLoadingMark';
 import { Popover } from '../components/ui/Popover';
@@ -166,7 +157,7 @@ import {
 import type { SuperAgentMotionHandoffOptions } from '../../../shared/capability-hub';
 import { CreationHome } from './CreationHome';
 import { getCachedCloudDisklessMode, useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
-import { getPrivateSwrIdentity } from '../motion/swrCache';
+import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch } from '../motion/swrCache';
 import { startAccountLogin } from '../motion/accountLogin';
 import { currentReturnToPath, matchesAuthReturnPath } from '../motion/authRecoveryStore';
 import { hasEntitlementModalListeners, openEntitlementModal } from '../motion/entitlementModalBus';
@@ -1350,6 +1341,7 @@ export function ConversationStream({
   const cloudGuestRef = useRef(cloudGuest);
   cloudGuestRef.current = cloudGuest;
   const guestSignInIntentRef = useRef<string | null>(null);
+  const draftEpoch = getPrivateStorageEpoch();
   const guestDraftIdentity = JSON.stringify([effectiveScopeKey, text, activeMode?.id, modeOptions.gameTemplate?.id, starterTemplate?.id, cloneUrl]);
   const guestDraftIdentityRef = useRef(guestDraftIdentity);
   guestDraftIdentityRef.current = guestDraftIdentity;
@@ -1398,9 +1390,14 @@ export function ConversationStream({
       ...(appliedMoneyDefaultPortraitRef.current ? { appliedMoneyDefaultPortrait: true } : {}), returnTo: currentReturnToPath(), savedAt: Date.now(),
     };
     const hasSavedDraft = Boolean(draft.text.trim() || draft.gameTemplate || draft.templateAttachment || draft.projectStarterId || cloneUrl);
+    const guestLeaveEpoch = getPrivateAccountLeaveEpoch();
     const serializedDraft = JSON.stringify(draft);
-    const saveRedirectDraft = () => { try { if (hasSavedDraft) writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft); } catch { /* fail-open: storage unavailable */ } };
-
+    const saveRedirectDraft = () => {
+      try {
+        if (!hasSavedDraft || !isCurrentPrivateStorageEpoch(draftEpoch) || getPrivateSwrIdentity()) return;
+        writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft);
+      } catch { /* fail-open: storage unavailable */ }
+    };
     if (pickerEntryId || mediaDraft || hasEntitlementModalListeners()) {
       guestSignInIntentRef.current = entryId;
       const isCurrentDraft = () => mountedRef.current && activeRef.current && guestSignInIntentRef.current === entryId && guestDraftIdentityRef.current === guestDraftIdentity;
@@ -1412,6 +1409,8 @@ export function ConversationStream({
         ...(resolvedInstantHandoff ? {
           onAuthSuccess: () => {
             if (!mountedRef.current || !activeRef.current || guestSignInIntentRef.current !== entryId) return;
+            // The guest may enter one account, but the callback cannot follow a later switch.
+            if (guestLeaveEpoch !== getPrivateAccountLeaveEpoch() || !isCurrentPrivateStorageEpoch(getPrivateStorageEpoch())) return;
             guestSignInIntentRef.current = null;
             if (cloudGuestRef.current) { saveRedirectDraft(); return; }
             try { if (readStorage('session', GUEST_SEND_DRAFT_KEY) === serializedDraft) writeStorage('session', GUEST_SEND_DRAFT_KEY, null); } catch { /* fail-open: session draft cleanup is best-effort */ }
@@ -1644,7 +1643,7 @@ export function ConversationStream({
   // reset before consuming the draft. A confirmed guest can also return after cancellation.
   const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
   useEffect(() => {
-    if (!active || awaitingCloudIdentity || isInstantPreviewMode) return;
+    if (!active || awaitingCloudIdentity || isInstantPreviewMode || !isCurrentPrivateStorageEpoch(draftEpoch)) return;
     let saved: GuestSendDraft | null = null;
     try {
       const raw = readStorage('session', GUEST_SEND_DRAFT_KEY);
@@ -1671,7 +1670,7 @@ export function ConversationStream({
       }, { viewKey: `guest_draft_resumed:${restoredWorkId ?? saved.modeId ?? 'default'}`, studio: picked ? 'game' : routeCtx.studio });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- embedded sign-in changes guest state without remounting
-  }, [active, cloudGuest, awaitingCloudIdentity, gameDraftReady, isInstantPreviewMode]);
+  }, [active, cloudGuest, awaitingCloudIdentity, gameDraftReady, isInstantPreviewMode, draftEpoch]);
 
   const isExplicitProjectTemplate = (item: SuperAgentResourceAttachment) =>
     item.kind === 'design-template' || item.kind === 'motion-template';
@@ -2050,7 +2049,7 @@ export function ConversationStream({
   };
 
   const handleSubmit = async (overrideBehavior?: SuperAgentFollowUpMode) => {
-    if (!canSubmit || submittingRef.current) return;
+    if (!canSubmit || submittingRef.current || !isCurrentPrivateStorageEpoch(draftEpoch)) return;
     submittingRef.current = true;
     const scopeAtStart = effectiveScopeKeyRef.current;
     const submittedDraftRequest = pendingDraftRequestIdRef.current;

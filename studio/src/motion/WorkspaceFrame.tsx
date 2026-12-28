@@ -1,5 +1,6 @@
 import { WorkspaceSidebar } from './WorkspaceSidebar';
-import { useStudioDraftBoundary } from './useStudioDraftBoundary';
+import { RouteLoadingFallback } from '../router/RouteViewportSettings';
+import { useOwnerVerification, useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { preloadWorkspaceSurface } from './workspacePreload';
 import { motionLaneEnabled } from '../utils/motionLane';
 import { useNb3GiftJobRefresh } from './nb3GiftRefresh';
@@ -29,7 +30,7 @@ import { findMediaShowcaseHubTarget } from './mediaHubTargets';
 import type { AssetDraft } from './AssetComposer';
 import type { SkillParameters } from './skillCatalog';
 import { OptionalModalErrorBoundary } from './OptionalModalErrorBoundary';
-import { Suspense, useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, useTransition, type ReactNode } from 'react';
+import { Activity, Suspense, useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, useTransition, type ReactNode } from 'react';
 import { useInRouterContext, useLocation } from 'react-router';
 import { useI18n } from '../i18n/I18n';
 import { MotionIcon } from './icons';
@@ -121,15 +122,8 @@ type WorkspaceFrameProps = {
 };
 
 export function WorkspaceFrame(props: WorkspaceFrameProps) {
-  const inRouter = useInRouterContext();
-  if (!inRouter) {
-    return (
-      <StudioRouterProvider>
-        <WorkspaceFrameInner {...props} />
-      </StudioRouterProvider>
-    );
-  }
-  return <WorkspaceFrameInner {...props} />;
+  const frame = <WorkspaceFrameInner {...props} />;
+  return useInRouterContext() ? frame : <StudioRouterProvider>{frame}</StudioRouterProvider>;
 }
 
 function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blocked = false, message = '', saveState = '', onLibraryClose, onNavigate, onInvalidProject }: WorkspaceFrameProps) {
@@ -178,7 +172,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const agentRouteSnapshot = useRef({ page, templatesPage, gameStudioEnabled });
   agentRouteSnapshot.current = { page, templatesPage, gameStudioEnabled };
   const skillBriefs = useRef(new Map<string, SkillParameters>());
-  const { setStudioVisit, ...draftBoundary } = useStudioDraftBoundary(routerLocation.pathname);
+  const { ownerEpoch, setStudioVisit, ...draftBoundary } = useStudioDraftBoundary(routerLocation.pathname);
   const [communityHubArrival, setCommunityHubArrival] = useState(0);
   const [agentHomeVisit, setAgentHomeVisit] = useState(0);
   const libraryOpen = useRef(libraryRequested);
@@ -489,6 +483,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   }, []);
   const [sourceUpdateAnchor, setSourceUpdateAnchor] = useState<HTMLElement | null>(null);
   const { account: hostedAccount, refresh: refreshHostedAccount } = useAccountSummary({ eager: false });
+  const checkingOwner = useOwnerVerification(refreshHostedAccount);
   useNb3GiftJobRefresh(cloudWeb && hostedAccount?.state === 'signed-in', refreshHostedAccount);
   const guestMode = cloudWeb && Boolean(workspace.authRequired);
   useEffect(() => {
@@ -518,13 +513,10 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     // Opening existing work is not generation; only creation actions report `studio_generate`.
     const hookId: EntitlementHookId = intent.hookId
       ?? (intent.action === 'use_template' ? 'template_use' : intent.action === 'open_editor' ? 'other_hook' : 'studio_generate');
-    const persistDraft = () => saveAuthPendingDraft({
-      action: intent.action,
-      templateId: intent.templateId,
-      instruction: intent.instruction,
-      idempotencyKey: intent.idempotencyKey,
-      returnTo,
-      autoResume: !draftOnly,
+    const storageEpoch = getPrivateStorageEpoch();
+    const persistDraft = () => isCurrentPrivateStorageEpoch(storageEpoch) && saveAuthPendingDraft({
+      action: intent.action, templateId: intent.templateId, instruction: intent.instruction,
+      idempotencyKey: intent.idempotencyKey, returnTo, autoResume: !draftOnly,
     });
     if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
       // Home Send saves text only when sign-in starts. Opening clicks stay in this dialog.
@@ -643,6 +635,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const [autoResumeRetry, setAutoResumeRetry] = useState(0);
   useEffect(() => () => window.clearTimeout(autoResumeTimer.current), []);
   useEffect(() => {
+    const epoch = getPrivateStorageEpoch();
+    if (checkingOwner || !isCurrentPrivateStorageEpoch(epoch)) return;
     const pending = readAuthPendingDraft();
     if (!pending?.autoResume) return;
     const isGameDraft = pending.action === 'game_reaction' || pending.action === 'game_favorite';
@@ -669,6 +663,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     // A finished chain must not block a later sign-in that re-saves the same intent and key.
     const release = () => { if (autoResumeRef.current === attempt) autoResumeRef.current = null; };
     void resumePendingDraft(pending).then(ok => {
+      if (!isCurrentPrivateStorageEpoch(epoch)) return release();
       const latest = readAuthPendingDraft();
       if (!latest || latest.idempotencyKey !== pending.idempotencyKey) {
         release();
@@ -712,7 +707,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         if (retryReturnTo !== latest.returnTo) writeWorkspaceHistory(retryReturnTo, true);
       }
     });
-  }, [workspace.status, workspace.catalogLoaded, hostedAccount?.state, guestMode, workspace.busy, resumePendingDraft, autoResumeRetry, routerLocation.pathname, routerLocation.search, routerLocation.hash]);
+  }, [workspace.status, workspace.catalogLoaded, hostedAccount?.state, guestMode, workspace.busy, resumePendingDraft, checkingOwner, autoResumeRetry, routerLocation.pathname, routerLocation.search, routerLocation.hash]);
   const libraryBusy = workspace.busy || blocked || Boolean(editorState?.blocked);
   const switchingDisabled = libraryBusy || (!workspace.status && !guestMode);
   const canReturnToBlockedEditor = Boolean(editorState?.blocked && projectId && !workspace.busy && !blocked);
@@ -1461,7 +1456,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
             </Dialog.Root>
           )}
           <div className="om-app-stage">
-            {cloudWeb && <AuthRecoveryNotice
+            {cloudWeb && !checkingOwner && <AuthRecoveryNotice key={ownerEpoch}
               signedIn={!guestMode && Boolean(workspace.status)}
               onRetry={workspace.retryConnection}
               opening={opening && (opening.draft.action !== 'open_editor' || workspace.catalogLoaded) ? opening : null}
@@ -1529,6 +1524,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         </div>
       ) : null}>
       <MediaTabsHost.Provider value={mediaTabsHost}>
+      {checkingOwner && <RouteLoadingFallback />}
+      <Activity key={ownerEpoch} mode={checkingOwner ? 'hidden' : 'visible'}>
       <RouteViewport
         page={page}
         projectId={projectId}
@@ -1575,6 +1572,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         returnToSuperAgent={returnToSuperAgent}
         selectAssetRoute={selectAssetRoute}
       />
+      </Activity>
       </MediaTabsHost.Provider>
       </SessionActionsContext.Provider>
       <OverlayLayer {...overlaySharedProps} placement="in-workspace" />

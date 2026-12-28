@@ -2,7 +2,7 @@ import { artifactKindFromContentType } from './artifactContentType';
 import { SessionActionsInViewer } from '../contexts/SessionActions';
 import { SectionErrorBoundary } from '../components/SectionErrorBoundary';
 import { useStudioPortalContainer } from '../components/ui/PortalContainer';
-import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, isCurrentPrivateStorageEpoch } from '../motion/swrCache';
+import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, isCurrentPrivateStorageEpoch, subscribePrivateStorageInvalidation } from '../motion/swrCache';
 import { Dialog } from '@base-ui/react/dialog';
 import { gameFetch } from '../gameHostBoundary/api';
 import { modelCatalogAvailable } from '../gameHostBoundary/availability';
@@ -30,26 +30,16 @@ import { designRoutes } from '../../../shared/design-project';
 import type { GameCard } from '../../../shared/game-contract';
 import type { ProviderSetupEntry } from '../../../shared/workspace-url';
 import {
-  NEW_VIEWER_TAB_ID, SUPER_AGENT_API,
-  safeBrowserTabId,
-  summarizeSuperAgentChat,
-  type SuperAgentActionCard,
-  type SuperAgentArtifact,
-  type SuperAgentChat,
-  type SuperAgentChoiceCardResponse,
-  type SuperAgentDesignModuleId,
-  type SuperAgentEngine,
-  type SuperAgentChatSummary,
-  type SuperAgentContextTag,
-  type SuperAgentFileOperation,
-  type SuperAgentFollowUpMode,
-  type SuperAgentIntent,
-  type SuperAgentInteractionTrack,
-  type SuperAgentPermissionMode,
-  type SuperAgentPromptSegment,
-  type SuperAgentResourceAttachment,
-  type SuperAgentResourceCatalog,
-  type SuperAgentTurnInput,
+  NEW_VIEWER_TAB_ID, SUPER_AGENT_API, safeBrowserTabId,
+  summarizeSuperAgentChat, type SuperAgentActionCard,
+  type SuperAgentArtifact, type SuperAgentChat,
+  type SuperAgentChoiceCardResponse, type SuperAgentDesignModuleId,
+  type SuperAgentEngine, type SuperAgentChatSummary,
+  type SuperAgentContextTag, type SuperAgentFileOperation,
+  type SuperAgentFollowUpMode, type SuperAgentIntent,
+  type SuperAgentInteractionTrack, type SuperAgentPermissionMode,
+  type SuperAgentPromptSegment, type SuperAgentResourceAttachment,
+  type SuperAgentResourceCatalog, type SuperAgentTurnInput,
 } from '../../../shared/super-agent';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useToast } from '../hooks/useToast';
@@ -742,7 +732,9 @@ export function SuperAgentWorkspace({
     : requestedMode ? null : 'create';
   // Account refreshes and guest-to-signed-in hydration keep live and parked studio drafts.
   // Retire drafts only when leaving a verified account/workspace (sign-out or workspace switch).
-  const draftOwner = chatOwner === 'local' ? 'local' : `cloud:${getPrivateAccountLeaveEpoch()}`;
+  const leaveEpoch = useSyncExternalStore(subscribePrivateStorageInvalidation, getPrivateAccountLeaveEpoch, () => 0);
+  const draftOwner = chatOwner === 'local' ? 'local' : `cloud:${leaveEpoch}`;
+  const draftEpoch = getPrivateStorageEpoch();
   const composerScopeRef = useRef({ chatId, homeVisit, blankResetSeq, studio, active, draftOwner, key: 0 });
   const prev = composerScopeRef.current;
   // A mode-picker switch or Clear mode within feature modes keeps the current editor.
@@ -1746,6 +1738,7 @@ export function SuperAgentWorkspace({
     turn?: SuperAgentTurnInput;
     selectionOverride?: AgentSelection;
   }): Promise<SuperAgentChat> => {
+    if (!isCurrentPrivateStorageEpoch(draftEpoch)) throw new DOMException('The active workspace changed.', 'AbortError');
     const routeAtRequest = routedChatIdRef.current;
     // The composer belongs to the conversation on screen and to its blank-draft generation, so a creation that
     // finishes after a task switch or a blank-task reset (`homeVisit` / New task) is not applied here.
@@ -1777,7 +1770,7 @@ export function SuperAgentWorkspace({
     markMaterializedInPlace(conversation.id);
     onChatIdChange(conversation.id, true);
     return conversation;
-  }, [selection.runtimeId, selection.engine, turnModel, permissionMode, isCloudMode, applyChatSnapshot, onChatIdChange, upsertGlobalConversation, setConversations]);
+  }, [draftEpoch, selection.runtimeId, selection.engine, turnModel, permissionMode, isCloudMode, applyChatSnapshot, onChatIdChange, upsertGlobalConversation, setConversations]);
 
   const applyPendingHandoff = useCallback(() => {
     if (!active) return;
@@ -2102,6 +2095,7 @@ export function SuperAgentWorkspace({
     // Once the user has opened another conversation or reset the blank task, a finished or failed send leaves that
     // composer alone, while a first send that materializes this draft into its own chat keeps the same scope and
     // still clears the attachments it sent (OPEND-6641, OPEND-6676).
+    if (!isCurrentPrivateStorageEpoch(draftEpoch)) return false;
     const sendScopeKey = composerScopeRef.current.key;
     const scopeStillOwned = () => composerScopeRef.current.key === sendScopeKey;
     beginSending();
@@ -2168,6 +2162,7 @@ export function SuperAgentWorkspace({
       };
       if (activeChat) {
         const target = await ensureChatCreated(init);
+        if (!isCurrentPrivateStorageEpoch(draftEpoch)) return false;
         meta?.onTargetChat?.(target.id);
         const result = await startSuperAgentTurn(target.id, turnPayload);
         applyChatSnapshot(result.conversation, false);
@@ -3627,7 +3622,7 @@ export function SuperAgentWorkspace({
   }, [availableRuntimes, agentsLoaded, selection.runtimeId, selection.engine, runtimesDir, t]);
 
   useEffect(() => {
-    if (!active || !pendingAutoSend || sending) return;
+    if (!active || !pendingAutoSend || sending || !isCurrentPrivateStorageEpoch(draftEpoch)) return;
     const { payload } = pendingAutoSend;
     const existingChatId = payload.existingChatId;
     const publishArtifactId = payload.attachments?.some(item => item.kind === 'game-project' && item.publishTarget && item.id === payload.initialArtifact?.projectId)
@@ -3740,7 +3735,7 @@ export function SuperAgentWorkspace({
     active, chatId, cloud, cloudGuest, loadFailed, pendingAutoSend, sending, agentsLoaded, agentDir, agents,
     runtimesDir, runtimesError, agentStatus.ready, activeChat, conversations, launchHostAgent,
     availableRuntimes, selection.runtimeId, selection.engine, selection.model, selection.reasoning,
-    turnModel, effectivePermissionMode, applyChatSnapshot, createChat, onChatIdChange, showToast, t,
+    turnModel, effectivePermissionMode, applyChatSnapshot, createChat, draftEpoch, onChatIdChange, showToast, t,
   ]);
 
   const [feedbackOpen, setFeedbackOpen] = useState(false);

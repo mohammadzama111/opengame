@@ -4,24 +4,12 @@ import { assetMediaUrl, assetVersion } from '../../../shared/asset-library';
 import type { Modality } from '../../../shared/gateway';
 import { DEFAULT_SUPER_AGENT_PREFERENCES, SUPER_AGENT_API } from '../../../shared/super-agent-shell';
 import type {
-  SuperAgentArtifact,
-  SuperAgentChat,
-  SuperAgentChatSummary,
-  SuperAgentEngine,
-  SuperAgentExternalHandoff,
-  SuperAgentExternalTaskSummary,
-  SuperAgentFeedbackReason,
-  SuperAgentFeedbackScene,
-  SuperAgentIntent,
-  SuperAgentInteractionTrack,
-  SuperAgentModeId,
-  SuperAgentPermissionMode,
-  SuperAgentPreferences,
-  SuperAgentResourceAttachment,
-  SuperAgentResourceCatalog,
-  SuperAgentTurnFeedback,
-  SuperAgentTurnFeedbackAction,
-  SuperAgentTurnInput,
+  SuperAgentArtifact, SuperAgentChat, SuperAgentChatSummary,
+  SuperAgentEngine, SuperAgentExternalHandoff, SuperAgentExternalTaskSummary,
+  SuperAgentFeedbackReason, SuperAgentFeedbackScene, SuperAgentIntent,
+  SuperAgentInteractionTrack, SuperAgentModeId, SuperAgentPermissionMode,
+  SuperAgentPreferences, SuperAgentResourceAttachment, SuperAgentResourceCatalog,
+  SuperAgentTurnFeedback, SuperAgentTurnFeedbackAction, SuperAgentTurnInput,
 } from '../../../shared/super-agent';
 import { applyChatPatch, type SuperAgentChatPatch } from '../../../shared/super-agent-stream';
 import { uploadLibraryAsset } from '../motion/assetClient';
@@ -29,7 +17,7 @@ import { createGameEventSource, gameFetch, gamePageHideHandler, onGameApiDispose
 import { AssetUploadError } from '../motion/assetUploadError';
 import { isClientCacheEnabled } from '../utils/clientCacheMode';
 import { getCachedCloudDisklessMode, isKnownCloudGuest, subscribeCloudDisklessMode } from '../utils/cloudRuntime';
-import { getPrivateCacheEpoch, getPrivateSwrIdentity, subscribePrivateCacheInvalidation } from '../motion/swrCache';
+import { getPrivateCacheEpoch, getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch, subscribePrivateCacheInvalidation } from '../motion/swrCache';
 import {
   ANNOTATION_PNG_MAX_BYTES,
   compressAnnotationPngDataUrl,
@@ -201,13 +189,19 @@ export function prefetchSuperAgentWorkspace(): void {
 
 async function saRequest<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
   const owner = synchronizeCacheOwner();
+  // Block late submissions and the older-server fallback turn even before the cache owner changes.
+  const writingChat = method !== 'GET' && path.startsWith('/chats');
+  const epoch = getPrivateStorageEpoch();
+  if (writingChat && !isCurrentPrivateStorageEpoch(epoch)) throw new DOMException('The active workspace changed.', 'AbortError');
   const response = await gameFetch(`${SUPER_AGENT_API}${path}`, {
     method,
     ...(signal ? { signal } : {}),
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   const text = await response.text();
-  if (owner !== superAgentCacheOwner()) throw new DOMException('The active workspace changed.', 'AbortError');
+  if (owner !== superAgentCacheOwner() || (writingChat && !isCurrentPrivateStorageEpoch(epoch))) {
+    throw new DOMException('The active workspace changed.', 'AbortError');
+  }
   let data: any = {};
   try {
     data = text ? JSON.parse(text) : {};

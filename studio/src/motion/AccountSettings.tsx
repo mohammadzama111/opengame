@@ -16,7 +16,7 @@ import { finishLaneLogout, markOdSilentSignInResolved, pendingGameLogout, resetO
 import { suppressOneTapAfterConfirmedLogout } from './googleOneTap';
 import { hadAuthenticatedSession, markAuthenticatedSession } from './authRecoveryStore';
 import { cancelHostedPopup, hostedPopupPending } from '../utils/hostedPopup';
-import { clearPrivateSwrCache, dispatchPrivateAccountChanged, getPrivateSwrIdentity, setPrivateSwrIdentity, subscribeRemoteAccountChange } from './swrCache';
+import { beginPrivateOwnerVerification, clearPrivateSwrCache, dispatchPrivateAccountChanged, isVerifyingPrivateOwner, getPrivateSwrIdentity, setPrivateSwrIdentity, subscribeRemoteAccountChange } from './swrCache';
 import { resetMotionTrackingIdentity } from './trackingIdentity';
 import type { V2Area, V2Page } from '../../../tracking/v2/enums.ts';
 import { trackV2ElementViewedWithEntryId } from './trackingV2';
@@ -599,6 +599,7 @@ function checkMergedSession(state: MergedSessionState, source: MergedSessionSour
   const rechecking = state === 'changed' && (pending || hostedAccountSummary?.state === 'signed-in' || hadAuthenticatedSession());
   pendingMergedSessionSignOut = state === 'signed_out' || rechecking
     ? { source: state === 'signed_out' ? source : null, consumed: false } : null;
+  beginPrivateOwnerVerification();
   rereadHostedAccount(state === 'signed_in');
   dispatchPrivateAccountChanged(false, true);
 }
@@ -730,27 +731,22 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
       || (stamp.isBilling && stamp.billingEpoch !== cloudBillingEpoch)
     ));
     try {
-      let value: CloudAccountSummary;
-      let rawForCache: CloudSummaryApiResponse | null = null;
-      let cacheAsBilling = false;
-      let silentSignedIn = false;
       const result = cloud ? await readHostedAccountSummaryWithRaw(billing, coalesce, knownGuest, stamp, pending) : null;
-      if (result) {
-        if (superseded()) return;
-        if (checkingLogout && result.account.state === 'signed-out') {
-          if (!result.confirmedGuest) { setError(true); return; }
-          confirmHostedLogout();
-          setError(false);
-          return result.account;
-        }
-        value = result.account;
-        rawForCache = result.raw;
-        cacheAsBilling = result.isBilling;
-        silentSignedIn = result.silentSignedIn;
-      } else {
-        value = await fetchAccountSummary({ billing, coalesce });
-      }
+      const value: CloudAccountSummary = result?.account ?? await fetchAccountSummary({ billing, coalesce });
       if (superseded()) return;
+      if (result && isVerifyingPrivateOwner() && !result.confirmedGuest && !privateAccountIdentity(value)) {
+        // An incomplete summary cannot unlock or discard the draft, or satisfy a retry.
+        invalidateCloudAccountSummary();
+        invalidateCloudBillingSummary();
+        setError(true);
+        return;
+      }
+      if (result && checkingLogout && value.state === 'signed-out') {
+        if (!result.confirmedGuest) { setError(true); return; }
+        confirmHostedLogout();
+        setError(false);
+        return value;
+      }
       syncAccountAttributionBoundary(value);
       setMotionSignedIn(value.state === 'signed-in');
       let identityChanged = false;
@@ -771,18 +767,18 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
       else setLocalAccount(value);
       setError(false);
       if (identityChanged) {
-        if (motionLaneEnabled() && value.state === 'signed-in' && rawForCache?.authenticated === true) {
+        if (motionLaneEnabled() && value.state === 'signed-in' && result?.raw?.authenticated === true) {
           resetOdSilentSignInAfterSignIn(pending, value.userId);
         }
         advanceHostedAccount();
         invalidateCloudAccountSummary();
         invalidateCloudBillingSummary();
-        if (rawForCache && value.state === 'signed-in') {
-          recordFreshCloudSummary(rawForCache, cacheAsBilling);
+        if (result?.raw && value.state === 'signed-in') {
+          recordFreshCloudSummary(result.raw, result.isBilling);
         }
         const event = new Event('motion:account-changed');
         verifiedSummaryEvents.add(event);
-        if (!silentSignedIn && previousHostedState === null && previousPrivateIdentity === null && !knownGuest && value.state === 'signed-in') {
+        if (!result?.silentSignedIn && previousHostedState === null && previousPrivateIdentity === null && !knownGuest && value.state === 'signed-in') {
           markInitialAccountHydrationEvent(event);
         }
         window.dispatchEvent(event);

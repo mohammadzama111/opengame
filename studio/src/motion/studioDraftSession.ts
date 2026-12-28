@@ -1,7 +1,7 @@
-import { CARRY_STUDIO_DRAFTS_KEY, STUDIO_DRAFT_OWNER_KEY as ownerKey } from '../../../shared/draft-carry';
+import { CARRY_GUEST_SEND_DRAFT_KEY, CARRY_PENDING_DRAFT_KEY, CARRY_STUDIO_DRAFTS_KEY, STUDIO_DRAFT_OWNER_KEY as ownerKey } from '../../../shared/draft-carry';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { PRIVATE_SCOPE_STORAGE_KEY, STUDIO_LOGOUT_REVISION } from './privateAccountStorage';
-import { getPrivateSwrIdentity, subscribePrivateStorageInvalidation } from './swrCache';
+import { getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch, subscribePrivateStorageInvalidation } from './swrCache';
 
 export const STUDIO_DRAFTS_STORAGE_KEY = CARRY_STUDIO_DRAFTS_KEY;
 export const GUEST_STUDIO_AUTOSUBMIT_KEY = 'om:guest-studio-autosubmit';
@@ -42,6 +42,7 @@ function discardSession(storage: Storage) {
 
 /** Also check ownership on cold loads, when the previous document missed storage events. */
 export function studioSessionStorage(): Storage | null {
+  if (!isCurrentPrivateStorageEpoch(getPrivateStorageEpoch())) return null;
   const storage = safeSessionStorage();
   if (!storage) return null;
   const shared = safeLocalStorage();
@@ -66,7 +67,11 @@ export function bindStudioStorage(storage: Storage, shared: Storage | null, scop
 function retireStudioDrafts() {
   try {
     const storage = safeSessionStorage();
-    if (storage) discardSession(storage);
+    if (storage) {
+      discardSession(storage);
+      removeStoredValue(storage, CARRY_GUEST_SEND_DRAFT_KEY);
+      removeStoredValue(storage, CARRY_PENDING_DRAFT_KEY);
+    }
   } finally {
     for (const listener of listeners) listener();
   }

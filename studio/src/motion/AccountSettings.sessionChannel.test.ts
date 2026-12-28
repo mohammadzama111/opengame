@@ -34,13 +34,15 @@ vi.mock('./entitlementModalBus', async importOriginal => ({
   isCloudWebMode: () => true,
 }));
 
+import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { OD_SILENT_SIGNIN_OPT_OUT_KEY } from './odSilentSignIn';
 import { ONETAP_SUPPRESSED_ONCE_KEY } from './googleOneTap';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { resetAccountSummaryCacheForTest, useAccountSummary } from './AccountSettings';
-import { hadAuthenticatedSession, markAuthenticatedSession } from './authRecoveryStore';
-import { getPrivateAccountLeaveEpoch, getPrivateSwrIdentity, setPrivateSwrIdentity } from './swrCache';
+import { hadAuthenticatedSession, markAuthenticatedSession, readPersistedStudioDrafts, savePersistedStudioDraft, STUDIO_DRAFTS_STORAGE_KEY } from './authRecoveryStore';
+import { useOwnerVerification } from './useStudioDraftBoundary';
+import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch, isVerifyingPrivateOwner, setPrivateSwrIdentity } from './swrCache';
 import { OD_SESSION_CHANNEL_NAME, resetOdSessionChannelForTest } from './odSessionChannel';
 
 afterAll(() => {
@@ -214,6 +216,63 @@ async function mountAccount() {
   return { host, root };
 }
 
+it.each(['same owner', 'workspace switch', 'account switch', 'logout', 'network failure', 'missing identity'])(
+  'blocks draft access and late writes until a session notice is verified (%s)', async result => {
+    resetAccountSummaryCacheForTest();
+    setCachedCloudDisklessMode(true);
+    hooks.request.mockReset().mockResolvedValue(signedIn);
+    const site = new BroadcastChannel(OD_SESSION_CHANNEL_NAME);
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const Consumer = () => {
+      const { refresh } = useAccountSummary();
+      return useOwnerVerification(refresh) ? 'checking' : 'ready';
+    };
+    try {
+      await act(async () => root.render(createElement(Consumer)));
+      const epoch = getPrivateStorageEpoch();
+      savePersistedStudioDraft('motion', { prompt: 'unsent' });
+      const original = safeSessionStorage()!.getItem(STUDIO_DRAFTS_STORAGE_KEY);
+      expect(original).toContain('unsent');
+      const response = deferred<unknown>();
+      hooks.request.mockReturnValue(response.promise);
+      await act(async () => {
+        site.postMessage({ type: 'od-session-changed', source: 'cloud', reason: 'switch' });
+        await settle();
+      });
+      expect(host.textContent).toBe('checking');
+      expect(isCurrentPrivateStorageEpoch(epoch)).toBe(false);
+      expect(readPersistedStudioDrafts()).toEqual({});
+      savePersistedStudioDraft('motion', { prompt: 'late write' });
+      expect(safeSessionStorage()!.getItem(STUDIO_DRAFTS_STORAGE_KEY)).toBe(original);
+      await act(async () => {
+        if (result === 'network failure') response.resolve(Promise.reject(new Error('Offline')));
+        else if (result === 'missing identity') response.resolve({ authenticated: true, user: {} });
+        else if (result === 'workspace switch') response.resolve({ ...signedIn, activeWorkspace: { id: 'changed' } });
+        else if (result === 'account switch') response.resolve({ authenticated: true, user: { id: 'other' } });
+        else response.resolve(result === 'logout' ? { authenticated: false } : signedIn);
+      });
+      if (result === 'network failure' || result === 'missing identity') {
+        expect(host.textContent).toBe('checking');
+        expect(isCurrentPrivateStorageEpoch(epoch)).toBe(false);
+        expect(safeSessionStorage()!.getItem(STUDIO_DRAFTS_STORAGE_KEY)).toBe(original);
+        hooks.request.mockResolvedValue(signedIn);
+        await act(async () => { simulateBrowserEvent(window, new Event('online')); });
+      }
+      const kept = ['same owner', 'network failure', 'missing identity'].includes(result);
+      expect(host.textContent).toBe('ready');
+      expect(isCurrentPrivateStorageEpoch(epoch)).toBe(kept);
+      expect(readPersistedStudioDrafts().motion?.prompt).toBe(kept ? 'unsent' : undefined);
+    } finally {
+      site.close();
+      act(() => root.unmount());
+      setPrivateSwrIdentity(null);
+      resetAccountSummaryCacheForTest();
+      safeLocalStorage()!.removeItem(OD_SILENT_SIGNIN_OPT_OUT_KEY);
+    }
+  },
+);
+
 it.each(['same owner', 'failure', 'switch', 'logout'])('keeps drafts until changed is verified (%s)', async result => {
   const { host, root } = await mountAccount();
   const consoleTab = new BroadcastChannel('od-auth-session');
@@ -226,6 +285,7 @@ it.each(['same owner', 'failure', 'switch', 'logout'])('keeps drafts until chang
     hooks.request.mockImplementation(() => response.promise);
     await act(async () => { consoleTab.postMessage('changed'); await settle(); });
     expect(host.textContent).toBe('');
+    expect(isVerifyingPrivateOwner()).toBe(true);
     expect(getPrivateSwrIdentity()).toBe('u1:default');
     expect(storage.getItem(draft)).toBe('unsent');
     expect(getPrivateAccountLeaveEpoch()).toBe(epoch);
