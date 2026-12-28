@@ -1,8 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { supportsDramaFrame } from '../../../shared/drama-ad-video';
-import type { Model } from '../../../shared/gateway';
+import { isModelRunnableOnProvider, requiresImageSignupGrant, type Model } from '../../../shared/gateway';
 import { usesInputImageRatio } from '../../../shared/generation-options';
-import { activeSignupGrant } from '../../../shared/signup-grant';
 import {
   DRAMA_AD_MODEL_PRESETS,
   findDramaAdModelPreset,
@@ -11,14 +10,11 @@ import {
 } from '../../../shared/workflow-apps';
 import type { SelectOption } from '../components/ui/Select';
 import { useI18n } from '../i18n/I18n';
-import type { CloudAccountSummary } from '../motion/AccountSettings';
 import { newCampaignEntryId } from '../motion/campaignAttribution';
 import { guestMediaCatalog } from '../motion/guestMediaCatalog';
 import {
   generationAccountPrompt,
-  hasIncludedMediaAccess,
   isUnifiedCloudGateway,
-  openDesignImageModelTier,
 } from '../motion/imageMenuModels';
 import { openBalanceGate } from '../motion/monetization/monetizationGateBus';
 import { useMediaCatalog } from '../motion/useMediaCatalog';
@@ -31,7 +27,6 @@ import {
 } from './dramaAdHelpers';
 
 export function useDramaAdModels(
-  account: CloudAccountSummary | null,
   bootstrapPresets: readonly DramaAdModelPreset[] | undefined,
   clips: readonly { readonly durationSec: number }[],
 ) {
@@ -44,42 +39,44 @@ export function useDramaAdModels(
   const catalogProviders = useMemo(() => catalog?.status.providers ?? [], [catalog]);
   const unifiedCloudOnly = useMemo(() => isUnifiedCloudGateway(catalogProviders), [catalogProviders]);
   const accountPrompt = useMemo(() => generationAccountPrompt(catalogProviders), [catalogProviders]);
-  const activeGrant = useMemo(() => {
-    const grant = account?.state === 'signed-in' && !account.billingUnavailable ? account.signupGrantUsage : undefined;
-    return hasIncludedMediaAccess(catalogProviders) ? undefined : activeSignupGrant(grant);
-  }, [account, catalogProviders]);
-
   const previewCatalogNeeded = useMemo(() => {
     const primaryProvider = catalogProviders[0];
     return Boolean(
       catalog?.mode === 'opendesign' &&
         unifiedCloudOnly &&
         primaryProvider?.mediaEntitlement === 'not-included' &&
-        !primaryProvider.hasBalance &&
-        (primaryProvider.plan === 'free' || primaryProvider.plan === 'go'),
+        !primaryProvider.hasBalance,
     );
   }, [catalog?.mode, catalogProviders, unifiedCloudOnly]);
 
-  const liveImageModels = useMemo(
+  const catalogImages = useMemo(
     () => (catalog?.models ?? []).filter((m) => m.modality === 'image'),
     [catalog?.models],
   );
+  // Web workflow jobs do not request signup funding. Keep grant-only rows
+  // visible, but never select them over a runnable ordinary catalog route.
+  const liveImageModels = useMemo(() => catalogImages.filter(model => {
+    const provider = catalogProviders.find(item => item.id === model.provider);
+    if (!provider || !isModelRunnableOnProvider(model, catalogProviders)) return false;
+    return !unifiedCloudOnly || !requiresImageSignupGrant(model, provider);
+  }), [catalogImages, catalogProviders, unifiedCloudOnly]);
   const liveVideoModels = useMemo(
     () => (catalog?.models ?? []).filter((m) => m.modality === 'video'),
     [catalog?.models],
   );
   const pickerImageModels = useMemo(() => {
-    if (!previewCatalogNeeded) return liveImageModels;
-    const liveIds = new Set(liveImageModels.map((m) => m.id));
+    if (!previewCatalogNeeded) return catalogImages;
+    const liveIds = new Set(catalogImages.map((m) => m.id));
     const previews = guestMediaCatalog.models.filter((m) => m.modality === 'image' && !liveIds.has(m.id));
-    return [...liveImageModels, ...previews];
-  }, [liveImageModels, previewCatalogNeeded]);
+    return [...catalogImages, ...previews];
+  }, [catalogImages, previewCatalogNeeded]);
   const catalogVideoModels = useMemo(() => {
-    if (!previewCatalogNeeded) return liveVideoModels;
+    const plan = catalogProviders[0]?.plan;
+    if (!previewCatalogNeeded || (plan !== 'free' && plan !== 'go')) return liveVideoModels;
     const liveIds = new Set(liveVideoModels.map((m) => m.id));
     const previews = guestMediaCatalog.models.filter((m) => m.modality === 'video' && !liveIds.has(m.id));
     return [...liveVideoModels, ...previews];
-  }, [liveVideoModels, previewCatalogNeeded]);
+  }, [liveVideoModels, previewCatalogNeeded, catalogProviders]);
   const pickerVideoModels = useMemo(() => {
     const compatible = catalogVideoModels.filter(model => supportsDramaFrame(model));
     // An empty picker falls back to static presets. Keep an incompatible-only
@@ -88,18 +85,21 @@ export function useDramaAdModels(
   }, [catalogVideoModels]);
 
   const selectedImageModel = useMemo(
-    () => pickPreferredCatalogModel(pickerImageModels, catalogProviders, PREFERRED_IMAGE_MODEL_IDS, selectedImageModelId),
-    [pickerImageModels, catalogProviders, selectedImageModelId],
+    () => pickPreferredCatalogModel(
+      !selectedImageModelId && liveImageModels.length ? liveImageModels : pickerImageModels,
+      catalogProviders, PREFERRED_IMAGE_MODEL_IDS, selectedImageModelId,
+    ),
+    [liveImageModels, pickerImageModels, catalogProviders, selectedImageModelId],
   );
   const selectedVideoModel = useMemo(
     () => pickPreferredCatalogModel(pickerVideoModels, catalogProviders, PREFERRED_VIDEO_MODEL_IDS, selectedVideoModelId, clips),
     [pickerVideoModels, catalogProviders, selectedVideoModelId, clips],
   );
 
-  const openLockedModelGate = useCallback((lockedModel: Model, modality: 'image' | 'video') => {
+  const openLockedModelGate = useCallback((_lockedModel: Model, modality: 'image' | 'video') => {
     openBalanceGate({
       reason: 'plan_not_included',
-      requiredPlan: openDesignImageModelTier(lockedModel) === 'pro' ? 'pro' : 'plus',
+      requiredPlan: modality === 'video' ? 'plus' : undefined,
       pageName: 'creative_studio',
       studioId: 'motion',
       modality,
@@ -158,7 +158,6 @@ export function useDramaAdModels(
     catalogProviders,
     unifiedCloudOnly,
     accountPrompt,
-    activeGrant,
     previewCatalogNeeded,
     liveImageModels,
     liveVideoModels,
