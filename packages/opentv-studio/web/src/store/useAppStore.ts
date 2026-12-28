@@ -20,6 +20,7 @@ import { createStore, useStore, type StoreApi } from 'zustand';
 import { hasConnectionContent, markConnectionChanges } from './canvasRegeneration';
 import { canvasPersistence, matchesSavedCanvas } from './canvasPersistence';
 import { recoveryFields, type CanvasDraft, type DraftKey } from './canvasDrafts';
+import { watchCanvasCache, withoutCanvases } from './canvasCache';
 import { hasUnconfirmedNodes, rememberCanvasBase } from './canvasBase';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
@@ -28,7 +29,7 @@ import {
   sessionBelongsToCanvas,
   summarizeAgentSession,
 } from '@shared/agent-session-utils';
-import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
+import { defaultAgentId, normalizeAgentId, selectableAgents } from '@shared/agent-selection';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import {
   AGENT_SKILL_TAG,
@@ -74,7 +75,6 @@ import type {
   AccountStatus,
   AgentExecutionMode,
   AgentExplicitSettings,
-  AgentFollowUpMode,
   AgentMessage,
   AgentPermissionMode,
   AgentSession,
@@ -1396,8 +1396,8 @@ function createAppStore(
     if (signal.aborted || deletingCanvases.has(key)) return;
     if (hasUnsavedChanges(key)) return deferRefresh(projectId, canvasId, canvas.revision);
     const current = store.getState().canvases[key];
-    if (current && canvas.updatedAt < current.updatedAt) return;
-    if (isCloud() && current?.revision && canvas.revision && BigInt(canvas.revision) < BigInt(current.revision)) return;
+    if (!current || canvas.updatedAt < current.updatedAt) return;
+    if (isCloud() && current.revision && canvas.revision && BigInt(canvas.revision) < BigInt(current.revision)) return;
     rememberCanvasBase(undefined, canvas);
     store.setState(state => ({
       canvases: { ...state.canvases, [key]: canvas },
@@ -1415,6 +1415,7 @@ function createAppStore(
     const key = canvasKey(projectId, canvasId);
     if (hasUnsavedChanges(key)) return deferRefresh(projectId, canvasId);
     const original = store.getState().canvases[key];
+    if (!original) return;
     void api.getCanvas(projectId, canvasId).then(canvas => {
       if (store.getState().canvases[key] === original && !hasUnsavedChanges(key)) {
         if (discard) {
@@ -1492,6 +1493,7 @@ function createAppStore(
   let templatesRequest = 0;
   const takeSelectionSeqByNode = new Map<string, number>();
   const mediaHealthSeq = new Map<string, number>();
+  let nextHealthSeq = 0;
   const hasCanvasMediaRef = (doc?: CanvasDocument) =>
     Boolean(
       doc &&
@@ -1512,7 +1514,7 @@ function createAppStore(
     postCanvas: boolean,
   ): Promise<{ seq: number; health: MediaHealthMap | undefined }> {
     const key = canvasKey(projectId, canvasId);
-    const seq = (mediaHealthSeq.get(key) ?? 0) + 1;
+    const seq = ++nextHealthSeq;
     mediaHealthSeq.set(key, seq);
     if (signal.aborted || (doc && !hasCanvasMediaRef(doc))) return { seq, health: {} };
     try {
@@ -2247,7 +2249,7 @@ function createAppStore(
         project.activeCanvasId ?? canvases?.[0]?.id ?? project.canvases?.[0]?.id ?? 'canvas-1';
       let targetCanvasId = canvasId ?? fallbackCanvasId;
 
-      const canvasMap = { ...get().canvases };
+      const canvasMap: Record<string, CanvasDocument> = {};
       for (const c of canvases ?? []) canvasMap[canvasKey(projectId, c.id)] = c;
       if (activeCanvas) canvasMap[canvasKey(projectId, activeCanvas.id)] = activeCanvas;
 
@@ -2289,7 +2291,7 @@ function createAppStore(
           activeProjectId: projectId,
           activeCanvasId: targetCanvasId,
           viewMode: 'canvas',
-          canvases: canvasMap,
+          canvases: { ...state.canvases, ...canvasMap },
           canvasMediaHealth: { ...state.canvasMediaHealth, [key]: {} },
           selectedNodeId: null,
           selectedNodeIds: [],
@@ -2658,24 +2660,12 @@ function createAppStore(
       const nextCid = project.activeCanvasId ?? project.canvases?.[0]?.id ?? null;
       const wasActive = get().activeProjectId === projectId && get().activeCanvasId === canvasId;
       set((state) => {
-        const nextMap = { ...state.canvases };
-        delete nextMap[key];
         const nextActiveSessions = { ...state.activeSessionId };
         delete nextActiveSessions[key];
-        const nextHistoryPast = { ...state.historyPast };
-        delete nextHistoryPast[key];
-        const nextHistoryFuture = { ...state.historyFuture };
-        delete nextHistoryFuture[key];
-        const nextMediaHealth = { ...state.canvasMediaHealth };
-        delete nextMediaHealth[key];
-        mediaHealthSeq.delete(key);
         return {
           projects: state.projects.map((p) => (p.id === projectId ? project : p)),
-          canvases: nextMap,
-          canvasMediaHealth: nextMediaHealth,
+          ...withoutCanvases(state, [key], mediaHealthSeq),
           activeSessionId: nextActiveSessions,
-          historyPast: nextHistoryPast,
-          historyFuture: nextHistoryFuture,
           activeCanvasId: wasActive ? nextCid : state.activeCanvasId,
         };
       });
@@ -2900,7 +2890,7 @@ function createAppStore(
       position,
       data: {
         ...defaults,
-        ...(opts?.data ?? {}),
+        ...opts?.data,
         nodeType,
       },
     };
@@ -5420,8 +5410,9 @@ function createAppStore(
       if (!state.activeProjectId) return;
       void state.loadSessions(state.activeProjectId);
       const projectId = state.activeProjectId;
-      if (isCloud() && state.activeCanvasId) refreshRemoteCanvas(projectId, state.activeCanvasId);
+      if (state.activeCanvasId) refreshRemoteCanvas(projectId, state.activeCanvasId);
       void state.refreshProjectJobs(projectId);
+      void state.refreshProjectAssets(projectId);
       return;
     }
     if (event.type === 'project:updated') {
@@ -5648,6 +5639,7 @@ function createAppStore(
   },
 }));
 
+  watchCanvasCache(store, mediaHealthSeq, signal);
   store.subscribe((state, previous) => {
     if (receive && (state.activeCanvasId !== previous.activeCanvasId || state.activeProjectId !== previous.activeProjectId ||
         state.route !== previous.route || state.viewMode !== previous.viewMode)) {

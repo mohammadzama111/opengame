@@ -24,6 +24,7 @@ import {
   initCloudBrowserObservability,
   setCloudObservabilityContext,
 } from './observability/cloudSentry';
+import { syncHostVisibility } from './utils/pageVisibility';
 import { isStudioEmbed } from './utils/studioEmbed';
 import { queueHostFocusRequest } from './utils/remoteCanvasFocus';
 
@@ -91,6 +92,8 @@ function startApp() {
         return;
       }
       if (data.type !== 'opentv:host-sync' || event.source !== window.parent) return;
+      // The ready handshake may finish before the lazy routes subscribe.
+      syncHostVisibility(event);
       if (data.theme === 'light' || data.theme === 'dark') {
         useAppStore.getState().setTheme(data.theme);
       }

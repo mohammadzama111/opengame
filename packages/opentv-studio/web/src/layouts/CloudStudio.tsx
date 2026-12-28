@@ -18,7 +18,7 @@ export function CloudStudio() {
       ? undefined
       : subscribeEvents((event: AppEvent) => {
           handleAppEvent(event);
-        })
+        }, null, { pauseWhenHidden: true })
   ), [guest, handleAppEvent]);
 
   const privateGuestRoute =

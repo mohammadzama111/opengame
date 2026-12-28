@@ -14,6 +14,7 @@ import { selectTextModels } from '../platform/models';
 import { trackUiClick } from '../tracking/tracert';
 import { resolveCloudSelectionBatch } from './cloudBatchSelection';
 import { runInputTarget } from './runInputTarget';
+import { cloudVideoCheck, videoRecoveryNotice } from './videoRecovery';
 import type { WorkflowErrors } from './runPreflight';
 import { collectRetryableFailedNodeIds, projectCanvasTaskState } from './taskQueueEngine';
 import { canvasKey, isCloudWorkspaceReadOnly, linkBilling, type AppState } from './useAppStore';
@@ -772,6 +773,13 @@ export async function recoverVideoOrder(
   const copy = (await import('../i18n/video-orders')).videoOrders[get().locale];
   try {
     const result = await api.recoverVideoOrder(project.id, order?.id ?? orderId);
+    const original = cloudVideoCheck(job) ?? order;
+    const notice = original && !result.recovering && !result.settled
+      && videoRecoveryNotice(getTranslations(get().locale).videoRecovery, result, original);
+    if (notice) {
+      get().pushToast(notice, 'warning');
+      return;
+    }
     if (result.canvas) {
       applyRemoteCanvas(project.id, canvasId, result.canvas);
       void get().refreshProjectAssets(project.id);
@@ -781,7 +789,7 @@ export async function recoverVideoOrder(
     } else if (result.status === 'running' || result.status === 'queued') {
       get().pushToast(result.recovering || result.settled ? copy.recoveringTransfer : copy.processing, 'info');
       void get().refreshProjectJobs(project.id);
-    } else if (result.status === 'failed') {
+    } else if (result.status === 'failed' || result.status === 'cancelled') {
       get().pushToast(copy.failed, 'warning');
     } else {
       get().pushToast(copy.recovered, 'success');

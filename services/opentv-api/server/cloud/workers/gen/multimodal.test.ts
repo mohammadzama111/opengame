@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import type { Pool } from 'pg';
 import { media as createPilotMedia, normalizeCloudMediaModel } from '../../pilot/media.ts';
@@ -14,8 +14,8 @@ import { metrics } from '../../metrics.ts';
 import { computeConcurrencyRetryDelayMs, dispatch, submitVideo, inspectDue, recoverStaleEditorHandoffs, type Services } from './orders.ts';
 import { guardApiRequests } from '../../../request-guard.ts';
 import { buildCloudVideoBody, orderKey, planSteps, type Plan } from './plan.ts';
-import { advance, type ReleaseSlotOptions, type SlotAcquisitionResult, type Transport } from './queue.ts';
-import { writeNodeFailure } from './media.ts';
+import { advance, CONCURRENCY_PACE_TTL_MS, transport, type ReleaseSlotOptions, type SlotAcquisitionResult, type Transport } from './queue.ts';
+import { media as createMedia, writeNodeFailure } from './media.ts';
 
 describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', () => {
   it('plans image, video, audio (speech & music), and text steps with opendesign: prefix stripped and DAG dependencies preserved', () => {
@@ -298,7 +298,7 @@ describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', 
     const services: Services = {
       bus,
       media: {
-        async cancel() {},
+        async cancel() { return 'cancelled'; },
         async save() { return { sha: 'a'.repeat(64), size: 100 }; },
         async saveUrl(_actor, url) { savedUrls.push(url); return { sha: 'b'.repeat(64), size: 2048 }; },
         async saveBytes(_actor, bytes, ct) { savedBytes.push(`${ct}:${bytes.byteLength}`); return { sha: 'c'.repeat(64), size: bytes.byteLength }; },
@@ -780,7 +780,7 @@ describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', 
     const services = {
       bus,
       media: {
-        cancel: async () => {},
+        cancel: async () => 'cancelled' as const,
         save: async () => ({ sha: 'a'.repeat(64), size: 3 }),
         saveBytes: async () => ({ sha: 'b'.repeat(64), size: 3 }),
       },
@@ -1002,7 +1002,7 @@ describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', 
         enqueueMedia: async (job: unknown) => { mediaJobs.push(job); },
       } as Transport,
       media: {
-        cancel: async () => {},
+        cancel: async () => 'cancelled' as const,
         save: async () => ({ sha: 'a'.repeat(64), size: 3 }),
         saveBytes: async () => ({ sha: 'b'.repeat(64), size: 3 }),
         readAsset: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), contentType: 'image/png' }),
@@ -1101,6 +1101,9 @@ describe('OPEND-8361 generation recovery', () => {
       status: 'queued', modality, uncertain_ms: 0, quote_id: null, execution_id: null,
     };
     const plan: Plan = { sessionHash: 'hash', steps: [{ nodeId: 'node', body: '{}', parents: [], modality }] };
+    const dependents: Array<{ id: string; nodeId: string; status: string }> = [];
+    const assets: unknown[][] = [];
+    const takes: unknown[] = [];
     const outputs: string[] = [];
     const canvas = { exists: true, committedAsset: false };
     let originalJob = { ...job };
@@ -1110,16 +1113,32 @@ describe('OPEND-8361 generation recovery', () => {
         if (sql.includes('INSERT INTO tv_project_assets')) canvas.committedAsset = true;
         if (sql === 'ROLLBACK') canvas.committedAsset = false;
         if (sql === 'ROLLBACK') Object.assign(job, originalJob);
+        if (sql.includes('WITH due AS') && ['failed', 'succeeded', 'cancelled'].includes(order.status)) {
+          return { rows: [], rowCount: 0 };
+        }
         if (sql.includes('FROM tv_video_orders o JOIN tv_jobs j') || sql.includes('WITH due AS')) {
-          return { rows: [{ ...order }], rowCount: 1 };
+          return { rows: [{ ...order, prior_error_code: job.errorCode }], rowCount: 1 };
+        }
+        if (sql.includes('INSERT INTO tv_video_orders') || sql.includes('SELECT count(*)::int AS attempts')) {
+          assert.fail('unexpected attempt to rotate the idempotency key');
         }
         if (sql.includes('AND node_id=ANY')) return { rows: [], rowCount: 0 };
         if (sql.includes('SELECT auth_user_id,app_user_id')) return { rows: [{ auth_user_id: 'user', app_user_id: 'app' }] };
+        if (sql.includes('SELECT j.job_id AS id') && sql.includes('j.run_id=$2')) return { rows: [{ ...job }, ...dependents] };
         if (sql.includes('SELECT status FROM tv_jobs') || sql.includes('SELECT j.job_id AS id')) return { rows: [{ ...job }] };
+        if (sql.includes('INSERT INTO tv_project_assets')) assets.push(args);
+        if (sql.includes("jsonb_build_object('takes'")) takes.push(args[4]);
         if (sql.includes("UPDATE tv_jobs SET status='submitting'")) job.status = 'submitting';
         if (sql.includes("UPDATE tv_video_orders SET status='submitting'")) {
           assert.equal(args[1], modality);
           order.status = 'submitting';
+        }
+        if (sql.includes('UPDATE tv_video_orders SET status=$2, task_id=$3')) {
+          Object.assign(order, { status: args[1], task_id: args[2] });
+        }
+        if (sql.includes('UPDATE tv_video_orders o SET task_id=$2')) {
+          Object.assign(order, { task_id: args[1], status: args[2] });
+          Object.assign(job, { status: 'running', errorCode: null, errorMessage: null });
         }
         if (sql.includes('UPDATE tv_jobs SET status=$3, error_code')) {
           Object.assign(job, { status: args[2], errorCode: args[3], errorMessage: args[4] });
@@ -1143,23 +1162,127 @@ describe('OPEND-8361 generation recovery', () => {
     const bus = {
       load: async () => plan, reserve: async () => true, release: async () => 1, enqueue: async () => {},
       client: { publish: async () => 1 },
+      queue: { remove: async () => 1 },
     } as unknown as Transport;
     const services = { bus, media: { saveBytes: async () => ({ sha: 'a'.repeat(64), size: 3 }) } } as unknown as Services;
     const calls: string[] = [];
+    const requests: Array<[string | undefined, string | null]> = [];
     const api = (reply: () => Response) => ({
-      ...createAmr({ AMR_API_INTERNAL_URL: 'https://amr.test', AMR_INTERNAL_TOKEN: 'token' }, async input => {
+      ...createAmr({ AMR_API_INTERNAL_URL: 'https://amr.test', AMR_INTERNAL_TOKEN: 'token' }, async (input, init) => {
+        requests.push([init?.method, new Headers(init?.headers).get('idempotency-key')]);
         calls.push(String(input));
         return reply();
       }),
       membership: async () => ({ workspaceId: 'ws', memberId: 'member', role: 'member', appUserId: 'app', writable: true }),
     });
     return {
-      job, order, outputs, calls, bus, canvas, db, plan, ticket,
+      job, order, outputs, calls, requests, bus, canvas, db, plan, ticket, services, api, dependents, assets, takes,
       send: (reply: () => Response) => dispatch(db, api(reply), services, ticket),
       inspect: (reply: () => Response) => inspectDue(db, api(reply), services),
       advance: () => advance(db, bus, 'ws', 'run'),
     };
   }
+
+  for (const outcome of ['succeeded', 'failed', 'cancelled', 'exception'] as const) {
+    it(`renews a slow video slot beyond 180s and stops on ${outcome}`, async t => {
+      t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1_700_000_000_000 });
+      const clear = t.mock.method(globalThis, 'clearInterval');
+      const f = fixture('video');
+      const errors: string[] = [];
+      f.services.onError = (_error, feature) => errors.push(feature);
+      let expires = Date.now() + CONCURRENCY_PACE_TTL_MS;
+      let renewals = 0;
+      let releases = 0;
+      f.bus.renewSlot = async (ws, job, modality, owner) => {
+        assert.deepEqual([ws, job, modality, owner], ['ws', 'job', 'video', 'key']);
+        if (++renewals === 2) throw new Error('temporary Redis outage');
+        expires = Date.now() + CONCURRENCY_PACE_TTL_MS;
+        return true;
+      };
+      f.bus.release = async (_ws, _job, options) => {
+        assert.equal(options?.owner, 'key');
+        releases++;
+        return 1;
+      };
+      const slow = async () => {
+        for (let i = 0; i < 36; i++) {
+          t.mock.timers.tick(20_000);
+          await Promise.resolve();
+          assert.ok(Date.now() < expires);
+        }
+      };
+      const api = f.api(() => Response.json({ task_id: 'task', status: outcome }));
+      if (outcome === 'exception') {
+        f.db.connect = async () => {
+          await slow();
+          throw new Error('claim failed');
+        };
+        await assert.rejects(dispatch(f.db, api, f.services, f.ticket), /claim failed/);
+      } else {
+        f.order.task_id = 'task';
+        f.order.status = f.job.status = outcome === 'cancelled' ? 'cancelling' : 'running';
+        f.services.media.cancel = async () => {
+          await slow();
+          return 'cancelled';
+        };
+        f.services.media.save = async () => ({ sha: 'a'.repeat(64), size: 10 });
+        api.inspect = async () => {
+          assert.notEqual(outcome, 'cancelled', 'a confirmed cancellation stops inspection');
+          await slow();
+          return Response.json({ task_id: 'task', status: outcome });
+        };
+        await inspectDue(f.db, api, f.services);
+        assert.equal(f.job.status, outcome);
+      }
+      assert.deepEqual(errors, ['renew-slot']);
+      assert.equal(releases, 1);
+      assert.equal(clear.mock.callCount(), 1);
+      assert.equal(renewals, 36);
+      t.mock.timers.tick(360_000);
+      assert.equal(renewals, 36);
+    });
+  }
+
+  it('releases a queued slot if cancellation wins during membership validation', async t => {
+    const f = fixture('video');
+    const release = t.mock.method(f.bus, 'release');
+    const api: Amr = {
+      ...f.api(() => { throw new Error('unexpected submit'); }),
+      membership: async () => {
+        f.job.status = 'cancelled';
+        return null;
+      },
+    };
+    await dispatch(f.db, api, f.services, f.ticket);
+    assert.equal(f.job.status, 'cancelled');
+    assert.equal(release.mock.callCount(), 1);
+    assert.equal(f.calls.length, 0);
+  });
+
+  it('does not overlap pending heartbeats or mask a dispatch exception when Redis is unavailable', async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const f = fixture('video');
+    const errors: string[] = [];
+    f.services.onError = (_error, feature) => errors.push(feature);
+    const renewal = Promise.withResolvers<boolean>();
+    let calls = 0;
+    f.bus.renewSlot = () => {
+      calls++;
+      return renewal.promise;
+    };
+    f.bus.release = async () => { throw new Error('Redis offline'); };
+    const api = f.api(() => Response.json({}));
+    api.membership = async () => {
+      t.mock.timers.tick(60_000);
+      throw new Error('membership failed');
+    };
+    await assert.rejects(dispatch(f.db, api, f.services, f.ticket), /membership failed/);
+    renewal.reject(new Error('Redis offline'));
+    await Promise.resolve();
+    t.mock.timers.tick(180_000);
+    assert.equal(calls, 1);
+    assert.deepEqual(errors, ['release-slot', 'renew-slot']);
+  });
 
   it('honors execution-only confirmations in submitVideo and keeps legacy retries without either identifier', async () => {
     for (const executionId of ['run', undefined]) {
@@ -1699,7 +1822,7 @@ describe('OPEND-8361 generation recovery', () => {
       },
       media: {
         save: async () => ({ sha256: '0'.repeat(64), assetId: 'a1' }),
-        cancel: async () => {},
+        cancel: async () => 'cancelled' as const,
       },
     } as unknown as Services;
 
@@ -1865,7 +1988,7 @@ describe('OPEND-8361 generation recovery', () => {
       {
         bus: f.bus,
         media: {
-          cancel: async () => {},
+          cancel: async () => 'cancelled' as const,
           save: async () => ({ sha: 'a'.repeat(64), size: 14 }),
           saveBytes: async (_actor, bytes) => {
             savedBlobs.push(bytes.byteLength);
@@ -1883,38 +2006,169 @@ describe('OPEND-8361 generation recovery', () => {
     assert.equal(f.job.status, 'succeeded');
   });
 
-  it('recovers task_id from HTTP 409 request_state_unknown, tracks submitted body SHA for receipts, and exits 404 video_submission_not_found cleanly', async () => {
-    // 1. HTTP 409 request_state_unknown containing task_id immediately binds task_id & transitions to running
-    const boundTaskIds: string[] = [];
-    const f409 = fixture('video');
-    const db409 = {
-      query: async (sql: string, args: unknown[] = []) => {
-        if (sql.includes('FROM tv_video_orders o JOIN tv_jobs j')) return { rows: [{ ...f409.order }], rowCount: 1 };
-        if (sql.includes('SELECT auth_user_id,app_user_id')) return { rows: [{ auth_user_id: 'user', app_user_id: 'app' }], rowCount: 1 };
-        if (sql.includes("UPDATE tv_jobs SET status='submitting'")) { f409.job.status = 'submitting'; return { rows: [{ job_id: 'job' }], rowCount: 1 }; }
-        if (sql.includes("UPDATE tv_video_orders SET status='submitting'")) { f409.order.status = 'submitting'; return { rows: [], rowCount: 1 }; }
-        if (sql.includes('UPDATE tv_video_orders o SET task_id=$2')) {
-          boundTaskIds.push(String(args[1]));
-          f409.order.task_id = String(args[1]);
-          f409.job.status = 'running';
-          return { rows: [], rowCount: 1 };
-        }
-        if (sql.includes('SELECT j.job_id AS id')) return { rows: [{ ...f409.job }], rowCount: 1 };
-        return { rows: [], rowCount: 1 };
-      },
-      connect: async () => ({ query: (sql: string, args?: unknown[]) => db409.query(sql, args), release: () => {} }),
-    } as unknown as Pool;
-    const api409 = {
-      ...createAmr({ AMR_API_INTERNAL_URL: 'https://amr.test', AMR_INTERNAL_TOKEN: 'token' }, async () =>
-        Response.json({ error: { code: 'request_state_unknown', message: 'ambiguous submit', task_id: 'vwt_recovered_409' } }, { status: 409 }),
-      ),
-      membership: async () => ({ workspaceId: 'ws', memberId: 'member', role: 'member', appUserId: 'app', writable: true }),
-    };
-    await dispatch(db409, api409, { bus: f409.bus, media: {} } as Services, { workspaceId: 'ws', jobId: 'job' });
-    assert.deepEqual(boundTaskIds, ['vwt_recovered_409']);
-    assert.equal(f409.job.status, 'running');
+  it('settles unknown submissions and reconciliation phases without polling or reposting', async () => {
+    for (const [status, payload, expectedTask] of [
+      [409, { error: 'request_state_unknown', task_id: 'vwt_top' }, 'vwt_top'],
+      [409, { error: { code: 'request_state_unknown', task_id: 'vwt_nested' } }, 'vwt_nested'],
+      [409, { error: 'request_state_unknown' }, null],
+      [409, { error: 'request_state_unknown', original_task_id: 'vwt_original' }, 'vwt_original'],
+      [200, { status: 'running', phase: 'needs_reconciliation', task_id: 'vwt_poll' }, 'vwt_poll'],
+      [200, { status: 'queued', phase: 'needs_reconciliation' }, 'vwt_poll'],
+      [200, { status: 'queued', phase: 'needs_reconciliation', task_id: '   ' }, 'vwt_poll'],
+      [200, { status: 'running', phase: 'needs_reconciliation', task_id: ' vwt_poll ' }, 'vwt_poll'],
+      [200, { status: 'running', phase: 'needs_reconciliation', task_id: 'vwt_other' }, 'vwt_poll'],
+    ] as const) {
+      const f = fixture('video');
+      const released: string[] = [];
+      const events: string[] = [];
+      f.plan.steps.push({ nodeId: 'edit', body: '{}', parents: ['node'], modality: 'editor' });
+      f.dependents.push({ id: 'child', nodeId: 'edit', status: 'queued' });
+      const removed: string[] = [];
+      f.bus.queue.remove = async key => removed.push(key);
+      f.bus.release = async (_ws, job) => released.push(job);
+      f.bus.enqueue = async () => assert.fail('must not requeue');
+      f.bus.client.publish = async (_channel, message) => events.push(JSON.parse(String(message)).type);
+      if (status === 409) {
+        assert.equal(await f.send(() => Response.json(payload, { status })), undefined);
+      } else {
+        f.job.status = f.order.status = 'running';
+        f.order.task_id = 'vwt_poll';
+        await f.inspect(() => Response.json(payload));
+      }
+      assert.equal(f.job.status, 'failed');
+      assert.equal(f.job.errorCode, 'UPSTREAM_REQUEST_STATE_UNKNOWN');
+      assert.match(String(f.job.errorMessage), /not resubmitted.*original task/);
+      assert.equal(f.order.status, 'failed');
+      assert.equal(f.order.task_id, expectedTask);
+      if ('task_id' in payload && payload.task_id === 'vwt_other') assert.match(String(f.job.errorMessage), /did not match/);
+      assert.deepEqual(released, ['job']);
+      assert.equal(f.dependents[0].status, 'skipped_upstream_failed');
+      assert.equal(removed.length, 1);
+      assert.ok(events.includes('run:completed'));
+      assert.equal(await f.inspect(() => assert.fail('unexpected inspection')), 0);
+      assert.equal(f.calls.length, 1);
+    }
+  });
 
-    // 2. Receipt lookup uses exact submitted body SHA stored in Redis after runtime media injection
+  it('keeps pending AMR submissions on the original key across missing and delayed receipts', async () => {
+    for (const error of ['request_in_progress', 'output_recovery_pending']) {
+      const f = fixture('video');
+      await f.send(() => Response.json({ error }, { status: 409, headers: { 'Retry-After': '1' } }));
+      assert.equal(f.job.status, 'submitting');
+      assert.equal(f.job.errorCode, error);
+      await f.inspect(() => Response.json({ error: 'video_submission_not_found' }, { status: 404 }));
+      await f.inspect(() => Response.json({ error: 'video_submission_pending' }, { status: 409 }));
+      assert.equal(f.job.status, 'submitting');
+      await f.inspect(() => Response.json({ task_id: 'vwt_existing', status: 'queued' }));
+      assert.equal(f.job.status, 'running');
+      assert.equal(f.order.task_id, 'vwt_existing');
+      await f.inspect(() => Response.json({ task_id: ' vwt_existing ', status: 'running' }));
+      assert.equal(f.job.errorCode, null);
+      assert.deepEqual(f.requests, [['POST', 'key'], ['GET', 'key'], ['GET', 'key'], ['GET', 'key'], ['GET', null]]);
+      assert.match(f.calls[4], /\/videos\/tasks\/vwt_existing$/);
+    }
+  });
+
+  it('fails closed on a reused key and retains the original task only for inspection', async () => {
+    for (const [fields, expectedId] of [
+      [{ original_task_id: ' vwt_original ' }, 'vwt_original'],
+      [{ task_id: 'vwt_legacy' }, 'vwt_legacy'],
+      [{ original_task_id: '..' }, null],
+      [{}, null],
+    ] as const) {
+      const f = fixture('video');
+      await f.send(() => Response.json({ error: 'idempotency_key_reused', ...fields }, { status: 409 }));
+      assert.equal(f.job.status, 'failed');
+      assert.equal(f.job.errorCode, 'UPSTREAM_IDEMPOTENCY_KEY_REUSED');
+      assert.equal(f.order.task_id, expectedId);
+      assert.equal(await f.inspect(() => assert.fail('unexpected receipt lookup')), 0);
+      assert.deepEqual(f.requests, [['POST', 'key']]);
+    }
+  });
+
+  it('settles legacy unresolved conflicts without looking up a potentially stale receipt', async () => {
+    for (const errorCode of ['idempotency_key_reused', 'request_state_unknown']) {
+      const f = fixture('video');
+      f.order.status = 'submitting';
+      Object.assign(f.job, { status: 'submitting', errorCode });
+      await f.inspect(() => assert.fail('unexpected lookup'));
+      assert.equal(f.job.status, 'failed');
+      assert.equal(f.job.errorCode, 'UPSTREAM_' + errorCode.toUpperCase());
+      assert.equal(f.calls.length, 0);
+    }
+  });
+
+  it('settles a confirmed video cancellation and still inspects rejected cancellations', async () => {
+    for (const outcome of ['cancelled', 'not_found', 'not_cancellable', 'failed'] as const) {
+      const f = fixture('video');
+      f.job.status = f.order.status = 'cancelling';
+      f.order.task_id = 'vwt_cancel';
+      f.services.media.cancel = async () => outcome;
+      await f.inspect(() => Response.json({ status: 'running', phase: 'needs_reconciliation' }));
+      assert.equal(f.calls.length, outcome === 'cancelled' ? 0 : 1);
+      assert.equal(f.job.status, outcome === 'cancelled' ? 'cancelled' : 'failed');
+      assert.equal(f.job.errorCode, outcome === 'cancelled' ? null : 'UPSTREAM_REQUEST_STATE_UNKNOWN');
+    }
+  });
+
+  it('saves paid video results when DELETE returns 404 or 409', async t => {
+    t.mock.method(console, 'warn', () => {});
+    for (const status of [404, 409]) {
+      const f = fixture('video');
+      f.job.status = f.order.status = 'cancelling';
+      f.order.task_id = 'vwt_paid';
+      const saved: string[] = [];
+      const deleted: string[] = [];
+      f.services.media = createMedia(
+        { AMR_API_INTERNAL_URL: 'https://amr.test', AMR_INTERNAL_TOKEN: 'token' }, {} as Storage,
+        async (url, init) => {
+          deleted.push(`${init?.method} ${url}`);
+          return Response.json({ error: status === 404 ? 'video_task_not_found' : 'video_task_not_queued' }, { status });
+        },
+      );
+      f.services.media.save = async (_actor, id) => {
+        saved.push(id);
+        return { sha: 'a'.repeat(64), size: 123 };
+      };
+      await f.inspect(() => Response.json({ task_id: 'vwt_paid', status: 'succeeded' }));
+      assert.deepEqual(deleted, ['DELETE https://amr.test/api/v1/media/videos/tasks/vwt_paid']);
+      assert.deepEqual(saved, ['vwt_paid']);
+      assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64), 'video', 'video/mp4']]);
+      assert.partialDeepStrictEqual(f.takes, [{ id: 'job', outputAssets: [{ id: 'job', kind: 'video' }] }]);
+      assert.equal(f.job.status, 'succeeded');
+      assert.equal(f.order.status, 'succeeded');
+    }
+  });
+
+  it('deletes the encoded video task and reports the AMR cancellation outcome', async t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const actor = { workspaceId: 'ws', memberId: 'member', role: 'member' };
+    for (const [status, expected] of [
+      [200, 'cancelled'], [204, 'cancelled'], [404, 'not_found'], [409, 'not_cancellable'],
+      [403, 'failed'], [503, 'failed'], [null, 'failed'],
+    ] as const) {
+      const requests: string[] = [];
+      const media = createMedia(
+        { AMR_API_INTERNAL_URL: 'https://amr.test', AMR_INTERNAL_TOKEN: 'token' }, {} as Storage,
+        async (url, init) => {
+          requests.push(`${init?.method} ${url}`);
+          if (!status) throw new TypeError('private transport details');
+          return new Response(null, { status });
+        },
+      );
+      const before = warn.mock.callCount();
+      assert.equal(await media.cancel(actor, 'vwt_a/b?'), expected);
+      assert.deepEqual(requests, ['DELETE https://amr.test/api/v1/media/videos/tasks/vwt_a%2Fb%3F']);
+      assert.equal(warn.mock.callCount(), before + Number(expected !== 'cancelled'));
+      if (expected !== 'cancelled') {
+        assert.deepEqual(warn.mock.calls[before].arguments[1], {
+          taskId: 'vwt_a/b?', outcome: expected, ...(status ? { status } : { error: 'TypeError' }),
+        });
+      }
+    }
+  });
+
+  it('uses the submitted body SHA for lost receipts and expires without resubmitting', async () => {
     const redisStore = new Map<string, string>();
     const receiptUrls: string[] = [];
     const fReceipt = fixture('video');
@@ -1951,7 +2205,7 @@ describe('OPEND-8361 generation recovery', () => {
         }
         if (init?.method === 'POST') {
           submittedBodyText = String(init.body ?? '');
-          return Response.json({ error: { code: 'request_state_unknown', message: 'pending' } }, { status: 409 });
+          throw new TypeError('connection lost');
         }
         receiptUrls.push(url);
         callIdx += 1;
@@ -1990,7 +2244,7 @@ describe('OPEND-8361 generation recovery', () => {
     const servicesReceipt = {
       bus: runtimeBus,
       media: {
-        cancel: async () => {},
+        cancel: async () => 'cancelled' as const,
         save: async () => ({ sha: 'a'.repeat(64), size: 3 }),
         readAsset: async () => ({ bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), contentType: 'image/png' }),
       },
@@ -1998,11 +2252,10 @@ describe('OPEND-8361 generation recovery', () => {
 
     await dispatch(dbReceipt, apiReceipt, servicesReceipt, { workspaceId: 'ws', jobId: 'job' });
     assert.equal(fReceipt.job.status, 'submitting');
-    assert.equal(fReceipt.job.errorCode, 'request_state_unknown');
+    assert.equal(fReceipt.job.errorCode, 'UPSTREAM_REQUEST_FAILED');
     assert.notEqual(digest(submittedBodyText), fReceipt.order.request_body_sha256, 'runtime body includes uploaded image');
 
-    // First poll at 50s after request_state_unknown -> queries EXACT runtime body SHA, fails cleanly (no 15-min hang!)
-    fReceipt.order.uncertain_ms = 50_000;
+    fReceipt.order.uncertain_ms = 16 * 60_000;
     await inspectDue(dbReceipt, apiReceipt, servicesReceipt);
     assert.equal(callIdx, 1);
     assert.ok(
@@ -2010,9 +2263,10 @@ describe('OPEND-8361 generation recovery', () => {
       `receipt must query submitted body SHA ${digest(submittedBodyText)}, got ${receiptUrls[0]}`,
     );
     assert.equal(fReceipt.job.status, 'failed');
-    assert.equal(fReceipt.job.errorCode, 'video_submission_not_found');
+    assert.equal(fReceipt.job.errorCode, 'GENERATION_RESULT_UNCONFIRMED');
+  });
 
-    // 3. Layer 2 video pre-billing HTTP 400 self-healing adapts mixed roles and succeeds with rotated key
+  it('adapts mixed roles once on a pre-billing video rejection', async () => {
     const fVidAdapt = fixture('video');
     const mixedStepBody = JSON.stringify({
       model: 'magi-2',
@@ -2296,7 +2550,7 @@ describe('OPEND-8361 generation recovery', () => {
     const servicesVis = {
       bus: fVis.bus,
       media: {
-        cancel: async () => {},
+        cancel: async () => 'cancelled' as const,
         save: async () => ({ sha: 'a'.repeat(64), size: 1 }),
         readAsset: async (_db: Pool, _ws: string, _proj: string, assetId: string) => {
           readAssetCalls.push(assetId);
@@ -2316,13 +2570,13 @@ describe('OPEND-8361 generation recovery', () => {
   });
 
   it('caps persistent pre-billing HTTP 429 retries and fails permanent 429 quota errors immediately with surfaced AMR errorCode', async () => {
-    const step = {
-      nodeId: 'vid-429',
-      parents: [] as string[],
-      modality: 'video' as const,
-      body: JSON.stringify({ model: 'happywan', prompt: 'test', duration: 5 }),
-    };
-    const makeEnv = (keySuffix: string, responseFactory: () => Response) => {
+    const makeEnv = (keySuffix: string, responseFactory: () => Response, model = 'happywan') => {
+      const step = {
+        nodeId: 'vid-429',
+        parents: [] as string[],
+        modality: 'video' as const,
+        body: JSON.stringify({ model, prompt: 'test', duration: 5 }),
+      };
       const job = { status: 'queued', errorCode: null as string | null, errorMessage: null as string | null };
       const order = {
         workspaceId: 'ws-429',
@@ -2338,6 +2592,7 @@ describe('OPEND-8361 generation recovery', () => {
         memberId: 'member-1',
         role: 'editor',
         wait: 0,
+        uncertain_since: null as Date | null,
       };
       const redisCounts = new Map<string, number>();
       const bus = {
@@ -2373,7 +2628,9 @@ describe('OPEND-8361 generation recovery', () => {
           }
           if (sql.includes("UPDATE tv_video_orders SET status='submitting'")) {
             order.status = 'submitting';
-            return { rows: [], rowCount: 1 };
+            order.uncertain_since = order.uncertain_since
+              ? new Date(order.uncertain_since.getTime() + Number(params[2])) : new Date();
+            return { rows: [{ uncertain_since: order.uncertain_since }], rowCount: 1 };
           }
           if (sql.includes("SET status=CASE WHEN status='cancelling'")) {
             job.status = 'queued';
@@ -2409,8 +2666,29 @@ describe('OPEND-8361 generation recovery', () => {
         }
         return responseFactory();
       });
-      return { db, api, services: { bus, media: { cancel: async () => {}, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) } } as Services, job, order };
+      return { db, api, services: { bus, media: { cancel: async () => 'cancelled' as const, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) } } as Services, job, order };
     };
+
+    // Real provider backoff consumes the retry budget, local cap waits do not.
+    for (const model of ['happywan', 'magi-2']) {
+      const env = makeEnv(model, () => Response.json({ error: 'video_concurrency_limit_exceeded' },
+        { status: 429, headers: { 'retry-after': '12' } }), model);
+      const ticket = { workspaceId: env.order.workspaceId, jobId: env.order.job_id };
+      const submit = () => dispatch(env.db, env.api, env.services, ticket);
+      assert.equal(await submit(), 12_000);
+      env.services.bus.acquireSlot = async () => ({ acquired: false, reason: 'concurrency_cap', retryAfterMs: 3000 });
+      env.order.uncertain_since = new Date(Date.now() - 12_000 - 40 * 60_000);
+      env.order.wait = -40 * 60_000;
+      assert.equal(await submit(), 3000);
+      assert.equal(env.job.status, 'queued');
+      env.services.bus.acquireSlot = async () => ({ acquired: true });
+      assert.equal(await submit(), 12_000, model + ' should retry a real 429 after a long slot wait');
+      assert.equal(env.job.status, 'queued');
+      env.order.wait = 0;
+      env.order.uncertain_since = new Date(Date.now() - 300_000);
+      assert.equal(await submit(), undefined);
+      assert.equal(env.job.status, 'failed', 'external occupancy still has a 300s window');
+    }
 
     // 1. Persistent retryable 429 retries 5 times then terminates cleanly on attempt 6 with surfaced error code
     const persistent = makeEnv('persist', () => new Response(
@@ -2527,7 +2805,7 @@ describe('OPEND-8361 generation recovery', () => {
           enqueuedMedia.push(job as { clips: string[]; clipConfigs?: Array<{ assetId: string }> });
         },
       },
-      media: { cancel: async () => {}, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) },
+      media: { cancel: async () => 'cancelled' as const, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) },
     };
     const api = {
       membership: async () => ({ workspaceId: 'ws', memberId: 'member', role: 'member', appUserId: 'app', writable: true }),
@@ -2577,7 +2855,7 @@ describe('OPEND-8361 generation recovery', () => {
         release: async (_ws: string, job: string) => { releasedJob = job; return 1; },
       },
       media: {
-        cancel: async (_actor, taskId) => { cancelledTaskId = taskId; },
+        cancel: async (_actor, taskId) => { cancelledTaskId = taskId; return 'not_cancellable'; },
         save: async () => ({ sha: 'a'.repeat(64), size: 1 }),
       },
     };
@@ -2615,7 +2893,7 @@ describe('OPEND-8361 generation recovery', () => {
     const servicesMime: Services = {
       bus: fMime.bus,
       media: {
-        cancel: async () => {},
+        cancel: async () => 'cancelled' as const,
         save: async () => ({ sha: 'a'.repeat(64), size: 1 }),
         saveUrl: async (_actor, _url, contentType) => {
           savedMime = contentType;
@@ -2708,7 +2986,7 @@ describe('OPEND-8361 generation recovery', () => {
         } as Services['bus']['client'],
       },
       media: {
-        cancel: async () => {},
+        cancel: async () => 'cancelled' as const,
         save: async () => ({ sha: 'a'.repeat(64), size: 1 }),
         saveUrl: async () => {
           saveAttempts += 1;
@@ -2802,6 +3080,45 @@ it('the locked failure update compares bigint order sequences before replacing a
   assert.deepEqual(await fail(active + 1n), { projectId: 'p', canvasId: 'c' });
 });
 
+const testRedisUrl = process.env.OPENTV_TEST_REDIS_URL;
+it('renews learned pacing atomically without reviving released slots or affecting another order', {
+  skip: !testRedisUrl,
+}, async () => {
+  const ws = randomUUID();
+  const bus = transport({ REDIS_URL: testRedisUrl }, 'test-' + ws);
+  const pace = 'tv:gen:pace:' + ws + ':video';
+  try {
+    assert.ok((await bus.acquireSlot(ws, 'video', 'video', 'first')).acquired);
+    assert.ok((await bus.acquireSlot(ws, 'probe', 'video')).acquired);
+    await bus.paceConcurrencyLimit(ws, 'video', 'probe', 300_000);
+    assert.ok(await bus.renewSlot(ws, 'video', 'video', 'first'));
+    assert.ok(await bus.client.pttl(pace) > 300_000, 'never shorten a longer Retry-After');
+    await bus.client.hdel(pace, 'cooldown_until');
+    for (const refresh of [bus.reserve, bus.renewSlot]) {
+      await bus.client.pexpire(pace, 10_000);
+      assert.ok(await refresh(ws, 'video', 'video', 'first'));
+      assert.ok(await bus.client.pttl(pace) > CONCURRENCY_PACE_TTL_MS - 5_000);
+      const wait = await bus.acquireSlot(ws, 'next', 'video');
+      assert.ok(!wait.acquired && wait.reason === 'concurrency_cap');
+    }
+    assert.equal(await bus.release(ws, 'video', { owner: 'first', modality: 'video' }), 1);
+    assert.equal(await bus.renewSlot(ws, 'video', 'video', 'first'), false);
+    assert.ok((await bus.acquireSlot(ws, 'video', 'video', 'second')).acquired);
+    await bus.client.pexpire(pace, 10_000);
+    assert.ok(await bus.reserve(ws, 'image', 'image'));
+    assert.equal(await bus.renewSlot(ws, 'video', 'video', 'first'), false);
+    assert.equal(await bus.release(ws, 'video', { owner: 'first', modality: 'video', clearCooldown: true }), 0);
+    const remaining = await bus.client.pttl(pace);
+    assert.ok(remaining > 0 && remaining <= 10_000);
+    assert.equal(await bus.release(ws, 'video', { owner: 'second', modality: 'video' }), 1);
+    assert.equal(await bus.release(ws, 'image'), 1);
+    assert.equal(await bus.client.exists('tv:video-slots:' + ws, 'tv:gen:slots:' + ws + ':video'), 0);
+  } finally {
+    await bus.client.del(pace, bus.queue.toKey('meta'));
+    await bus.close();
+  }
+});
+
 it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_limit_exceeded without retry storms, isolates other modalities, and logs structured JSON', async () => {
   const logs: StructuredLogEntry[] = [];
   const env: NodeJS.ProcessEnv = {
@@ -2865,7 +3182,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
     let fakeNowMs = 1_700_000_000_000;
     const globalSlots = new Set<string>();
     const modalitySlotSets = new Map<string, Set<string>>();
-    const paceState = new Map<string, { cap: number; cooldownUntil: number }>();
+    const paceState = new Map<string, { cap: number; cooldownUntil: number; expires: number }>();
     const redis429Counts = new Map<string, number>();
     const getModSet = (mod: string) => {
       let set = modalitySlotSets.get(mod);
@@ -2898,10 +3215,13 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
         if (!globalSlots.has(jobId) && globalSlots.size >= 4) return false;
         globalSlots.add(jobId);
         getModSet(modality).add(jobId);
+        const pace = paceState.get(modality);
+        if (pace && pace.expires > fakeNowMs) pace.expires = fakeNowMs + CONCURRENCY_PACE_TTL_MS;
         return true;
       },
       acquireSlot: async (_ws, jobId, modality = 'video'): Promise<SlotAcquisitionResult> => {
         if (globalSlots.has(jobId)) return { acquired: true };
+        if ((paceState.get(modality)?.expires ?? 0) <= fakeNowMs) paceState.delete(modality);
         const pace = paceState.get(modality);
         if (pace && pace.cooldownUntil > fakeNowMs) {
           return { acquired: false, reason: 'concurrency_cooldown', retryAfterMs: pace.cooldownUntil - fakeNowMs };
@@ -2925,7 +3245,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
         const prev = paceState.get(modality);
         const nextCap = prev && prev.cap > 0 ? Math.min(prev.cap, learnedCap) : learnedCap;
         const nextCooldown = Math.max(prev?.cooldownUntil ?? 0, fakeNowMs + cooldownMs);
-        paceState.set(modality, { cap: nextCap, cooldownUntil: nextCooldown });
+        paceState.set(modality, { cap: nextCap, cooldownUntil: nextCooldown, expires: fakeNowMs + CONCURRENCY_PACE_TTL_MS });
         return { cap: nextCap, cooldownUntil: nextCooldown };
       },
       release: async (_ws, jobId, options?: ReleaseSlotOptions) => {
@@ -3098,6 +3418,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
     let videoSubmitCalls = 0;
     let video429Calls = 0;
     let nextTaskSeq = 1;
+    const firstCompletion = fakeNowMs + 12 * 60_000;
 
     const fakeFetch: typeof fetch = async (input, init) => {
       const url = String(input);
@@ -3131,6 +3452,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
       }
       if (url.includes('/v1/media/videos/tasks/') && init?.method === 'GET') {
         const taskId = url.split('/').pop()!;
+        if (fakeNowMs < firstCompletion) return Response.json({ task_id: taskId, status: 'running' });
         activeUpstreamVideos.delete(taskId);
         return Response.json({ task_id: taskId, status: 'succeeded' });
       }
@@ -3141,7 +3463,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
     const services: Services = {
       bus,
       media: {
-        cancel: async () => {},
+        cancel: async () => 'cancelled' as const,
         save: async () => ({ sha: 'a'.repeat(64), size: 10 }),
         saveBytes: async () => ({ sha: 'b'.repeat(64), size: 3 }),
       },
@@ -3163,10 +3485,12 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
     assert.equal(jobState.get('job-img-parallel')?.status, 'succeeded');
 
     // Even after the cooldown expires while job-0 is still running, jobs 1..19 must NOT hit AMR.
-    fakeNowMs += 30_000;
-    for (let i = 1; i < 20; i++) {
-      const yieldDelay = await dispatch(db, api, services, { workspaceId: ws, jobId: `job-vid-${i}` });
-      assert.ok(typeof yieldDelay === 'number' && yieldDelay >= 2500, `job-vid-${i} must yield while job-0 holds cap=1`);
+    for (fakeNowMs += 30_000; fakeNowMs < firstCompletion; fakeNowMs += 30_000) {
+      await inspectDue(db, api, services, true);
+      for (let i = 1; i < 20; i++) {
+        const yieldDelay = await dispatch(db, api, services, { workspaceId: ws, jobId: `job-vid-${i}` });
+        assert.ok(typeof yieldDelay === 'number' && yieldDelay >= 2500, `job-vid-${i} must yield while job-0 holds cap=1`);
+      }
     }
     assert.equal(video429Calls, 1, 'no additional 429s while active video holds the learned cap');
 
@@ -3347,7 +3671,7 @@ it('bounds retries and logs attempts cleanly when video_concurrency_limit_exceed
     }, monitor);
     const services: Services = {
       bus,
-      media: { cancel: async () => {}, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) },
+      media: { cancel: async () => 'cancelled' as const, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) },
       logMultimodalFailure: monitor.logMultimodalFailure,
     };
 
@@ -3432,7 +3756,7 @@ it('emits structured multimodal_upstream_failure logs during inspectDue poll fai
     );
     await inspectDue(db, api, {
       bus,
-      media: { cancel: async () => {}, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) },
+      media: { cancel: async () => 'cancelled' as const, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) },
       logMultimodalFailure: monitor.logMultimodalFailure,
     }, true);
 
@@ -3507,7 +3831,7 @@ it('emits structured multimodal_upstream_failure logs during inspectDue poll fai
     );
     await inspectDue(inlineDb, inlineApi, {
       bus: inlineBus,
-      media: { cancel: async () => {}, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) },
+      media: { cancel: async () => 'cancelled' as const, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) },
       logMultimodalFailure: monitor.logMultimodalFailure,
     }, false);
     assert.equal(paceCalls.length, 1);

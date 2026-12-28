@@ -1594,3 +1594,84 @@ test('SHD-1073: classifies AMR/OpenTV infra, balance, entitlement, policy, and w
     { failureStage: 'validation', failureCode: 'invalid_input', failureCategory: 'product' },
   );
 });
+
+test('Pilot media_target_unverified mount-verification errors classify as infra internal_error, not entitlement_required', () => {
+  const [preSubmit] = extractPilotMediaGenerationEvents({
+    chatId: 'chat-mount-race-1',
+    turnId: 'turn-mount-race-1',
+    callId: 'call-mount-race-1',
+    tool: 'opendesign_capability_run',
+    args: { requestId: 'req-mount-race-1', capabilityId: 'text-to-image', model: 'opendesign:seedream-5.0' },
+    output: JSON.stringify({
+      ok: false,
+      category: 'permission_denied',
+      code: 'media_target_unverified',
+      error: 'Could not verify the original writable project. For an existing job, restore its original mount and use retry_save. Do not regenerate.',
+      guidance: 'This account plan or session authorization does not permit media generation. Do not retry.',
+      retryable: false,
+      retrySafe: true,
+    }),
+    ok: false,
+    durationMs: 420,
+    boundProjects: [],
+    activeArtifacts: [],
+  });
+  assert.ok(preSubmit);
+  assert.equal(preSubmit.outcome, 'failure');
+  assert.equal(preSubmit.failureStage, 'validation');
+  assert.equal(preSubmit.failureCode, 'internal_error');
+  assert.equal(preSubmit.failureCategory, 'infra');
+  assert.equal(preSubmit.upstreamErrorCode, undefined);
+
+  const [saveStage] = extractPilotMediaGenerationEvents({
+    chatId: 'chat-mount-race-2',
+    callId: 'call-mount-race-save',
+    tool: 'opendesign_job_read',
+    output: {
+      jobs: [{
+        id: 'job-mount-save',
+        modality: 'video',
+        state: 'failed',
+        stage: 'save',
+        category: 'permission_denied',
+        errorCode: 'media_target_unverified',
+        error: 'Could not verify the original writable project.',
+      }],
+    },
+    ok: true,
+    durationMs: 120,
+    boundProjects: [],
+    activeArtifacts: [],
+  });
+  assert.ok(saveStage);
+  assert.equal(saveStage.outcome, 'failure');
+  assert.equal(saveStage.failureStage, 'save');
+  assert.equal(saveStage.failureCode, 'storage_failed');
+  assert.equal(saveStage.failureCategory, 'infra');
+  assert.equal(saveStage.upstreamErrorCode, undefined);
+
+  const [libraryQuota] = extractPilotMediaGenerationEvents({
+    chatId: 'chat-library-quota-1',
+    callId: 'call-library-quota-1',
+    tool: 'opendesign_job_read',
+    output: {
+      jobs: [{
+        id: 'job-library-quota',
+        modality: 'video',
+        state: 'failed',
+        stage: 'save',
+        errorCode: 'LIBRARY_QUOTA_EXCEEDED',
+        error: 'Generation library quota is full',
+      }],
+    },
+    ok: true,
+    durationMs: 90,
+    boundProjects: [],
+    activeArtifacts: [],
+  });
+  assert.ok(libraryQuota);
+  assert.equal(libraryQuota.outcome, 'failure');
+  assert.equal(libraryQuota.failureStage, 'save');
+  assert.equal(libraryQuota.failureCode, 'entitlement_required');
+  assert.equal(libraryQuota.failureCategory, 'user');
+});

@@ -1,3 +1,4 @@
+import { useReportKeepAliveState } from '../hooks/useReportKeepAliveState';
 import { DraftRecoveryContext } from '../../../packages/opendesign-studio/src/components/cloud/draftRecovery';
 import { Checkbox } from 'open-design-ui/checkbox';
 import { useDesignDraftRecovery } from '../opendesign/useDesignDraftRecovery';
@@ -147,6 +148,7 @@ import { notifyRuntimesChanged, openAgentRuntimesSettings, useAgentRuntimes } fr
 import { notifyAgentsChanged, useLocalAgents } from '../motion/useLocalAgents';
 import { resolveFableAgentSelection, type FableAgentSelectionMatch } from '../motion/model-hubs/fableCollection';
 import { preloadableLazyWithChunkReload } from '../utils/chunkReload';
+import { useInstantStarterPreview } from './useInstantStarterPreview';
 import { loadLastCloudModel, saveLastCloudModel, savedPermissionMode, savePermissionMode, useFollowUpBehavior } from '../utils/superAgentPreferences';
 import { useBackgroundTasksPolling, useOptionalAgentTasks } from './AgentTasksContext';
 import { upsertChatSummary } from './chatSummaryHelpers';
@@ -687,9 +689,7 @@ function artifactToResourceAttachment(artifact: SuperAgentArtifact): SuperAgentR
 }
 
 export function SuperAgentWorkspace({
-  active,
-  chatId,
-  homeVisit,
+  active, onKeepAliveStateChange, chatId, homeVisit,
   requestedMode: routeMode = null,
   requestedModeExplicit = false,
   requestedDesignModule = null,
@@ -724,9 +724,7 @@ export function SuperAgentWorkspace({
   externalGameRemixSeed = null,
   externalSelectionSeed = null,
 }: {
-  active: boolean;
-  chatId: string | null;
-  homeVisit?: number;
+  active: boolean; onKeepAliveStateChange?: (retained: boolean) => void; chatId: string | null; homeVisit?: number;
   requestedMode?: SuperAgentCreationModeId | null;
   requestedModeExplicit?: boolean;
   requestedDesignModule?: SuperAgentDesignModuleId | null;
@@ -987,32 +985,24 @@ export function SuperAgentWorkspace({
   const rememberViewerChoice = (open: boolean) => {
     if (!open) cancelVisualAutoPreviewRef.current();
     if (!chatId) return;
-    const key = viewerChoiceKey(chatOwner, chatId);
-    viewerChoices.current.set(key, open);
+    const key = viewerChoiceKey(chatOwner, chatId); viewerChoices.current.set(key, open);
     try { writeStorage('session', key, String(open)); } catch { /* The current workspace still remembers the choice. */ }
   };
   const previousHomeVisit = useRef(homeVisit);
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string>(NEW_VIEWER_TAB_ID);
+  const handleSendRef = useRef<typeof handleSend | null>(null);
+  const instant = useInstantStarterPreview({ locale, t, cloudGuest, homeVisit, requestedMode, chatId, activeChat, handleSendRef, setOpenTabIds, setActiveTabId, newViewerTabId: NEW_VIEWER_TAB_ID, setViewerOpen, setViewerExpanded });
   useEffect(() => {
     if (previousHomeVisit.current === homeVisit) return;
-    previousHomeVisit.current = homeVisit;
-    cancelVisualAutoPreviewRef.current();
-    pendingCreatedChatIdRef.current = null;
-    setDraftSeed(null);
-    setViewerOpen(false);
-    setViewerExpanded(false);
-    handledRequestedGameRef.current = null;
+    previousHomeVisit.current = homeVisit; cancelVisualAutoPreviewRef.current(); pendingCreatedChatIdRef.current = null;
+    setDraftSeed(null); setViewerOpen(false); setViewerExpanded(false); handledRequestedGameRef.current = null;
   }, [homeVisit]);
   // Clear a one-shot mode seed once the route owns that mode so later Browser Back to `/agent` resets to CreationHome.
-  useEffect(() => {
-    if (draftSeed?.mode && requestedMode === draftSeed.mode) {
-      setDraftSeed(null);
-    }
-  }, [draftSeed, requestedMode]);
+  useEffect(() => { if (draftSeed?.mode && requestedMode === draftSeed.mode) setDraftSeed(null); }, [draftSeed, requestedMode]);
   const viewerPaneId = useId();
   const [viewerRatio, setViewerRatio] = useState(readViewerRatio);
   const [viewerHeight, setViewerHeight] = useState<number | null>(null);
-  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
-  const [activeTabId, setActiveTabId] = useState<string>(NEW_VIEWER_TAB_ID);
   const [automaticallyOpenedMotionId, setAutomaticallyOpenedMotionId] = useState<string | null>(null);
   const selectionSourceRef = useRef<'auto' | 'user'>('auto');
   const [failedExportIds, setFailedExportIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -1034,7 +1024,7 @@ export function SuperAgentWorkspace({
   const latestSnapshot = useRef<SuperAgentChat | null>(initialCachedChat);
   const previewArtifactIdsRef = useRef<Set<string>>(new Set());
   const staleActiveChat = Boolean(active && activeChat && activeChat.id !== pendingCreatedChatIdRef.current && (chatId ? activeChat.id !== chatId : true));
-  const effectiveActiveChat = staleActiveChat ? null : activeChat;
+  const effectiveActiveChat = staleActiveChat ? null : (activeChat ?? (!chatId ? instant.instantPreview?.chat ?? null : null));
   const effectiveLoadingChat = loadingChat || Boolean(active && chatId && !cloudGuest && !effectiveActiveChat && !loadFailed);
   const effectiveViewerOpen = staleActiveChat ? false : viewerOpen;
   const localPreviewArtifactIds = useMemo(
@@ -2558,6 +2548,7 @@ export function SuperAgentWorkspace({
       endSending();
     }
   };
+  handleSendRef.current = handleSend;
 
   const handleStop = async () => {
     if (!activeChat) return;
@@ -2793,11 +2784,13 @@ export function SuperAgentWorkspace({
   }, [cancelPendingVisualPreviewProbe, registerLocalPreviewArtifact]);
 
   const openingDesignProjectRef = useRef<string | null>(null);
+  const [openingDesignProject, setOpeningDesignProject] = useState(false);
   const openDesignProjectInAgent = useCallback(async (targetProjectId: string, replace = false) => {
     const projectId = targetProjectId.trim();
     if (!projectId) return;
     if (openingDesignProjectRef.current === projectId) return;
     openingDesignProjectRef.current = projectId;
+    setOpeningDesignProject(true);
     void ArtifactBrowserPane.preload().catch(() => {});
 
     try {
@@ -2911,7 +2904,7 @@ export function SuperAgentWorkspace({
       });
     } finally {
       if (openingDesignProjectRef.current === projectId) {
-        openingDesignProjectRef.current = null;
+        openingDesignProjectRef.current = null; setOpeningDesignProject(false);
       }
     }
   }, [
@@ -3829,6 +3822,9 @@ export function SuperAgentWorkspace({
     if (current.projectId) return current.projectId;
     return current.id.startsWith('game:') ? current.id.slice('game:'.length).split('@')[0] : null;
   }, [viewerOpen, activeTabId, viewerArtifacts]);
+
+  const [hasComposerDraft, setHasComposerDraft] = useState(false);
+  useReportKeepAliveState(Boolean(chatId || activeChat || activeChatRunning || sending || pendingAutoSends.length > 0 || stoppingChatIds.size > 0 || openingTvCompanion || openingDesignProject || requestedDesignProjectId || requestedTvCanvas || (viewerOpen && previewArtifacts.length > 0) || playingGameId || hasComposerDraft || attachments.length > 0 || externalPendingSubmission), onKeepAliveStateChange);
 
   useEffect(() => { onActiveGameChange?.(active ? playingGameId : null); }, [active, playingGameId, onActiveGameChange]);
   useEffect(() => () => onActiveGameChange?.(null), [onActiveGameChange]);
@@ -5164,10 +5160,7 @@ export function SuperAgentWorkspace({
       )}
 
         <div className="om-sa-center-slot" style={effectiveViewerOpen && viewerExpanded ? { display: 'none' } : undefined}>
-          <ConversationStream
-            catalogComposerRef={catalogComposerRef}
-            active={active}
-            chat={presentedChat}
+          <ConversationStream catalogComposerRef={catalogComposerRef} active={active} onHasDraftChange={setHasComposerDraft} chat={presentedChat}
             externalPendingSubmission={externalPendingSubmission}
             routedChatId={chatId}
             composerScopeKey={composerScopeKey}
@@ -5239,7 +5232,7 @@ export function SuperAgentWorkspace({
             followUpBehavior={followUpBehavior}
             onBack={onBack}
             onChangeRequestedMode={onChangeRequestedMode && ((mode, designModule) => {
-              setDraftSeed(null);
+              instant.clearInstantPreview(); setDraftSeed(null);
               if (designModule !== undefined) onChangeRequestedMode(mode, designModule);
               else onChangeRequestedMode(mode);
             })}
@@ -5267,6 +5260,7 @@ export function SuperAgentWorkspace({
             onChangeSelection={handleChangeSelection}
             onChangePermissionMode={mode => void handleChangePermissionMode(mode)}
             onSend={handleSend}
+            {...instant.streamProps}
             onUpdateQueued={handleUpdateQueued}
             onDeleteQueued={queueId => void handleDeleteQueued(queueId)}
             onSendQueuedNow={queueId => void handleSendQueuedNow(queueId)}

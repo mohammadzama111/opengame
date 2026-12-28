@@ -15,6 +15,7 @@ import {
   statusTagClass,
   type DramaAdQueueFilter,
 } from './dramaAdHelpers';
+import { DramaResilientImage } from './DramaResilientImage';
 
 interface DramaAdQueuePanelProps {
   readonly queueScope: WorkflowAppQueueScope;
@@ -177,7 +178,12 @@ export function DramaAdQueuePanel({
                 >
                   <div className="od-wa-q-thumb">
                     {run.state.turnaround?.url ? (
-                      <img src={run.state.turnaround.url} alt="" />
+                      <DramaResilientImage
+                        src={run.state.turnaround.url}
+                        alt=""
+                        thumbnailSpec="w320"
+                        compact
+                      />
                     ) : (
                       <span className="od-wa-mono">9:16</span>
                     )}

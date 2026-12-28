@@ -92,8 +92,11 @@ export function bindTvHostSync(
   locale: string,
   workspaceId?: string | null,
   effectiveWriteAccess?: 'writable' | 'read_only' | 'unknown' | null,
-  agentModels?: TvHostAgentModelsSync | null,
-  guest?: boolean,
+  { visible, agentModels, guest }: {
+    visible: boolean;
+    agentModels?: TvHostAgentModelsSync | null;
+    guest?: boolean;
+  } = { visible: true },
 ): () => void {
   const validWorkspaceId = readValidTvWorkspaceId(workspaceId);
   const pushSync = () => {
@@ -102,6 +105,7 @@ export function bindTvHostSync(
     target.postMessage(
       {
         type: 'opentv:host-sync',
+        visible,
         theme: readTvHostTheme(),
         locale: toTvLocale(locale),
         ...(typeof guest === 'boolean' ? { guest } : {}),
@@ -134,13 +138,9 @@ export function bindTvHostSync(
     window.addEventListener('message', handleReady);
   }
   const frame = getFrame();
-  if (frame && typeof frame.addEventListener === 'function') {
-    frame.addEventListener('load', pushSync);
-  }
+  frame?.addEventListener?.('load', pushSync);
   const detachLoad = () => {
-    if (frame && typeof frame.removeEventListener === 'function') {
-      frame.removeEventListener('load', pushSync);
-    }
+    frame?.removeEventListener?.('load', pushSync);
     if (typeof window !== 'undefined') {
       window.removeEventListener('message', handleReady);
     }
@@ -389,6 +389,7 @@ export function parseTvCanvasArtifactUrl(
       canvasId: decodeURIComponent(match[2]),
     };
   } catch {
+    // fail-open: malformed percent escapes make this an unrecognized canvas URL.
     return null;
   }
 }

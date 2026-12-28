@@ -33,6 +33,7 @@ import { setGameShelfForTesting, type ShelfClient } from '../gateway/cloud/shelf
 import { setLibraryAccess, type LibraryIndexInput } from '../gateway/cloud/shelf/library-index.ts';
 import { SuperAgentConversations, setConversationStores, uploadRelativePath } from '../gateway/super-agent.ts';
 import type { ConversationStores } from '../src/contracts/agent-conversations.ts';
+import { libraryStorageLimit } from '../src/services/shelf-asset-store.ts';
 import type { SuperAgentResourceAttachment } from '../shared/super-agent.ts';
 import { fixture } from './fixtures.ts';
 import { sharedConversations } from './shared-conversations.ts';
@@ -1425,3 +1426,22 @@ test('OPEND-8595: uploaded-file entries expose uploadId and readChatUploadBytes 
     setGameShelfForTesting(undefined);
   }
 }));
+
+test('OPEND-9284: Pilot asset attachment maps Shelf file_bytes 413 to CloudTurnError 413 attachment_too_large', async () => {
+  await assert.rejects(
+    () => preparePilotAttachments(
+      [{ kind: 'asset', id: '66666666-6666-4666-8666-666666666666', versionId: '77777777-7777-4777-8777-777777777777', title: '45s.mp4' }],
+      {
+        upload: async () => null,
+        screenshot: async () => null,
+        hasGame: async () => false,
+        copyToGame: async () => {},
+        libraryVersion: async () => { throw libraryStorageLimit(undefined, 'file_bytes'); },
+      },
+    ),
+    (err: unknown) => err instanceof CloudTurnError
+      && err.status === 413
+      && err.code === 'attachment_too_large'
+      && err.message === PILOT_ATTACHMENT_MESSAGES.assetTooLarge,
+  );
+});

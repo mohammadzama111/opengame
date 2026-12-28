@@ -8,6 +8,7 @@ import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRunt
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { navigateWorkspaceHistory } from '../utils/workspaceHistory';
 import { PILOT_RUNTIME_ID } from '../../../shared/agent-runtimes';
+import { HOME_PLACEHOLDER_PROMPTS } from '../../../shared/home-placeholder-prompts';
 import { SUPER_AGENT_API } from '../../../shared/super-agent';
 import { resetAccountSummaryCacheForTest } from './AccountSettings';
 import { AUTH_PENDING_DRAFT_KEY, readAuthPendingDraft, saveAuthPendingDraft } from './authRecoveryStore';
@@ -221,8 +222,7 @@ it.each(['signed in', 'guest sign-in', 'cancelled sign-in', 'retry'])('sends a h
     expect(returnTo).toBe('/explore');
     expect(input.value).toBe(prompt);
     const pending = readAuthPendingDraft();
-    expect(pending).toMatchObject({ action: 'create_brief', instruction: prompt });
-    expect(pending?.autoResume).toBeUndefined();
+    expect(pending).toMatchObject({ action: 'create_brief', instruction: prompt, autoResume: true });
     expect(window.open).not.toHaveBeenCalled();
     expectedKey = pending!.idempotencyKey;
     expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => init?.method === 'POST' && /\/(games|chats|turn)$/.test(String(url)))).toEqual([]);
@@ -233,13 +233,15 @@ it.each(['signed in', 'guest sign-in', 'cancelled sign-in', 'retry'])('sends a h
     setCloudAuthHint('authenticated');
     writes = stubGameApi();
     await mountApp();
-    expect(writes).toEqual([]);
-    expect(location.pathname).toBe('/explore');
-    expect(readAuthPendingDraft()).toMatchObject({ instruction: prompt, idempotencyKey: expectedKey });
-    expect(readAuthPendingDraft()?.autoResume).toBeUndefined();
-    expect(findHomePromptInput()?.value).toBe(prompt);
-    expect(host.querySelector('[data-kind="pending_draft"]')).toBeNull();
-    await act(async () => send().click());
+    if (entry === 'cancelled sign-in') {
+      expect(writes).toEqual([]);
+      expect(location.pathname).toBe('/explore');
+      expect(readAuthPendingDraft()).toMatchObject({ instruction: prompt, idempotencyKey: expectedKey });
+      expect(readAuthPendingDraft()?.autoResume).toBeUndefined();
+      expect(findHomePromptInput()?.value).toBe(prompt);
+      expect(host.querySelector('[data-kind="pending_draft"]')).toBeNull();
+      await act(async () => send().click());
+    }
   } else {
     await act(async () => send().click());
   }
@@ -356,16 +358,19 @@ it('rotates cross-modality examples on hosted Home and opens the selected exampl
   await mountApp();
   const input = host.querySelector<HTMLTextAreaElement>('.om-home-agent-input')!;
   const first = input.placeholder;
-  expect(first).toBe('What can you build? Suggest a 2-minute starter idea');
+  expect(first).toBe(HOME_PLACEHOLDER_PROMPTS[0]);
   await act(async () => { vi.advanceTimersByTime(2800); });
   const second = input.placeholder;
-  expect(second).toBe('Which casual games are earning the most right now?');
+  expect(second).toBe(HOME_PLACEHOLDER_PROMPTS[1]);
   await act(async () => { vi.advanceTimersByTime(2800); });
   const third = input.placeholder;
-  expect(third).toBe('What can Motion Studio make? Show 3 standout examples');
+  expect(third).toBe(HOME_PLACEHOLDER_PROMPTS[2]);
+  await act(async () => { vi.advanceTimersByTime(2800); });
+  const fourth = input.placeholder;
+  expect(fourth).toBe(HOME_PLACEHOLDER_PROMPTS[3]);
   await act(async () => host.querySelector<HTMLButtonElement>('.om-home-agent button')!.click());
   await settle(() => Boolean(host.querySelector('.om-sa-stream[data-mode="motion"] .om-sa-composer-editor')?.textContent));
-  expect(host.querySelector('.om-sa-stream[data-mode="motion"] .om-sa-composer-editor')?.textContent).toBe(third);
+  expect(host.querySelector('.om-sa-stream[data-mode="motion"] .om-sa-composer-editor')?.textContent).toBe(fourth);
   expect(writes).toEqual([]);
 });
 
@@ -643,4 +648,14 @@ it('retains an empty NB3 hub intent across sign-in before a prompt has been ente
   } finally {
     clearPersistedStudioDraft(key);
   }
+});
+
+it('clears guest send and auth pending drafts when switching away from an authenticated account', async () => {
+  const { SA_GUEST_SEND_DRAFT_KEY } = await import('./authRecoveryStore');
+  setPrivateSwrIdentity({ userId: 'user-a' });
+  safeSessionStorage()?.setItem(SA_GUEST_SEND_DRAFT_KEY, JSON.stringify({ text: 'Private prompt A', autoSend: true, savedAt: Date.now() }));
+  saveAuthPendingDraft({ action: 'create_brief', instruction: 'Private brief A', autoResume: true });
+  setPrivateSwrIdentity({ userId: 'user-b' });
+  expect(safeSessionStorage()?.getItem(SA_GUEST_SEND_DRAFT_KEY)).toBeNull();
+  expect(readAuthPendingDraft()).toBeNull();
 });

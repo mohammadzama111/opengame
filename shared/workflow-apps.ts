@@ -273,6 +273,8 @@ export interface WorkflowAppDramaPlan {
   readonly timingVersion?: 2;
   /** Missing on previously saved runs that need the legacy timing algorithm. */
   readonly timingMode?: 'smart' | 'original';
+  /** Per-clip duration ceiling (< 10s) applied when planning for a shorter tier/model cap. */
+  readonly maxClipSec?: number;
   readonly modelUsed?: string;
   readonly lockedKeywords?: readonly string[];
   readonly characters: readonly WorkflowAppPlanCharacter[];

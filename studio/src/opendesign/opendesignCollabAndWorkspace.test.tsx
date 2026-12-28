@@ -140,12 +140,13 @@ function makeDualSessionResponse(activeWorkspaceId: string, includeTeam = true, 
 }
 
 function mountEditorToolbar({
-  locale = 'zh-CN', visibility = 'team', workspaceType = 'team', manage = true,
+  locale = 'zh-CN', visibility = 'team', workspaceType = 'team', manage = true, previewTools = false,
 }: {
   locale?: 'zh-CN' | 'en';
   visibility?: DesignProjectDetail['visibility'];
   workspaceType?: 'team' | 'personal';
   manage?: boolean;
+  previewTools?: boolean;
 } = {}) {
   const client = createDesignCloudClient('team', undefined, 'owner');
   const project: DesignProjectDetail = {
@@ -174,7 +175,12 @@ function mountEditorToolbar({
   const onVisibilityChange = vi.fn();
   function Editor() {
     const comments = useCloudComments(undefined);
-    return <CloudStudio companion embedded cloud={{ client, project, workspaceType, onVisibilityChange, onForkSuccess: vi.fn() }}
+    return <CloudStudio companion embedded
+      {...(previewTools && {
+        onFilesViewChange: vi.fn(), onViewportChange: vi.fn(), onZoomChange: vi.fn(),
+        onCaptureScreenshot: vi.fn(), onToggleBrowserFullscreen: vi.fn(),
+      })}
+      cloud={{ client, project, workspaceType, onVisibilityChange, onForkSuccess: vi.fn() }}
       comments={comments} state={state} manifest={project.filesManifest} path={project.entryPath}
       versionMenu={{ controller: { listVersions }, versionId: version.version_id, onSelect }}
       exportMenu={{ items: cloudExportMenuItems(project.capabilities), onOpenChange, onExport }}
@@ -1388,7 +1394,8 @@ it.each([{ workspaceType: 'personal' as const, manage: true }, { workspaceType: 
 );
 
 describe('OPEND-8341 Embedded CloudStudio responsive toolbar compaction', () => {
-  it('keeps visibility in Share and shows an icon-only export trigger below 740px', async () => {
+  it('compacts the full preview toolbar as a 1280px split view narrows and restores Share on resize', async () => {
+    vi.stubGlobal('innerWidth', 1280);
     let observedWidth = 960;
     const resizeCallbacks: Array<(entries: ResizeObserverEntry[], observer: ResizeObserver) => void> = [];
     vi.stubGlobal('ResizeObserver', class FakeResizeObserver {
@@ -1409,7 +1416,8 @@ describe('OPEND-8341 Embedded CloudStudio responsive toolbar compaction', () => 
     });
 
     try {
-      const { header } = mountEditorToolbar();
+      const { header } = mountEditorToolbar({ previewTools: true });
+      expect(header.querySelector('[data-testid="cloud-preview-zoom"]')).not.toBeNull();
       expect(header.getAttribute('data-compact')).toBeNull();
       expect(header.querySelector('button[role="switch"]')).toBeNull();
       expect(header.querySelector('button[aria-label="导出"]')).not.toBeNull();
@@ -1420,7 +1428,7 @@ describe('OPEND-8341 Embedded CloudStudio responsive toolbar compaction', () => 
       const full = header.querySelector<HTMLButtonElement>('button[aria-label="导出"]')!;
       expect(full.textContent).toBe('导出');
       const downloadIcon = full.querySelector('svg')!.innerHTML;
-      observedWidth = 640;
+      observedWidth = window.innerWidth / 2;
       await act(async () => { for (const cb of resizeCallbacks) cb([], {} as ResizeObserver); });
       expect(header.getAttribute('data-tight')).toBe('true');
       const compact = header.querySelector<HTMLButtonElement>('button[aria-label="导出"]')!;
@@ -1442,18 +1450,21 @@ describe('OPEND-8341 Embedded CloudStudio responsive toolbar compaction', () => 
       await flushUi();
       expect(document.querySelector('[data-testid="cloud-export-html"]')).not.toBeNull();
 
-      // ODC-66/174: at 1280px split pane widths (~640px), mode tabs collapse to icon-only with Studio tooltips (no native title)
-      // so Share stays unclipped with text; below 540px, Share also compacts to icon-only while preserving its accessible label.
+      // A 1280px viewport leaves 640px for an even split, and less with the sidebar open.
       const previewTab = header.querySelector<HTMLButtonElement>('[role="tab"][aria-label="预览"]')!;
       expect(previewTab.textContent).toBe('');
       expect(previewTab.getAttribute('title')).toBeNull();
       const shareAt640 = header.querySelector<HTMLButtonElement>('button[aria-label="分享"]')!;
       expect(shareAt640.textContent).toBe('分享');
 
-      observedWidth = 500;
-      await act(async () => { for (const cb of resizeCallbacks) cb([], {} as ResizeObserver); });
-      const shareAt500 = header.querySelector<HTMLButtonElement>('button[aria-label="分享"]')!;
-      expect(shareAt500.textContent).toBe('');
+      for (const width of [580, 540, 500, 640]) {
+        observedWidth = width;
+        await act(async () => { for (const cb of resizeCallbacks) cb([], {} as ResizeObserver); });
+        const share = header.querySelector<HTMLButtonElement>('button[aria-label="分享"]')!;
+        expect(share.textContent).toBe(width === 640 ? '分享' : '');
+        expect(share.querySelector('svg')).not.toBeNull();
+        expect(share.disabled).toBe(false);
+      }
     } finally {
       rectSpy.mockRestore();
     }

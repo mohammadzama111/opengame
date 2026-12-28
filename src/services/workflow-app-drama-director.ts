@@ -1,8 +1,9 @@
 import { speechUnits } from '../../shared/drama-ad-speech.ts';
 import { templateTimeline } from '../../shared/drama-ad-template.ts';
-import { supportsDramaReference } from '../../shared/drama-ad-video-options.ts';
+import { maxDramaClipSeconds, supportsDramaReference } from '../../shared/drama-ad-video-options.ts';
 export { snapVideoDurationToModel } from '../../shared/drama-ad-video-options.ts';
 import { splitDramaDialogue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaTimelineMode } from '../../shared/drama-ad-timeline.ts';
+import { commerceSchedule } from '../../shared/drama-ad-template.ts';
 import { readFileSync } from 'node:fs';
 import {
   extractDramaScriptSpeakers,
@@ -532,6 +533,39 @@ export function resolveDramaAdVideoTarget(input: {
   return { matchedVideoModel, resolvedVideoModelId, turnaroundRef, resolvedRatio, enableAudioToggle };
 }
 
+export function resolveDramaPlanSchedule(input: {
+  readonly script: string;
+  readonly shotCount: number;
+  readonly timingMode?: 'smart' | 'original';
+  readonly adaptationNote?: string;
+  readonly commerceDirector: boolean;
+  readonly authored: boolean;
+  readonly liveModels: readonly Model[];
+  readonly preferredModelId: string;
+  readonly fallbackModelIds?: readonly string[];
+  readonly aspectRatio: string;
+}) {
+  const baseSchedule = input.commerceDirector
+    ? commerceSchedule(input.script, input.shotCount, input.timingMode, input.adaptationNote)
+    : undefined;
+  const usesOriginal = input.timingMode === 'original' ||
+    (!input.authored && !baseSchedule && planDramaScript(input.script, input.shotCount, input.timingMode).timingMode === 'original');
+  const { matchedVideoModel } = resolveDramaAdVideoTarget({
+    liveModels: input.liveModels,
+    preferredModelId: input.preferredModelId,
+    fallbackModelIds: input.fallbackModelIds,
+    aspectRatio: input.aspectRatio,
+  });
+  const cap = !input.authored && !usesOriginal ? maxDramaClipSeconds(matchedVideoModel, true) : undefined;
+  const maxClipSec = cap && cap < 10 ? cap : undefined;
+  const schedule = input.commerceDirector
+    ? maxClipSec
+      ? commerceSchedule(input.script, input.shotCount, input.timingMode, input.adaptationNote, maxClipSec)
+      : baseSchedule
+    : undefined;
+  return { schedule, maxClipSec };
+}
+
 /** Check the persisted payload again before paying for media, including after a pause or a reroll. */
 export function verifyDramaSourceTimeline(
   script: string,
@@ -539,12 +573,13 @@ export function verifyDramaSourceTimeline(
   shots: readonly Pick<WorkflowAppShotState, 'index' | 'dialogue' | 'lines' | 'durationSec' | 'retryPart'>[],
   mode?: DramaTimelineMode,
   templateId?: WorkflowAppDramaPlan['templateId'],
+  maxClipSec?: number,
 ): void {
   const sources = templateId === 'commerce-dialogue/yam-v1'
     ? templateTimeline(script)?.shots ?? []
     : templateId === 'commerce-dialogue'
       ? templateTimeline(script, 'variant')?.shots ?? []
-      : planDramaScript(script, maxShots, mode).shots;
+      : planDramaScript(script, maxShots, mode, maxClipSec).shots;
   const expected: { durationSec: number; lines: readonly WorkflowAppPlanLine[] }[] = [];
   for (const [i, source] of sources.entries()) {
     const next = shots[expected.length]?.retryPart;
