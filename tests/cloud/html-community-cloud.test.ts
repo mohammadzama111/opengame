@@ -871,14 +871,15 @@ test('curated HTML frames use exact reviewed origins and creator pages filter pu
   const { buildStudioDocumentSecurityHeaders } = await import('../../src/entrypoints/studio-document-headers.ts');
   const headers = buildStudioDocumentSecurityHeaders({ enforce: true });
   const frames = headers['Content-Security-Policy'].split('; ').find(rule => rule.startsWith('frame-src '))!.split(' ');
-  assert.ok(frames.includes('https://canvas-gauges.com'));
+  assert.ok(frames.includes('https://excalidraw.com'));
+  assert.ok(!frames.includes('https://canvas-gauges.com'));
   assert.ok(!frames.includes('https:') && !frames.includes('*'));
   const h = await createHarness();
   try {
     const viewer = { userId: null, displayName: 'Guest', handle: 'guest', signedIn: false };
     const feed = await h.service.getFeed(viewer);
     for (const item of feed.items) {
-      if (item.sourceKind === 'open-source' && item.previewUrl) assert.ok(frames.includes(new URL(item.previewUrl).origin));
+      if (item.sourceKind === 'open-source' && item.previewUrl && !item.previewUrl.startsWith('/')) assert.ok(frames.includes(new URL(item.previewUrl).origin));
     }
     assert.ok(feed.hotItems7d.some(entry => entry.i18n?.['zh-CN']?.title));
     const author = feed.items[0]!.authorId;
@@ -890,6 +891,29 @@ test('curated HTML frames use exact reviewed origins and creator pages filter pu
   }
 });
 
+
+test('hosted gauges demo replaces the original address and runs without network or same-origin access', async t => {
+  const { hostedDemoPreviewUrl } = await import('../../shared/html-community-hosted-demos.ts');
+  const h = await createHarness();
+  t.after(h.cleanup);
+  const viewer = { userId: null, displayName: 'Guest', handle: 'guest', signedIn: false };
+  const { item } = await h.service.getItem(viewer, 'canvas-gauges-dashboard');
+  assert.equal(item.previewUrl, hostedDemoPreviewUrl('https://canvas-gauges.com/'));
+  assert.ok(item.previewUrl!.startsWith('/'));
+  assert.equal(item.shareUrl, 'https://canvas-gauges.com/');
+  assert.equal(hostedDemoPreviewUrl('https://excalidraw.com/'), 'https://excalidraw.com/');
+
+  const response = await h.app.request(item.previewUrl!);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('Content-Type')!, /^text\/html/);
+  const csp = response.headers.get('Content-Security-Policy')!;
+  assert.match(csp, /^sandbox allow-scripts allow-popups; default-src 'none'/);
+  assert.doesNotMatch(csp, /allow-same-origin|https:(?!\/\/)|connect-src/);
+  const html = await response.text();
+  assert.match(html, /Copyright \(c\) 2016 Mykhailo Stadnyk/);
+  assert.doesNotMatch(html, /\/\* gauge\.min\.js \*\/|<(?:script|link|img|iframe)[^>]+(?:src|href)=/);
+  assert.equal((await h.app.request(apiUrl('html-community/preview/demos/unknown'))).status, 404);
+});
 
 test('community data and both profile media kinds stay out of browser and shared caches', async t => {
   const h = await createHarness();

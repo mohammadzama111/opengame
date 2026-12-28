@@ -1,3 +1,4 @@
+import { hostedDemoPreviewUrl } from '../../../shared/html-community-hosted-demos.ts';
 import { z } from 'zod';
 import {
   HTML_COMMUNITY_CATEGORIES,
@@ -259,7 +260,7 @@ export function parsePrismHtmlCommunityPublication(
       sourceKind: entry.sourceKind,
       deploymentMode: baseItem?.deploymentMode ?? 'builtin',
       shareUrl: entry.shareUrl,
-      previewUrl: entry.previewUrl,
+      previewUrl: hostedDemoPreviewUrl(entry.previewUrl),
       coverUrl: entry.coverImageUrl || baseItem?.coverUrl || null,
       previewVideoUrl: entry.previewVideoUrl || baseItem?.previewVideoUrl || null,
       sourceRepoUrl: entry.sourceRepoUrl || baseItem?.sourceRepoUrl || null,

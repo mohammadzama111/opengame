@@ -548,7 +548,7 @@ describe('HtmlCommunityDetailModal', () => {
   it('keeps recovery controls when an external demo only loads the browser error page', async () => {
     const item: HtmlCommunityItem = {
       ...SAMPLE_ITEMS[0]!, title: 'Canvas Gauges', category: 'tools-dashboards', sourceKind: 'open-source',
-      previewUrl: 'https://canvas-gauges.com/', shareUrl: 'https://canvas-gauges.com/',
+      previewUrl: 'https://excalidraw.com/', shareUrl: 'https://excalidraw.com/',
       i18n: { 'zh-CN': { title: '画布仪表盘', description: '仪表盘组件' } },
     };
     vi.spyOn(htmlCommunityClient, 'fetchItem').mockReturnValue(new Promise(() => {}));
@@ -577,7 +577,7 @@ describe('HtmlCommunityDetailModal', () => {
       });
     };
     await load();
-    expect(probe).toHaveBeenCalledWith('https://canvas-gauges.com/', expect.objectContaining({ mode: 'no-cors', credentials: 'omit' }));
+    expect(probe).toHaveBeenCalledWith('https://excalidraw.com/', expect.objectContaining({ mode: 'no-cors', credentials: 'omit' }));
     expect(document.body.querySelector('iframe.om-html-detail-iframe')!.getAttribute('data-ready')).toBeNull();
     const pill = document.body.querySelector('.om-html-detail-loader-pill[data-slow="true"]')!;
     expect(pill.textContent).toContain('无法加载该作品。');

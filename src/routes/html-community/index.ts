@@ -25,6 +25,7 @@ import {
   type HtmlCommunityService,
 } from '../../services/html-community/service.ts';
 import type { AccountPlanSource } from '../../services/account-plan.ts';
+import { readHostedDemo } from '../../services/html-community/hosted-demos.ts';
 import { resolveHtmlCloudViewer } from '../../services/html-community/viewer.ts';
 
 const safeUrlSchema = z
@@ -282,6 +283,25 @@ export function createHtmlCommunityRoutes(deps: {
     } catch (err) {
       return handleRouteError(c, err);
     }
+  });
+
+  app.get('/preview/demos/:id', async (c) => {
+    const html = await readHostedDemo(c.req.param('id'));
+    if (!html) return c.notFound();
+    return c.html(html, 200, {
+      'Content-Security-Policy': [
+        'sandbox allow-scripts allow-popups',
+        "default-src 'none'",
+        "script-src 'unsafe-inline'",
+        "style-src 'unsafe-inline'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        `frame-ancestors ${deps.frameAncestors}`,
+      ].join('; '),
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
   });
 
   app.get('/media/:key', async (c) => {

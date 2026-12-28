@@ -108,6 +108,15 @@ describe('HTML Explore Prism 11-locale consumer, clean 2-level slugs, and /zh ro
     assert.equal(parseLocalizedHtmlCommunityPath('/zh-CN/html-explore/xiangqi-endgame-pro')?.locale, 'zh-CN');
   });
 
+  it('serves the hosted copy of a demo whose published entry still lists the original address', () => {
+    const publication = build11LocalePrismPublication();
+    for (const content of Object.values(publication.content) as Array<{ items: Array<{ previewUrl: string }> }>) {
+      for (const item of content.items) item.previewUrl = 'https://canvas-gauges.com/';
+    }
+    const [item] = parsePrismHtmlCommunityPublication(publication, 'dev').items;
+    assert.equal(item!.previewUrl, apiUrl('html-community/preview/demos/canvas-gauges'));
+  });
+
   it('keeps localized tag destinations across redirects and Studio navigation', () => {
     const path = '/zh/html-explore/tag/webgl';
     assert.equal(resolveHtmlCommunityLegacyRedirect('/zh-CN/html/tag/WebGL', '?sort=new'), path + '?sort=new');
