@@ -48,6 +48,22 @@ def example(text):
                 keywords=['春小胖山药片','地球人','眼睛变大','咔嚓','芝麻','39块9','五种口味','380克','89块9','母星'])
 
 SPEECH_CUE=re.compile(r'(?<=.)(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$')
+ENSEMBLE_CUE=re.compile(r'^(?:\d+|[两二三四五六七八九十百千多众几])人|^(?:众人|大家|所有人|全员|全体|合|齐声|一起)(?:$|[\s，,、\u4e00-\u9fff])|(?:一起|齐声|异口同声)')
+
+def _normalize_speaker(who):
+    parts=[p.strip() for p in re.split(r'[，,]',who) if p.strip()]
+    candidate=who
+    if len(parts)>=3 or (len(parts)==2 and ENSEMBLE_CUE.search(parts[-1])):
+        candidate=parts[-1]
+    directed=re.fullmatch(r'(.+?)(?:对着|对|向)(.+?)(?:大喊道|问道|说道|回答道|说|问)',candidate)
+    simplified=directed[1].strip() if directed else re.split(r'(?<=记者)(?:西装|看向|说道)|(?<=路人)(?:蓝色|从侧面)',candidate)[0]
+    if simplified==candidate and simplified not in ('解说','解说员'):
+        stripped=SPEECH_CUE.sub('',candidate).strip()
+        if stripped:
+            simplified=re.sub(r'(?<=.)(?:对着?|跟|向着?|冲着).+$','',stripped).strip() or stripped
+    if simplified in ('男生路人','女生路人'):
+        simplified=simplified[:2]
+    return simplified or candidate
 
 def source_rows(text):
     rows=[]
@@ -64,15 +80,7 @@ def source_rows(text):
         who,words=(a.strip() for a in fields)
         if len(who)>60:raise ValueError('角色说明过长，请每行写成“角色：台词”。')
         # Retain unabridged stage instructions in the director input.
-        directed=re.fullmatch(r'(.+?)(?:对着|对|向)(.+?)(?:大喊道|问道|说道|回答道|说|问)',who)
-        simplified=directed[1].strip() if directed else re.split(r'(?<=记者)(?:西装|看向|说道)|(?<=路人)(?:蓝色|从侧面)',who)[0]
-        if simplified==who and simplified not in ('解说','解说员'):
-            stripped=SPEECH_CUE.sub('',who).strip()
-            if stripped:
-                simplified=re.sub(r'(?<=.)(?:对着?|跟|向着?|冲着).+$','',stripped).strip() or stripped
-        if simplified in ('男生路人','女生路人'):
-            simplified=simplified[:2]
-        rows.append((simplified or who,words))
+        rows.append((_normalize_speaker(who),words))
     if not rows:raise ValueError('请使用“角色：台词”，每行一轮对话。')
     return rows
 
@@ -83,7 +91,7 @@ def role_roster(text):
         voice=r'(?:画外音?|旁白|VO|V\.O\.)'
         bare=re.sub(r'[（(](?:轻声|低声|高声|大声|小声|笑着|生气|惊讶|对着?.+?|看向.+?)[）)]$','',cue).strip()
         name=re.sub(rf'^[（(]?{voice}[）)]?\s*|[（(]{voice}[）)]$','',bare,flags=re.I).strip()
-        offscreen=(name!=bare or bare in ('解说','解说员'))
+        offscreen=(name!=bare or bare in ('解说','解说员') or bool(ENSEMBLE_CUE.search(bare)))
         name=name or cue
         role=roles.setdefault(name,dict(name=name,cues=[],voice_only=True))
         if cue not in role['cues']:role['cues'].append(cue)
@@ -159,6 +167,10 @@ def directed_plan(out, scenes, roster, text):
             s.update(name=field(shot,'name',60),camera=field(shot,'camera',800))
         cast=field(out,'cast',2000)
         continuity=field(out,'continuity',800)
+        missing=[r['name'] for r in roster if not r['voice_only']
+                 and (r['name'] not in cast or r['name'] not in continuity)]
+        if missing:
+            raise RuntimeError('定妆或连戏说明缺少角色名 '+'、'.join(missing)+'，未提交图片和视频。')
         return dict(title=field(out,'title',100),cast=cast,roster=roster,
                     continuity=continuity,scenes=scenes,
                     keywords=[k for k in out.get('keywords',[]) if isinstance(k,str) and k and k in text][:16])

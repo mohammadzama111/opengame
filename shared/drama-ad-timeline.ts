@@ -26,6 +26,7 @@ const SECTION = /^(?:[（(]\s*\d+\s*[)）]|第\s*\d+\s*段)\s*(\d+(?:\.\d+)?)\s*
 const TOTAL = /^(?:(?:预估|预计|建议)?(?:总|视频|成片|脚本)?时长|(?:total\s+)?duration)\s*[:：]?\s*约?\s*(\d+(?:\.\d+)?)\s*(?:秒|s|sec(?:onds?)?)$/iu;
 const META = /^(?:画面(?:描述)?|场景|镜头|动作|音效|字幕|背景音乐|标题|脚本|时间|scene|camera|sfx|music|title|action)\s*\d*$/iu;
 const SPEECH_CUE = /(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$/u;
+const ENSEMBLE_CUE = /^(?:\d+|[两二三四五六七八九十百千多众几])人|^(?:众人|大家|所有人|全员|全体|合|齐声|一起)(?:$|[\s，,、\u4e00-\u9fff])|(?:一起|齐声|异口同声)/u;
 const ACTION = /(?<=.)(?:身穿|穿着|西装|手持|拿着|看向|望向|面向|转向|跑向|走向|走进|从侧面|[红黄蓝绿白黑紫灰橙棕粉]色|[，,])/u;
 
 function matchSectionHeader(line: string) {
@@ -40,6 +41,11 @@ export function isDramaVoiceOnly(prefix: string): boolean {
   return OFFSCREEN_CUE.test(prefix) || OFFSCREEN_PREFIX.test(prefix.trim()) || VOICE_OVER.test(dramaSpeakerName(prefix));
 }
 
+/** Group/chorus cues keep spoken dialogue without inventing a single character to cast. */
+export function isDramaEnsembleCue(speaker: string): boolean {
+  return ENSEMBLE_CUE.test(speaker.trim());
+}
+
 /** Extract the subject of a speech cue, never the person being addressed. */
 export function dramaSpeakerName(prefix: string): string {
   const cue = prefix.trim();
@@ -50,9 +56,13 @@ export function dramaSpeakerName(prefix: string): string {
 }
 
 function speakerSubject(prefix: string): string {
-  const label = prefix.trim().replace(/^[【[]|[】\]]$/gu, '').replace(/[（(][^（）()]*[）)]/gu, '').trim();
-  if (VOICE_OVER.test(label)) return label;
-  if (META.test(label) || /^(?:https?|[0-9]+)$/iu.test(label)) return '';
+  const rawLabel = prefix.trim().replace(/^[【[]|[】\]]$/gu, '').replace(/[（(][^（）()]*[）)]/gu, '').trim();
+  if (VOICE_OVER.test(rawLabel)) return rawLabel;
+  if (META.test(rawLabel) || /^(?:https?|[0-9]+)$/iu.test(rawLabel)) return '';
+  const clauses = rawLabel.split(/[，,]/u).map(part => part.trim()).filter(Boolean);
+  const label = clauses.length >= 3 || (clauses.length === 2 && ENSEMBLE_CUE.test(clauses[1]))
+    ? clauses[clauses.length - 1]
+    : rawLabel;
   const subject = label.replace(SPEECH_CUE, '').replace(/\s+(?:says?|said|asks?|asked)(?:\s+to\s+.+)?$/iu, '');
   let name = subject.split(ACTION, 1)[0];
   if (subject !== label) name = name.replace(/(?<=.)(?:对着?|跟|向着?|冲着).+$/u, '');
@@ -278,7 +288,7 @@ export function planDramaScript(
     if (!words.length) unparsed = true;
     plan.turns++;
     const offscreen = smart ? isDramaVoiceOnly(match[1]) : OFFSCREEN_CUE.test(match[1]) || VOICE_OVER.test(speaker);
-    if (!offscreen && !plan.roles.includes(speaker)) {
+    if (!offscreen && !isDramaEnsembleCue(speaker) && !plan.roles.includes(speaker)) {
       plan.roles.push(speaker);
     }
     const previous = (section?.units ?? units).at(-1);

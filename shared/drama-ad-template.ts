@@ -1,6 +1,6 @@
 import sample from './drama-ad-example.json' with { type: 'json' };
 import {
-  dramaSpeakerName, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan,
+  dramaSpeakerName, isDramaEnsembleCue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan,
 } from './drama-ad-timeline.ts';
 
 // commerce-dialogue v1, director.py example(). A second cue continues the same
@@ -141,7 +141,7 @@ export function templateTimeline(script: string, adaptationNote?: string): Drama
     }
     return { durationSec, lines };
   });
-  const roles = Array.from(new Set(rows.filter(row => !row.offscreen).map(row => row.speaker)));
+  const roles = Array.from(new Set(rows.filter(row => !row.offscreen && !isDramaEnsembleCue(row.speaker)).map(row => row.speaker)));
   return { timingMode: 'smart', canUseOriginal: false, roles, turns: rows.length, warnings: [], shots };
 }
 

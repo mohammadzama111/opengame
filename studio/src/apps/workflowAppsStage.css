@@ -77,11 +77,11 @@
 .od-wa-shots-concurrency-note {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: var(--od-space-6);
+  font-size: var(--od-text-sm);
   color: var(--wa-muted);
-  padding: 6px 10px;
-  border-radius: 8px;
+  padding: var(--od-space-6) var(--od-space-8);
+  border-radius: var(--od-radius-md);
   border: 1px solid var(--wa-border);
   background: var(--wa-inset);
 }

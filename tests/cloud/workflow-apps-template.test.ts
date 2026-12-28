@@ -136,7 +136,9 @@ describe('Commerce director contract', () => {
     ].join('\n');
     const schedule = commerceSchedule(newYearScript, 6, undefined, undefined);
     assert.ok(schedule);
+    assert.equal(schedule.timeline.shots[0].lines[0].speaker, '3人一起举杯');
     assert.ok(schedule.timeline.shots[0].lines[0].text.includes('新年快乐！'));
+    assert.deepEqual(schedule.timeline.roles, ['短发妹妹', '长发姐姐', '男生']);
     const planner = (await commercePlanner({
       title: '年夜饭短剧', requestId: 'ny-test', config, script: newYearScript, commerce: schedule,
     }))!;
@@ -151,6 +153,18 @@ describe('Commerce director contract', () => {
     }, planner.model);
     verifyDramaSourceTimeline(newYearScript, 6, plan.beats, 'smart', plan.templateId, plan.maxClipSec);
     assert.equal(plan.beats.length, shots.length);
+    assert.deepEqual(plan.characters.map(c => c.name), ['短发妹妹', '长发姐姐', '男生']);
+    assert.equal(plan.beats[0].lines?.[0]?.speaker, '3人一起举杯');
+    await assert.rejects(
+      planner.complete({
+        title: '年夜饭看短剧',
+        cast: '短发妹妹、长发姐姐三视图。',
+        continuity: '温馨客厅餐桌，短发妹妹居中，长发姐姐在左。',
+        keywords: ['番茄免费小说'],
+        shots,
+      }, planner.model),
+      /缺少角色名 男生/,
+    );
   });
 
   it('adapts commerce-dialogue schedule to a 5s tier/model duration cap and maps concurrency queueReason', async () => {
