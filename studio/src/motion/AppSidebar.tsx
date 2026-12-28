@@ -1703,7 +1703,7 @@ export function AppSidebar({
           )}
         </nav>
 
-        <SectionErrorBoundary resetKey={currentPage}>
+        <SectionErrorBoundary section="sidebar-tasks" resetKey={currentPage}>
           <SidebarTasksSection
             conversations={conversations}
             externalTasks={externalTasks}
