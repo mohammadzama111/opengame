@@ -531,12 +531,31 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     expect(stage()).toBeNull();
   });
 
-  it('reuses CreationModelPicker from live catalog and submits chosen imageModel & videoModel', async () => {
+  it.each([
+    { grantOnly: false, ordinary: false, expected: 'seedream-5.0-flash' },
+    { grantOnly: true, ordinary: true, expected: 'ordinary' },
+    { grantOnly: true, ordinary: false, expected: null },
+  ])('checks workflow image funding with grantOnly=$grantOnly and ordinary=$ordinary', async ({ grantOnly, ordinary, expected }) => {
     const { requests } = await renderWorkbench([], url => {
+      if (grantOnly && (url.includes('/models/status') || url.includes('/models/capabilities'))) {
+        return Response.json({
+          providers: [{
+            id: 'opendesign', available: true, enabled: true, configured: true, credentialSource: 'environment',
+            plan: 'pro', mediaEntitlement: 'not-included', signupGrantState: 'active',
+            entitledModelIds: ['opendesign:seedream-5.0-flash', 'opendesign:ordinary', 'opendesign:magi-2'],
+            signupGrantOnlyModelIds: ['opendesign:seedream-5.0-flash'],
+          }],
+          agents: [], routes: {}, capabilities: [],
+        });
+      }
       if (url.includes('/models/catalog') || /\/models(?:\?|$)/.test(url)) {
         return Response.json({ mode: 'opendesign', models: [
           { id: 'opendesign:seedream-5.0-flash', provider: 'opendesign', modelId: 'seedream-5.0-flash',
             label: 'Seedream 5.0 Flash', modality: 'image', source: 'live', mode: 'text-to-image' },
+          ...(ordinary ? [{
+            id: 'opendesign:ordinary', provider: 'opendesign', modelId: 'ordinary',
+            label: 'Ordinary Image', modality: 'image', source: 'live', mode: 'text-to-image',
+          }] : []),
           { id: 'opendesign:magi-2', provider: 'opendesign', modelId: 'magi-2',
             label: 'Magi 2', modality: 'video', source: 'live', mode: 'text-to-video' },
         ] });
@@ -545,7 +564,7 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     });
 
     expect(container.textContent).toContain('Turnaround image model');
-    expect(container.textContent).toContain('Seedream 5.0 Flash');
+    expect(container.textContent).toContain(ordinary ? 'Ordinary Image' : 'Seedream 5.0 Flash');
     expect(container.textContent).toContain('Magi 2');
 
     const editor = container.querySelector<HTMLTextAreaElement>('section[aria-label="Script Intake"] textarea')!;
@@ -554,8 +573,12 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     expect(submitButton.disabled).toBe(false);
     await act(async () => submitButton.click());
 
+    if (!expected) {
+      expect(requests.mock.calls.some(([url, init]) => url === dramaRunsPath && init?.method === 'POST')).toBe(false);
+      return;
+    }
     const post = expectOwnedPost(requests, dramaRunsPath);
-    expect(JSON.parse(String(post?.body))).toMatchObject({ imageModel: 'seedream-5.0-flash', videoModel: 'magi-2' });
+    expect(JSON.parse(String(post?.body))).toMatchObject({ imageModel: expected, videoModel: 'magi-2' });
   });
 
   function videoCatalog(url: string, includePhotoModel = false) {

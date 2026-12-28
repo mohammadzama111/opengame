@@ -40,7 +40,9 @@ import { set3dSpendBudgetStore } from '../../shared/spend-3d-budget.ts';
 import { RedisSpend3dBudgetStore } from '../services/spend-3d-budget-store.ts';
 import { pickGameTrials } from '../../gateway/game-trial-feed.ts';
 import { CatalogUnavailableError, configureModelCatalogCursorSecret, readBuiltInKitPreview, searchModels } from '../../gateway/model-catalog-search.ts';
-import { signupGrantImageModel, signupGrantUpgradeUrl, signupUsageState, type SignupGrantModel } from '../../shared/signup-grant.ts';
+import { SIGNUP_RESTRICTED } from '../services/signup-restriction.ts';
+import { resolveMediaSignupGrant } from '../services/media-signup-grant.ts';
+import { signupGrantUpgradeUrl } from '../../shared/signup-grant.ts';
 import { isGameTrialRequest } from '../../shared/game-trial-request.ts';
 import { registerPrismVisualRoute } from '../routes/prism-visual.ts';
 import { ToolInputError } from '../../shared/tool-input-error.ts';
@@ -1358,8 +1360,12 @@ function createCloudMediaJobsPort(deps: {
     // after queueing, even if the user's entitlement has since changed.
     const editTarget = Boolean(input.target || (input.assetId && input.parentVersionId));
     let grantOnly = input.requireSignupGrant === true;
-    if (grantOnly && (modality !== 'image' || rawRefs.length > 0 || editTarget || (Array.isArray(parameters.images) && parameters.images.length))) {
-      throw new CloudError('INVALID_ARGUMENT', 'Signup credit requires text-to-image generation.', { status: 400, applied: false });
+    if (modality === 'image' && (rawRefs.length !== resolvedRefs.length
+      || (input.references !== undefined && !Array.isArray(input.references)))) {
+      throw new CloudError('INVALID_ARGUMENT', 'Use pinned image references.', { status: 400, applied: false });
+    }
+    if (grantOnly && (modality !== 'image' || editTarget || parameters.images !== undefined)) {
+      throw new CloudError('INVALID_ARGUMENT', 'Signup credit requires a new image using only pinned references.', { status: 400, applied: false });
     }
     const { requestHash, videoPolicy } = mediaGenerationIdentity({
       modality, mode: requestedMode, modelId, prompt, parameters,
@@ -1367,7 +1373,7 @@ function createCloudMediaJobsPort(deps: {
     }, grantOnly, context);
 
     const existing = prior ?? await findExisting();
-    if (existing) {
+    if (existing?.idempotencyKey === requestId) {
       if (existing.requestHash && existing.requestHash !== requestHash) {
         throw new CloudError(
           'REQUEST_ID_CONFLICT',
@@ -1435,33 +1441,18 @@ function createCloudMediaJobsPort(deps: {
     // Pre-billing library capacity gate (OPEND-8106). Replays returned above; retry_save/resume never reach here.
     // Only caller-supplied restrictions belong in the request hash. Freeze
     // automatic funding on the new job, after replaying any accepted request.
-    let preflightBilling: Awaited<ReturnType<NonNullable<PlatformModelGateway['getBillingSummary']>>> | undefined;
-    let signupGrantModelIds: string[] | undefined;
-    let activeGrantRule: SignupGrantModel | undefined;
-    if ((auth.entry === 'mcp' || grantOnly) && modality === 'image' && !rawRefs.length && !editTarget
-      && !(Array.isArray(parameters.images) && parameters.images.length)) {
-      preflightBilling = await deps.gateway.getBillingSummary?.(gatewayCallContextFromAuth(auth), { refresh: true });
-      if (hasSpendableWalletBalance(preflightBilling)) {
-        await clearMediaBalanceCircuit(auth.workspaceId, { redis: deps.balanceCircuitRedis });
-      }
-      const grant = preflightBilling?.signupGrantUsage;
-      if (grant?.models?.length) signupGrantModelIds = grant.models.map((m) => m.modelId).filter((id): id is string => typeof id === 'string');
-      const rule = signupGrantImageModel(grant, modelId);
-      if (grant && rule) {
-        const state = signupUsageState(grant);
-        const useSignupCredit = grantOnly || (preflightBilling?.plan === 'free' && !preflightBilling.unavailable
-          && preflightBilling.mediaEntitlement === 'not-included' && preflightBilling.hasWalletBalance !== true);
-        if (state === 'active' && useSignupCredit) {
-          grantOnly = true;
-          activeGrantRule = rule;
-        }
-        if (auth.entry === 'mcp' && preflightBilling?.plan === 'free' && !preflightBilling.unavailable && preflightBilling.hasBalance === false
-          && preflightBilling.hasWalletBalance !== true && (state === 'exhausted' || state === 'expired')) {
-          throw new CloudError('FORBIDDEN', 'Your free signup image credit is used up.', {
-            status: 403, applied: false, details: { upgradeUrl: signupGrantUpgradeUrl(deps.consoleUrl) },
-          });
-        }
-      }
+    const { preflightBilling, signupGrantModelIds, activeGrantRule } =
+      (auth.entry === 'mcp' || grantOnly) && modality === 'image' && !editTarget
+        ? await resolveMediaSignupGrant(deps, auth, {
+            modelId, grantOnly, referenceRequest: resolvedRefs.length > 0 || parameters.images !== undefined,
+          })
+        : {};
+    if (activeGrantRule) grantOnly = true;
+    if (grantOnly && !activeGrantRule) {
+      throw new CloudError('FORBIDDEN', 'No active signup credit is available for this model.', {
+        status: 403, applied: false, retryable: false,
+        details: { legacyCode: SIGNUP_RESTRICTED, upgradeUrl: signupGrantUpgradeUrl(deps.consoleUrl) },
+      });
     }
     if (isExternalMcp && !grantOnly) {
       const billing = preflightBilling
