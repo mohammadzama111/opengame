@@ -1,3 +1,4 @@
+import { htmlItemForDisplay } from '../../../../shared/html-community-url';
 import { useHtmlCommunityWrite } from './useHtmlCommunityWrite';
 import { Button } from 'open-design-ui/button';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -27,7 +28,6 @@ import { assignUniquePixelAvatars } from './htmlCommunityVisuals';
 import { extractDroppedFiles, looksLikePasteableHtml } from './htmlDropIngestion';
 import {
   trackHtmlExploreAction,
-  trackHtmlExploreHubViewed,
   trackHtmlExploreSearch,
 } from './htmlExploreTracking';
 import './htmlCommunity.css';
@@ -124,6 +124,7 @@ export function HtmlCommunityPage({
   const requestSeqRef = useRef(0);
   const followQueue = useRef<FollowChange[]>([]);
   const followVersion = useRef(0);
+  const lastSearch = useRef('');
   const loadingMoreRef = useRef(false);
   const inFlightCursorRef = useRef<string | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
@@ -185,7 +186,9 @@ export function HtmlCommunityPage({
     }
     const seq = requestSeqRef.current;
     const version = followVersion.current;
-    const searchStartMs = !append && debouncedQuery ? performance.now() : 0;
+    if (!debouncedQuery) lastSearch.current = '';
+    const searchStartMs = !append && !silent && debouncedQuery && debouncedQuery !== lastSearch.current
+      ? performance.now() : null;
 
     try {
       const res = await htmlCommunityClient.fetchFeed({
@@ -201,7 +204,8 @@ export function HtmlCommunityPage({
       if (requestSeqRef.current !== seq) return;
       const preserveFollows = followQueue.current.length > 0 || version !== followVersion.current;
       setFeed(prev => prev && preserveFollows ? withFollows(res, prev.viewer.follows) : res);
-      if (!append && debouncedQuery && searchStartMs > 0) {
+      if (searchStartMs !== null) {
+        lastSearch.current = debouncedQuery;
         trackHtmlExploreSearch(debouncedQuery, res.items.length, performance.now() - searchStartMs);
       }
       setItems(prev => {
@@ -323,16 +327,18 @@ export function HtmlCommunityPage({
   });
 
   const handleQuickLike = async (item: HtmlCommunityItem) => {
-    trackHtmlExploreAction('like', { page: 'explore', area: 'explore_feed', item });
-    const res = await write(() => htmlCommunityClient.interact(item.id, { action: 'like', on: !(feed?.viewer.likedIds.includes(item.id) ?? false) }));
+    const on = !(feed?.viewer.likedIds.includes(item.id) ?? false);
+    if (on) trackHtmlExploreAction('like', { page: 'explore', area: 'explore_feed', item });
+    const res = await write(() => htmlCommunityClient.interact(item.id, { action: 'like', on }));
     if (!res) return;
     setItems(prev => prev.map(entry => (entry.id === item.id ? mergeUpdatedItem(entry, res.item) : entry)));
     setFeed(prev => prev ? { ...prev, viewer: { ...prev.viewer, likedIds: res.viewer.likedIds } } : prev);
   };
 
   const handleQuickBookmark = async (item: HtmlCommunityItem) => {
-    trackHtmlExploreAction('favorite', { page: 'explore', area: 'explore_feed', item });
-    const res = await write(() => htmlCommunityClient.interact(item.id, { action: 'bookmark', on: !(feed?.viewer.bookmarkedIds.includes(item.id) ?? false) }));
+    const on = !(feed?.viewer.bookmarkedIds.includes(item.id) ?? false);
+    if (on) trackHtmlExploreAction('favorite', { page: 'explore', area: 'explore_feed', item });
+    const res = await write(() => htmlCommunityClient.interact(item.id, { action: 'bookmark', on }));
     if (!res) return;
     setFeed(prev => prev ? { ...prev, viewer: { ...prev.viewer, bookmarkedIds: res.viewer.bookmarkedIds } } : prev);
   };
@@ -344,7 +350,9 @@ export function HtmlCommunityPage({
   };
 
   const copyItemLink = async (item: HtmlCommunityItem) => {
-    const full = item.shareUrl.startsWith('/') ? `${window.location.origin}${item.shareUrl}` : item.shareUrl;
+    const { shareUrl } = htmlItemForDisplay(item);
+    if (!shareUrl) return;
+    const full = shareUrl.startsWith('/') ? `${window.location.origin}${shareUrl}` : shareUrl;
     trackHtmlExploreAction('copy_link', { page: 'explore', area: 'explore_feed', item });
     // fail-open: clipboard API may be restricted in non-HTTPS or unfocused frames
     await navigator.clipboard.writeText(full).catch(() => {});
@@ -364,20 +372,6 @@ export function HtmlCommunityPage({
     trackHtmlExploreAction('create', { page: 'explore', area: 'explore_tabs', target: 'html_upload' });
     setDroppedFiles(null); setPastedHtml(null); setUploadOpen(true);
   };
-
-  const hubTrackedRef = useRef(false);
-  useEffect(() => {
-    if (detailId) {
-      hubTrackedRef.current = false;
-      return;
-    }
-    if (hubTrackedRef.current) return;
-    hubTrackedRef.current = true;
-    trackHtmlExploreHubViewed({
-      category: category === 'all' ? null : category,
-      tag: topic || null,
-    });
-  }, [detailId, category, topic]);
 
   const resetAllFilters = () => { setCategory('all'); setTopic(''); setQuery(''); setSort('for_you'); };
 

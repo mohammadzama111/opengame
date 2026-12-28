@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { makeAuth } from './html-community.fixture.ts';
 import { describe, it } from 'node:test';
+import { htmlItemForDisplay } from '../../shared/html-community-url.ts';
 import { decodeHtmlTitle } from '../../shared/html-title.ts';
 import { createHtmlCommunityRoutes } from '../../src/routes/html-community/index.ts';
 import { parseConfig } from '../../src/infra/config.ts';
@@ -18,6 +19,31 @@ import {
   extractHtmlSeoSignals,
   seoOutput,
 } from '../../src/services/html-community/seo-enrichment.ts';
+
+it('blocks legacy navigation targets in Studio and server-rendered HTML and rejects URL fields in model output', () => {
+  const render = (item: HtmlCommunityItem) => injectHtmlCommunitySeo(detailShell, '/html-explore/' + item.slug, 'https://example.org', item);
+  const draft = {
+    category: null, tags: null, seoTitle: null, seoDescription: null, seoOverview: null,
+    faqs: null, i18n: null, moderationHint: 'clean',
+  };
+  assert.ok(seoOutput.safeParse(draft).success);
+  for (const url of ['/\\bad.example', '/\t/bad.example', '//bad.example', '//relative.invalid', 'javascript:void(0)']) {
+    const item = { ...sampleItem(), sourceRepoUrl: url, previewUrl: url, shareUrl: url };
+    const display = htmlItemForDisplay(item);
+    assert.equal(display.sourceRepoUrl, null);
+    assert.equal(display.previewUrl, '');
+    assert.equal(display.shareUrl, '');
+    assert.doesNotMatch(render(item), /bad\.example|relative\.invalid|javascript:void|codeRepository/);
+  }
+  for (const url of ['/share/html/demo', 'https://example.org/repo']) {
+    const item = { ...sampleItem(), sourceRepoUrl: url, previewUrl: url, shareUrl: url };
+    assert.deepEqual(htmlItemForDisplay(item), item);
+    assert.ok(render(item).includes(`href="${url}"`));
+    for (const key of ['sourceRepoUrl', 'previewUrl', 'shareUrl']) {
+      assert.equal(seoOutput.safeParse({ ...draft, [key]: url }).success, false);
+    }
+  }
+});
 
 it('decodes HTML title entities once for published metadata and community SEO', () => {
   const title = '<title>Sun &#38; Moon &amp;lt;Stars&amp;gt;</title>';

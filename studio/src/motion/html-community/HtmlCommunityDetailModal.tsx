@@ -1,3 +1,4 @@
+import { htmlItemForDisplay } from '../../../../shared/html-community-url';
 import { useHtmlCommunityWrite } from './useHtmlCommunityWrite';
 import { Dialog } from '@base-ui/react/dialog';
 import {
@@ -27,7 +28,7 @@ import { resolveHtmlCoverSrc } from './HtmlItemThumb';
 import { htmlCommunityClient, localizeHtmlItem } from './htmlCommunityClient';
 import { assignUniquePixelAvatars } from './htmlCommunityVisuals';
 import { useHtmlFeedNavigation } from './htmlFeedEngine';
-import { trackHtmlExploreAction, trackHtmlExploreDetailViewed } from './htmlExploreTracking';
+import { trackHtmlExploreAction } from './htmlExploreTracking';
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -176,7 +177,8 @@ export function HtmlCommunityDetailModal({
     () => (activeId ? effectivePool.find(entry => entry.id === activeId || entry.slug === activeId) ?? null : null),
     [activeId, effectivePool],
   );
-  const activeItem = item && (item.id === activeId || item.slug === activeId) ? item : poolItem;
+  const selectedItem = item && (item.id === activeId || item.slug === activeId) ? item : poolItem;
+  const activeItem = useMemo(() => selectedItem && htmlItemForDisplay(selectedItem), [selectedItem]);
 
   const feedNav = useHtmlFeedNavigation({
     activeItemId: activeId ? activeItem?.id : null,
@@ -339,19 +341,6 @@ export function HtmlCommunityDetailModal({
     () => comments.filter(c => Boolean(c.anchor && Number.isFinite(c.anchor.x) && Number.isFinite(c.anchor.y))),
     [comments],
   );
-
-  const lastTrackedDetailIdRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!activeId) {
-      lastTrackedDetailIdRef.current = null;
-      return;
-    }
-    if (!activeItem || activeItem.id !== activeId) return;
-    if (lastTrackedDetailIdRef.current === activeItem.id) return;
-    lastTrackedDetailIdRef.current = activeItem.id;
-    trackHtmlExploreDetailViewed(activeItem);
-  }, [activeId, activeItem]);
 
   useEffect(() => {
     if (!activeItem) return;
