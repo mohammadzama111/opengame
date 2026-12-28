@@ -48,7 +48,7 @@ export function buildLoginUrl(
 }
 
 export async function startAccountLogin(
-  attribution: EntryAttribution & { workType?: string },
+  attribution: EntryAttribution & { workType?: string; onAuthCancel?: () => void },
   onGenerationLogin?: import('./studioGenerationResume').GenerationResume,
 ): Promise<AccountSummary | undefined> {
   if (attribution.hookId !== 'studio_generate') clearGuestStudioAutoSubmit();
@@ -67,6 +67,7 @@ export async function startAccountLogin(
       mode: 'guest', hookId: isEntitlementHookId(attribution.hookId) ? attribution.hookId : 'other_hook',
       entryId: attribution.entryId, returnTo, onGenerationLogin,
       attribution: { studioId: attribution.studioId, workType: attribution.workType },
+      ...(attribution.onAuthCancel ? { onAuthCancel: attribution.onAuthCancel } : {}),
     }, { signInClickReported: true });
     return;
   }

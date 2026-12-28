@@ -1,3 +1,5 @@
+import { buildGuestSendDraftSnapshot, clearMatchingGuestSendDraft, saveGuestSendDraft } from './useGuestSendDraft';
+import { CARRY_GUEST_SEND_DRAFT_KEY as GUEST_SEND_DRAFT_KEY } from '../../../shared/draft-carry';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { GuestDraftRestorePayload, resolveInstantSignInContext } from './instantStarterComposer';
 import type { InstantStarterHandoff } from './instantStarterPool';
@@ -19,10 +21,11 @@ import { hasEntitlementModalListeners, openEntitlementModal } from '../motion/en
 import { send as sendMotionReport } from '../motion/reporting';
 
 // A cloud guest's draft, kept across the sign-in page round trip started from the send button (OPEND-6277 / OPEND-6439 / OPEND-6463).
-const GUEST_SEND_DRAFT_KEY = 'om:sa-guest-send-draft';
 export type GuestSendDraft = GuestDraftRestorePayload<MotionGallerySelection> & {
   hiddenInstructions?: string;
   supportsChoiceCard?: boolean;
+  autoSend?: boolean;
+  idempotencyKey?: string;
   sendTicket?: string;
   owner?: DraftOwner;
   revision?: string | null;
@@ -133,6 +136,9 @@ interface GuestLoginOptions {
   resolveSignIn: (pickerEntryId?: string, handoff?: InstantStarterHandoff) => ReturnType<typeof resolveInstantSignInContext>;
   applyRestoredGuestDraft: (saved: GuestSendDraft) => void;
   routeCtx: ReturnType<typeof useV2RouteContext>;
+  armPendingAutoSend: (key: string) => void;
+  clearPendingAutoSend: (key: string) => void;
+  hasDraft: boolean;
   guestDraftIdentity: string;
   resourceIdentity: string;
   uploadState: RefObject<{ resourceIdentity: string }>;
@@ -150,7 +156,7 @@ interface GuestLoginOptions {
 }
 
 export function useGuestAgentLogin({
-  getDraft, resolveSignIn, applyRestoredGuestDraft, routeCtx, guestDraftIdentity, resourceIdentity, uploadState,
+  hasDraft, armPendingAutoSend, clearPendingAutoSend, getDraft, resolveSignIn, applyRestoredGuestDraft, routeCtx, guestDraftIdentity, resourceIdentity, uploadState,
   incompleteUploads, hasAttachments, active, mountedRef, activeRef, sendVersion, effectiveScopeKey,
   isHomeComposer, cloudGuest, notifyUnsent, cloneUrl,
 }: GuestLoginOptions) {
@@ -215,35 +221,30 @@ export function useGuestAgentLogin({
         area: 'composer', element: 'sign_in', hook_id: 'onboarding_signin', entry_id: entryId,
       }, { studio: studioId ?? 'super_agent', workType: studioId === 'game' ? 'game' : 'none' });
     }
-    const draft = {
-      ...snapshot, text, gameTemplate, modeId: effectiveModeIdForDraft,
+    const agentSend = hostedPopupApi && !pickerEntryId && !resolvedInstantHandoff && isHomeComposer && !gameTemplate && text.trim();
+    const shouldAutoSend = !agentSend && !pickerEntryId && !resolvedInstantHandoff && hasDraft;
+    const { draft, hasSavedDraft, serializedDraft } = buildGuestSendDraftSnapshot({
+      ...snapshot, text, gameTemplate, modeId: effectiveModeIdForDraft, modeOptions: effectiveModeOptionsForDraft,
+      appliedMoneyDefaultPortrait: Boolean(snapshot.appliedMoneyDefaultPortrait),
+      cloneUrl, idempotencyKey: entryId, autoSend: shouldAutoSend,
       ...(instantTemplateAttachment ? { templateAttachment: instantTemplateAttachment } : {}),
-      ...(resolvedInstantHandoff ? { example: false, instantHandoffRestore: true } : {}),
-      ...(resolvedInstantHandoff?.contextInstructions ? { hiddenInstructions: resolvedInstantHandoff.contextInstructions } : {}),
-      ...(resolvedInstantHandoff?.supportsChoiceCard ? { supportsChoiceCard: true } : {}),
-      ...(snapshot.modeOptions || gameTemplate || resolvedInstantHandoff?.projectTemplate ? { modeOptions: effectiveModeOptionsForDraft } : {}),
-      returnTo: currentReturnToPath(), savedAt: Date.now(),
-    };
-    const hasSavedDraft = Boolean(draft.text.trim() || draft.gameTemplate || draft.templateAttachment || draft.projectStarterId || cloneUrl);
-    const serializedDraft = JSON.stringify(draft);
+      ...(resolvedInstantHandoff ? {
+        example: false, instantHandoffRestore: true, hiddenInstructions: resolvedInstantHandoff.contextInstructions,
+        supportsChoiceCard: resolvedInstantHandoff.supportsChoiceCard,
+      } : {}),
+    });
     const storageFailed = () => {
       notifyUnsent(t('Could not save your draft. Keep this page open and try again.'));
       return false as const;
     };
-    const saveRedirectDraft = () => {
-      try {
-        if (hasSavedDraft) writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft);
-      } catch {
-        console.warn('[auth] Continuing sign-in without a saved Agent draft.');
-      }
-    };
+    const saveRedirectDraft = () => saveGuestSendDraft(hasSavedDraft, serializedDraft);
     if (pickerEntryId || mediaDraft || hasEntitlementModalListeners()) {
       guestSignInIntentRef.current = entryId;
       const isCurrentDraft = () => mountedRef.current && activeRef.current
         && guestSignInIntentRef.current === entryId && guestDraftIdentityRef.current === guestDraftIdentity;
-      const agentSend = hostedPopupApi && !pickerEntryId && !resolvedInstantHandoff && isHomeComposer && !gameTemplate && text.trim();
       const initialOwner = getPrivateSwrIdentity();
       const clearSavedDraft = () => {
+        if (!agentSend) return clearMatchingGuestSendDraft(serializedDraft);
         try {
           const saved = readStorage('session', GUEST_SEND_DRAFT_KEY);
           if (saved !== null && (saved === serializedDraft || JSON.parse(saved)?.refresh)) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
@@ -251,7 +252,8 @@ export function useGuestAgentLogin({
           console.warn('[auth] Could not clear the Agent draft after sign-in.');
         }
       };
-      saveRefreshDraft();
+      if (agentSend) saveRefreshDraft();
+      else saveRedirectDraft();
       openEntitlementModal({
         mode: 'guest',
         hookId,
@@ -266,6 +268,13 @@ export function useGuestAgentLogin({
             if (cloudGuestRef.current) { saveRedirectDraft(); return; }
             clearSavedDraft();
             applyRestoredGuestDraft(draft);
+          },
+        } : shouldAutoSend ? {
+          onAuthSuccess: () => {
+            if (!isCurrentDraft()) return;
+            guestSignInIntentRef.current = null;
+            clearSavedDraft();
+            armPendingAutoSend(entryId);
           },
         } : {}),
         onAgentLogin: agentSend ? account => {
@@ -302,6 +311,7 @@ export function useGuestAgentLogin({
         },
         onAuthCancel: () => {
           if (guestSignInIntentRef.current === entryId) guestSignInIntentRef.current = null;
+          clearPendingAutoSend(entryId);
           clearSavedDraft();
         },
       });
@@ -350,5 +360,5 @@ export function useGuestAgentLogin({
     }
   }
 
-  return { startingSignIn, startSignInToSend, pendingSend, setPendingSend, resumeAgentReturn };
+  return { startingSignIn, startSignInToSend, pendingSend, setPendingSend, resumeAgentReturn, guestSignInIntentRef };
 }

@@ -1,3 +1,4 @@
+import { useGuestSendDraftLifecycle } from './useGuestSendDraft';
 import { SuspenseMountSignal } from './SuspenseMountSignal';
 import { SessionActions } from '../contexts/SessionActions';
 import { buildResendTurnOptions, resolveFallbackCloudModel, type TurnRecoveryMode } from './pilotFallbackModel';
@@ -53,7 +54,7 @@ import type { SuperAgentChoiceCardDraft } from './ChoiceCard';
 import { readV2ShareReferral, trackV2ElementClicked, trackV2ElementViewed } from '../motion/trackingV2';
 import { useOptionalWorkspaceChrome } from '../motion/WorkspaceChromeContext';
 import { useV2RouteContext } from '../router/V2RouteContext';
-import { normalizeStudio, sanitizeSnakeEnum, sanitizeV2EntityId } from '../../../tracking/v2/contract.ts';
+import { normalizeStudio, sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import { getRemixState } from '../motion/game/gameSkins';
 import { ComposerSurface } from './ComposerSurface';
 import { DockableModeComposer, type DockableComposerHandle } from './DockableModeComposer';
@@ -1340,6 +1341,13 @@ export function ConversationStream({
   const sendVersion = useRef(0);
   const notifyUnsent = (message: string) => onNotify ? onNotify(message, 'error') : onError(message);
   const guestDraftIdentity = JSON.stringify([effectiveScopeKey, text, activeMode?.id, modeOptions.gameTemplate?.id, starterTemplate?.id, cloneUrl]);
+  const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
+  const { armPendingAutoSend, clearPendingAutoSend, onGuestDraftRestored } = useGuestSendDraftLifecycle({
+    active, cloudGuest, awaitingCloudIdentity, hasMessages: Boolean(chat?.messages.length),
+    canSubmit, submittingRef, activeModeId: activeMode?.id, gameTemplateId: modeOptionsRef.current.gameTemplate?.id,
+    routeCtx,
+    onAutoSubmit: () => handleSubmitRef.current(),
+  });
   const pickerStudioId = resolvePickerStudioId(requestedMode, chat);
   const applyRestoredGuestDraft = (saved: GuestSendDraft) => {
     const restoredHidden = saved.hiddenInstructions?.trim();
@@ -1357,7 +1365,7 @@ export function ConversationStream({
       onAttachmentsChange, getGameRemixPrompt, fillExampleDraft, setPlainDraftText: tVal => { setText(tVal); composerRef.current?.setPlainText(tVal); },
     });
   };
-  const { startingSignIn, startSignInToSend, pendingSend, setPendingSend, resumeAgentReturn } = useGuestAgentLogin({
+  const { startingSignIn, startSignInToSend, pendingSend, setPendingSend, resumeAgentReturn, guestSignInIntentRef } = useGuestAgentLogin({
     getDraft: () => ({
       text,
       example: Boolean(text.trim()) && exampleDraftRef.current?.text === text,
@@ -1373,7 +1381,7 @@ export function ConversationStream({
       activeChoiceCardDraft: activeChoiceCardDraftRef.current, text, gameTemplate, activeModeId: activeMode?.id ?? null,
       modeOptions, designScenarioOptionsPatch, newTrackingId,
     }),
-    applyRestoredGuestDraft,
+    applyRestoredGuestDraft, armPendingAutoSend, clearPendingAutoSend, hasDraft,
     routeCtx, guestDraftIdentity, resourceIdentity, uploadState, incompleteUploads,
     hasAttachments: Boolean(attachments.length || inlineMentions.length || localMotionFiles.length),
     active, mountedRef, activeRef, sendVersion, effectiveScopeKey, isHomeComposer, cloudGuest, notifyUnsent, cloneUrl,
@@ -1587,9 +1595,9 @@ export function ConversationStream({
   // A persisted SWR key may still name the last user. Wait for the shell's live summary
   // before exposing any owned text, even on a cold load that missed all storage events.
   const { account: liveAccount } = useAccountSummary({ eager: false, enabled: false });
-  const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
   useEffect(() => {
     if (!active || awaitingCloudIdentity || isInstantPreviewMode || submittingRef.current) return;
+    if (cloudGuest && guestSignInIntentRef.current) return;
     const restored = readAgentDraft(cloudGuest, liveAccount, notifyUnsent, t);
     if (!restored) return;
     const { saved, returnOwner } = restored;
@@ -1606,13 +1614,7 @@ export function ConversationStream({
     // A page refresh is not a return from sign-in.
     if (saved.refresh) return;
     resumeAgentReturn(saved, returnOwner, Boolean(picked));
-    const restoredWorkId = picked ? sanitizeV2EntityId(picked.id) : undefined;
-    if (!routeCtx.suppressed) {
-      trackV2ElementViewed({
-        page: routeCtx.page, ...(routeCtx.scene ? { scene: routeCtx.scene } : {}), area: 'onboarding', element: 'handoff',
-        ...(restoredWorkId ? { work_id: restoredWorkId } : {}),
-      }, { viewKey: `guest_draft_resumed:${restoredWorkId ?? saved.modeId ?? 'default'}`, studio: picked ? 'game' : routeCtx.studio });
-    }
+    onGuestDraftRestored(saved);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- embedded sign-in changes guest state without remounting
   }, [active, cloudGuest, awaitingCloudIdentity, gameDraftReady, isInstantPreviewMode, liveAccount?.userId, liveAccount?.activeWorkspace?.id]);
 

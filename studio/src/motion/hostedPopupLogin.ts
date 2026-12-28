@@ -16,6 +16,8 @@ interface Options {
   workType?: string;
   onEmailExpired?: () => void;
   onExchanging?: () => void;
+  /** Keep an active explicit send/generate/remix auto-submit intent across this login attempt. */
+  preserveAutoSubmit?: boolean;
   disconnect: (providerFailed: boolean) => void;
   beforeRedirect: (blocked: boolean) => void | false | string;
   complete: (result: { method: 'provider' } | { method: 'email'; ownerEpoch?: number }, account: import('./cloudAccountTypes').CloudAccountSummary) => void;
@@ -42,7 +44,8 @@ export function beginStudioLogin(options: Options) {
   const redirect = (blocked: boolean) => {
     if (!current()) return;
     abort();
-    cancelAuthPendingIntent();
+    // An interrupted email exchange or unrelated header sign-in must never auto-resume on fallback.
+    if (!options.preserveAutoSubmit || emailSelected) cancelAuthPendingIntent();
     // Stay on this page when a redirect would discard local attachments.
     const resume = options.beforeRedirect(blocked);
     if (resume === false) return options.cancel();
@@ -60,7 +63,7 @@ export function beginStudioLogin(options: Options) {
     queueMicrotask(fallback);
   }
   markOdSilentSignInResolved();
-  cancelAuthPendingIntent();
+  if (!options.preserveAutoSubmit) cancelAuthPendingIntent();
   const unsubscribe = subscribePrivateAccountChanged(cancel);
   let waitingForProvider = false;
   let exchanging = false;
@@ -120,7 +123,7 @@ export function beginStudioLogin(options: Options) {
         && confirmed.user.email.trim().toLowerCase() === expectedEmail.trim().toLowerCase()
         ? getPrivateStorageEpoch() : undefined;
       abort();
-      cancelAuthPendingIntent();
+      if (!options.preserveAutoSubmit) cancelAuthPendingIntent();
       dispatchPrivateAccountChanged(false);
       options.complete(expectedEmail === undefined ? { method: 'provider' } : { method: 'email', ownerEpoch: emailOwnerEpoch }, confirmed);
     } catch {
