@@ -583,8 +583,17 @@ it('retires a missing job, stops its heartbeat and admits a waiting direct submi
   for (let i = 0; i < 17; i++) r.created(job({ id: String(i) }));
   expect(report).toHaveBeenCalledTimes(16);
   await vi.advanceTimersByTimeAsync(500);
-  read.mockRejectedValueOnce({ status: 404 });
+  read.mockRejectedValueOnce({ status: 404 }).mockImplementation(async (_, __, body) => {
+    const id = (body as { arguments: { jobId: string } }).arguments.jobId;
+    if (id === '0') throw { status: 404 };
+    return { job: job({ id }) };
+  });
   simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
+  await vi.advanceTimersByTimeAsync(1499);
+  expect(targets.mock.lastCall?.[0]).toHaveLength(16);
+  expect(read).toHaveBeenCalledTimes(16);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(read).toHaveBeenCalledTimes(17);
   await vi.advanceTimersByTimeAsync(89_999);
   expect(report).toHaveBeenCalledTimes(16);
   await vi.advanceTimersByTimeAsync(1);
@@ -612,6 +621,7 @@ it('honors the document ID limit, warns once and resumes the queue only on a new
     await vi.advanceTimersByTimeAsync(0);
   }
   expect(report).toHaveBeenCalledTimes(1024);
+  expect(unavailable).not.toHaveBeenCalled();
   r.created(job({ id: 'next' }));
   r.ready();
   expect(unavailable).toHaveBeenCalledTimes(1);
@@ -641,4 +651,19 @@ it('checks the stored identity again after a reconcile read completes', async ()
   } finally {
     setPrivateSwrIdentity(null);
   }
+});
+
+it.each(['return', 'reconcile'])('accepts a saved result one second after a transient %s 404', async source => {
+  const r = lease.reporter;
+  r.created(job());
+  await vi.advanceTimersByTimeAsync(500);
+  read.mockRejectedValueOnce({ status: 404 });
+  const lookup = source === 'return' && r.resolveTarget('execution', new AbortController().signal);
+  if (!lookup) simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
+  await vi.advanceTimersByTimeAsync(1000);
+  r.beginPoll()!([saved]);
+  await vi.advanceTimersByTimeAsync(2500);
+  if (lookup) expect(await lookup).toBe(true);
+  expect(report.mock.calls.map(([value]) => value.state)).toEqual(['RUNNING', 'SUCCEEDED']);
+  expect(read).toHaveBeenCalledTimes(1);
 });

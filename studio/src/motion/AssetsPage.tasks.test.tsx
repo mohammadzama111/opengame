@@ -760,8 +760,12 @@ it.each([
   ['image', 'failed', 'library'],
   ['image', 'completed', 'guide'],
   ['image', 'completed', 'library', 'editing'],
+  ['image', 'completed', 'guide', 'modal'],
+  ['video', 'failed', 'guide', 'composition'],
+  ['image', 'completed', 'library', 'dialog'],
+  ['video', 'completed', 'library', 'button'],
   ['image', 'completed', 'guide', 'deleted'],
-] as const)('focuses a reported %s execution after %s from %s', async (modality, state, tab, scenario) => {
+] as const)('returns to a reported %s execution after %s from %s', async (modality, state, tab, scenario) => {
   const { sceneDestination } = await import('./creativeStudios');
   const { studioScenes } = await import('../../../shared/studio-catalog');
   const { WorkspaceChromeContext } = await import('./WorkspaceChromeContext');
@@ -799,45 +803,75 @@ it.each([
     const targets = page.querySelectorAll<HTMLElement>('[data-od-job-id]');
     expect(targets).toHaveLength(1);
     expect(targets[0].dataset.odJobId).toBe('opengame/' + modality + '/edit');
-    expect(targets[0].tabIndex).toBe(-1);
+    expect(targets[0].hasAttribute('tabindex')).toBe(false);
     expect(targets[0].textContent).toBe('');
     expect(report).toHaveBeenLastCalledWith({ jobId: targets[0].dataset.odJobId, state: state === 'failed' ? 'FAILED' : 'SUCCEEDED', seq: 1 });
     onSelectStudioTab.mockClear();
-    const input = document.createElement('textarea');
-    if (scenario === 'editing') {
-      container.appendChild(input);
+    const preserve = scenario === 'editing' || scenario === 'modal' || scenario === 'composition';
+    const input = document.createElement(scenario === 'editing' ? 'textarea' : 'button');
+    const blur = vi.fn();
+    if (preserve) {
+      if (scenario === 'modal') input.setAttribute('role', 'dialog');
+      document.body.appendChild(input);
+      onTestFinished(() => input.remove());
       input.focus();
+      input.addEventListener('blur', blur);
+      if (scenario === 'composition') simulateBrowserEvent(input, new Event('compositionstart', { bubbles: true }));
     }
     const gateway = vi.mocked(gatewayRequest);
-    if (scenario === 'deleted') {
+    const delayed = deferred<{ job: GenerationJob }>();
+    if (scenario === 'dialog' || scenario === 'button') gateway.mockReturnValueOnce(delayed.promise);
+    else if (scenario === 'deleted') {
       jobs = [];
       await tick();
-      gateway.mockRejectedValueOnce({ status: 404 });
+      gateway.mockRejectedValueOnce({ status: 404 }).mockRejectedValueOnce({ status: 404 });
     } else gateway.mockResolvedValue({ job: jobs[0] });
     gateway.mockClear();
-    await act(async () => targets[0].focus());
+    const notify = (target: Element) => simulateBrowserEvent(target, new Event('od-desktop-job-return', { bubbles: true }));
+    const clone = page.appendChild(targets[0].cloneNode() as Element);
+    notify(clone);
+    clone.remove();
+    expect(onSelectStudioTab).not.toHaveBeenCalled();
+    await act(async () => { notify(targets[0]); });
+    if (scenario === 'dialog' || scenario === 'button') {
+      expect(document.activeElement).toBe(page.querySelector('[aria-current="true"]'));
+      const panel = document.body.appendChild(document.createElement('div'));
+      if (scenario === 'dialog') { panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true'); }
+      const button = panel.appendChild(document.createElement('button'));
+      try {
+        button.focus();
+        await act(async () => delayed.resolve({ job: jobs[0] }));
+        expect(document.activeElement).toBe(button);
+      } finally { panel.remove(); }
+      return;
+    }
     expect(onSelectStudioTab).toHaveBeenCalledExactlyOnceWith('library', null, true);
     expect(page.getAttribute('data-studio-tab')).toBe('library');
     expect(composer.taskIds.direct).toBe('edit');
     expect(gateway.mock.calls.filter(([route]) => route === 'phase1/call')).toHaveLength(1);
     if (scenario === 'deleted') {
+      expect(page.querySelector('[data-od-job-id]')).not.toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(gateway.mock.calls.filter(([route]) => route === 'phase1/call')).toHaveLength(2);
       expect(page.querySelector('[aria-current="true"] > .om-creation-job')).toBeNull();
       expect(page.querySelector('[data-od-job-id]')).toBeNull();
       expect(document.body.textContent).toContain('Task status unavailable');
       return;
     }
-    if (scenario === 'editing') {
-      expect(document.activeElement).toBe(input);
-      await act(async () => input.blur());
-      input.remove();
-    }
     const card = page.querySelector('[aria-current="true"] > .om-creation-job')!;
     expect(card.getAttribute('data-state')).toBe(state);
     expect(card.getAttribute('data-modality')).toBe(modality);
-    expect(document.activeElement).toBe(card.parentElement);
+    if (preserve) {
+      expect(document.activeElement).toBe(input);
+      expect(blur).not.toHaveBeenCalled();
+      await act(async () => input.blur());
+      expect(document.activeElement).not.toBe(card.parentElement);
+    } else {
+      expect(document.activeElement).toBe(card.parentElement);
+      expect(scroll.mock.instances).toContain(card.parentElement);
+    }
     expect(page.querySelector('.om-gen-card-pending[data-state="failed"]')).toBeNull();
     if (state === 'completed') expect(page.querySelector('.om-gen-open[aria-label="Selected picture"]')).toBeNull();
-    expect(scroll.mock.instances).toContain(card.parentElement);
     expect(vi.mocked(assetRequest).mock.calls.some(([args]) => args.action === 'generate')).toBe(false);
     await act(async () => root.render(<AssetsPage active={false} />));
     expect(container.querySelector('[data-od-job-id]')).toBeNull();

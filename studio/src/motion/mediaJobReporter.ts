@@ -92,11 +92,16 @@ function terminal(value: Sample) {
   return value.state !== 'QUEUED' && value.state !== 'RUNNING';
 }
 
-async function readStatus(jobId: string, signal: AbortSignal) {
-  const { job } = await gatewayRequest<{ job: Job }>('phase1/call', 'POST', {
+async function readStatus(jobId: string, signal: AbortSignal, relevant: () => boolean) {
+  const read = () => gatewayRequest<{ job: Job }>('phase1/call', 'POST', {
     name: publicToolName('motion_assets_use'), arguments: { action: 'status', jobId }, channel: 'gui',
   }, { suppressAuthRecovery: true, signal, timeoutMs: 20_000 });
-  return job;
+  try { return (await read()).job; }
+  catch (error) {
+    if ((error as { status?: number } | null)?.status !== 404 || signal.aborted) throw error;
+    await new Promise<void>(resolve => setTimeout(resolve, 1500));
+    if (!signal.aborted && relevant()) return (await read()).job;
+  }
 }
 
 function createReporter(scene: string, epoch: number) {
@@ -131,11 +136,7 @@ function createReporter(scene: string, epoch: number) {
         if (expirations.length) promotion = setTimeout(promote, Math.ceil(expirations[0] - now));
         break;
       }
-      if (finished.size + jobs.size >= maxRetained) {
-        if (!warned) page?.unavailable();
-        warned = true;
-        break;
-      }
+      if (finished.size + jobs.size >= maxRetained) break;
       waiting.delete(id);
       jobs.set(id, entry);
       flush(entry);
@@ -254,8 +255,8 @@ function createReporter(scene: string, epoch: number) {
       if (reason === 'missing' && Date.now() - entry.checkedAt < heartbeat) return;
       entry.checkedAt = Date.now();
       try {
-        const job = await readStatus(jobId, signal);
-        if (signal.aborted || job.id !== jobId || jobs.get(jobId) !== entry || !current()) return;
+        const job = await readStatus(jobId, signal, () => current() && jobs.get(jobId) === entry && request >= entry.revision);
+        if (signal.aborted || job?.id !== jobId || jobs.get(jobId) !== entry || !current()) return;
         // Retry once after a recovery read. A failed attempt returns to paused.
         if (paused) entry.phase = 'idle';
         if (observe(job, request) && terminal(entry.latest)) page?.snapshot(job);
@@ -328,18 +329,14 @@ function createReporter(scene: string, epoch: number) {
     if (!document.hidden) reconnect();
   }
 
-  function focus() {
-    if (!document.hidden) reconnect();
-  }
-
   function track(value: Submission, latest?: Job) {
     const { id } = value;
     if (!current() || finished.has(id) || jobs.has(id) || waiting.has(id)) return;
-    if (waiting.size >= maxRetained) {
-      if (!warned) page?.unavailable();
+    if (!warned && page && finished.size + jobs.size + waiting.size >= maxRetained) {
       warned = true;
-      return;
+      page.unavailable();
     }
+    if (waiting.size >= maxRetained) return;
     const entry: Entry = {
       ...value, latest: value.initial, checkedAt: Date.now(), revision: ++revision,
       seq: 0, failures: 0, phase: 'idle', sentAt: -Infinity, notBefore: 0,
@@ -349,7 +346,7 @@ function createReporter(scene: string, epoch: number) {
     promote();
   }
 
-  window.addEventListener('focus', focus);
+  window.addEventListener('focus', visibility);
   window.addEventListener('online', reconnect);
   window.addEventListener('offline', invalidate);
   window.addEventListener('pageshow', reconnect);
@@ -360,17 +357,22 @@ function createReporter(scene: string, epoch: number) {
     reset, ready, track,
     async resolveTarget(id: string, signal: AbortSignal) {
       const target = targets.get(id);
-      const valid = () => !signal.aborted && current() && desktopJobsBridge() && target && targets.get(id) === target;
+      const entry = jobs.get(id);
+      const request = ++revision;
+      const fresh = () => !entry || entry.revision <= request;
+      const valid = () => !signal.aborted && current() && !!desktopJobsBridge() && !!target && targets.get(id) === target;
       if (!valid()) return false;
       try {
-        const job = await readStatus(id, signal);
+        const job = await readStatus(id, signal, () => valid() && fresh());
         if (!valid()) return false;
+        if (!fresh()) return true;
         if (job?.id === id && job.modality === target?.jobId.split('/')[1] && !job.library?.conversationId) {
           page?.snapshot(job);
           return true;
         }
       } catch (error) {
         if (!valid()) return false;
+        if (!fresh()) return true;
         const status = (error as { status?: number } | null)?.status;
         if (status === 401 || status === 403) reset();
         else if (status === 404) retire(id, 'missing');
@@ -404,7 +406,7 @@ function createReporter(scene: string, epoch: number) {
     },
     dispose() {
       reset();
-      window.removeEventListener('focus', focus);
+      window.removeEventListener('focus', visibility);
       window.removeEventListener('online', reconnect);
       window.removeEventListener('offline', invalidate);
       window.removeEventListener('pageshow', reconnect);
@@ -445,7 +447,7 @@ function pageSession(scene: string, epoch: number, knownJobs: RefObject<Generati
   const navigation = (window as Window & { navigation?: EventTarget }).navigation;
   let lease: ReturnType<typeof acquireMediaJobReporter>;
   let active = false;
-  let unsubscribe: (() => void) | undefined;
+  let subscription: AbortController;
   let unbind: (() => void) | undefined;
   const current = () => active && epoch === getPrivateCacheEpoch() && isCurrentPrivateStorageEpoch(storageEpoch) && scene === currentScene();
   const latest = (id: string) => knownJobs.current.find(job => job.id === id);
@@ -455,11 +457,12 @@ function pageSession(scene: string, epoch: number, knownJobs: RefObject<Generati
     if (lease) return lease.reporter.ready();
     lease = acquireMediaJobReporter();
     if (!lease) return;
-    window.addEventListener(WORKSPACE_LOCATION_CHANGED, checkRoute);
-    navigation?.addEventListener('currententrychange', checkRoute);
-    window.addEventListener('popstate', checkRoute);
-    window.addEventListener('hashchange', checkRoute);
-    navigator.serviceWorker?.addEventListener('controllerchange', checkRoute);
+    const { signal } = subscription;
+    window.addEventListener(WORKSPACE_LOCATION_CHANGED, checkRoute, { signal });
+    navigation?.addEventListener('currententrychange', checkRoute, { signal });
+    window.addEventListener('popstate', checkRoute, { signal });
+    window.addEventListener('hashchange', checkRoute, { signal });
+    navigator.serviceWorker?.addEventListener('controllerchange', checkRoute, { signal });
     if (updates) unbind = lease.reporter.bind(updates);
     for (const value of [...pending.values(), ...overflow.values()]) lease.reporter.track(value, latest(value.id));
     pending.clear();
@@ -474,12 +477,7 @@ function pageSession(scene: string, epoch: number, knownJobs: RefObject<Generati
     unbind = undefined;
     lease?.release();
     lease = undefined;
-    unsubscribe?.();
-    window.removeEventListener(WORKSPACE_LOCATION_CHANGED, checkRoute);
-    navigation?.removeEventListener('currententrychange', checkRoute);
-    window.removeEventListener('popstate', checkRoute);
-    window.removeEventListener('hashchange', checkRoute);
-    navigator.serviceWorker?.removeEventListener('controllerchange', checkRoute);
+    subscription.abort();
   }
 
   function checkRoute() {
@@ -489,7 +487,8 @@ function pageSession(scene: string, epoch: number, knownJobs: RefObject<Generati
   return {
     attach() {
       active = true;
-      unsubscribe = subscribeDesktopReady(register);
+      subscription = new AbortController();
+      subscription.signal.addEventListener('abort', subscribeDesktopReady(register));
       register();
       return leave;
     },

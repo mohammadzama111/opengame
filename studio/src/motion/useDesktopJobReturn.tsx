@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { GenerationJob } from '../../../shared/gateway';
 import type { useAssetBrowser } from './AssetBrowser';
@@ -12,10 +13,6 @@ export function generationBrowser(browser: ReturnType<typeof useAssetBrowser>, e
   return { ...browser, data: { ...browser.data, assets } };
 }
 
-function editing(target: EventTarget | null): target is HTMLElement {
-  return target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, [role="textbox"], [contenteditable="true"]'));
-}
-
 export function useDesktopJobReturn(
   active: boolean, knownJobs: RefObject<GenerationJob[]>, applyJobs: (jobs: GenerationJob[]) => void,
   selectedId: string | undefined, onInfo: (message: string) => void,
@@ -25,39 +22,29 @@ export function useDesktopJobReturn(
   unavailable.current = () => onInfo(t('Task status unavailable'));
   const lookup = useRef<AbortController | undefined>(undefined);
   const [jobTargets, setJobTargets] = useState<{ id: string; jobId: string }[]>([]);
-  const [returned, setReturned] = useState<{ id: string }>();
+  const [returned, setReturned] = useState<string>();
   const returnedCard = useRef<HTMLDivElement>(null);
   const desktopUpdates = useMemo(() => ({
     targets: setJobTargets,
     unavailable: () => unavailable.current(),
     removed: (id: string) => applyJobs(knownJobs.current.filter(job => job.id !== id)),
-    snapshot(job: GenerationJob) {
-      applyJobs(mergeAssetJobs(knownJobs.current, [job]));
-    },
+    snapshot: (job: GenerationJob) => applyJobs(mergeAssetJobs(knownJobs.current, [job])),
   }), [knownJobs, applyJobs]);
   const mediaReporter = useMediaJobReporter(active, knownJobs, desktopUpdates);
   useLayoutEffect(() => () => lookup.current?.abort(), [mediaReporter]);
-  const returnedJob = returned && selectedId === returned.id && jobTargets.some(item => item.id === returned.id)
-    ? knownJobs.current.find(job => job.id === returned.id) : undefined;
-  const expandedId = returnedJob?.id;
+  const returnedJob = returned && returned === selectedId && jobTargets.some(item => item.id === returned)
+    ? knownJobs.current.find(job => job.id === returned) : undefined;
+  const composing = useRef(false);
+  const listening = jobTargets.length > 0;
   useLayoutEffect(() => {
-    if (!returned) return;
-    if (!expandedId) { setReturned(undefined); return; }
-    const card = returnedCard.current;
-    if (!card) return;
-    card.scrollIntoView({ block: 'nearest' });
-    const editor = document.activeElement;
-    if (!editing(editor)) {
-      card.focus({ preventScroll: true });
-      return;
-    }
-    let cancelled = false;
-    const resume = () => queueMicrotask(() => {
-      if (!cancelled && card.isConnected && document.activeElement === document.body) card.focus({ preventScroll: true });
-    });
-    editor.addEventListener('blur', resume, { once: true });
-    return () => { cancelled = true; editor.removeEventListener('blur', resume); };
-  }, [returned, expandedId]);
+    if (!listening) return;
+    const update = (e: Event) => { composing.current = e.type === 'compositionstart'; };
+    const controller = new AbortController();
+    const options = { signal: controller.signal, capture: true };
+    document.addEventListener('compositionstart', update, options);
+    document.addEventListener('compositionend', update, options);
+    return () => { composing.current = false; controller.abort(); };
+  }, [listening]);
 
   const dismissReturn = useCallback(() => {
     lookup.current?.abort();
@@ -66,15 +53,28 @@ export function useDesktopJobReturn(
 
   function targets(select: (id: string) => void) {
     return mediaReporter?.connected && jobTargets.map(({ id, jobId }) => (
-      <span key={jobId} className="sr-only" data-od-job-id={jobId} tabIndex={-1} onFocus={event => {
-        if (!mediaReporter.connected) return;
-        if (editing(event.relatedTarget)) event.relatedTarget.focus({ preventScroll: true });
-        select(id);
-        const request = new AbortController();
-        lookup.current = request;
-        void mediaReporter.resolveTarget(id, request.signal)?.then(found => {
-          if (found && !request.signal.aborted && mediaReporter.connected) setReturned({ id });
-        });
+      <span key={jobId} hidden data-od-job-id={jobId} ref={node => {
+        if (!node) return;
+        function reveal(event: Event) {
+          if (event.target !== node || !node?.isConnected || node.dataset.odJobId !== jobId || !mediaReporter?.connected) return;
+          const focused = document.activeElement;
+          const preserve = composing.current || focused?.matches('input, textarea, [role="textbox"], [contenteditable="true"]')
+            || (focused instanceof HTMLElement && focused.isContentEditable)
+            || document.querySelector('dialog[open], :is([role="dialog"], [role="alertdialog"], [aria-modal="true"]):not([hidden], [aria-hidden="true"])');
+          flushSync(() => { select(id); setReturned(id); });
+          const card = returnedCard.current;
+          if (card && !preserve && document.activeElement === focused) {
+            card.scrollIntoView({ block: 'nearest' });
+            card.focus({ preventScroll: true });
+          }
+          const request = new AbortController();
+          lookup.current = request;
+          void mediaReporter.resolveTarget(id, request.signal)?.then(found => {
+            if (!found && !request.signal.aborted) setReturned(undefined);
+          });
+        }
+        node.addEventListener('od-desktop-job-return', reveal);
+        return () => node.removeEventListener('od-desktop-job-return', reveal);
       }} />
     ));
   }
