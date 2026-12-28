@@ -99,7 +99,7 @@ export const OPENDESIGN_KERNEL_TOOLS: readonly KernelToolDefinition[] = [
     name: 'opendesign_discover',
     title: 'OpenDesign · Discover',
     description:
-      'Read-only discovery for Studios, capabilities (list|describe|quote before paid runs), providers, models, automation, and workspace status/counts.',
+      'Read-only discovery for Studios, capabilities (list|describe|quote before paid runs), providers, models, automation, and workspace status/counts. For models describe, pass model and referenceCount. Read reference_images per capability and choose aspect_ratio and resolution from the same resolutionGroups entry.',
     inputSchema: obj(
       {
         target: { enum: ['studios', 'capabilities', 'providers', 'models', 'automation', 'workspace'] },
@@ -422,7 +422,7 @@ export const OPENDESIGN_KERNEL_TOOLS: readonly KernelToolDefinition[] = [
     name: 'opendesign_capability_run',
     title: 'OpenDesign · Capability Run',
     description:
-      'Execute a multimodal capability (remove-background, relight, character, camera-control, multi-shot, native-audio, text-to-image, image-edit, text-to-video, image-to-video, music, sound-effects, speech, asr-transcribe, 3d-asset, 3d-world) or model directly. INPUT RULES: use image-edit/image-blend (not text-to-image) with reference images; for sound-effects/music pass a non-empty top-level prompt (never parameters.text); in parameters choose only one sizing form (exact published output:{aspect_ratio,resolution}, size, or aspect_ratio+resolution). BILLING & IDEMPOTENCY REDLINE: paid runs require a stable requestId (unique per distinct prompt/variant; reuse only on identical retry). NEVER resubmit a paid task with a new requestId on timeout—poll via opendesign_job_read(status) and recover via opendesign_job_write(resume|retry_save); for 3d-asset/3d-world re-invoke with identical requestId/inputs to resume without re-billing. dryRun=true quotes without submitting. Errors mark retrySafe:false when retry risks double-billing.',
+      'Execute a multimodal capability (remove-background, relight, character, camera-control, multi-shot, native-audio, text-to-image, image-edit, text-to-video, image-to-video, music, sound-effects, speech, asr-transcribe, 3d-asset, 3d-world) or model directly. INPUT RULES: use image-edit/image-blend (not text-to-image) with reference images; shot-image on Flare takes zero images; for sound-effects/music pass a non-empty top-level prompt (never parameters.text); in parameters choose only one sizing form (exact published output:{aspect_ratio,resolution}, size, or aspect_ratio+resolution). BILLING & IDEMPOTENCY REDLINE: paid runs require a stable requestId (unique per distinct prompt/variant; reuse only on identical retry). NEVER resubmit a paid task with a new requestId on timeout—poll via opendesign_job_read(status) and recover via opendesign_job_write(resume|retry_save); for 3d-asset/3d-world re-invoke with identical requestId/inputs to resume without re-billing. dryRun=true quotes without submitting. Errors mark retrySafe:false when retry risks double-billing.',
     inputSchema: obj(
       {
         requestId: reqId,
@@ -432,7 +432,7 @@ export const OPENDESIGN_KERNEL_TOOLS: readonly KernelToolDefinition[] = [
         mode: { enum: ['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'] },
         prompt: { type: 'string', minLength: 0, maxLength: 20000 },
         options: { type: 'object', additionalProperties: true },
-        parameters: { type: 'object', additionalProperties: true },
+        parameters: { type: 'object', additionalProperties: true, description: 'Use only quality choices and exact output pairs from one resolutionGroups entry for this model and referenceCount. On validation failure, correct once using the returned options, then stop.' },
         name: { type: 'string', minLength: 1, maxLength: 200 },
         assetId: uuid,
         parentVersionId: uuid,

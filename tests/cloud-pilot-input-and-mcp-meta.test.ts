@@ -69,7 +69,10 @@ describe('Pilot L4 prompt rules (OPEND-9191 Items #1 & #5)', () => {
     );
     // (e) OPEND-9271: explicit guidance for reference_images capability selection and sound-effects/music top-level prompt
     assert.match(CAPABILITY_RUN_SCHEMA_RULE, /reference_images.*image-edit/i);
-    assert.match(CAPABILITY_RUN_SCHEMA_RULE, /text-to-image/i);
+    assert.match(CAPABILITY_RUN_SCHEMA_RULE, /gpt-image-2.6-flare.*low, medium/);
+    assert.match(CAPABILITY_RUN_SCHEMA_RULE, /shot-image and text-to-image require zero reference_images/);
+    assert.match(CAPABILITY_RUN_SCHEMA_RULE, /single published output pair.*generation vs edit/);
+    assert.match(CAPABILITY_RUN_SCHEMA_RULE, /correct the input at most once, then stop/);
     assert.match(CAPABILITY_RUN_SCHEMA_RULE, /sound-effects.*music.*top-level `prompt`|`sound-effects`.*`music`.*top-level `prompt`/i);
     assert.match(CAPABILITY_RUN_SCHEMA_RULE, /parameters\.text/i);
   });

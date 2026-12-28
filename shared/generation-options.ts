@@ -3,6 +3,8 @@ import { isSfxModel, isSpeechModel } from './audio-kind.ts';
 import { isGatewayProvider } from './provider-registry.ts';
 import {
   AMR_VERIFIED_SPEECH_VOICES,
+  FLARE_TOOL_QUALITIES,
+  isFlareImage,
   getAmrVerifiedSpeechVoices,
   getAmrVideoAudioFallback,
   hasGenerationImage,
@@ -246,11 +248,12 @@ function exactOperationImageProfiles(model: Model, isEdit = false): PublishedIma
   return isEdit ? parseProfileEnvelope(profiles.edits) : parseProfileEnvelope(profiles.generations);
 }
 
-function publishedImageProfiles(model: Model, isEdit = false): PublishedImageProfiles | undefined {
-  if (!isOpenDesignMedia(model) || model.modality !== 'image' || !isRecord(model.nativeOptions?.profiles)) return undefined;
-  const profiles = model.nativeOptions.profiles;
-  const primary = isEdit ? parseProfileEnvelope(profiles.edits) : parseProfileEnvelope(profiles.generations);
-  return primary ?? parseProfileEnvelope(profiles.generations) ?? parseProfileEnvelope(profiles.edits);
+export function publishedImageProfiles(model: Model, isEdit = false): PublishedImageProfiles | undefined {
+  const exact = exactOperationImageProfiles(model, isEdit);
+  if (exact || !isEdit || isFlareImage(model)) return exact;
+  // Legacy catalogs with a single shared generation envelope omit the edits key entirely.
+  const profiles = model.nativeOptions?.profiles;
+  return isRecord(profiles) && !Object.hasOwn(profiles, 'edits') ? exactOperationImageProfiles(model) : undefined;
 }
 
 /** Only allow duration=-1 when the backend explicitly advertises `supports_auto_duration: true`.
@@ -342,8 +345,7 @@ const COMPACT_DEFAULT_MAX_RATIOS_PER_GROUP = 8;
 const COMPACT_DEFAULT_MAX_RESOLUTIONS_PER_GROUP = 6;
 
 /**
- * Canonical, bounded grouping of aspect_ratio -> valid resolutions when a model's published image profiles
- * are asymmetric (not a full Cartesian product). Returns undefined for uniform/symmetric models.
+ * Group ratios sharing the same resolutions. Preserve compact uniform schemas for legacy callers.
  */
 export function compactImageProfileConstraints(
   model: Model,
@@ -352,18 +354,18 @@ export function compactImageProfileConstraints(
 ): { groups: CompactImageResolutionGroup[]; groupsTotal: number } | undefined {
   const envelope = publishedImageProfiles(model, hasInputImage);
   if (!envelope?.profiles.length) return undefined;
+  if (!usesPublishedGeometry(model, envelope) && openDesignImageFields(model, hasInputImage)) return undefined;
   const byRatio = new Map<string, Set<string>>();
-  const allResolutions = new Set<string>();
+
   for (const profile of envelope.profiles) {
-    allResolutions.add(profile.resolution);
     const set = byRatio.get(profile.aspect_ratio) ?? new Set<string>();
     set.add(profile.resolution);
     byRatio.set(profile.aspect_ratio, set);
   }
-  if (allResolutions.size <= 1) return undefined;
-  const asymmetric = [...byRatio.values()].some(set => set.size !== allResolutions.size);
-  if (!asymmetric) return undefined;
-
+  if (!isFlareImage(model)) {
+    const resolutions = new Set(envelope.profiles.map(profile => profile.resolution));
+    if ([...byRatio.values()].every(values => values.size === resolutions.size)) return undefined;
+  }
   // Canonicalize each resolution set (sorted, deduplicated) before grouping so identical sets always collapse.
   const grouped = new Map<string, { resolutions: string[]; aspectRatios: string[] }>();
   for (const [ratio, resSet] of byRatio.entries()) {
@@ -453,8 +455,8 @@ export function compactModelParameterSummary(
     const editConstraints = compactImageProfileConstraints(model, true, constraintOpts);
     if (editConstraints && JSON.stringify(editConstraints.groups) !== JSON.stringify(primaryConstraints?.groups ?? [])) {
       editResolutionGroups = editConstraints.groups;
-    } else if (!editConstraints && primaryConstraints && publishedImageProfiles(model, true)) {
-      // Generation has asymmetric constraints while edits allow every combination: emit [] explicitly so callers see constraint removal.
+    } else if (!editConstraints && primaryConstraints) {
+      // An absent edit profile must never inherit generation-only choices.
       editResolutionGroups = [];
     }
   }
@@ -470,8 +472,8 @@ export function compactModelParameterSummary(
   };
 }
 
-function hasMultiRatioProfiles(imageProfiles: PublishedImageProfiles | undefined): boolean {
-  return Boolean(imageProfiles && new Set(imageProfiles.profiles.map(p => p.aspect_ratio)).size > 1);
+function usesPublishedGeometry(model: Model, imageProfiles: PublishedImageProfiles | undefined): boolean {
+  return Boolean(imageProfiles && (isFlareImage(model) || new Set(imageProfiles.profiles.map(p => p.aspect_ratio)).size > 1));
 }
 
 function seedreamSizes(model: Model): { values: string[]; default: string } {
@@ -491,13 +493,13 @@ function assertUnsupportedFixedOpenDesignImageParameters(
   opProfiles: PublishedImageProfiles | undefined,
   hasInputImage = false,
 ): boolean {
-  if (!isOpenDesignMedia(model) || model.modality !== 'image' || hasMultiRatioProfiles(imageProfiles)) return false;
+  if (!isOpenDesignMedia(model) || model.modality !== 'image' || usesPublishedGeometry(model, imageProfiles)) return false;
   if (/^gpt-image-2\.6-/.test(model.modelId)) {
     const unsupported = ['output', 'aspect_ratio', 'resolution', 'size', 'image_size', 'ratio'].filter(key => resolved[key] !== undefined);
     if (unsupported.length) {
-      const published = publishedStrings(model.nativeOptions?.quality);
-      const qualities = sortQualityValues(published?.values ?? [...qualityChoiceOrder]).join('|');
-      throw new Error(`Model ${model.id} does not support ${unsupported.join(', ')}. Supported parameters: quality (${qualities}) and optional background ("transparent").`);
+      const qualities = imageQuality(model)!.values.join('|');
+      const hint = qualities ? `quality (${qualities}) and ` : '';
+      throw new Error(`Model ${model.id} does not support ${unsupported.join(', ')}. Supported parameters: ${hint}optional background ("transparent").`);
     }
     return true;
   }
@@ -546,8 +548,9 @@ function assertOpenDesignImageParameters(
       throw new Error('parameters.output must be an object with non-empty aspect_ratio and resolution strings.');
     }
     if (imageProfiles && !imageProfiles.profiles.some(p => p.aspect_ratio === out.aspect_ratio && p.resolution === out.resolution)) {
-      const available = imageProfiles.profiles.map(p => `${p.aspect_ratio}/${p.resolution}`).join(', ');
-      throw new Error(`Output profile ${out.aspect_ratio} / ${out.resolution} is not available for this model (available: ${available}).`);
+      const available = imageProfiles.profiles.filter(p => p.aspect_ratio === out.aspect_ratio);
+      const choices = (available.length ? available : imageProfiles.profiles).map(p => `${p.aspect_ratio}/${p.resolution}`).join(', ');
+      throw new Error(`Output profile ${out.aspect_ratio} / ${out.resolution} is not available for ${model.id} (available: ${choices}).`);
     }
   }
   if (resolved.size !== undefined) {
@@ -561,6 +564,16 @@ function assertOpenDesignImageParameters(
 export function resolveGenerationParameters(model: Model, parameters: Record<string, unknown>, input: GenerationImageInput = false): Record<string, unknown> {
   const hasInputImage = hasGenerationImage(input);
   const resolved = { ...modelDefaults(model), ...parameters };
+  if (isOpenDesignMedia(model) && model.modality === 'image') {
+    const sizing = ['size', 'output', 'aspect_ratio', 'resolution'];
+    if (sizing.some(key => parameters[key] !== undefined)) {
+      for (const key of sizing) if (parameters[key] === undefined) delete resolved[key];
+    }
+    const quality = imageQuality(model);
+    if (quality && parameters.quality === undefined && !quality.values.some(value => value === resolved.quality)) {
+      delete resolved.quality;
+    }
+  }
   if (usesInputImageRatio(model, input, parameters)) {
     // An explicit fixed ratio is a conflicting instruction, not a default to silently replace.
     if (parameters.ratio !== undefined && parameters.ratio !== 'adaptive') throw new Error('First-frame video follows the input image ratio. Remove parameters.ratio or set it to "adaptive".');
@@ -641,8 +654,9 @@ export function resolveGenerationParameters(model: Model, parameters: Record<str
         const validRes = typeof resolved.resolution === 'string' && imageProfiles.profiles.some(p => p.resolution === resolved.resolution);
         if (!validRes) {
           if (parameters.resolution !== undefined) {
-            const availableResolutions = [...new Set(imageProfiles.profiles.map(p => p.resolution))].join(', ');
-            throw new Error(`Resolution ${String(resolved.resolution)} is not available for this model (available: ${availableResolutions}).`);
+            const availableResolutions = (compatibleImageResolutions(model, resolved.aspect_ratio, isEdit)
+              ?? [...new Set(imageProfiles.profiles.map(p => p.resolution))]).join(', ');
+            throw new Error(`Resolution ${String(resolved.resolution)} is not available for ${model.id} (available: ${availableResolutions}).`);
           }
           delete resolved.resolution;
         }
@@ -798,15 +812,37 @@ function sortQualityValues(values: string[]): string[] {
   });
 }
 
+function imageQuality(model: Model) {
+  const published = publishedStrings(model.nativeOptions?.quality);
+  if (published) return { ...published, values: sortQualityValues(published.values) };
+  if (isFlareImage(model) && model.nativeOptions?.quality !== undefined) return { values: [], default: undefined };
+  if (isFlareImage(model)) return { values: [...FLARE_TOOL_QUALITIES], default: 'low' };
+  if (model.modelId.startsWith('gpt-image-2.6-')) return { values: [...qualityChoiceOrder], default: 'low' };
+  return undefined;
+}
+
+/** Project the provider catalog onto the tool runtime without changing direct AMR or queued jobs. */
+export function imageToolModel(model: Model): Model {
+  if (!isFlareImage(model)) return model;
+  const published = publishedStrings(model.nativeOptions?.quality);
+  const values = FLARE_TOOL_QUALITIES.filter(value => published?.values.includes(value));
+  const fallback = values.find(value => value === published?.default) ?? values[0];
+  const nativeOptions = { ...model.nativeOptions, quality: { values, default: fallback } };
+  const defaults = { ...model.defaults };
+  if (!values.some(value => value === defaults.quality)) delete defaults.quality;
+  // Saved geometry belongs to a specific operation. Advertise only the live profile defaults.
+  for (const key of ['size', 'aspect_ratio', 'resolution', 'output']) delete defaults[key];
+  const projected = { ...model, nativeOptions, defaults };
+  return { ...projected, generationOptions: generationOptions(projected) };
+}
+
 /** Transitional fallback for fixed-shape OpenDesign image models whose native ADR 0005 catalog omits
- * transparent background or multi-ratio profiles. GPT Image 2.6 ignores sizes and ratios; Seedream rejects
- * any ratio but 1:1, so neither shows one. `background` offers only "transparent", the value background removal sends. */
+ * transparent background or output profiles. Fixed models omit geometry controls. */
 function openDesignImageFields(model: Model, hasInputImage = false): GenerationOption[] | undefined {
   if (/^gpt-image-2\.6-/.test(model.modelId)) {
-    const published = publishedStrings(model.nativeOptions?.quality);
-    const values = sortQualityValues(published?.values ?? [...qualityChoiceOrder]);
+    const quality = imageQuality(model)!;
     return [
-      choice('quality', 'Quality', values, published?.default ?? 'low'),
+      ...(quality.values.length ? [choice('quality', 'Quality', quality.values, quality.default ?? quality.values[0])] : []),
       { ...choice('background', 'Background', []), choices: [{ value: 'transparent', label: 'Transparent' }] },
     ];
   }
@@ -868,7 +904,7 @@ export function generationOptions(model: Model, hasInputImage = false): Generati
     number('prompt_influence', 'Prompt influence', 0.3, 0, 1, 0.05),
   ];
   const publishedForFixed = isOpenDesignMedia(model) && model.modality === 'image' ? publishedImageProfiles(model, hasInputImage) : undefined;
-  const fixedImageFields = isOpenDesignMedia(model) && model.modality === 'image' && !hasMultiRatioProfiles(publishedForFixed)
+  const fixedImageFields = isOpenDesignMedia(model) && model.modality === 'image' && !usesPublishedGeometry(model, publishedForFixed)
     ? openDesignImageFields(model, hasInputImage)
     : undefined;
   if (fixedImageFields) fields = fixedImageFields;
@@ -888,8 +924,8 @@ export function generationOptions(model: Model, hasInputImage = false): Generati
         imageFields.push(choice('size', resolutionTiers ? 'Resolution' : 'Image size', sizes.values, sizes.default));
       }
     }
-    const quality = publishedStrings(model.nativeOptions?.quality);
-    if (quality) imageFields.push(choice('quality', 'Quality', sortQualityValues(quality.values), quality.default));
+    const quality = isFlareImage(model) ? imageQuality(model) : publishedStrings(model.nativeOptions?.quality);
+    if (quality?.values.length) imageFields.push(choice('quality', 'Quality', sortQualityValues(quality.values), quality.default));
     if (supportsPublishedTransparentBackground(model, hasInputImage)) {
       imageFields.push({ ...choice('background', 'Background', []), choices: [{ value: 'transparent', label: 'Transparent' }] });
     }
@@ -989,6 +1025,9 @@ export function validateGenerationOptions(
 ) {
   const isEdit = hasInputImage || (Array.isArray(parameters.images) && parameters.images.length > 0);
   const schema = generationOptions(model, isEdit) ?? resolvedOptions ?? model.generationOptions;
+  if (isFlareImage(model) && parameters.quality !== undefined && !imageQuality(model)?.values.length) {
+    throw new Error(`Model ${model.id} has no supported quality values. Omit parameters.quality.`);
+  }
   if (isOpenDesignMedia(model) && model.modality === 'audio' && !isSpeechModel(model) && !isSfxModel(model)) {
     validateMusicLength(model, parameters);
   }

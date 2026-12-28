@@ -492,7 +492,7 @@ test('production OpenDesign image models show only the fields they honour', () =
   const profiles = { profiles: { generations: { profiles: [{ aspect_ratio: '1:1', resolution: '1K' }, { aspect_ratio: '1:1', resolution: '2K' }] } } };
   assert.deepEqual(fields(image('opendesign', 'seedream-5.5', profiles)), [['size', ['1K', '2K'], '1K']]);
   assert.deepEqual(fields(image('account', 'seedream-5.0-flash')), [['size', ['1K', '1.5K', '2K'], '1K']]);
-  assert.deepEqual(fields(image('opendesign', 'gpt-image-2.6-flare')), [['quality', ['low', 'medium', 'high'], 'low'], ['background', ['transparent'], undefined]]);
+  assert.deepEqual(fields(image('opendesign', 'gpt-image-2.6-flare')), [['quality', ['low', 'medium'], 'low'], ['background', ['transparent'], undefined]]);
   assert.deepEqual(fields(image('account', 'gpt-image-2.6-sunburst', { quality: { values: ['low', 'high'], default: 'high' } })), [['quality', ['low', 'high'], 'high'], ['background', ['transparent'], undefined]]);
   assert.doesNotThrow(() => validateGenerationOptions(image('opendesign', 'seedream-5.0-flash'), { size: '1.5K' }));
   assert.throws(() => validateGenerationOptions(image('opendesign', 'seedream-5.5'), { size: '1.5K' }), /Invalid Resolution/);

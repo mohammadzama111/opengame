@@ -1074,7 +1074,7 @@ export class ModelGateway {
       return { ...normalized, generationOptions: resolveRegistryGenerationOptions(normalized) };
     });
   }
-  async listModels(input: { provider?: unknown; modality?: unknown; query?: unknown; refresh?: unknown; offset?: unknown; limit?: unknown } = {}) {
+  async listModels(input: { model?: unknown; provider?: unknown; modality?: unknown; query?: unknown; refresh?: unknown; offset?: unknown; limit?: unknown } = {}) {
     if (input.provider !== undefined && input.provider !== 'account' && !providerIds.includes(input.provider as string) && !(await this.connections.list()).some(p => p.id === input.provider)) throw new Error('Unknown model provider');
     if (input.modality !== undefined) modality(input.modality);
     if (input.query !== undefined && (typeof input.query !== 'string' || input.query.length > 200)) throw new Error('Invalid model search');
@@ -1108,7 +1108,7 @@ export class ModelGateway {
       });
     }
     const query = String(input.query ?? '').trim();
-    const scoped = (await this.models()).filter(model => (!input.provider || model.provider === input.provider) && (!input.modality || model.modality === input.modality));
+    const scoped = (await this.models()).filter(model => (!input.model || input.model === model.id || input.model === model.modelId) && (!input.provider || model.provider === input.provider) && (!input.modality || model.modality === input.modality));
     const all = query
       ? rankSearchResults(scoped, query, model => ({
           id: model.modelId,
