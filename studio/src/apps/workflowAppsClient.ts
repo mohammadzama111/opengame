@@ -1,3 +1,4 @@
+import type { DramaRetrySplit } from '../../../shared/drama-ad-video';
 import {
   workflowAppsApiPath,
   type CloneVariantsInput,
@@ -7,6 +8,7 @@ import {
   type WorkflowAppQueueScope,
   type WorkflowAppRunRecord,
 } from '../../../shared/workflow-apps';
+import { parseScriptFileLocally } from '../../../packages/workflow-apps-contracts/src/script-parser';
 import { studioApiFetch } from '../utils/studioApiFetch';
 
 export interface WorkflowAppSessionOwner {
@@ -50,8 +52,12 @@ export function getWorkflowAppSessionMismatch(
   return null;
 }
 
+export class WorkflowAppSessionUnavailable extends Error {}
+
 function sessionOwnerHeaders(owner?: WorkflowAppSessionOwner): Record<string, string> {
-  if (!owner?.userId || !owner?.workspaceId) return {};
+  if (!owner?.userId || !owner?.workspaceId) {
+    throw new WorkflowAppSessionUnavailable('Missing workflow account or workspace');
+  }
   return {
     'x-studio-draft-state': 'owned',
     'x-studio-draft-user-id': owner.userId,
@@ -89,6 +95,15 @@ async function requestJson<T>(suffix = '', init: RequestInit = {}): Promise<T> {
     throw new WorkflowAppHttpError(message, response.status, code, current);
   }
   return (await response.json()) as T;
+}
+
+export function stageDramaProductPhoto(file: File, mimeType: string, signal?: AbortSignal) {
+  return requestJson<{ uploadId: string; requestId: string }>('/drama-ad/product-photo', {
+    method: 'POST',
+    headers: { 'Content-Type': mimeType, 'X-File-Name': encodeURIComponent(file.name) },
+    body: file,
+    signal,
+  });
 }
 
 export async function listWorkflowApps(): Promise<WorkflowAppDefinition[]> {
@@ -186,6 +201,8 @@ export async function rerollWorkflowAppShot(
         readonly adjustPrompt?: string;
         readonly videoModel?: string;
         readonly retryAllFailed?: boolean;
+        readonly expectedFailedClips?: readonly string[];
+        readonly retrySplits?: readonly DramaRetrySplit[];
       },
   sessionOwner?: WorkflowAppSessionOwner,
 ): Promise<WorkflowAppRunRecord> {
@@ -196,6 +213,8 @@ export async function rerollWorkflowAppShot(
     if (options.adjustPrompt?.trim()) payload.adjustPrompt = options.adjustPrompt.trim();
     if (options.videoModel?.trim()) payload.videoModel = options.videoModel.trim();
     if (options.retryAllFailed) payload.retryAllFailed = true;
+    if (options.expectedFailedClips) payload.expectedFailedClips = options.expectedFailedClips;
+    if (options.retrySplits) payload.retrySplits = options.retrySplits;
   }
   const data = await requestJson<{ run: WorkflowAppRunRecord }>(
     `/${encodeURIComponent(slug)}/runs/${encodeURIComponent(runId)}/shots/${encodeURIComponent(String(shotIndex))}/reroll`,
@@ -204,6 +223,18 @@ export async function rerollWorkflowAppShot(
       headers: sessionOwnerHeaders(sessionOwner),
       body: JSON.stringify(payload),
     },
+  );
+  return data.run;
+}
+
+export async function recoverWorkflowAppClips(
+  slug: string,
+  runId: string,
+  sessionOwner?: WorkflowAppSessionOwner,
+): Promise<WorkflowAppRunRecord> {
+  const data = await requestJson<{ run: WorkflowAppRunRecord }>(
+    `/${encodeURIComponent(slug)}/runs/${encodeURIComponent(runId)}/recover-clips`,
+    { method: 'POST', headers: sessionOwnerHeaders(sessionOwner) },
   );
   return data.run;
 }
@@ -271,4 +302,52 @@ export function workflowExportZipUrl(slug: string, runId: string, include: reado
   return `${base}?include=${encodeURIComponent(include.join(','))}`;
 }
 
-export { parseScriptFileLocally } from '../../../packages/workflow-apps-contracts/src/script-parser';
+export { parseScriptFileLocally };
+
+interface ImportedScript {
+  title: string;
+  script: string;
+}
+
+function scriptHeading(line: string) {
+  if (line.length > 100) return null;
+  const label = line.replace(/^#{1,6}\s+/, '').replace(/^【(.+)】$/, '$1').trim();
+  const explicit = /^(?:(?:脚本|剧本|script)\s*[０-９\d一二三四五六七八九十百]+|第\s*[０-９\d一二三四五六七八九十百]+\s*篇)(?:[\s:：、.．—-]+(.*))?$/i.exec(label);
+  if (explicit) return { family: 'script', title: explicit[1]?.trim() || label };
+
+  // Client-supplied series titles often differ only in the final number.
+  const numbered = /^([^:：。！？!?]+?)[０-９\d]+$/.exec(label);
+  const stem = numbered?.[1].trim();
+  if (!stem || stem.length < 2 || /(?:镜头|分镜|场景|画面|片段|段落|角色|scene|shot)$/i.test(stem)) return null;
+  return { family: 'series-' + stem, title: line };
+}
+
+function splitImportedScripts(title: string, script: string): ImportedScript[] {
+  const lines = script.split(/\r\n?|\n/);
+  const first = scriptHeading(lines[0].trim());
+  const drafts: ImportedScript[] = [];
+  let start = 0;
+  let heading = '';
+  const flush = (end: number) => {
+    const body = lines.slice(start, end).join('\n').trim();
+    if (body) drafts.push({ title: heading || title + ' ' + (drafts.length + 1), script: body });
+  };
+
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim();
+    const marker = first ? scriptHeading(line) : null;
+    const isHeading = marker && marker.family === first?.family;
+    if (!isHeading && !/^-{3,}$/.test(line)) continue;
+    flush(index);
+    heading = isHeading ? marker.title : '';
+    start = index + 1;
+  }
+  flush(lines.length);
+  // A lone title or stray separator is not evidence of a multi-script document.
+  return drafts.length > 1 ? drafts : [{ title, script }];
+}
+
+export async function importScriptsLocally(file: File): Promise<ImportedScript[]> {
+  const { title, script } = await parseScriptFileLocally(file);
+  return splitImportedScripts(title, script);
+}

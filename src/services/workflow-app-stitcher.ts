@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { canStreamCopyConcat } from '../../packages/workflow-apps-contracts/src/index.ts';
+import { dramaFrameFilter, finishDramaVideo, prepareDramaFinish, resolveDramaCanvas, type DramaFinishingPlan } from './workflow-app-drama-finish.ts';
 import type { StoragePort } from '../contracts/storage.ts';
 import type { Logger } from '../infra/logger.ts';
 import { buildRenderSubprocessEnv } from '../workers/render-env.ts';
@@ -65,12 +66,108 @@ export interface ProbedClipMeta {
   readonly width: number;
   readonly height: number;
   readonly durationSec: number;
+  readonly videoDurationSec?: number;
   readonly hasAudio: boolean;
+  readonly frameRate?: number;
+  readonly frameRateDenominator?: number;
   readonly videoCodec?: string;
   readonly pixFmt?: string;
   readonly audioCodec?: string;
   readonly audioSampleRate?: string;
   readonly audioChannels?: number;
+}
+
+export class DramaClipAspectError extends Error {
+  readonly clipIndices: readonly number[];
+  readonly expectedAspectRatio: string;
+  readonly durationClipIndices: readonly number[];
+
+  constructor(clipIndices: readonly number[], expectedAspectRatio: string, durationClipIndices: readonly number[] = []) {
+    super(`Expected ${expectedAspectRatio} video for clips ${clipIndices.join(', ')}.`);
+    this.name = 'DramaClipAspectError';
+    this.clipIndices = clipIndices;
+    this.expectedAspectRatio = expectedAspectRatio;
+    this.durationClipIndices = durationClipIndices;
+  }
+}
+
+export class DramaClipDurationError extends Error {
+  readonly clipIndices: readonly number[];
+
+  constructor(clipIndices: readonly number[]) {
+    super(`Unexpected video duration for clips ${clipIndices.join(', ')}.`);
+    this.name = 'DramaClipDurationError';
+    this.clipIndices = clipIndices;
+  }
+}
+
+export function validateDramaClips(probed: readonly ProbedClipMeta[], timeline: ReturnType<typeof prepareDramaFinish>) {
+  if (probed.length !== timeline.scenes.length) throw new Error('Missing video metadata for drama ad finishing.');
+  const canvas = resolveDramaCanvas(probed, timeline.aspectRatio);
+  const { targetRatio } = canvas;
+  const wrongAspect: number[] = [];
+  const wrongDuration: number[] = [];
+  // Apply the original template's gateway tolerances before any copy, encode or upload.
+  // Report the full batch so a retry can retain every other clip.
+  for (const [i, meta] of probed.entries()) {
+    const scene = timeline.scenes[i];
+    const ratio = meta.width / meta.height;
+    if (targetRatio !== undefined && !(ratio >= targetRatio - 0.02 && ratio <= targetRatio + 0.02)) {
+      wrongAspect.push(scene.index);
+    }
+    // An audio tail must not conceal a short video stream.
+    const videoSec = meta.videoDurationSec ?? meta.durationSec;
+    if (!(videoSec >= scene.duration - 0.65 && meta.durationSec >= scene.duration - 0.65 &&
+        (!timeline.aspectRatio || meta.durationSec <= scene.duration + 0.65))) {
+      wrongDuration.push(scene.index);
+    }
+  }
+  if (timeline.aspectRatio && wrongAspect.length) {
+    throw new DramaClipAspectError(wrongAspect, timeline.aspectRatio, wrongDuration);
+  }
+  if (wrongDuration.length) throw new DramaClipDurationError(wrongDuration);
+  // finish.assemble uses the first accepted source's native dimensions.
+  if (timeline.templateId) return { width: probed[0].width, height: probed[0].height, targetRatio };
+  return canvas;
+}
+
+// Match finish.assemble exactly. Each scene is rounded independently on the
+// first source's frame clock. Comparing the sum with integer script seconds can
+// reject a correct export even when every individual cut is frame-accurate.
+export function dramaDeliverySeconds(
+  timeline: ReturnType<typeof prepareDramaFinish>,
+  first: Pick<ProbedClipMeta, 'frameRate' | 'frameRateDenominator'>,
+): number {
+  if (!timeline.templateId) return timeline.duration;
+  const { frameRate, frameRateDenominator } = first;
+  const fps = frameRate && frameRate >= 12 && frameRate <= 60 && (frameRateDenominator ?? 1) <= 1001
+    ? frameRate : 24;
+  let frames = 0;
+  for (const scene of timeline.scenes) {
+    const exact = scene.duration * fps;
+    const lower = Math.floor(exact);
+    // Python round() selects the even neighbour on an exact half frame.
+    frames += exact - lower === 0.5 && lower % 2 === 0 ? lower : Math.round(exact);
+  }
+  return frames / fps;
+}
+
+export function validateDramaDelivery(
+  name: string,
+  output: ProbedClipMeta | null,
+  canvas: { width: number; height: number },
+  seconds: number,
+): void {
+  if (!output) throw new Error('Cannot read the finished ' + name + ' video.');
+  if (!output.hasAudio) throw new Error('Missing audio track in the ' + name + ' video.');
+  if (output.width !== canvas.width || output.height !== canvas.height) {
+    throw new Error(`Unexpected ${name} dimensions: ${output.width}x${output.height}, expected ${canvas.width}x${canvas.height}.`);
+  }
+  for (const [track, measured] of [['video', output.videoDurationSec], ['container', output.durationSec]] as const) {
+    if (measured !== undefined && !(measured >= seconds - 0.09 && measured <= seconds + 0.09)) {
+      throw new Error(`Unexpected ${name} ${track} duration: ${measured.toFixed(3)}s, expected ${seconds.toFixed(3)}s.`);
+    }
+  }
 }
 
 export function buildFfprobeClipArgs(filePath: string): string[] {
@@ -104,9 +201,9 @@ export function buildFfmpegNormalizeConcatArgs(
   clipPaths: readonly string[],
   probed: readonly ProbedClipMeta[],
   cleanPath: string,
+  format?: string | ReturnType<typeof resolveDramaCanvas>,
 ): string[] {
-  const targetW = probed[0]?.width ?? 720;
-  const targetH = probed[0]?.height ?? 1280;
+  const canvas = typeof format === 'object' ? format : resolveDramaCanvas(probed, format);
   const anyAudio = probed.some((m) => m.hasAudio);
   const ffmpegArgs: string[] = ['-y'];
   for (const clipPath of clipPaths) {
@@ -118,7 +215,7 @@ export function buildFfmpegNormalizeConcatArgs(
   for (let i = 0; i < clipPaths.length; i += 1) {
     const meta = probed[i];
     filterParts.push(
-      `[${i}:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=24,format=yuv420p[v${i}]`,
+      `[${i}:v]${dramaFrameFilter(canvas)},fps=24,format=yuv420p[v${i}]`,
     );
     if (anyAudio) {
       if (meta.hasAudio) {
@@ -213,7 +310,7 @@ export function buildFfmpegSubtitleBurnArgs(
     '-i',
     cleanPath,
     '-vf',
-    `subtitles='${escapedSrt}'${fontsDirClause}:force_style='${fontStylePrefix}FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=1.5,MarginV=42'`,
+    `subtitles='${escapedSrt}'${fontsDirClause}:force_style='${fontStylePrefix}FontSize=13,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=1.5,MarginV=54'`,
     '-c:v',
     'libx264',
     '-preset',
@@ -240,6 +337,7 @@ async function probeVideoClip(filePath: string, env: Record<string, string>): Pr
     const parsed = JSON.parse(stdout) as {
       streams?: Array<{
         codec_type?: string;
+        avg_frame_rate?: string;
         codec_name?: string;
         pix_fmt?: string;
         width?: number;
@@ -253,18 +351,21 @@ async function probeVideoClip(filePath: string, env: Record<string, string>): Pr
     const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
     const video = streams.find((s) => s.codec_type === 'video');
     if (!video) return null;
-    const rawW = Number(video.width ?? 720);
-    const rawH = Number(video.height ?? 1280);
-    const width = Math.max(2, Math.floor((Number.isFinite(rawW) && rawW > 0 ? rawW : 720) / 2) * 2);
-    const height = Math.max(2, Math.floor((Number.isFinite(rawH) && rawH > 0 ? rawH : 1280) / 2) * 2);
-    const rawDur = Number(parsed.format?.duration ?? video.duration ?? 5);
-    const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 5;
+    const width = Math.floor(Number(video.width) / 2) * 2;
+    const height = Math.floor(Number(video.height) / 2) * 2;
+    const videoDurationSec = Number(video.duration);
+    const containerSec = Number(parsed.format?.duration);
+    const durationSec = Number.isFinite(containerSec) && containerSec > 0 ? containerSec : videoDurationSec;
+    if (!(width > 0 && height > 0 && Number.isFinite(durationSec) && durationSec > 0)) return null;
+    const [num, den] = String(video.avg_frame_rate ?? '').split('/').map(Number);
     const audio = streams.find((s) => s.codec_type === 'audio');
     return {
       width,
       height,
       durationSec,
+      ...(Number.isFinite(videoDurationSec) ? { videoDurationSec } : {}),
       hasAudio: Boolean(audio),
+      ...(den && Number.isFinite(num / den) ? { frameRate: num / den, frameRateDenominator: den } : {}),
       videoCodec: video.codec_name,
       pixFmt: video.pix_fmt,
       audioCodec: audio?.codec_name,
@@ -335,6 +436,8 @@ export interface WorkflowAppStitchResult {
   readonly finalStorageKey: string;
   readonly finalBytes: number;
   readonly usedFfmpeg: boolean;
+  readonly alignedSrt?: string;
+  readonly roughCut?: { storageKey: string; bytes: number };
   readonly durationSec?: number;
 }
 
@@ -344,6 +447,7 @@ export interface WorkflowAppStitchPort {
     runId: string;
     clips: readonly { index: number; buffer: Buffer }[];
     srt: string;
+    finish?: DramaFinishingPlan;
   }): Promise<WorkflowAppStitchResult>;
 }
 
@@ -352,7 +456,7 @@ export function createFfmpegWorkflowAppStitcher(
   logger?: Logger,
 ): WorkflowAppStitchPort {
   return {
-    async stitchDramaAd({ workspaceId, runId, clips, srt }) {
+    async stitchDramaAd({ workspaceId, runId, clips, srt, finish }) {
       const cleanStorageKey = `workspaces/${workspaceId}/workflow-apps/${runId}/clean.mp4`;
       const finalStorageKey = `workspaces/${workspaceId}/workflow-apps/${runId}/final.mp4`;
 
@@ -370,10 +474,13 @@ export function createFfmpegWorkflowAppStitcher(
       }
 
       const ffmpegBin = resolveFfmpegBin();
+      const timeline = finish ? prepareDramaFinish(finish, sortedClips.map(c => c.index)) : undefined;
       const tempDir = await mkdtemp(path.join(os.tmpdir(), 'od-wf-stitch-'));
       let cleanBytesBuf: Buffer;
       let finalBytesBuf: Buffer;
       let durationSec: number | undefined;
+      let alignedSrt: string | undefined;
+      let roughCut: WorkflowAppStitchResult['roughCut'];
 
       try {
         await Promise.all([
@@ -384,7 +491,9 @@ export function createFfmpegWorkflowAppStitcher(
 
         const clipPaths: string[] = [];
         for (const clip of sortedClips) {
-          const clipPath = path.join(tempDir, `shot_${pad2(clip.index)}.mp4`);
+          // The original assembly contract uses consecutive 01.mp4, 02.mp4, ...
+          const slot = timeline?.templateId ? pad2(clipPaths.length + 1) : `shot_${pad2(clip.index)}`;
+          const clipPath = path.join(tempDir, `${slot}.mp4`);
           await writeFile(clipPath, clip.buffer);
           clipPaths.push(clipPath);
         }
@@ -402,8 +511,11 @@ export function createFfmpegWorkflowAppStitcher(
           probed.push(meta);
         }
 
-        if (clipPaths.length === 1) {
-          await execFileAsync(ffmpegBin, buildFfmpegSingleClipArgs(clipPaths[0], cleanPath), {
+        const canvas = timeline ? validateDramaClips(probed, timeline) : resolveDramaCanvas(probed);
+        const assemblyPath = timeline ? path.join(tempDir, 'rough.mp4') : cleanPath;
+        const matchesCanvas = probed[0].width === canvas.width && probed[0].height === canvas.height;
+        if (clipPaths.length === 1 && matchesCanvas) {
+          await execFileAsync(ffmpegBin, buildFfmpegSingleClipArgs(clipPaths[0], assemblyPath), {
             timeout: 120_000,
             maxBuffer: 16 * 1024 * 1024,
             env: subprocessEnv,
@@ -412,17 +524,17 @@ export function createFfmpegWorkflowAppStitcher(
           const expectedTotalSec = probed.reduce((sum, m) => sum + m.durationSec, 0);
           let streamCopied = false;
 
-          if (canStreamCopyConcat(probed)) {
+          if (matchesCanvas && canStreamCopyConcat(probed)) {
             const concatPath = path.join(tempDir, 'concat.txt');
             const concatLines = clipPaths.map((clipPath) => `file '${clipPath.replace(/'/g, "'\\''")}'`);
             await writeFile(concatPath, `${concatLines.join('\n')}\n`, 'utf8');
             try {
-              await execFileAsync(ffmpegBin, buildFfmpegConcatCopyArgs(concatPath, cleanPath), {
+              await execFileAsync(ffmpegBin, buildFfmpegConcatCopyArgs(concatPath, assemblyPath), {
                 timeout: 30_000,
                 maxBuffer: 16 * 1024 * 1024,
                 env: subprocessEnv,
               });
-              const copiedMeta = await probeVideoClip(cleanPath, subprocessEnv);
+              const copiedMeta = await probeVideoClip(assemblyPath, subprocessEnv);
               if (copiedMeta && copiedMeta.durationSec >= expectedTotalSec * 0.85) {
                 streamCopied = true;
               } else {
@@ -441,7 +553,7 @@ export function createFfmpegWorkflowAppStitcher(
           }
 
           if (!streamCopied) {
-            await execFileAsync(ffmpegBin, buildFfmpegNormalizeConcatArgs(clipPaths, probed, cleanPath), {
+            await execFileAsync(ffmpegBin, buildFfmpegNormalizeConcatArgs(clipPaths, probed, assemblyPath, canvas), {
               timeout: 180_000,
               maxBuffer: 16 * 1024 * 1024,
               env: subprocessEnv,
@@ -449,50 +561,76 @@ export function createFfmpegWorkflowAppStitcher(
           }
         }
 
-        cleanBytesBuf = await readFile(cleanPath);
-        const stitchedMeta = await probeVideoClip(cleanPath, subprocessEnv);
-        if (stitchedMeta?.durationSec) {
-          durationSec = Math.round(stitchedMeta.durationSec);
-        }
+        if (timeline) {
+          const font = timeline.cues.length ? await resolveCjkFontFamily(subprocessEnv) : null;
+          if (!font && timeline.cues.some(cue => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(cue.text))) {
+            throw new Error('Cannot finish drama subtitles without a CJK font.');
+          }
+          alignedSrt = await finishDramaVideo({
+            dir: tempDir, env: subprocessEnv, clips: clipPaths, metadata: probed, timeline,
+            font, fontsDir: resolveContainerFontsDir(), ffmpeg: ffmpegBin,
+          });
+          const roughMeta = await probeVideoClip(assemblyPath, subprocessEnv);
+          if (roughMeta?.width !== canvas.width || roughMeta.height !== canvas.height) {
+            throw new Error('Drama rough cut failed: check output dimensions.');
+          }
+          durationSec = dramaDeliverySeconds(timeline, probed[0]);
+          for (const output of [cleanPath, finalPath]) {
+            const result = await probeVideoClip(output, subprocessEnv);
+            validateDramaDelivery(output === cleanPath ? 'clean' : 'final', result, canvas, durationSec);
+          }
+          const roughBytes = await readFile(assemblyPath);
+          roughCut = { storageKey: `workspaces/${workspaceId}/workflow-apps/${runId}/rough.mp4`, bytes: roughBytes.length };
+          await storage?.putObject(roughCut.storageKey, roughBytes, 'video/mp4', roughBytes.length);
+          cleanBytesBuf = await readFile(cleanPath);
+          finalBytesBuf = await readFile(finalPath);
+        } else {
+          // Compatibility path for direct, pre-timed SRT-only stitch requests.
+          cleanBytesBuf = await readFile(cleanPath);
+          const stitchedMeta = await probeVideoClip(cleanPath, subprocessEnv);
+          if (stitchedMeta?.durationSec) {
+            durationSec = Math.round(stitchedMeta.durationSec);
+          }
 
-        const srtHasNonAscii = /[^\x00-\x7f]/.test(srt);
-        const cjkFontFamily =
-          srt.trim().length > 0 && srtHasNonAscii ? await resolveCjkFontFamily(subprocessEnv) : null;
-        const canBurnSubtitles = srt.trim().length > 0 && (!srtHasNonAscii || Boolean(cjkFontFamily));
-        const fontsDir = resolveContainerFontsDir();
-        if (canBurnSubtitles) {
-          try {
-            await execFileAsync(
-              ffmpegBin,
-              buildFfmpegSubtitleBurnArgs(cleanPath, srtPath, finalPath, {
-                ...(cjkFontFamily ? { fontName: cjkFontFamily } : {}),
-                ...(fontsDir ? { fontsDir } : {}),
-              }),
-              {
-                timeout: 180_000,
-                maxBuffer: 16 * 1024 * 1024,
-                env: subprocessEnv,
-              },
-            );
-            finalBytesBuf = await readFile(finalPath);
-          } catch (subErr) {
-            // fail-open: preserve clean stitched video if libass/subtitles filter is unavailable in container.
-            logger?.warn('FFmpeg subtitle burn-in failed; publishing clean stitched video as final output', {
-              runId,
-              cjkFontFamily,
-              fontsDir: fontsDir ?? null,
-              error: subErr instanceof Error ? subErr.message : String(subErr),
-            });
+          const srtHasNonAscii = /[^\x00-\x7f]/.test(srt);
+          const cjkFontFamily =
+            srt.trim().length > 0 && srtHasNonAscii ? await resolveCjkFontFamily(subprocessEnv) : null;
+          const canBurnSubtitles = srt.trim().length > 0 && (!srtHasNonAscii || Boolean(cjkFontFamily));
+          const fontsDir = resolveContainerFontsDir();
+          if (canBurnSubtitles) {
+            try {
+              await execFileAsync(
+                ffmpegBin,
+                buildFfmpegSubtitleBurnArgs(cleanPath, srtPath, finalPath, {
+                  ...(cjkFontFamily ? { fontName: cjkFontFamily } : {}),
+                  ...(fontsDir ? { fontsDir } : {}),
+                }),
+                {
+                  timeout: 180_000,
+                  maxBuffer: 16 * 1024 * 1024,
+                  env: subprocessEnv,
+                },
+              );
+              finalBytesBuf = await readFile(finalPath);
+            } catch (subErr) {
+              // fail-open: preserve clean stitched video if libass/subtitles filter is unavailable in container.
+              logger?.warn('FFmpeg subtitle burn-in failed; publishing clean stitched video as final output', {
+                runId,
+                cjkFontFamily,
+                fontsDir: fontsDir ?? null,
+                error: subErr instanceof Error ? subErr.message : String(subErr),
+              });
+              finalBytesBuf = cleanBytesBuf;
+            }
+          } else {
+            if (srt.trim().length > 0 && srtHasNonAscii) {
+              logger?.warn(
+                'Skipping CJK subtitle burn-in because no CJK font was detected by fc-list; publishing clean video as final output',
+                { runId, fontsDir: fontsDir ?? null },
+              );
+            }
             finalBytesBuf = cleanBytesBuf;
           }
-        } else {
-          if (srt.trim().length > 0 && srtHasNonAscii) {
-            logger?.warn(
-              'Skipping CJK subtitle burn-in because no CJK font was detected by fc-list; publishing clean video as final output',
-              { runId, fontsDir: fontsDir ?? null },
-            );
-          }
-          finalBytesBuf = cleanBytesBuf;
         }
       } finally {
         await rm(tempDir, { recursive: true, force: true }).catch((err) => {
@@ -514,6 +652,8 @@ export function createFfmpegWorkflowAppStitcher(
         finalStorageKey,
         finalBytes: finalBytesBuf.byteLength,
         usedFfmpeg: true,
+        ...(roughCut ? { roughCut } : {}),
+        ...(alignedSrt !== undefined ? { alignedSrt } : {}),
         ...(durationSec !== undefined ? { durationSec } : {}),
       };
     },

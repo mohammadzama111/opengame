@@ -14,13 +14,32 @@ export interface DramaSoftRoleHint {
 }
 
 export interface ZhVideoMeta {
+  readonly offscreenPrefix: string;
+  readonly pacing: {
+    readonly camera: string;
+    readonly performance: string;
+    readonly sparse: string;
+    readonly steady: string;
+    readonly dense: string;
+    readonly carryIn: string;
+    readonly carryOut: string;
+    readonly line: string;
+  };
+  readonly sheetProductReference: string;
+  readonly retryParts: readonly [string, string];
+  readonly productReference: string;
+  readonly smartTiming: string;
+  readonly originalTiming: string;
+  readonly propContinuity: string;
+  readonly deviceBlocking: string;
+  readonly castLabel: string;
   readonly dialogueLabel: string;
   readonly secondUnit: string;
   readonly openQuote: string;
   readonly closeQuote: string;
   readonly colon: string;
   readonly refinementLabel: string;
-  readonly offscreenTokens: readonly string[];
+  readonly offscreenTokens?: readonly string[];
   readonly digits: readonly string[];
   readonly units: readonly string[];
   readonly point: string;
@@ -28,6 +47,13 @@ export interface ZhVideoMeta {
 }
 
 export interface EnVideoMeta {
+  readonly retryParts: readonly [string, string];
+  readonly productReference: string;
+  readonly smartTiming: string;
+  readonly originalTiming: string;
+  readonly propContinuity: string;
+  readonly deviceBlocking: string;
+  readonly castLabel: string;
   readonly dialogueLabel: string;
   readonly secondUnit: string;
   readonly openQuote: string;
@@ -81,31 +107,37 @@ export function detectDramaScriptLanguage(text: string): DramaScriptLanguage {
   return 'en';
 }
 
+const DEFAULT_VOICE_OVER_RE = /^(?:旁白|画外音?|解说员?|narrator|announcer|off-?camera|voice[- ]?over|v\.?o\.?)$/iu;
+const DEFAULT_OFFSCREEN_CUE_RE = /[（(][^（）()]*(?:旁白|画外|解说|off-?camera|voice[- ]?over|\bv\.?o\b)[^（）()]*[）)]/iu;
+const DEFAULT_OFFSCREEN_PREFIX_RE = /^(?:画外音|画外(?!音)|旁白|voice[- ]?over\s+|off-?camera\s+|v\.?o\.?\s+)\s*(?:[-—]\s*)?(?=\p{L})/iu;
+const DEFAULT_TIMING_HEADER_RE = /^(?:(?:[（(]\s*\d+\s*[)）]|第\s*\d+\s*段)\s*[:：]?\s*\d+(?:\.\d+)?\s*(?:秒|s|sec)|(?:(?:预估|预计|建议)?(?:总|视频|成片|脚本)?时长|(?:total\s+)?duration)\s*[:：]?\s*约?\s*\d+(?:\.\d+)?\s*(?:秒|s|sec(?:onds?)?))$/iu;
+
+function isDefaultVoiceOnly(prefix: string): boolean {
+  const trimmed = prefix.trim();
+  return DEFAULT_OFFSCREEN_CUE_RE.test(trimmed) || DEFAULT_OFFSCREEN_PREFIX_RE.test(trimmed) || DEFAULT_VOICE_OVER_RE.test(trimmed);
+}
+
 export function extractSoftRoleRosterFromSkill(
   script: string,
   skill: DramaDirectorSkillBundle,
 ): DramaSoftRoleHint[] {
-  const { offscreenTokens } = skill.meta.zh;
-  const enOffscreenRe = /^(?:narrator|voiceover|vo|v\.o\.|subtitle|announcer|off-?camera)$/i;
-  const offscreenCueRe = new RegExp(
-    `(?:[\\(\\uff08][^\\)\\uff09]*(?:${offscreenTokens.join('|')}|vo|v\\.o\\.|off-?camera)[^\\)\\uff09]*[\\)\\uff09]|^(?:${offscreenTokens.join('|')})$)`,
-    'i',
-  );
+  const extraTokens = skill.meta.zh.offscreenTokens ?? [];
+  const extraTokenRe = extraTokens.length > 0 ? new RegExp(`^(?:${extraTokens.join('|')})$`, 'iu') : null;
   const stripParensRe = /[(\uff08][^)\uff09]{1,18}[)\uff09]/g;
 
   const roster = new Map<string, { voiceOnly: boolean }>();
   for (const rawLine of script.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line || /^[(\uff08[].+[)\uff09\]]$/.test(line)) continue;
-    const match = /^([^:\uff1a]{1,36})[:\uff1a]\s*(.+)$/.exec(line);
+    if (!line || DEFAULT_TIMING_HEADER_RE.test(line) || /^[(\uff08[].+[)\uff09\]]$/.test(line)) continue;
+    const match = /^([^:\uff1a]{1,64})[:\uff1a]\s*(.+)$/.exec(line);
     if (!match) continue;
     const rawPrefix = match[1].trim();
-    const isOffscreen = offscreenCueRe.test(rawPrefix) || enOffscreenRe.test(rawPrefix);
+    const isOffscreen = isDefaultVoiceOnly(rawPrefix) || Boolean(extraTokenRe?.test(rawPrefix));
     const cleanedPrefix = rawPrefix.replace(stripParensRe, '').trim();
     const speakers = extractDramaScriptSpeakers(cleanedPrefix || rawPrefix);
     for (const speaker of speakers) {
       if (!speaker) continue;
-      const pureVoiceName = enOffscreenRe.test(speaker) || offscreenTokens.includes(speaker);
+      const pureVoiceName = isDefaultVoiceOnly(speaker) || Boolean(extraTokenRe?.test(speaker));
       const existing = roster.get(speaker);
       if (!existing) {
         roster.set(speaker, { voiceOnly: isOffscreen || pureVoiceName });
@@ -146,27 +178,20 @@ export function expandChineseSpokenNumbersWithSkill(text: string, skill: DramaDi
   const { digits, units, point, currencyUnits } = skill.meta.zh;
   const unitGroup = currencyUnits.join('|');
   const priceUnit = currencyUnits[0];
-  let out = text.replace(
-    new RegExp(`(\\d{1,5})${priceUnit}(\\d{1,2})`, 'g'),
-    (_m, whole: string, frac: string) =>
-      `${integerToChineseSpoken(Number(whole), digits, units)}${priceUnit}${frac
-        .split('')
-        .map((c) => digits[Number(c)] ?? c)
-        .join('')}`,
+  // Match a whole amount first. Converting just the final digits of a large
+  // number or a malformed decimal could turn a price into a different claim.
+  const amount = new RegExp(
+    `(?<!\\d)(\\d+(?:[,.]\\d+)*)(?:${priceUnit}(\\d+)|(${unitGroup}))`,
+    'gu',
   );
-  out = out.replace(
-    new RegExp(`(\\d{1,5})\\.(\\d{1,2})(${unitGroup})`, 'g'),
-    (_m, whole: string, frac: string, unit: string) =>
-      `${integerToChineseSpoken(Number(whole), digits, units)}${point}${frac
-        .split('')
-        .map((c) => digits[Number(c)] ?? c)
-        .join('')}${unit}`,
-  );
-  out = out.replace(
-    new RegExp(`(\\d{1,5})(${unitGroup})`, 'g'),
-    (_m, whole: string, unit: string) => `${integerToChineseSpoken(Number(whole), digits, units)}${unit}`,
-  );
-  return out;
+  return text.replace(amount, (original: string, number: string, cents?: string, unit?: string) => {
+    if (!/^(?:\d{1,5}|\d{1,2},\d{3})(?:\.\d{1,2})?$/u.test(number)) return original;
+    const [whole, decimal] = number.replace(',', '').split('.');
+    if (cents && (cents.length > 2 || decimal)) return original;
+    const spoken = integerToChineseSpoken(Number(whole), digits, units);
+    const fraction = Array.from(decimal ?? cents ?? '', (digit) => digits[Number(digit)]).join('');
+    return cents ? `${spoken}${priceUnit}${fraction}` : `${spoken}${decimal ? point : ''}${fraction}${unit}`;
+  });
 }
 
 export function estimateNaturalShotDurationSec(
@@ -226,13 +251,29 @@ function formatStartSec(startSec: number): string {
 export function compileDramaAdVideoPromptWithSkill(
   input: {
     readonly plan: WorkflowAppDramaPlan;
-    readonly shot: Pick<WorkflowAppShotState, 'camera' | 'dialogue' | 'visualPrompt' | 'durationSec' | 'lines'>;
+    readonly shot: Pick<WorkflowAppShotState, 'camera' | 'dialogue' | 'visualPrompt' | 'durationSec' | 'lines'> & {
+      readonly index?: number;
+    };
     readonly script?: string;
     readonly feedback?: string;
+    readonly hasProductReference?: boolean;
     readonly maxLength?: number;
+    readonly isVoiceOnly?: (name: string) => boolean;
   },
   skill: DramaDirectorSkillBundle,
 ): string {
+  const maxLength = input.maxLength ?? 4_000;
+  // Keep the template prompt intact. New plans store one delivery guide per
+  // original shot index so retrying a subset uses exactly the same directions.
+  if (input.plan.templateId) {
+    const guide = input.plan.beats.find((beat) => beat.index === input.shot.index)?.deliveryGuide;
+    const prompt = guide ? `${input.shot.visualPrompt}\n${guide}` : input.shot.visualPrompt;
+    if (prompt.length > maxLength) {
+      throw new Error('Shot prompt exceeds the model limit. Shorten the script or visual notes before generating.');
+    }
+    return prompt;
+  }
+
   const sampleText = [
     input.script ?? '',
     input.shot.dialogue ?? '',
@@ -279,18 +320,86 @@ export function compileDramaAdVideoPromptWithSkill(
     parts.push(`${label}${feedback}`);
   }
 
+  const m = lang === 'zh' ? skill.meta.zh : skill.meta.en;
+  // Apply staging rules to saved plans too. Only the current shot determines
+  // device use. A shared inventory or a spoken mention must never add one.
+  const blocking = [camera, visual, feedback].filter(Boolean).join(' ');
+  if (input.hasProductReference) parts.push(m.productReference);
+  if (input.hasProductReference || input.plan.productProp?.trim()) parts.push(m.propContinuity);
+  if (/(?:手机|平板电脑|触屏|触控屏|电脑屏幕|显示屏|触摸屏|滑动屏幕|点击屏幕|屏幕操作|\b(?:smartphone|phone|tablet|touchscreen|laptop|device screen)\b)/iu.test(blocking)) {
+    parts.push(m.deviceBlocking);
+  }
+
   if (hasDialogue) {
-    const m = lang === 'zh' ? skill.meta.zh : skill.meta.en;
+    if (input.plan.timingMode === 'original') parts.push(m.originalTiming);
+    else if (input.plan.timingVersion === 2) parts.push(m.smartTiming);
+    const voiceOnlyCheck = input.isVoiceOnly ?? isDefaultVoiceOnly;
     const formattedLines = rawLines.map((line) => {
       const spoken = lang === 'zh' ? expandChineseSpokenNumbersWithSkill(line.text.trim(), skill) : line.text.trim();
       const who = line.speaker.trim();
-      const speakerPrefix = who ? `${who}${m.colon}` : '';
+      const name =
+        line.offscreen && !voiceOnlyCheck(who)
+          ? lang === 'zh'
+            ? `${skill.meta.zh.offscreenPrefix}${who}`
+            : `${who} (V.O.)`
+          : who;
+      const speakerPrefix = name ? `${name}${m.colon}` : '';
       return `${formatStartSec(line.startSec)}${m.secondUnit} ${speakerPrefix}${m.openQuote}${spoken}${m.closeQuote}`;
     });
     parts.push(`${m.dialogueLabel}${formattedLines.join(' ')}`);
   }
 
-  return parts.join('\n').slice(0, input.maxLength ?? 4_000);
+  const prompt = parts.join('\n');
+  if (prompt.length > maxLength) {
+    throw new Error('Shot prompt exceeds the model limit. Shorten the script or visual notes before generating.');
+  }
+  return prompt;
+}
+
+function enforceMonotonicBeatLines(lines: readonly WorkflowAppPlanLine[], durationSec: number): WorkflowAppPlanLine[] {
+  if (lines.length === 0) return [];
+  const dur = Math.max(0.5, Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 5);
+  const maxStart = Number(Math.max(0, dur - 0.05).toFixed(2));
+  const sorted = [...lines]
+    .map((line, idx) => ({
+      line,
+      idx,
+      startSec: Number(Math.max(0, Math.min(maxStart, Number.isFinite(line.startSec) ? line.startSec : 0)).toFixed(2)),
+    }))
+    .sort((a, b) => a.startSec - b.startSec || a.idx - b.idx);
+  const needsRepair = sorted.some((entry, i) => i > 0 && entry.startSec <= sorted[i - 1].startSec);
+  if (!needsRepair) {
+    return sorted.map(({ line, startSec }) => (line.startSec === startSec ? line : { ...line, startSec }));
+  }
+  const minGap = Math.max(0.01, Math.min(0.1, Number(((dur - 0.05) / Math.max(1, sorted.length)).toFixed(2))));
+  const starts = sorted.map((entry) => entry.startSec);
+  for (let i = 1; i < starts.length; i += 1) {
+    if (starts[i] <= starts[i - 1]) {
+      starts[i] = Number((starts[i - 1] + minGap).toFixed(2));
+    }
+  }
+  if (starts[starts.length - 1] >= dur) {
+    const span = Math.max(0.1, dur - 0.1);
+    return sorted.map(({ line }, i) => ({
+      ...line,
+      startSec: Number(((span * i) / sorted.length).toFixed(2)),
+    }));
+  }
+  return sorted.map(({ line }, i) => ({ ...line, startSec: starts[i] }));
+}
+
+export function fitBeatLinesToDuration(
+  lines: readonly WorkflowAppPlanLine[],
+  fromDurationSec: number,
+  toDurationSec: number,
+): WorkflowAppPlanLine[] {
+  if (lines.length === 0) return [];
+  const scale = fromDurationSec > 0 && toDurationSec > 0 ? toDurationSec / fromDurationSec : 1;
+  const scaled = lines.map((line) => ({
+    ...line,
+    startSec: Number((Math.max(0, Number.isFinite(line.startSec) ? line.startSec : 0) * scale).toFixed(2)),
+  }));
+  return enforceMonotonicBeatLines(scaled, toDurationSec);
 }
 
 export function normalizeBeatLines(
@@ -318,7 +427,7 @@ export function normalizeBeatLines(
       );
       parsed.push({ speaker, text, startSec });
     }
-    if (parsed.length > 0) return parsed;
+    if (parsed.length > 0) return enforceMonotonicBeatLines(parsed, durationSec);
   }
   return buildFallbackLinesFromDialogue(fallbackDialogue, durationSec);
 }

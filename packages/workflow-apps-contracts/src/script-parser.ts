@@ -36,6 +36,10 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
         if (value) {
           chunks.push(value);
           total += value.byteLength;
+          if (total > 32 * 1024 * 1024) {
+            await reader.cancel();
+            throw new Error('Uncompressed Word document exceeds 32 MB.');
+          }
         }
       }
     } catch (error) {

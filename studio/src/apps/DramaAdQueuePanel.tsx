@@ -6,7 +6,9 @@ import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import {
-  getRunStatusLabel,
+  clipSummary,
+  dramaJobError,
+  dramaRunLabel,
   getRunStepLabel,
   runProgressPercent,
   shotsAggregatePercent,
@@ -139,6 +141,7 @@ export function DramaAdQueuePanel({
             </div>
           ) : (
             filteredRuns.map((run) => {
+              const runError = dramaJobError(run.errorMessage, t);
               const pct = runProgressPercent(run);
               const isRunActive = run.status === 'running' || run.status === 'queued';
               const runShots = run.state.shots ?? [];
@@ -182,17 +185,17 @@ export function DramaAdQueuePanel({
                   <div className="od-wa-q-main">
                     <div className="od-wa-q-top">
                       <span className="od-wa-q-title">{run.title}</span>
-                      <span className={statusTagClass(run.status)}>{getRunStatusLabel(run.status, t)}</span>
+                      <span className={statusTagClass(run.status)}>{dramaRunLabel(run, t)}</span>
                     </div>
                     <div className="od-wa-q-meta">
-                      {`${stepProgressText} · ${runVideoModelLabel(run)}`}
+                      {[stepProgressText, clipSummary(runShots, t), runVideoModelLabel(run)].filter(Boolean).join(' · ')}
                     </div>
                     <div className="od-wa-q-bar">
                       <div className={barClass} style={{ width: `${pct}%` }} />
                     </div>
-                    {run.status === 'failed' && run.errorMessage && (
-                      <div className="od-wa-q-err" title={run.errorMessage}>
-                        {run.errorMessage}
+                    {run.status === 'failed' && runError && (
+                      <div className="od-wa-q-err" title={runError}>
+                        {runError}
                       </div>
                     )}
                   </div>
