@@ -6,7 +6,7 @@ import { typeInComposer } from './motionComposer.test-utils';
 import { draftRoute, holdRejectedDraft, takeRejectedDraft } from './rejectedChatDraft';
 import type { ChatSend } from './chatSend';
 import { getPrivateAccountLeaveEpoch, setPrivateSwrIdentity } from '../motion/swrCache';
-import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -20,7 +20,7 @@ import type { GameCard } from '../../../shared/game-contract';
 import { ConversationStream, type AgentSelection } from './ConversationStream';
 import { subscribeEntitlementModal, type EntitlementModalRequest } from '../motion/entitlementModalBus';
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
-import { completeRedirect, startRedirect } from '../../tests/guestLoginTestHarness';
+import { completeRedirect, prepareRedirect, signedIn as loginScope, startRedirect } from '../../tests/guestLoginTestHarness';
 import { safeLocalStorage } from '../utils/safeStorage';
 
 const cloudState = vi.hoisted(() => ({ guest: true }));
@@ -92,7 +92,7 @@ function render(
           {...(overrides?.scope === undefined ? {} : {
             composerScopeKey: overrides.scope,
             draftOwner: `cloud:${getPrivateAccountLeaveEpoch()}`,
-            draftStudio: 'game' as const,
+            draftStudio: overrides.mode === 'motion' ? 'motion' as const : 'game' as const,
           })}
           active
           chat={null}
@@ -816,3 +816,111 @@ it.each(['text', 'mode', 'attachment', 'template', 'unchanged'])('checks %s whil
     unsubscribe();
   }
 });
+
+it.each(['remove', 'replace', 'same metadata', 'add', 'redirect', 'unchanged'])(
+  'requires the original local Motion selection for guest auto-send (%s)', async change => {
+    const requests: EntitlementModalRequest[] = [];
+    const unsubscribe = subscribeEntitlementModal(request => requests.push(request));
+    const uploaded: string[] = [];
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:local');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (!String(url).endsWith('/super-agent/uploads')) return Response.json({ games: [], items: [] });
+      const headers = new Headers(init?.headers);
+      const title = headers.get('x-file-name')!;
+      uploaded.push(title);
+      expect(headers.get('x-studio-draft-user-id')).toBe(loginScope.userId);
+      expect(headers.get('x-studio-draft-workspace-id')).toBe(loginScope.workspaceId);
+      return Response.json({ attachment: { kind: 'file', title, id: title, mimeType: 'image/png', previewUrl: '/' + title } });
+    }));
+    setCachedCloudDisklessMode(true);
+    setCloudAuthHint('guest');
+    try {
+      const options = { key: 98, mode: 'motion' as const, scope: getPrivateAccountLeaveEpoch() };
+      const prompt = 'Animate this photo';
+      const guest = render(prompt, undefined, options);
+      await flush();
+      const picker = container!.querySelector('.om-sa-motion-media')!;
+      const input = picker.querySelector('input')!;
+      const choose = (name: string, content: string) => {
+        const file = new File([content], name, { type: 'image/png', lastModified: 123 });
+        Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const thumb = () => picker.querySelector<HTMLButtonElement>('.om-sa-motion-media-thumb');
+      const remove = () => picker.querySelector<HTMLButtonElement>('[aria-label="Remove first.png"]')!.click();
+      await act(async () => choose('first.png', 'one'));
+      expect(thumb()).toBeTruthy();
+      await act(async () => sendButton()!.click());
+      expect(requests).toHaveLength(1);
+      if (change === 'replace' || change === 'same metadata') {
+        await act(async () => thumb()!.click());
+        // Both edits can commit together. Even identical file metadata does not identify the selected bytes.
+        await act(async () => {
+          remove();
+          choose(change === 'replace' ? 'second.png' : 'first.png', 'two');
+        });
+        expect(picker.querySelectorAll('.om-sa-motion-media-thumb')).toHaveLength(1);
+      }
+      if (change === 'add') {
+        await act(async () => choose('second.png', 'two'));
+        expect(picker.querySelectorAll('.om-sa-motion-media-thumb')).toHaveLength(2);
+      }
+      expect(uploaded).toEqual([]);
+      expect(guest.onSend).not.toHaveBeenCalled();
+      if (change === 'redirect') {
+        requests[0].onBeforeAuthRedirect?.();
+        prepareRedirect(requests[0].entryId!);
+        act(() => root!.unmount());
+        root = createRoot(container!);
+        await completeRedirect();
+        options.key++;
+      }
+      cloudState.guest = false;
+      bindChatAccount({ state: 'signed-in', userId: loginScope.userId, activeWorkspace: { id: loginScope.workspaceId } } as Parameters<typeof bindChatAccount>[0]);
+      act(() => {
+        setCloudAuthHint('authenticated');
+        setPrivateSwrIdentity(loginScope);
+      });
+      const waiting = render(undefined, undefined, options);
+      await flush();
+      if (change !== 'redirect') await act(async () => requests[0].onAuthSuccess?.());
+      if (change === 'remove') {
+        await act(async () => thumb()!.click());
+        await act(async () => remove());
+        expect(thumb()).toBeNull();
+      }
+      expect(waiting.onSend).not.toHaveBeenCalled();
+      expect(container!.querySelector('.om-sa-composer-editor')?.textContent).toBe(prompt);
+      const { onSend } = render(undefined, undefined, { ...options, runtimes: [readyRuntime] });
+      if (change !== 'redirect') await act(async () => requests[0].onAuthSuccess?.());
+      await flush();
+      if (change === 'unchanged') {
+        expect(uploaded).toEqual(['first.png']);
+        expect(onSend).toHaveBeenCalledOnce();
+        expect(onSend).toHaveBeenCalledWith(prompt, expect.objectContaining({
+          overrideAttachments: [expect.objectContaining({ title: 'first.png' })],
+          submission: expect.objectContaining({ binding: { owner: { user: loginScope.userId, workspace: loginScope.workspaceId } } }),
+        }));
+      } else {
+        expect(uploaded).toEqual([]);
+        expect(onSend).not.toHaveBeenCalled();
+        if (change === 'same metadata' || change === 'remove') {
+          await act(async () => sendButton()!.click());
+          await flush();
+          expect(onSend).toHaveBeenCalledOnce();
+          expect(uploaded).toEqual(change === 'remove' ? [] : ['first.png']);
+        }
+      }
+    } finally {
+      unsubscribe();
+      bindChatAccount(null);
+      act(() => {
+        setCloudAuthHint(null);
+        setCachedCloudDisklessMode(null);
+      });
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+    }
+  },
+);
