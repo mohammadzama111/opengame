@@ -9,6 +9,7 @@ import { usesHostedStudioAccount, useCloudFeatureEnabled } from '../utils/cloudF
 import { Button } from 'open-design-ui/button';
 import { RemixIcon } from '../icons/RemixIcons';
 import { Menu, MenuItem, MenuSeparator, MenuSubmenu, MenuRadioGroup, MenuRadioItem } from '../components/ui/Menu';
+import { Skeleton } from '../components/ui/Skeleton';
 import { Tooltip } from '../components/ui/Tooltip';
 import { languages, useI18n, type Locale } from '../i18n/I18n';
 import { setStudioTheme, useStudioThemePreference } from '../utils/studioTheme';
@@ -171,7 +172,7 @@ export function ApplicationAccountMenu({
   const brandKitEnabled = useCloudFeatureEnabled('brandKit');
   const desktopApp = isDesktopApp();
   const silentSignInPending = useOdSilentSignInPending();
-  const { account, refresh } = useAccountSummary();
+  const { account, error, refresh } = useAccountSummary();
   const cloudWeb = useCloudWebMode();
   const showGuestAvatar = usesHostedStudioAccount(cloudWeb) && account?.state === 'signed-out';
   useEffect(() => {
@@ -438,6 +439,16 @@ export function ApplicationAccountMenu({
   const canUpgrade = !isTeamNonOwner && !showYearEndMenuItem && planText !== null && !TOP_PLANS.has(normalizedPlanRaw) && !(normalizedPlanTier && TOP_PLANS.has(normalizedPlanTier));
 
   const routeCtx = useV2RouteContext({ page: mapCreativePageToV2Page(trackingPage) });
+  if (variant === 'header' && trackingPage && !signedIn) {
+    // A guest hint can arrive before silent sign-in finishes checking the session.
+    if (silentSignInPending || (!account && !error)) {
+      return <Skeleton className="shrink-0 rounded-full" style={{ width: 'var(--motion-space-64)', height: 'var(--motion-control-sm)' }} />;
+    }
+    if (!account) {
+      return <Button variant="plain" type="button" className="om-header-action" onClick={() => void refresh()}>{t('Retry')}</Button>;
+    }
+    return <StartEntry account={account} trackingPage={trackingPage} openAccount={() => openSettings('account')} />;
+  }
   const v2RouteFields = {
     page: routeCtx.page,
     ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
@@ -722,8 +733,6 @@ export function ApplicationAccountMenu({
     </>);
   }
 
-  // Not signed in: the avatar becomes the sign-in call to action. While the account loads the avatar stays, so it never flashes.
-  if (trackingPage && account && account.state !== 'signed-in' && !silentSignInPending) return <StartEntry account={account} trackingPage={trackingPage} openAccount={() => openSettings('account')} />;
   const headerTooltip = signedIn && share !== null
     ? `${t('Plan quota')} · ${t('Remaining')} ${Math.round(share * 100)}%`
     : t('Account menu');
