@@ -647,9 +647,12 @@ describe('authRecovery (A01 / A03)', () => {
         ['/design/deck', '/studios/design'],
         ['/design/deck', '/studios/design?scene=document'],
         ['/agent?mode=game&chat=chat-1', '/studios/game'],
+        ['/agent?mode=game&chat=&chat=chat-1', '/studios/game'],
         ['/agent?mode=game&prompt=build+tetris', '/studios/game'],
+        ['/agent?mode=game&prompt=&prompt=build+tetris', '/studios/game'],
         ['/agent?mode=game&game=g1', '/studios/game?game=g1#comments'],
         ['/short-drama', '/studios/tv'],
+        ['/agent?mode=tv', '/studios/tv'],
         ['https://evil.example/studios/game', '/studios/game'],
       ];
       for (const [returnTo, actual] of negativeCases) {
@@ -657,10 +660,11 @@ describe('authRecovery (A01 / A03)', () => {
         expect(matchesAuthReturnPath(returnTo), `${returnTo} !~ ${actual}`).toBe(false);
       }
 
-      // `/short-drama` matches `/studios/tv` ONLY when opentvCloud is enabled
+      // `/short-drama` and `/agent?mode=tv` match `/studios/tv` ONLY when opentvCloud is enabled
       setCloudFeatureOverridesForTest({ opentvCloud: true });
       history.replaceState(null, '', '/studios/tv?utm=1');
       expect(matchesAuthReturnPath('/short-drama?utm=1')).toBe(true);
+      expect(matchesAuthReturnPath('/agent?mode=tv&utm=1')).toBe(true);
     } finally {
       setCloudFeatureOverridesForTest(null);
       setCachedCloudDisklessMode(null);

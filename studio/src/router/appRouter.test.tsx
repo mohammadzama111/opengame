@@ -1047,6 +1047,8 @@ describe('LegacyQueryRedirect', () => {
     ['/design/projects?designProject=proj-7&utm=1', '/design/projects/proj-7?utm=1'],
     ['/design/image-edit?model=img1', '/create/image-edit?model=img1'],
     ['/design/slides?utm=1', '/studios/design?utm=1&scene=deck'],
+    ['/studios/design/prototype?utm=1', '/studios/design?utm=1'],
+    ['/studios/design/deck?utm=1', '/studios/design?utm=1&scene=deck'],
     ['/motion?template=promo', '/studios/motion?template=promo'],
     ['/agent?mode=game&game=g1&view=templates', '/studios/game?game=g1&view=templates'],
     ['/agent?mode=motion&template=promo', '/studios/motion?template=promo'],
@@ -1109,9 +1111,9 @@ describe('LegacyQueryRedirect', () => {
       expect(observedHref, exempt).toBe(exempt);
     }
 
-    // Disabled flags exempt `/design`, `/agent?mode=design`, `/agent?mode=game`, `/agent?mode=tv`
+    // Disabled flags exempt `/design`, `/studios/design/:htmlScenario`, `/agent?mode=design`, `/agent?mode=game`, `/agent?mode=tv`
     setCloudFeatureOverridesForTest({ designStudio: false, opendesignCloud: false, gameStudio: false, opentvCloud: false });
-    for (const gated of ['/design', '/design/deck', '/agent?mode=design', '/agent?mode=game', '/agent?mode=tv']) {
+    for (const gated of ['/design', '/design/deck', '/studios/design/prototype', '/studios/design/deck', '/agent?mode=design', '/agent?mode=game', '/agent?mode=tv']) {
       await act(async () => root.render(
         <StudioRouterProvider key={gated} memory initialEntries={[gated]}><Probe /></StudioRouterProvider>,
       ));
@@ -1142,6 +1144,8 @@ describe('LegacyQueryRedirect', () => {
         ['/shorts/?utm=1', '/motion/?utm=1'],
         ['/cinema/?utm=1', '/create/text-to-video?utm=1'],
         ['/design/deck?utm=1', '/design/?utm=1&scene=deck'],
+        ['/studios/design/deck?utm=1', '/design/?utm=1&scene=deck'],
+        ['/studios/design/prototype?utm=1', '/design/?utm=1'],
         ['/agent?mode=game&game=g1', '/game/?game=g1'],
       ] as const) {
         await act(async () => root.render(

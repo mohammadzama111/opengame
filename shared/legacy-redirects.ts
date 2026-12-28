@@ -166,23 +166,36 @@ function canRedirectAgentDesignMode(flags: LegacyRedirectFlags): boolean {
 }
 
 /**
- * True when a `/studios/...` path (relative to the merged-site page prefix) is owned by a
- * permanent legacy redirect and should skip the pre-Hono `/studios/* -> mergedStudioPath`
- * 302 rewrite so the Hono redirect handler responds in a single hop.
+ * True ONLY when a `/studios/...` path (relative to the merged-site page prefix) is guaranteed
+ * to match an unconditional Tier A legacy redirect and should skip the pre-Hono
+ * `/studios/* -> mergedStudioPath` 302 rewrite so Hono resolves it in a single hop.
  */
 export function isDeprecatedMergedStudioPath(relativePathname: string): boolean {
   const normalized = normalizePath(relativePathname);
-  if (!normalized.startsWith('/studios/')) return false;
+  if (normalized.includes('//') || !normalized.startsWith('/studios/')) return false;
   const parts = normalized.slice(1).split('/').map(decodeSegment);
-  if (parts.length < 2) return false;
+  if (parts.length < 2 || parts.length > 3) return false;
   const studioId = parts[1];
-  if (DEPRECATED_MERGED_STUDIOS.has(studioId)) return true;
-  if (parts.length === 3) {
-    if (studioId === 'design' && parts[2] === 'projects') return true;
-    const allowedScenes = STUDIO_SCENES_BY_ID.get(studioId);
-    if (allowedScenes?.has(parts[2])) return true;
+  if (parts.length === 2) {
+    return DEPRECATED_MERGED_STUDIOS.has(studioId);
   }
-  return false;
+  const third = parts[2];
+  if (studioId === 'cinema' || studioId === 'sound') return true;
+  if (studioId === 'design' && third === 'projects') return true;
+  return Boolean(STUDIO_SCENES_BY_ID.get(studioId)?.has(third));
+}
+
+/**
+ * True when a `/studios/design/<htmlScenario>` path targets a Tier B HTML design scenario
+ * (such as `prototype`, `deck`, or `slides`) so prefixed merged-site requests
+ * `/studio/studios/design/<htmlScenario>` can redirect in a single hop when design flags
+ * are enabled without letting unprefixed requests bypass the `/studio` prefix boundary.
+ */
+export function isStudioDesignHtmlScenarioPath(relativePathname: string): boolean {
+  const normalized = normalizePath(relativePathname);
+  if (normalized.includes('//') || !normalized.startsWith('/studios/design/')) return false;
+  const parts = normalized.slice(1).split('/').map(decodeSegment);
+  return parts.length === 3 && normalizeDesignScenario(parts[2]) !== null;
 }
 
 /**
@@ -413,6 +426,28 @@ export function resolveLegacyRedirect(
     };
   }
 
+  // `/studios/design/:htmlScenario` -> `/studios/design` (or `/studios/design?scene=:normalized`)
+  // EXEMPT: `/studios/design/projects/:projectId` (parts.length === 4), `/studios/design/projects` (Tier A),
+  // `/studios/design/<imageScene>` (Tier A), and disabled design flags.
+  if (parts.length === 3 && head === 'studios' && second === 'design') {
+    const normalizedScene = normalizeDesignScenario(third);
+    if (!normalizedScene || !canRedirectDesignPath(flags)) return null;
+    if (normalizedScene === 'prototype') {
+      const nextSearch = rebuildSearch(search, { deleteKeys: new Set(['scene']) });
+      return {
+        target: `/studios/design${nextSearch}${hash}`,
+        tier: 'temporary',
+        rule: 'studio-design-prototype',
+      };
+    }
+    const nextSearch = rebuildSearch(search, { setParams: [['scene', normalizedScene]] });
+    return {
+      target: `/studios/design${nextSearch}${hash}`,
+      tier: 'temporary',
+      rule: 'studio-design-scene',
+    };
+  }
+
   // `/motion` -> `/studios/motion` (EXEMPT when motionLane is enabled)
   if (parts.length === 1 && head === 'motion') {
     if (flags.motionLane) return null;
@@ -431,7 +466,7 @@ export function resolveLegacyRedirect(
   // (4) `APP_GAME_SHELL_ENABLED` / `gameShellEnabled()` for `mode=game`
   // (5) other `mode=` values (and `mode=design&scene=image` or unrecognized scene)
   if (parts.length === 1 && head === 'agent') {
-    if (query.get('chat')?.trim() || query.get('prompt')?.trim()) return null;
+    if (query.getAll('chat').some(value => value.trim()) || query.getAll('prompt').some(value => value.trim())) return null;
     const mode = query.get('mode')?.trim();
     if (!mode) return null;
 
@@ -535,12 +570,12 @@ export function canonicalizeAuthReturnUrl(
   const hash = cleaned.hash;
 
   // Enable Tier A + Tier B canonical alias matching while respecting all safety exemptions
-  // (`?chat=`, `?prompt=`, `scene=image`, `/design/projects/:id`, `/scenarios/:id`, and `opentvCloud` for `/short-drama`).
+  // (`?chat=`, `?prompt=`, `scene=image`, `/design/projects/:id`, `/scenarios/:id`, and `opentvCloud` for `/short-drama` & `/agent?mode=tv`).
   const canonicalFlags: LegacyRedirectFlags = {
     designStudioEnabled: true,
     opendesignCloudEnabled: true,
     gameStudioEnabled: true,
-    opentvCloudEnabled: true,
+    opentvCloudEnabled: Boolean(options.opentvCloudEnabled),
     motionLane: false,
     gameShellEnabled: false,
     capabilities: options.capabilities,

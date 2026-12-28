@@ -485,7 +485,9 @@ test('shared legacy redirect engine enforces Tier A permanent deprecations, Tier
     ['/agent', ''],
     ['/agent/chat-123', '?mode=game'],
     ['/agent', '?mode=game&chat=chat-123'],
+    ['/agent', '?mode=game&chat=&chat=chat-123'],
     ['/agent', '?mode=game&prompt=build+tetris'],
+    ['/agent', '?mode=game&prompt=&prompt=build+tetris'],
     ['/agent', '?mode=research'],
     ['/agent', '?mode=coding'],
     ['/agent', '?mode=design&scene=image'],
@@ -501,6 +503,9 @@ test('shared legacy redirect engine enforces Tier A permanent deprecations, Tier
     ['/design/website', '?utm=1', '/studios/design?utm=1'],
     ['/design/deck', '?utm=1', '/studios/design?utm=1&scene=deck'],
     ['/design/slides', '?utm=1', '/studios/design?utm=1&scene=deck'],
+    ['/studios/design/prototype', '?utm=1', '/studios/design?utm=1'],
+    ['/studios/design/deck', '?utm=1', '/studios/design?utm=1&scene=deck'],
+    ['/studios/design/slides', '?utm=1', '/studios/design?utm=1&scene=deck'],
     ['/motion', '?template=promo&utm=1', '/studios/motion?template=promo&utm=1'],
     ['/agent', '?mode=design&utm=1', '/studios/design?utm=1'],
     ['/agent', '?mode=design&scene=prototype&utm=1', '/studios/design?utm=1'],
@@ -517,6 +522,8 @@ test('shared legacy redirect engine enforces Tier A permanent deprecations, Tier
   // Tier B feature-flag / shell / lane exemptions
   assert.equal(resolveLegacyRedirect('/design', '', '', { ...cloudEnabled, designStudioEnabled: false }), null);
   assert.equal(resolveLegacyRedirect('/design/deck', '', '', { ...cloudEnabled, opendesignCloudEnabled: false }), null);
+  assert.equal(resolveLegacyRedirect('/studios/design/deck', '', '', { ...cloudEnabled, opendesignCloudEnabled: false }), null);
+  assert.equal(resolveLegacyRedirect('/studios/design/prototype', '', '', { ...cloudEnabled, designStudioEnabled: false }), null);
   assert.equal(resolveLegacyRedirect('/agent', '?mode=design', '', { ...cloudEnabled, opendesignCloudEnabled: false }), null);
   assert.equal(resolveLegacyRedirect('/motion', '', '', { ...cloudEnabled, motionLane: true }), null);
   assert.equal(resolveLegacyRedirect('/agent', '?mode=motion', '', { ...cloudEnabled, motionLane: true }), null);
@@ -524,21 +531,53 @@ test('shared legacy redirect engine enforces Tier A permanent deprecations, Tier
   assert.equal(resolveLegacyRedirect('/agent', '?mode=game', '', { ...cloudEnabled, gameShellEnabled: true }), null);
   assert.equal(resolveLegacyRedirect('/agent', '?mode=tv', '', { ...cloudEnabled, opentvCloudEnabled: false }), null);
 
-  // Merged-site pre-Hono bypass guard
-  for (const deprecated of ['/studios/3d', '/studios/shorts', '/studios/explainer', '/studios/marketing', '/studios/cinema', '/studios/sound', '/studios/game/text-to-video', '/studios/design/projects']) {
+  // Merged-site pre-Hono bypass guard (only unconditional Tier A paths; reject arbitrary depth & double slashes)
+  for (const deprecated of [
+    '/studios/3d',
+    '/studios/shorts',
+    '/studios/explainer',
+    '/studios/marketing',
+    '/studios/cinema',
+    '/studios/cinema/unknown',
+    '/studios/sound',
+    '/studios/sound/unknown',
+    '/studios/game/text-to-video',
+    '/studios/design/projects',
+    '/studios/design/image-edit',
+  ]) {
     assert.equal(isDeprecatedMergedStudioPath(deprecated), true, deprecated);
   }
-  for (const active of ['/studios/game', '/studios/motion', '/studios/design', '/studios/tv', '/studios/ads', '/studios/tv/projects/p1/canvas/c1', '/studios/design/projects/p1', '/studios/game/play/g1']) {
-    assert.equal(isDeprecatedMergedStudioPath(active), false, active);
+  for (const nonBypass of [
+    '/studios/game',
+    '/studios/motion',
+    '/studios/design',
+    '/studios/design/deck',
+    '/studios/design/prototype',
+    '/studios/tv',
+    '/studios/ads',
+    '/studios/tv/projects/p1/canvas/c1',
+    '/studios/design/projects/p1',
+    '/studios/game/play/g1',
+    '/studios/3d/unknown',
+    '/studios/shorts/a/b',
+    '/studios/cinema/a/b',
+    '/studios/sound/a/b',
+    '/studios/marketing/foo',
+    '/studios//3d',
+  ]) {
+    assert.equal(isDeprecatedMergedStudioPath(nonBypass), false, nonBypass);
   }
 
-  // Auth return canonicalization preserves resource IDs & sorts query params
+  // Auth return canonicalization preserves resource IDs, gates opentvCloud, & sorts query params
   const norm = (href: string, opentvCloudEnabled = false) =>
     canonicalizeAuthReturnUrl(new URL(href, 'https://app.example.test'), { opentvCloudEnabled });
   assert.deepEqual(norm('/agent?b=2&mode=game&game=g1&a=1&auth_cancelled=1'), norm('/studios/game?a=1&game=g1&b=2'));
   assert.deepEqual(norm('/design/slides?utm=1'), norm('/studios/design?scene=deck&utm=1'));
   assert.deepEqual(norm('/design/prototype'), norm('/studios/design?scene=website'));
   assert.deepEqual(norm('/short-drama?utm=1', true), norm('/studios/tv?utm=1', true));
+  assert.deepEqual(norm('/agent?mode=tv&utm=1', true), norm('/studios/tv?utm=1', true));
   assert.notDeepEqual(norm('/short-drama', false), norm('/studios/tv', false));
+  assert.notDeepEqual(norm('/agent?mode=tv', false), norm('/studios/tv', false));
+  assert.notDeepEqual(norm('/agent?mode=game&chat=&chat=c1'), norm('/studios/game?chat=&chat=c1'));
   assert.notDeepEqual(norm('/design/projects/a'), norm('/design/projects/b'));
 });

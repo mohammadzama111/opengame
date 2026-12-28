@@ -4568,7 +4568,13 @@ export function createApiApp(deps: CreateApiAppDeps): {
   ];
   app.on(['GET', 'HEAD'], legacyRedirectPaths, async (c, next) => {
     const reqUrl = new URL(c.req.url);
-    const match = resolveLegacyRedirect(reqUrl.pathname, reqUrl.search, '', legacyRedirectFlags);
+    const mergedBase = resolveMergedSiteBase(config, c.req.raw);
+    const match = resolveLegacyRedirect(reqUrl.pathname, reqUrl.search, '', {
+      ...legacyRedirectFlags,
+      // On the merged host, Game Shell and Motion Lane stay disabled just like the client router.
+      motionLane: Boolean(legacyRedirectFlags.motionLane) && !mergedBase,
+      gameShellEnabled: Boolean(legacyRedirectFlags.gameShellEnabled) && !mergedBase,
+    });
     if (!match) return next();
     const page = await preparePage(c, true);
     if (page.redirect) {
@@ -4585,12 +4591,14 @@ export function createApiApp(deps: CreateApiAppDeps): {
       }
       return page.redirect;
     }
-    const mergedBase = resolveMergedSiteBase(config, c.req.raw);
     const destination = mergedBase ? mergedStudioPath(match.target) : match.target;
     const status = match.tier === 'permanent' && !page.eligible ? 301 : 302;
     const headers = new Headers({ Location: destination });
     if (status === 302) {
       headers.set('Cache-Control', 'no-store');
+    }
+    if (config.APP_MERGED_SITE_ORIGIN) {
+      headers.set('Vary', appendVary(headers.get('Vary'), 'X-OD-Public-Origin'));
     }
     return page.finish(new Response(null, { status, headers }));
   });

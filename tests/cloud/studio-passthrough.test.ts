@@ -340,19 +340,37 @@ it('serves active merged studio homes without redirect loops and redirects depre
     }
   }
 
-  // Single-hop merged redirect for Tier B /studio/design/deck -> /studio/design/?scene=deck (landing 200).
-  const designDeck = await app.request('/studio/design/deck?utm=1', { headers });
-  assert.equal(designDeck.status, 302);
-  assert.equal(designDeck.headers.get('cache-control'), 'no-store');
-  assert.equal(designDeck.headers.get('location'), '/studio/design/?utm=1&scene=deck');
-  const designLanded = await app.request(designDeck.headers.get('location')!, { headers });
-  assert.equal(designLanded.status, 200);
-  assert.equal(designLanded.headers.has('location'), false);
+  // Single-hop merged redirect for Tier B /studio/design/deck and /studio/studios/design/deck -> /studio/design/?scene=deck (landing 200).
+  for (const source of ['/studio/design/deck?utm=1', '/studio/studios/design/deck?utm=1']) {
+    const designDeck = await app.request(source, { headers });
+    assert.equal(designDeck.status, 302, source);
+    assert.equal(designDeck.headers.get('cache-control'), 'no-store', source);
+    assert.equal(designDeck.headers.get('location'), '/studio/design/?utm=1&scene=deck', source);
+    const designLanded = await app.request(designDeck.headers.get('location')!, { headers });
+    assert.equal(designLanded.status, 200, source);
+    assert.equal(designLanded.headers.has('location'), false, source);
+  }
+  const designProto = await app.request('/studio/studios/design/prototype?utm=1', { headers });
+  assert.equal(designProto.status, 302);
+  assert.equal(designProto.headers.get('cache-control'), 'no-store');
+  assert.equal(designProto.headers.get('location'), '/studio/design/?utm=1');
 
-  // Deprecated 3-segment studio scene redirects in 1 hop on merged site without colliding with nested TV/design projects.
+  // Arbitrary-depth deprecated /studios/* paths must NEVER bypass the /studio prefix gate.
+  for (const invalidUnprefixed of ['/studios/3d/unknown', '/studios/shorts/a/b', '/studios/cinema/a/b', '/studios/sound/a/b', '/studios/marketing/foo']) {
+    const res = await app.request(invalidUnprefixed, { headers });
+    assert.equal(res.status, 404, `unprefixed ${invalidUnprefixed}`);
+  }
+
+  // Tier A 301 responses vary on X-OD-Public-Origin when APP_MERGED_SITE_ORIGIN is configured.
   const gameScene = await app.request('/studio/studios/game/text-to-video?utm=1', { headers });
   assert.equal(gameScene.status, 301);
   assert.equal(gameScene.headers.get('location'), '/studio/create/text-to-video?utm=1');
+  assert.match(gameScene.headers.get('vary') ?? '', /\bX-OD-Public-Origin\b/i);
+
+  const directMergedConfigured = await app.request('/studios/shorts');
+  assert.equal(directMergedConfigured.status, 301);
+  assert.equal(directMergedConfigured.headers.get('location'), '/studios/motion');
+  assert.match(directMergedConfigured.headers.get('vary') ?? '', /\bX-OD-Public-Origin\b/i);
 
   const designProject = await app.request('/studio/design/projects/proj-1', { headers });
   assert.equal(designProject.status, 200);
@@ -393,6 +411,7 @@ it('serves already stripped split-prefix documents only for the merged host and 
     const res = await app.request('/' + id + '/', { headers });
     assert.equal(res.status, 301, id);
     assert.equal(res.headers.get('location'), expected, id);
+    assert.match(res.headers.get('vary') ?? '', /\bX-OD-Public-Origin\b/i, id);
   }
   assert.equal((await app.request('/tv/projects/p1/canvas/c1', { headers })).status, 200);
   for (const method of ['GET', 'POST', 'DELETE']) {
@@ -445,6 +464,9 @@ it('enforces Tier A 301 vs Tier B 302 no-store redirects and all server-side exe
     ['/design?utm=1', '/studios/design?utm=1'],
     ['/design/prototype?utm=1', '/studios/design?utm=1'],
     ['/design/slides?utm=1', '/studios/design?utm=1&scene=deck'],
+    ['/studios/design/prototype?utm=1', '/studios/design?utm=1'],
+    ['/studios/design/deck?utm=1', '/studios/design?utm=1&scene=deck'],
+    ['/studios/design/slides?utm=1', '/studios/design?utm=1&scene=deck'],
     ['/motion?template=promo', '/studios/motion?template=promo'],
     ['/agent?mode=design&scene=deck&utm=1', '/studios/design?utm=1&scene=deck'],
     ['/agent?mode=design&scene=prototype', '/studios/design'],
@@ -470,7 +492,9 @@ it('enforces Tier A 301 vs Tier B 302 no-store redirects and all server-side exe
     '/agent',
     '/agent/chat-42?mode=game',
     '/agent?mode=game&chat=chat-42',
+    '/agent?mode=game&chat=&chat=chat-42',
     '/agent?mode=game&prompt=build+a+game',
+    '/agent?mode=game&prompt=&prompt=build+a+game',
     '/agent?mode=design&scene=image',
     '/agent?mode=research',
   ]) {
@@ -481,22 +505,38 @@ it('enforces Tier A 301 vs Tier B 302 no-store redirects and all server-side exe
 
   // Feature flags disabled, motionLane enabled, and APP_GAME_SHELL_ENABLED exemptions
   const flagsOffApp = createMergedSiteTestApp(root);
-  for (const path of ['/design', '/design/deck', '/agent?mode=design', '/agent?mode=game', '/agent?mode=tv']) {
+  for (const path of ['/design', '/design/deck', '/studios/design/prototype', '/studios/design/deck', '/agent?mode=design', '/agent?mode=game', '/agent?mode=tv']) {
     const res = await flagsOffApp.request(path);
     assert.equal(res.status, 200, `flagsOff ${path}`);
     assert.equal(res.headers.has('location'), false, `flagsOff ${path}`);
   }
 
+  // When flags are disabled on merged host, unprefixed /studios/design/deck must NOT serve 200 HTML outside /studio/.
+  const flagsOffMergedApp = createMergedSiteTestApp(root, env);
+  const unprefixedDesignDeck = await flagsOffMergedApp.request('/studios/design/deck', { headers });
+  assert.equal(unprefixedDesignDeck.status, 302);
+  assert.equal(unprefixedDesignDeck.headers.get('location'), '/studio/design/deck');
+
   const gameShellApp = createMergedSiteTestApp(root, {
+    ...env,
     ...fullEnv,
     APP_GAME_SHELL_ENABLED: 'true',
     APP_MOTION_LANE_ENABLED: 'true',
   });
   for (const path of ['/agent?mode=game&game=g1', '/motion?template=promo', '/agent?mode=motion']) {
     const res = await gameShellApp.request(path);
-    assert.equal(res.status, 200, `gameShell/motionLane ${path}`);
-    assert.equal(res.headers.has('location'), false, `gameShell/motionLane ${path}`);
+    assert.equal(res.status, 200, `direct gameShell/motionLane ${path}`);
+    assert.equal(res.headers.has('location'), false, `direct gameShell/motionLane ${path}`);
   }
+  // On the merged host, APP_GAME_SHELL_ENABLED and APP_MOTION_LANE_ENABLED do not block server-side /studio/agent redirects.
+  const mergedGameAgent = await gameShellApp.request('/studio/agent?mode=game&game=g1', { headers });
+  assert.equal(mergedGameAgent.status, 302);
+  assert.equal(mergedGameAgent.headers.get('cache-control'), 'no-store');
+  assert.equal(mergedGameAgent.headers.get('location'), '/studio/game/?game=g1');
+  const mergedMotionAgent = await gameShellApp.request('/studio/agent?mode=motion&template=promo', { headers });
+  assert.equal(mergedMotionAgent.status, 302);
+  assert.equal(mergedMotionAgent.headers.get('cache-control'), 'no-store');
+  assert.equal(mergedMotionAgent.headers.get('location'), '/studio/motion/?template=promo');
 });
 
 it('serves HTTP 200 SPA HTML for pricing and localized studio redirect paths while keeping invalid subpaths 404', async t => {
