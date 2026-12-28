@@ -109,7 +109,13 @@ describe('createAppRouter semantic route handles', () => {
     ['/mcp-setup/claude', 'mcp', false, true],
     ['/pricing', 'explore', true, true],
     ['/en/pricing', 'explore', true, true],
+    ['/zh-cn/pricing', 'explore', true, true],
+    ['/pt-br/pricing', 'explore', true, true],
+    ['/Pricing', 'not-found', false, true],
+    ['/JA/pricing', 'not-found', false, true],
     ['/en/studios/agent', 'agent', true, true],
+    ['/zh-cn/studios/game', 'agent', true, true],
+    ['/JA/studios/game', 'not-found', false, true],
     ['/templates', 'templates', false, true],
     ['/editor', 'editor', true, false],
     ['/editor/proj-123', 'editor', true, false],
@@ -166,6 +172,7 @@ describe('createAppRouter semantic route handles', () => {
 
   it('redirects localized studio routes in place and updates locale, including merged-site paths', async () => {
     await ensureLocaleLoaded('ja');
+    await ensureLocaleLoaded('zh-CN');
     let observedHref = '';
     let observedLocale = '';
     function Probe() {
@@ -187,6 +194,47 @@ describe('createAppRouter semantic route handles', () => {
     );
     expect(observedHref).toBe('/studios/game?tab=1#top');
     expect(observedLocale).toBe('ja');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    // /en/studios/agent normalizes to canonical /agent (and preserves nested chat path)
+    await act(async () =>
+      root.render(
+        <I18nProvider key="agent-direct" initialLocale="ja">
+          <StudioRouterProvider memory initialEntries={['/en/studios/agent/chat-1?a=1#h']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/agent/chat-1?a=1#h');
+    expect(observedLocale).toBe('en');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    // Lowercase zh-cn prefix resolves identically to zh-CN
+    await act(async () =>
+      root.render(
+        <I18nProvider key="zh-cn-direct" initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/zh-cn/studios/game']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/studios/game');
+    expect(observedLocale).toBe('zh-CN');
+
+    // Unknown localized studio redirects directly to /404 without mutating locale
+    await act(async () =>
+      root.render(
+        <I18nProvider key="unknown-studio" initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/ja/studios/unknown-foo']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/404');
+    expect(observedLocale).toBe('en');
     expect(workspaceHistoryIndex()).toBe(0);
 
     document.head.insertAdjacentHTML(
@@ -212,6 +260,53 @@ describe('createAppRouter semantic route handles', () => {
     );
     expect(observedHref).toBe('/tv/projects/p1/canvas/c1?mode=edit#sec');
     expect(workspaceHistoryIndex()).toBe(0);
+
+    await act(async () =>
+      root.render(
+        <I18nProvider key="merged-agent" initialLocale="ja">
+          <StudioRouterProvider memory initialEntries={['/en/studios/agent']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/agent');
+    expect(observedLocale).toBe('en');
+    expect(workspaceHistoryIndex()).toBe(0);
+  });
+
+  it('rewrites PricingRedirectRoute hosted upgrade handoff through publicUrl on the merged host', async () => {
+    const replaceSpy = vi.fn();
+    vi.stubGlobal('location', Object.assign(new URL('/studio/pricing', location.origin), { replace: replaceSpy }));
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio/_api/site',
+        authPrefix: '/studio/_api/game',
+        assetPrefix: '/studio-assets/game/b1',
+      }),
+    );
+    resetPublicBaseCache();
+    setCachedCloudDisklessMode(true);
+    try {
+      await act(async () =>
+        root.render(
+          <I18nProvider initialLocale="en">
+            <StudioRouterProvider memory initialEntries={['/ja/pricing']}>
+              <div>Shell</div>
+            </StudioRouterProvider>
+          </I18nProvider>,
+        ),
+      );
+      expect(replaceSpy).toHaveBeenCalledTimes(1);
+      const destination = new URL(replaceSpy.mock.calls[0][0], location.origin);
+      expect(destination.pathname).toBe('/studio/_api/game/auth/upgrade-handoff');
+      expect(destination.searchParams.get('targetPath')).toBe('/ja/pricing');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('matches merged-site /tv and /tv/* routes with tv keepAlive handles', async () => {

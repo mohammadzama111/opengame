@@ -25,6 +25,7 @@ import { LegacyQueryRedirect } from './LegacyQueryRedirect';
 import { getRouteDefinition, type WorkspaceRouteId } from './routeRegistry';
 import {
   isLocalizedStudioRedirectPath,
+  isNotFoundSpaPath,
   isPricingRedirectPath,
   isSpaRoutePath,
   openTemplateTarget,
@@ -61,12 +62,14 @@ const LOCALIZED_STUDIO_PREFIXES: readonly (readonly [string, Locale])[] = [
   ['en', 'en'],
   ['zh', 'zh-CN'],
   ['zh-CN', 'zh-CN'],
+  ['zh-cn', 'zh-CN'],
   ['ja', 'ja'],
   ['ko', 'ko'],
   ['de', 'de'],
   ['fr', 'fr'],
   ['es', 'es'],
   ['pt-BR', 'pt-BR'],
+  ['pt-br', 'pt-BR'],
   ['it', 'it'],
   ['ru', 'ru'],
   ['tr', 'tr'],
@@ -77,8 +80,9 @@ function PricingRedirectRoute({ targetLocale }: { targetLocale?: Locale }) {
   const effectiveLocale = targetLocale ?? locale;
   useEffect(() => {
     const target = campaignPricingUrl(effectiveLocale, productCampaignSource('header_pricing'), newCampaignEntryId());
-    if (typeof window !== 'undefined' && target && window.location.href !== target) {
-      window.location.replace(target);
+    const destination = target ? publicUrl(target) : '';
+    if (typeof window !== 'undefined' && destination && window.location.href !== destination) {
+      window.location.replace(destination);
     }
   }, [effectiveLocale]);
   return null;
@@ -87,13 +91,20 @@ function PricingRedirectRoute({ targetLocale }: { targetLocale?: Locale }) {
 function LocalizedStudioRedirectRoute({ targetLocale, prefix }: { targetLocale: Locale; prefix: string }) {
   const { pathname, search, hash, state } = useLocation();
   const { setLocale } = useI18n();
-  useEffect(() => {
-    if (isLocale(targetLocale)) setLocale(targetLocale);
-  }, [targetLocale, setLocale]);
   const prefixSegment = `/${prefix}/`;
-  const stripped = pathname.slice(0, prefixSegment.length).toLowerCase() === prefixSegment.toLowerCase()
+  const rawStripped = pathname.startsWith(prefixSegment)
     ? pathname.slice(prefix.length + 1)
     : '/agent';
+  const stripped = /^\/studios\/agent(?:\/|$)/.test(rawStripped)
+    ? rawStripped.slice('/studios'.length)
+    : rawStripped;
+  const notFound = isNotFoundSpaPath(stripped, search, hash);
+  useEffect(() => {
+    if (!notFound && isLocale(targetLocale)) setLocale(targetLocale);
+  }, [notFound, targetLocale, setLocale]);
+  if (notFound) {
+    return <Navigate to="/404" replace state={state} />;
+  }
   const target = studioRouterBasename() ? mergedStudioPath(stripped) : stripped;
   return <Navigate to={`${target}${search}${hash}`} replace state={state} />;
 }
@@ -214,10 +225,10 @@ export function createAppRouteObjects(shellElement: ReactNode): RouteObject[] {
         ] : []),
         leaf('mcp-setup', 'mcp'),
         leaf('mcp-setup/:client', 'mcp'),
-        leaf('pricing', 'explore', <PricingRedirectRoute />),
+        { ...leaf('pricing', 'explore', <PricingRedirectRoute />), caseSensitive: true },
         ...LOCALIZED_STUDIO_PREFIXES.flatMap(([prefix, targetLocale]) => [
-          leaf(`${prefix}/studios/*`, 'agent', <LocalizedStudioRedirectRoute targetLocale={targetLocale} prefix={prefix} />),
-          leaf(`${prefix}/pricing`, 'explore', <PricingRedirectRoute targetLocale={targetLocale} />),
+          { ...leaf(`${prefix}/studios/*`, 'agent', <LocalizedStudioRedirectRoute targetLocale={targetLocale} prefix={prefix} />), caseSensitive: true },
+          { ...leaf(`${prefix}/pricing`, 'explore', <PricingRedirectRoute targetLocale={targetLocale} />), caseSensitive: true },
         ]),
         leaf('templates', 'templates'),
         leaf('editor', 'editor'),

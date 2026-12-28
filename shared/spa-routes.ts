@@ -80,6 +80,7 @@ const WORKFLOW_APP_LOCALE_SEGMENTS = new Set([
 const LOCALIZED_REDIRECT_PREFIXES = new Set([
   ...MODEL_HUB_LOCALES,
   'zh',
+  'zh-cn',
   'pt-br',
 ]);
 
@@ -241,6 +242,7 @@ export function isSpaRoutePath(pathname: string): boolean {
   if (normalized === '/') return true;
   if (isReservedBackendPath(normalized)) return false;
   if (NON_SPA_FILE_EXTENSION.test(normalized)) return false;
+  if (normalized.startsWith('/pricing/')) return false;
   if (parseLocalizedModelHubPath(pathname)) return true;
   if (isPricingRedirectPath(normalized) || isLocalizedStudioRedirectPath(normalized)) return true;
   if (isWorkflowAppsSpaPath(normalized)) return true;

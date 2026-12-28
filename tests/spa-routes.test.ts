@@ -319,14 +319,15 @@ test('Game bookmarks preserve editor identity and leave service routes and unrel
 });
 
 test('pricing and localized studio redirect routes are allowlisted as standalone SPA routes', () => {
-  for (const path of ['/pricing', '/pricing/', '/en/pricing', '/zh/pricing', '/zh-CN/pricing', '/ja/pricing', '/ja/pricing/', '/pt-BR/pricing', '/pt-br/pricing']) {
+  for (const path of ['/pricing', '/pricing/', '/en/pricing', '/zh/pricing', '/zh-CN/pricing', '/zh-cn/pricing', '/ja/pricing', '/ja/pricing/', '/pt-BR/pricing', '/pt-br/pricing']) {
     assert.equal(isPricingRedirectPath(path), true, path);
     assert.equal(isSpaRoutePath(path), true, path);
     assert.equal(isStandaloneSpaPath(path, '?project=p1'), true, path);
     assert.equal(isNotFoundSpaPath(path), false, path);
   }
-  for (const path of ['/pricing/extra', '/ja/pricing/extra', '/xx/pricing', '/pricing/chunk.js']) {
+  for (const path of ['/pricing/extra', '/pricing/team', '/ja/pricing/extra', '/ja/pricing/team', '/xx/pricing', '/pricing/chunk.js', '/Pricing', '/JA/pricing']) {
     assert.equal(isPricingRedirectPath(path), false, path);
+    assert.equal(isSpaRoutePath(path), false, path);
     assert.equal(isStandaloneSpaPath(path), false, path);
     assert.equal(isNotFoundSpaPath(path), true, path);
   }
@@ -336,6 +337,7 @@ test('pricing and localized studio redirect routes are allowlisted as standalone
     '/ja/studios/game',
     '/ja/studios/game/',
     '/zh/studios/tv',
+    '/zh-cn/studios/game',
     '/zh-CN/studios/tv/projects/p1/canvas/c1',
     '/pt-br/studios/ads',
     '/ja/studios/game/editor/p1',
@@ -348,11 +350,12 @@ test('pricing and localized studio redirect routes are allowlisted as standalone
   assert.equal(spaPathnameToSearch('/ja/studios/game', '?game=done'), '?game=done&page=game');
   assert.equal(spaPathnameToSearch('/zh/studios/tv/projects/p1/canvas/c1'), '?page=tv&tvPath=%2Fprojects%2Fp1%2Fcanvas%2Fc1');
 
-  for (const path of ['/ja/studios', '/ja/studios/unknown', '/xx/studios/game', '/ja/studios/chunk.js']) {
+  for (const path of ['/ja/studios', '/ja/studios/unknown', '/xx/studios/game', '/ja/studios/chunk.js', '/JA/studios/game']) {
     assert.equal(isStandaloneSpaPath(path), false, path);
     assert.equal(isNotFoundSpaPath(path), true, path);
   }
   assert.equal(isSpaRoutePath('/xx/studios/game'), false);
+  assert.equal(isSpaRoutePath('/JA/studios/game'), false);
   assert.equal(isSpaRoutePath('/ja/studios/chunk.js'), false);
 });
 

@@ -21,8 +21,8 @@ import {
  * unchanged and nothing is installed.
  */
 
-// Public-site pricing routes remain at the merged host's root even though Studio accepts them as redirect fallbacks.
-const PUBLIC_SITE_PRICING_PATH = /^\/(?:(?:en|zh(?:-CN)?|ja|ko|de|fr|es|pt-(?:BR|br)|it|ru|tr)\/)?pricing\/?$/;
+// Public-site pricing routes (including subpaths like /pricing/team) remain at the merged host's root even though Studio accepts /pricing as a redirect fallback.
+const PUBLIC_SITE_PRICING_PATH = /^\/(?:(?:en|zh(?:-CN|-cn)?|ja|ko|de|fr|es|pt-(?:BR|br)|it|ru|tr)\/)?pricing(?:\/|$)/;
 
 // The route table (shared/spa-routes.ts) pulls the Studio catalog, which the entry boot must not load. The router
 // registers it before rendering; until then every non-API, non-asset path is treated as a Studio page.

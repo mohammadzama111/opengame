@@ -343,12 +343,12 @@ it('serves HTTP 200 SPA HTML for pricing and localized studio redirect paths whi
   const root = await createMergedSiteTestRuntime();
   t.after(() => rm(root, { recursive: true, force: true }));
   const app = createMergedSiteTestApp(root);
-  for (const path of ['/pricing', '/pricing/', '/ja/pricing', '/zh/pricing', '/pt-br/pricing', '/ja/studios/game', '/zh/studios/tv', '/en/studios/agent']) {
+  for (const path of ['/pricing', '/pricing/', '/ja/pricing', '/zh/pricing', '/zh-cn/pricing', '/pt-br/pricing', '/ja/studios/game', '/zh-cn/studios/game', '/zh/studios/tv', '/en/studios/agent']) {
     const res = await app.request(path);
     assert.equal(res.status, 200, path);
     assert.match(res.headers.get('content-type') ?? '', /^text\/html/);
   }
-  for (const path of ['/pricing/extra', '/ja/pricing/extra', '/xx/pricing', '/ja/studios/unknown', '/ja/studios', '/xx/studios/game']) {
+  for (const path of ['/pricing/extra', '/pricing/team', '/ja/pricing/extra', '/xx/pricing', '/Pricing', '/JA/pricing', '/ja/studios/unknown', '/ja/studios', '/xx/studios/game', '/JA/studios/game']) {
     const res = await app.request(path);
     assert.equal(res.status, 404, path);
   }
