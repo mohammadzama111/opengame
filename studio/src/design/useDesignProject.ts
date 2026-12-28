@@ -43,15 +43,17 @@ export function useDesignProject(projectId: string): DesignProjectState {
   const previewIssuedAtRef = useRef<number | null>(null);
 
   const applyProject = useCallback((next: DesignProjectDetail) => {
+    // A save can finish decoding after logout, even with previously accepted headers.
+    if (guest || readPrivateView().revision !== revision) return;
     revRef.current = next.revision;
     versionRef.current = next.versionId;
     commentsCountRef.current = next.openComments;
     previewIssuedAtRef.current = next.previewBase ? Date.now() : null;
     setProject(next);
-  }, []);
+  }, [guest, revision]);
 
   const loadAll = useCallback(async (silent = false) => {
-    if (guest) return;
+    if (guest || readPrivateView().revision !== revision) return;
     if (!silent) setLoading(true);
     try {
       const [{ project: detail }, verRes, comRes] = await Promise.all([
@@ -99,6 +101,6 @@ export function useDesignProject(projectId: string): DesignProjectState {
     project, versions, currentVersionId: project?.versionId ?? null, comments, editors, loading, error, deferred,
     refresh: () => loadAll(true),
     setProject: applyProject,
-    setComments,
+    setComments: next => { if (!guest && readPrivateView().revision === revision) setComments(next); },
   };
 }

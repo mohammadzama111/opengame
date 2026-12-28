@@ -3,12 +3,16 @@ import { act, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { expect, it, vi } from 'vitest';
+import { apiUrl } from '../../../shared/api-paths';
+import { studioApiFetch } from '../utils/studioApiFetch';
 import { RouteViewport } from '../router/RouteViewport';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { readPersistedStudioDrafts, savePersistedStudioDraft } from './authRecoveryStore';
 import { uploadLibraryAsset } from './assetClient';
 import { safeLocalStorage } from '../utils/safeStorage';
 import { PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
+import { acceptVerifiedSession, resetAccountSummaryCacheForTest } from './AccountSettings';
+import { installPrivateSession, readPrivateView } from './privateSession';
 import { AssetsPage } from './AssetsPage';
 import { setPrivateSwrIdentity } from './swrCache';
 import { useStudioDraftBoundary } from './useStudioDraftBoundary';
@@ -136,6 +140,57 @@ it('reports a blocked upload when another tab removes the marker before its even
   } finally {
     await act(async () => root.unmount());
     setPrivateSwrIdentity(null);
+    vi.unstubAllGlobals();
+    container.remove();
+  }
+});
+
+it('stops a mounted library batch when a labelled list precedes a different first summary', async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const props = {
+    page: readWorkspacePage('', '', '/assets'), lastExplore: { community: null, medium: null },
+    skillBriefs: { current: new Map() }, libraryTrigger: { current: null },
+  } as unknown as ComponentProps<typeof RouteViewport>;
+  function Workspace() {
+    const boundary = useStudioDraftBoundary();
+    return <RouteViewport {...props} {...boundary} />;
+  }
+  const router = createMemoryRouter([{ path: '*', element: <Workspace /> }], { initialEntries: ['/assets'] });
+  const summary = Promise.withResolvers<Response>();
+  const first = Promise.withResolvers<never>();
+  vi.mocked(uploadLibraryAsset).mockReset().mockRejectedValue(new Error('Unexpected upload')).mockReturnValueOnce(first.promise);
+  vi.stubGlobal('fetch', async (path: string) => path.endsWith('/account/summary') ? summary.promise
+    : Response.json({}, { headers: path.endsWith('/projects') ? { 'X-Studio-Owner': 'a' } : {} }));
+  setPrivateSwrIdentity(null);
+  setCachedCloudDisklessMode(true);
+  const dispose = installPrivateSession(acceptVerifiedSession);
+  try {
+    const loading = studioApiFetch(apiUrl('account/summary'));
+    await studioApiFetch(apiUrl('design/projects'));
+    expect(readPrivateView().owner).toBe('a');
+    await act(async () => root.render(<RouterProvider router={router} />));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const input = container.querySelector<HTMLInputElement>('input[type=file][multiple]')!;
+    Object.defineProperty(input, 'files', { value: ['one', 'two'].map(name => new File(['data'], name)) });
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(uploadLibraryAsset).toHaveBeenCalledOnce();
+    await act(async () => {
+      summary.resolve(Response.json({ authenticated: true, user: { id: 'b' }, activeWorkspaceId: 'one' },
+        { headers: { 'X-Studio-Owner': 'b' } }));
+      await loading;
+    });
+    expect(readPrivateView()).toMatchObject({ owner: 'b', revision: 1 });
+    await act(async () => first.reject(new DOMException('Interrupted', 'AbortError')));
+    expect(uploadLibraryAsset).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose();
+    dispose();
+    setPrivateSwrIdentity(null);
+    resetAccountSummaryCacheForTest();
+    setCachedCloudDisklessMode(null);
     vi.unstubAllGlobals();
     container.remove();
   }

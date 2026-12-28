@@ -1,12 +1,9 @@
+import { readPrivateView, subscribePrivateView } from '../motion/privateSession';
 import { PoolUploadScope } from './poolUploadScope';
 import { buildScenarioRunProgress, type ScenarioLifecycleStatus } from '../../../shared/scenario-delivery';
 import { peekAdsStudioSeed, writeSavedOutputsPanelPref } from './adsStudioSeed';
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
+  useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
 } from 'react';
@@ -75,15 +72,14 @@ import './scenarioStyles';
 
 export type { ScenarioWorkspaceProps };
 
-export function ScenarioWorkspace({
-  scenarioId, designEntry = false,
-  runId, stepId,
-  mode: routedMode,
-  active,
-  onRoute,
-  onExplore,
-  onOpenHub,
-  breadcrumb,
+export function ScenarioWorkspace(props: ScenarioWorkspaceProps) {
+  const { revision } = useSyncExternalStore(subscribePrivateView, readPrivateView);
+  return <AccountWorkspace key={revision} {...props} />;
+}
+
+function AccountWorkspace({
+  scenarioId, designEntry = false, runId, stepId, mode: routedMode, active,
+  onRoute, onExplore, onOpenHub, breadcrumb,
   onOpenDesignProject, onOpenMotionProject,
   onOpenModelHub,
   onOpenBlackFriday,

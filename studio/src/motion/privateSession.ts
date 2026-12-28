@@ -2,6 +2,7 @@ import { apiUrl } from '../../../shared/api-paths';
 import { externalMediaTools } from '../../../shared/external-media-mcp';
 import { readPublicBase } from '../../../shared/public-base';
 import { getCachedCloudDisklessMode, isKnownCloudGuest } from '../utils/cloudRuntime';
+import { IncrementalSha256 } from '../utils/streamingSha256';
 import { getPrivateSwrIdentity } from './swrCache';
 import type { CloudSummaryApiResponse } from './cloudAccountTypes';
 
@@ -53,18 +54,20 @@ async function identityOwner(response: Response, account: Identity) {
   return response.headers.get('X-Studio-Owner') || ownerLabel(user, workspace);
 }
 
-async function ownerLabel(user: string, workspace: string) {
+// Storage notices must decide synchronously whether to cover the current editor.
+function ownerLabel(user: string, workspace: string) {
   const pair = JSON.stringify([user, workspace]);
-  if (!crypto.subtle) return pair;
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pair));
-  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
+  return new IncrementalSha256().update(new TextEncoder().encode(pair)).digestHex();
 }
 
 // The asset gateway also transports reads over POST. Only its read-only calls
 // can cross a covered interval, subject to the same response check as GET.
 function canReadWhileCovered(method: string, path: string, body: RequestInit['body']) {
   if (method === 'GET' || method === 'HEAD') return true;
-  if (method !== 'POST' || path !== apiUrl('phase1/call') || typeof body !== 'string') return false;
+  if (method !== 'POST' || path !== apiUrl('phase1/call')) return false;
+  // This bridge requires a JSON tool name to perform any mutation.
+  if (body == null) return !view.masked;
+  if (typeof body !== 'string') return false;
   try {
     const call = JSON.parse(body);
     return call?.name === externalMediaTools[1].name && ['list', 'get', 'jobs'].includes(call.arguments?.action);
@@ -129,7 +132,10 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
   function compatibleScope() {
     const scope = /^([a-zA-Z0-9_-]+):([a-zA-Z0-9_-]+)$/.exec(getPrivateSwrIdentity() ?? '');
     const emptyGuest = view.guest || (view.owner === undefined && initialGuest);
-    return scope && (emptyGuest || scope[1] === userId) ? { user: scope[1], workspace: scope[2] } : undefined;
+    if (!scope) return;
+    // The first private response can precede both the account summary and the shared marker.
+    if (!userId && view.owner && ownerLabel(scope[1], scope[2]) === view.owner) userId = scope[1];
+    if (emptyGuest || scope[1] === userId) return { user: scope[1], workspace: scope[2] };
   }
 
   check = (explicit, mask) => {
@@ -146,8 +152,17 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     const path = base && url.pathname.startsWith(base.apiPrefix + '/') ? url.pathname.slice(base.apiPrefix.length) : url.pathname;
     if (url.origin !== location.origin || !/^\/(?:motion-api|cloud-api|api)\//.test(path)) return original.call(window, input, init);
-    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-    if (view.masked && !canReadWhileCovered(method, path, init?.body)) throw cancelled();
+    const request = input instanceof Request ? input : undefined;
+    const method = (init?.method ?? request?.method ?? 'GET').toUpperCase();
+    if ((view.masked || controller) && !canReadWhileCovered(method, path, init?.body ?? request?.body)) {
+      if (view.masked) throw cancelled();
+      // A passive return check delays dispatch, never retries a write. An outage alone
+      // leaves the existing owner usable, but a conflict or departure retires the save.
+      const start = view;
+      while (controller && !view.masked) await pending;
+      if (view.masked || view.revision !== start.revision || (start.owner !== undefined && start.owner !== view.owner)
+        || (init?.signal ?? request?.signal)?.aborted) throw cancelled();
+    }
     const order = ++sequence, probeId = probeGeneration, revision = view.revision, notice = accountNotice;
     const response = await original.call(window, input, init);
     if (response.status === 401 && probeId === probeGeneration && !controller && !view.masked && performance.now() - lastProbe > 800) verifyPrivateSession();
@@ -164,7 +179,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     // A marker never binds an identity. Require the server label to match
     // the same user's new workspace, or the first payload on an empty guest page.
     const scope = label !== view.owner && compatibleScope();
-    if (scope && label === await ownerLabel(scope.user, scope.workspace)
+    if (scope && label === ownerLabel(scope.user, scope.workspace)
       && !view.masked && notice === accountNotice && revision === view.revision && order > confirmed) {
       publish({ ...view, owner: label, guest: false });
       return response;
@@ -172,8 +187,10 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     // A new owner mismatch shares the covered retry schedule instead of sending
     // callers into an immediate abort / reload loop during an identity outage.
     const conflict = retryRead && (view.owner !== undefined || scope) && label !== view.owner
-      && probeId === probeGeneration && order > confirmed && !view.masked && !controller;
-    if (conflict) verifyPrivateSession(false, true);
+      && notice === accountNotice && order > confirmed && !view.masked;
+    const startedCheck = conflict && !controller;
+    if (startedCheck) verifyPrivateSession(false, true);
+    else if (conflict) publish({ ...view, masked: true });
     // A sibling can refresh the shared cache while identity verification is in flight.
     // Compare with the verified result before discarding a matching list response.
     while (view.masked || controller && (probeId !== probeGeneration || label !== view.owner)) {
@@ -183,7 +200,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
         });
       } else await pending;
     }
-    if (conflict && revision !== view.revision) throw cancelled();
+    if (startedCheck && revision !== view.revision) throw cancelled();
     if (view.owner === undefined) {
       // A guest with a shared scope can bind only through the matching path above.
       if (initialGuest && (notice !== accountNotice || scope)) throw cancelled();

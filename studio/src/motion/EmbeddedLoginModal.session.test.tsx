@@ -525,3 +525,18 @@ it('discards the previous workspace list after a matching new workspace response
   await act(async () => root.render(<Workspace />));
   expect(host.textContent).toBe('next');
 });
+
+it('accepts the first matching scope after a labelled list during a summary outage', async () => {
+  privateResponse = labeled('first', 'workspace');
+  await studioApiFetch(apiUrl('projects'));
+  const owner = privateResponse.headers.get('X-Studio-Owner');
+  expect(readPrivateView().owner).toBe(owner);
+  expect(getPrivateSwrIdentity()).toBeNull();
+  focusResponse = Promise.resolve(new Response(null, { status: 503 }));
+  await act(async () => { remoteScope('first:workspace', false); });
+  const save = studioApiFetch(apiUrl('design/projects/p/write'), { method: 'POST' });
+  await expect(save).resolves.toBe(privateResponse);
+  expect(readPrivateView()).toMatchObject({ owner, masked: false, revision: 0 });
+  remoteScope('second:workspace', false);
+  expect(readPrivateView().masked).toBe(true);
+});

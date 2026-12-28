@@ -2,11 +2,13 @@ import type { LibraryAsset } from '../../../shared/asset-library';
 import type { AssetUploadSummary } from '../i18n/assetUploadMessages';
 import { uploadLibraryAsset } from './assetClient';
 import { AssetUploadError } from './assetUploadError';
+import { isCurrentPrivateView, readPrivateView } from './privateSession';
 import { getPrivateAccountLeaveEpoch, isCurrentPrivateAccount } from './swrCache';
 
 export function captureUploadOwner(mounted: { current: boolean }) {
   const owner = getPrivateAccountLeaveEpoch();
-  return () => mounted.current && isCurrentPrivateAccount(owner);
+  const view = readPrivateView();
+  return () => mounted.current && isCurrentPrivateView(view) && isCurrentPrivateAccount(owner);
 }
 
 export async function uploadLibraryBatch(files: File[], current: () => boolean, options: {

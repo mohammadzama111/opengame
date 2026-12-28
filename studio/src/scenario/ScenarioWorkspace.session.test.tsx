@@ -3,11 +3,13 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-import { resetAccountSummaryCacheForTest, useAccountSummary } from '../motion/AccountSettings';
+import { installPrivateSession, readPrivateView, verifyPrivateSession } from '../motion/privateSession';
+import { acceptVerifiedSession, resetAccountSummaryCacheForTest, useAccountSummary } from '../motion/AccountSettings';
 import * as assetClient from '../motion/assetClient';
 import * as gateway from '../motion/gatewayClient';
 import { PRIVATE_SCOPE_STORAGE_KEY } from '../motion/privateAccountStorage';
 import { dispatchPrivateAccountChanged, getPrivateSwrIdentity, setPrivateSwrIdentity } from '../motion/swrCache';
+import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
 import { safeLocalStorage } from '../utils/safeStorage';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { jsonResponse, makeRun, RUN_ID } from './scenarioWorkspaceTestFixtures';
@@ -189,6 +191,43 @@ describe('manual workspace account changes', () => {
     await finish();
     expect(upload).toHaveBeenCalledTimes(1);
     expect(commands).not.toContain('add_pool');
+  });
+
+  it.each(['second', 'first'])('binds a pending new brief to the account before the timer or unmount (%s)', async next => {
+    const { commands, created, savedBriefs } = await mountCampaign(true, null);
+    const network = vi.mocked(fetch);
+    const identity = (id: string) => Response.json({ authenticated: true, user: { id }, activeWorkspaceId: 'default' },
+      { headers: { 'X-Studio-Owner': id } });
+    network.mockResolvedValueOnce(identity('first'));
+    const dispose = installPrivateSession(acceptVerifiedSession);
+    try {
+      await act(async () => verifyPrivateSession());
+      expect(readPrivateView().owner).toBe('first');
+      const fields = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('All fields'));
+      if (fields) await act(async () => fields.click());
+      const field = () => container.querySelector<HTMLInputElement>('#brief-black-friday-productName');
+      vi.useFakeTimers();
+      await act(async () => setFieldValue(field()!, 'draft of A'));
+      expect(commands).toEqual(['list']);
+      network.mockResolvedValueOnce(identity(next));
+      await act(async () => {
+        safeLocalStorage()!.setItem(PRIVATE_SCOPE_STORAGE_KEY, next + ':default');
+        simulateBrowserEvent(window, new StorageEvent('storage', { key: PRIVATE_SCOPE_STORAGE_KEY }));
+        if (next === 'first') verifyPrivateSession();
+      });
+      expect(readPrivateView().owner).toBe(next);
+      expect.soft(field()?.value ?? '').toBe(next === 'first' ? 'draft of A' : '');
+      await act(async () => {
+        created.resolve();
+        await vi.advanceTimersByTimeAsync(800);
+      });
+      await act(async () => root.render(null));
+      expect.soft(commands.filter(command => command !== 'list')).toEqual(next === 'first' ? ['create', 'update_brief'] : []);
+      expect(savedBriefs).toEqual(next === 'first' ? [{ productName: 'draft of A' }] : []);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
   });
 
   it.each([

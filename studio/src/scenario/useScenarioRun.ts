@@ -1,3 +1,4 @@
+import { readPrivateView } from '../motion/privateSession';
 import { guardPoolWrite } from './poolUploadScope';
 import { isDeferredP2Error } from '../motion/p2Deferred';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -318,7 +319,14 @@ export function useScenarioRun({
     };
   }, [applyRun, reloadToken, resumeLatest, runId, scenarioId]);
 
-  const ensureRun = useCallback(async (checkPoolWrite?: () => void): Promise<ScenarioRun> => {
+  // Normal navigation flushes the old form on unmount. An account change must not.
+  const accountRevision = useRef(readPrivateView().revision);
+  const checkAccount = useCallback(() => {
+    if (accountRevision.current !== readPrivateView().revision) throw new DOMException('Account changed', 'AbortError');
+  }, []);
+
+  const ensureRun = useCallback(async (checkWrite = checkAccount): Promise<ScenarioRun> => {
+    checkWrite();
     if (runRef.current && runRef.current.scenarioId === scenarioId) {
       return runRef.current;
     }
@@ -335,7 +343,7 @@ export function useScenarioRun({
       }).then(result => result.run);
       ensurePromiseRef.current = creation;
       const created = await creation;
-      checkPoolWrite?.();
+      checkWrite();
       applyRun(created, false);
       onRunCreatedRef.current(created.id, true);
       return created;
@@ -343,7 +351,7 @@ export function useScenarioRun({
       ensurePromiseRef.current = null;
       endBusy('ensure-run');
     }
-  }, [applyRun, beginBusy, endBusy, locale, scenarioId]);
+  }, [applyRun, beginBusy, endBusy, locale, scenarioId, checkAccount]);
 
   const refresh = useCallback((options?: { throwOnError?: boolean }): Promise<void> => {
     if (refreshPromiseRef.current) {
@@ -375,12 +383,12 @@ export function useScenarioRun({
       command: ScenarioCommand,
       args: Record<string, unknown> = {},
     ): Promise<T> => {
-      const checkPoolWrite = command === 'add_pool' ? guardPoolWrite(mountedRef) : undefined;
+      const checkPool = command === 'add_pool' ? guardPoolWrite(mountedRef) : undefined;
+      const checkWrite = () => { checkAccount(); checkPool?.(); };
       beginBusy(intent);
       try {
-        checkPoolWrite?.();
-        const current = await ensureRun(checkPoolWrite);
-        checkPoolWrite?.();
+        const current = await ensureRun(checkWrite);
+        checkWrite();
         const signature = stableArgsSignature(command, args);
         let requestId = typeof args.requestId === 'string' && args.requestId ? args.requestId : '';
         if (!requestId) {
@@ -403,7 +411,7 @@ export function useScenarioRun({
         }
 
         const result = await scenarioRequest<T>(command, payload);
-        checkPoolWrite?.();
+        checkWrite();
         intentRequestsRef.current.delete(intent);
         if (result && typeof result === 'object' && 'run' in result) {
           const nextRun = (result as { run?: ScenarioRun }).run;
@@ -413,7 +421,7 @@ export function useScenarioRun({
         }
         return result;
       } catch (err) {
-        checkPoolWrite?.();
+        checkWrite();
         if (err instanceof ScenarioApiError && err.code === 'SCENARIO_CONFLICT') {
           const current = runRef.current;
           if (current) {
@@ -439,7 +447,7 @@ export function useScenarioRun({
         endBusy(intent);
       }
     },
-    [applyRun, beginBusy, endBusy, ensureRun],
+    [applyRun, beginBusy, endBusy, ensureRun, checkAccount],
   );
 
   const pendingJobs = useMemo(() => countPendingJobs(run), [run]);

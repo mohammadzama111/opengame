@@ -16,11 +16,21 @@ import { subscribeStudioDraftReset } from './studioDraftSession';
 import { clearPrivateSwrCache, getPrivateSwrIdentity } from './swrCache';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 
-vi.hoisted(() => {
+const notices = vi.hoisted(() => {
+  const channel = new EventTarget();
+  vi.stubGlobal('BroadcastChannel', class {
+    constructor(readonly name: string) {}
+    addEventListener(type: string, listener: EventListener) {
+      if (this.name === 'od:session') channel.addEventListener(type, listener);
+    }
+    postMessage() {}
+    close() {}
+  });
   document.head.innerHTML = `<meta name="od-public-base" content="/studio" data-origin="${location.origin}"
     data-api="/studio" data-assets="/studio" data-auth="/studio">
     <meta name="openmotion-auth" content="guest" data-hosted-popup-origin="https://accounts.example.test"
       data-hosted-popup-issuer="https://accounts.example.test">`;
+  return channel;
 });
 
 it.each(['fresh', 'guest', 'different account', 'workspace change'])('binds hosted continuation to the verified exchange (%s)', async mode => {
@@ -158,6 +168,56 @@ it.each(['matching', 'switched', 'mismatched first summary', 'replaced session']
     await act(async () => root.unmount());
     host.remove();
     unsubscribeEditor();
+    dispose();
+    clearPrivateSwrCache();
+    resetAccountSummaryCacheForTest();
+    setCachedCloudDisklessMode(null);
+    safeSessionStorage()?.clear();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('cancels guest send on a cloud switch before the provider popup returns', async () => {
+  safeLocalStorage()?.clear();
+  safeSessionStorage()?.clear();
+  resetPublicBaseCache();
+  setCachedCloudDisklessMode(true);
+  setCloudAuthHint('guest');
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const result = Promise.withResolvers<Awaited<ReturnType<typeof popupAuth.openAuthPopup>>>();
+  const popup = vi.spyOn(popupAuth, 'openAuthPopup').mockReturnValue(result.promise);
+  vi.spyOn(odSilentSignInFrame, 'run').mockResolvedValue(true);
+  const user = { id: 'second', appUserId: 'replacement' };
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), location.href).pathname;
+    if (path.endsWith('/providers')) return Response.json({ providers: ['github'] });
+    if (path.endsWith('/account/resolve')) return Response.json({ current: { ...user, sessionId: 'replacement-session' } });
+    return Response.json({ authenticated: true, user, activeWorkspace: { id: 'workspace' } });
+  });
+  const dispose = installPrivateSession(acceptVerifiedSession);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const send = vi.fn(), cancel = vi.fn();
+  try {
+    await preloadEntitlementPromoModal();
+    await act(async () => root.render(createElement(EntitlementModalHost)));
+    safeSessionStorage()?.setItem(SA_GUEST_SEND_DRAFT_KEY, JSON.stringify({ text: 'guest prompt', autoSend: true }));
+    await act(async () => openEntitlementModal({ mode: 'guest', hookId: 'studio_generate', onAuthSuccess: send, onAuthCancel: cancel }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-auth-provider=github]')!.click());
+    expect(popup).toHaveBeenCalledOnce();
+    await act(async () => {
+      notices.dispatchEvent(new MessageEvent('message', { data: { type: 'od-session-changed', source: 'cloud', reason: 'switch' } }));
+      result.resolve({ kind: 'success', verifiedViaSession: true });
+      await vi.waitFor(() => expect(send.mock.calls.length + cancel.mock.calls.length).toBe(1));
+    });
+    expect(getPrivateSwrIdentity()).toBe('second:workspace');
+    expect.soft(send).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(safeSessionStorage()?.getItem(SA_GUEST_SEND_DRAFT_KEY)).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
     dispose();
     clearPrivateSwrCache();
     resetAccountSummaryCacheForTest();

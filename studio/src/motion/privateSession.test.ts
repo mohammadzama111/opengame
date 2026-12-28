@@ -368,3 +368,79 @@ it.each(['local', 'desktop'])('leaves unlabelled %s requests and focus handling 
   expect(verified).not.toHaveBeenCalled();
   expect(readPrivateView().masked).toBe(false);
 });
+
+it.each(['focus', 'pageshow'])('holds a save on %s until the returning account is known', async event => {
+  const check = Promise.withResolvers<Response>();
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(check.promise).mockResolvedValue(response('one'));
+  await studioApiFetch(summary);
+  document.body.dispatchEvent(event === 'focus' ? new Event(event, { bubbles: true })
+    : new PageTransitionEvent(event, { persisted: true, bubbles: true }));
+  expect(network.mock.calls[1][0]).toBe('/auth/me');
+  expect(readPrivateView().masked).toBe(false);
+  const save = studioApiFetch(apiUrl('design/projects/p/write'), { method: 'POST', body: 'draft' }).catch(error => error);
+  await Promise.resolve();
+  expect.soft(network.mock.calls.map(([path]) => path)).toEqual([summary, '/auth/me']);
+  check.resolve(me('two'));
+  await vi.waitFor(() => expect(readPrivateView().owner).toBe('two'));
+  expect(await save).toMatchObject({ name: 'AbortError' });
+  expect(network).toHaveBeenCalledTimes(2);
+});
+
+it('covers a conflicting project read during a failed return probe and retries identity', async () => {
+  vi.useFakeTimers();
+  const check = Promise.withResolvers<Response>();
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(check.promise)
+    .mockImplementation(async path => path === '/auth/me' ? me('two') : response('two'));
+  await studioApiFetch(summary);
+  document.body.dispatchEvent(new Event('focus', { bubbles: true }));
+  const settled = vi.fn();
+  const read = studioApiFetch(projects).then(settled, settled);
+  await vi.advanceTimersByTimeAsync(1);
+  check.resolve(response(undefined, {}, 503));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(readPrivateView()).toMatchObject({ masked: true, owner: 'one' });
+  expect(settled).not.toHaveBeenCalled();
+  expect(network).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(800);
+  await read;
+  expect(readPrivateView()).toMatchObject({ masked: false, owner: 'two', revision: 1 });
+  expect(network).toHaveBeenCalledTimes(4);
+});
+
+it.each(['matching', '503', 'timeout'])('sends a save once after an uncontested return check (%s)', async result => {
+  vi.useFakeTimers();
+  const check = Promise.withResolvers<Response>();
+  network.mockResolvedValueOnce(me('one')).mockImplementationOnce((_, init) => {
+    init?.signal?.addEventListener('abort', () => check.reject(new DOMException('Timed out', 'AbortError')));
+    return check.promise;
+  }).mockResolvedValue(response('one'));
+  await studioApiFetch(summary);
+  document.body.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+  const save = studioApiFetch(projects, { method: 'POST', body: 'draft' });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(network).toHaveBeenCalledTimes(2);
+  expect(readPrivateView().masked).toBe(false);
+  if (result === 'timeout') await vi.advanceTimersByTimeAsync(4000);
+  else check.resolve(result === 'matching' ? me('one') : response(undefined, {}, 503));
+  await expect(save).resolves.toBeInstanceOf(Response);
+  expect(network).toHaveBeenCalledTimes(3);
+});
+
+it('covers a conflicting read started before focus when the return check is still pending', async () => {
+  vi.useFakeTimers();
+  const check = Promise.withResolvers<Response>();
+  const list = Promise.withResolvers<Response>();
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(list.promise).mockReturnValueOnce(check.promise)
+    .mockImplementation(async path => path === '/auth/me' ? me('two') : response('two'));
+  await studioApiFetch(summary);
+  const read = studioApiFetch(projects).catch(error => error);
+  document.body.dispatchEvent(new Event('focus', { bubbles: true }));
+  list.resolve(response('two'));
+  await vi.advanceTimersByTimeAsync(1);
+  check.resolve(response(undefined, {}, 503));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(readPrivateView().masked).toBe(true);
+  await vi.advanceTimersByTimeAsync(800);
+  await read;
+  expect(readPrivateView()).toMatchObject({ owner: 'two', masked: false });
+});
