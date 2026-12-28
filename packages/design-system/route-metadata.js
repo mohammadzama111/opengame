@@ -15,6 +15,7 @@ const ROUTE_ALIASES = Object.freeze({
   '/studios/marketing': '/marketing',
   '/studios/explainer': '/explainer',
   '/studios/3d': '/3d',
+  '/studios/tv': '/short-drama',
   '/tv': '/short-drama',
   '/open-tv': '/short-drama',
   '/settings': '/settings/general',
@@ -40,7 +41,7 @@ export function resolveStudioRouteKey(pathname) {
   if (lower.startsWith('/design/')) return '/design';
   if (lower.startsWith('/motion/')) return '/motion';
   if (lower.startsWith('/game/') || lower.startsWith('/studios/game/')) return '/game';
-  if (lower.startsWith('/short-drama/')) return '/short-drama';
+  if (lower.startsWith('/short-drama/') || lower.startsWith('/studios/tv/')) return '/short-drama';
   if (lower.startsWith('/cinema/')) return '/cinema';
   if (lower.startsWith('/sound/')) return '/sound';
   if (lower.startsWith('/shorts/') || lower.startsWith('/studios/shorts/')) return '/shorts';
