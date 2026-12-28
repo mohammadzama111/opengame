@@ -180,8 +180,6 @@ export function MotionTemplateShelf({ root, active, maxItems, onOpenSkill, track
     );
   }
   function openFullLibrary(trigger: HTMLButtonElement) {
-    // Keep filtered results expanded on return when the library cannot carry the inline query.
-    if (capped && hasInlineQueryState) setExpanded(true);
     reportCreativeClick(tracking.page, tracking.area, 'view_all_templates', { studio: 'motion' });
     const industry = filters.industries?.length === 1 ? filters.industries[0] : undefined;
     if (collection && industry) openLibrary(trigger, undefined, collection, industry);
@@ -288,6 +286,11 @@ export function MotionTemplateShelf({ root, active, maxItems, onOpenSkill, track
     {visible.length > 0 && <span className="sr-only" aria-live="polite">{t('{count} templates', { count: visible.length })}</span>}
     {catalog && !matches.length && <p className="om-muted">{t('No matching templates.')}</p>}
     {hasMore && <div ref={sentinel} className="om-shelf-sentinel" aria-hidden="true" />}
+    {/* The library cannot carry the inline query, so a filtered preview expands in place. */}
+    {capped && hasInlineQueryState && <Button size="sm" variant="ghost" className="om-button h-auto om-home-more" onClick={() => {
+      reportCreativeClick(tracking.page, tracking.area, 'load_more', { studio: 'motion' });
+      setExpanded(true);
+    }}>{t('Show more')}</Button>}
     {emptySearch ? <div data-search-recovery="">
       <TemplateSearchRecovery visible expanded query={query} context={listContext()} reason="no_results"
         onOpenSkill={onOpenSkill} onExpand={recoveryActivity} onActivity={recoveryActivity} showToast={notify}

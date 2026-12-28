@@ -62,7 +62,7 @@ test('Motion templates offer a TOP 100 brands series grid that opens BrandStorie
   expect(comparedIds).toContain('b1');
 });
 
-test('Motion templates expand filtered results in place on View all when maxItems is set', async () => {
+test('Motion templates expand filtered results in place on Show more when maxItems is set', async () => {
   const original = [...catalog];
   try {
     catalog.splice(0, catalog.length, ...Array.from({ length: 12 }, (_, index) => template(`match-${index}`, 'Acme')));
@@ -73,16 +73,16 @@ test('Motion templates expand filtered results in place on View all when maxItem
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(host.querySelectorAll('[data-template-id]')).toHaveLength(4);
-    const viewAll = [...host.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('View all'));
-    expect(viewAll).toBeDefined();
-    await act(async () => viewAll!.click());
+    const showMore = host.querySelector<HTMLButtonElement>('.om-home-more')!;
+    expect(showMore.textContent).toBe('Show more');
+    await act(async () => showMore.click());
     expect(host.querySelectorAll('[data-template-id]')).toHaveLength(12);
   } finally {
     catalog.splice(0, catalog.length, ...original);
   }
 });
 
-test('Motion templates expand compared results in place on View all without restoring the excluded brand', async () => {
+test('Motion templates expand compared results in place on Show more without restoring the excluded brand', async () => {
   const original = [...catalog];
   try {
     catalog.splice(
@@ -100,8 +100,11 @@ test('Motion templates expand compared results in place on View all without rest
     const compareBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Compare'))!;
     await act(async () => compareBtn.click());
     expect(host.querySelectorAll('[data-template-id]')).toHaveLength(4);
-    const viewAll = [...host.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('View all'))!;
-    await act(async () => viewAll.click());
+    openLibrary.mockClear();
+    const showMore = [...host.querySelectorAll<HTMLButtonElement>('button')].filter(btn => btn.textContent === 'Show more');
+    expect(showMore).toHaveLength(1);
+    await act(async () => showMore[0]!.click());
+    expect(openLibrary).not.toHaveBeenCalled();
     const ids = [...host.querySelectorAll('[data-template-id]')].map(node => node.getAttribute('data-template-id'));
     expect(ids).toHaveLength(6);
     expect(ids).not.toContain('acme-1');
@@ -147,6 +150,7 @@ test('the Explore preview omits the total while retaining the accessible card co
   const viewAll = host.querySelector<HTMLButtonElement>('header button')!;
   expect(viewAll.textContent).toBe('View all');
   expect([...host.querySelectorAll('button')].filter(button => button.textContent === 'View all')).toEqual([viewAll]);
+  expect(host.querySelector('.om-home-more')).toBeNull();
   await act(async () => viewAll.click());
   expect(openLibrary).toHaveBeenCalledExactlyOnceWith(viewAll, undefined, undefined);
   expect(reportCreativeClick).toHaveBeenCalledExactlyOnceWith('explore', 'explore_feed', 'view_all_templates', { studio: 'motion' });
