@@ -1,5 +1,5 @@
 import { createElement, lazy, type ComponentProps, type ComponentType, type LazyExoticComponent } from 'react';
-import { attemptChunkReload, isChunkLoadError, type ReloadDeps } from './chunkLoadRecovery';
+import { attemptChunkReload, isChunkLoadError, isImportReloading, type ReloadDeps } from './chunkLoadRecovery';
 export { attemptChunkReload, bindVitePreloadErrorReload, isChunkLoadError } from './chunkLoadRecovery';
 
 export function lazyWithChunkReload<T extends ComponentType<any>>(
@@ -8,7 +8,7 @@ export function lazyWithChunkReload<T extends ComponentType<any>>(
 ): LazyExoticComponent<T> {
   return lazy(() =>
     importer().catch((error: unknown) => {
-      if (isChunkLoadError(error) && attemptChunkReload(deps)) {
+      if (isImportReloading(error) || (isChunkLoadError(error) && attemptChunkReload(deps))) {
         // Keep Suspense fallback visible while the browser reloads the fresh entry HTML.
         return new Promise<never>(() => {});
       }
@@ -37,7 +37,7 @@ export function preloadableLazyWithChunkReload<T extends ComponentType<any>>(
           return mod;
         })
         .catch((error: unknown) => {
-          if (isChunkLoadError(error) && attemptChunkReload(deps)) {
+          if (isImportReloading(error) || (isChunkLoadError(error) && attemptChunkReload(deps))) {
             return new Promise<never>(() => {});
           }
           pending = null;

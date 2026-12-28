@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { warmModule } from './chunkLoadRecovery';
 import { describe, expect, it, vi } from 'vitest';
-import { attemptChunkReload, bindVitePreloadErrorReload, isChunkLoadError } from './chunkReload';
+import { attemptChunkReload, bindVitePreloadErrorReload, isChunkLoadError, preloadableLazyWithChunkReload } from './chunkReload';
 
 function memoryStorage() {
   const map = new Map<string, string>();
@@ -16,6 +16,7 @@ function memoryStorage() {
 describe('chunkReload', () => {
   it('recognizes stale dynamic-import and chunk load errors only', () => {
     expect(isChunkLoadError(new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1:62280/editor-assets/App-old.js'))).toBe(true);
+    expect(isChunkLoadError(new Error('Unable to preload CSS for /editor-assets/settings.css'))).toBe(true);
     expect(isChunkLoadError(new Error('Loading CSS chunk 42 failed'))).toBe(true);
     expect(isChunkLoadError(new Error('ChunkLoadError: Loading chunk App failed'))).toBe(true);
     expect(isChunkLoadError(new Error('Cannot read properties of undefined'))).toBe(false);
@@ -81,6 +82,37 @@ describe('chunkReload', () => {
       expect(reload).not.toHaveBeenCalled();
     } finally {
       storageGetter.mockRestore();
+    }
+  });
+
+  it('keeps a rejected Vite import out of named export adapters while reloading', async () => {
+    const reload = vi.fn();
+    const deps = { storage: memoryStorage(), reload };
+    const cleanup = bindVitePreloadErrorReload(window, deps);
+    const select = vi.fn((module: { ExecutionTimeline: () => null }) => ({ default: module.ExecutionTimeline }));
+    const fail = async (): Promise<{ ExecutionTimeline: () => null }> => {
+      const error = new TypeError('Failed to fetch dynamically imported module');
+      const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload: error });
+      window.dispatchEvent(event);
+      // Vite's catch handler returns undefined if the listener cancels the event.
+      if (!event.defaultPrevented) throw error;
+      return undefined!;
+    };
+    try {
+      const timeline = preloadableLazyWithChunkReload(() => fail().then(select), deps);
+      const settled = vi.fn();
+      void timeline.preload().then(settled, settled);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(reload).toHaveBeenCalledOnce();
+      expect(select).not.toHaveBeenCalled();
+      expect(settled).not.toHaveBeenCalled();
+
+      // A second, distinct failure in the cooldown must reach manual recovery.
+      const settings = preloadableLazyWithChunkReload(() => fail().then(select), deps);
+      await expect(settings.preload()).rejects.toThrow('Failed to fetch dynamically imported module');
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      cleanup();
     }
   });
 

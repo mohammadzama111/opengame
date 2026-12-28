@@ -1,5 +1,5 @@
 const CHUNK_ERROR_PATTERN =
-  /dynamically imported module|loading (?:css )?chunk|importing a module script|chunkloaderror/i;
+  /unable to preload css for |dynamically imported module|loading (?:css )?chunk|importing a module script|chunkloaderror/i;
 
 const RELOAD_STORAGE_KEY = 'openmotion.chunk-reload';
 const RELOAD_COOLDOWN_MS = 15_000;
@@ -125,6 +125,12 @@ export async function warmModule(load: () => Promise<unknown>): Promise<void> {
   }
 }
 
+const reloadingImports = new WeakSet<object>();
+
+export function isImportReloading(error: unknown): boolean {
+  return !!error && typeof error === 'object' && reloadingImports.has(error);
+}
+
 export function bindVitePreloadErrorReload(
   target: Pick<Window, 'addEventListener' | 'removeEventListener'> = window,
   deps?: ReloadDeps,
@@ -139,9 +145,12 @@ export function bindVitePreloadErrorReload(
       setTimeout(() => { if (!warmFailures.has(error)) reload(); }, 0);
       return;
     }
-    if (reload()) {
-      event.preventDefault();
-    }
+    if (!reload()) return;
+    // Cancelling Vite's event turns a rejected import into a fulfilled undefined.
+    // Preserve the rejection through named-export adapters and let the lazy
+    // component suspend for the reload already started by this listener.
+    if (error && typeof error === 'object') reloadingImports.add(error);
+    else event.preventDefault();
   };
   target.addEventListener('vite:preloadError', onPreloadError);
   return () => target.removeEventListener('vite:preloadError', onPreloadError);
