@@ -45,6 +45,18 @@ describe('Shared dialogue and direction parsing', () => {
     assert.deepEqual(extractSoftRoleRoster(source).map(r => r.name), commerce.timeline.roles);
   });
 
+  it('keeps a shared action attached to a list of names out of the cast', () => {
+    for (const cue of ['队长、摄影师、队员三人一起招手', '队长与摄影师与队员3人同时起身', '队长、摄影师、队员一同转身']) {
+      const text = [cue + '：我们赢了！', ...dialogue.slice(0, 3), '（旁白：大家欢呼起来。）'].join('\n');
+      for (const cap of [5, 10]) {
+        const { timeline } = commerceSchedule(text, 6, undefined, undefined, cap)!;
+        assert.deepEqual(timeline.roles, ['队长', '摄影师', '队员']);
+        assert.equal(timeline.turns, 5);
+        assert.equal(timeline.shots[0].lines[0].speaker, '队长、摄影师、队员（齐声）');
+      }
+    }
+  });
+
   it('preserves explicit timing and lets the director resolve unnamed groups from context', async () => {
     const source = ['(1) 8s', '体育馆内，接力赛结束，众人齐声：我们赢了！', dialogue[0],
       '(2) 10s', dialogue[1], dialogue[2], '注意：背后的指示牌保持可见。'].join('\n');
