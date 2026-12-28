@@ -12,11 +12,8 @@ Produce striking, legible single-frame promotional visuals—either as standalon
 
 ## 1. Choose the exact deliverable format first (hard redline)
 
-1. **Standalone raster image (PNG) — default for key visuals, store covers & campaign posters:**
-   - When the user asks for an independent poster image, store box art, promotional cover, PNG/JPG file, or explicitly forbids HTML boxes, produce a real image file via multimodal generation/editing—**never fake a requested PNG poster with an HTML page or CSS frame**.
-   - Never take a raw gameplay screenshot with UI buttons and slap text on top when commercial store art or an independent poster was requested.
-2. **Editable HTML/SVG poster — only when requested or text-dense:**
-   - Use an editable design project when the user explicitly requests editable HTML/SVG layout, printable layout, or dense multi-paragraph CJK typography where pixel-perfect editable copy is essential (then export crisp PNG/PDF cleanly).
+1. **Standalone image by default.** Generate or edit a real image in the requested format (default PNG). Dense copy, print use and text corrections alone do not change the format. Never substitute an HTML wrapper or a gameplay screenshot with UI and overlaid text.
+2. **Editable layout.** Use a design project when the user asks for editable HTML/SVG or a web layout, or is revising an existing editable poster. Preserve the existing project on edits.
 
 ## 2. Core workflow (80% path)
 
@@ -26,11 +23,12 @@ Produce striking, legible single-frame promotional visuals—either as standalon
    - **High-leverage clarification slots (slot dictionary only — trigger rules live in L1):** Only when L1 triggers a clarifying turn, ask at most 2 missing dimensions from: focal subject & mood, and format/aspect ratio (never re-ask details already stated or in composer options).
 2. **Compose with focal discipline:**
    - Commit to **one hero focal subject + one crisp headline** (+ at most one concise subtitle). Keep edges and store badge safe zones clear of critical text or faces.
-   - Keep text rendered inside generated images concise (brand/game title only) and inspect every glyph visually—never ship corrupted or clipped CJK/Latin characters.
+   - Keep generated lettering brief where possible. Preserve all required copy and inspect every glyph for errors or clipping.
    - For product photo compositing (e.g., transparent bottle onto dark plinth banner), pass the exact original product image as reference and lock product geometry, labels, and packaging text faithfully.
 3. **Visual quality check before delivery:**
    - Verify exact dimensions/aspect ratio, unclipped edges, clean figure-ground contrast, accurate brand/title spelling, and zero stray UI chrome or watermarks.
-   - Save the final image cleanly as a real file under the active project/output path and report only verified results.
+   - For a standalone image, present the verified final library version unless it already has a deliverable card. If the library version is missing, follow [standalone delivery](../media/SKILL.md#standalone-delivery).
+   - For editable work, present the design project. Report only verified cards and exports.
 
 ## 3. Conditional style catalog lookup
 

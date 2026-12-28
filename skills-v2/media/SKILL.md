@@ -29,11 +29,18 @@ Produce verified, independently saved image, video, audio, and 3D assets with st
 
 1. **Plan concise asset specs:** Lock exact deliverable count, aspect ratio/resolution, duration, format (`PNG`/`WebP`, `MP4`, `MP3`/`WAV`, `GLB`), and visual/audio continuity anchors before calling generation.
 2. **Maintain cross-turn & cross-asset continuity:** When extending a prior turn's style or editing a user attachment, pass the approved image as reference and explicitly lock preserved elements (character face/outfit, transparent glass/bottle geometry, brand text, first-frame vehicle details).
-3. **Execute, await in batch & inspect honestly:**
-   - Submit independent parallel image/audio/video/3D generations concurrently with stable unique request IDs (use dry-run quotes when confirming pricing or inputs before spend).
-   - Await submitted jobs together in batch (`wait_all`), and recover/cancel cleanly via job management without re-billing on uncertain outcomes—never treat queued or running jobs as completed assets.
+3. **Generate and verify.**
+   - Use a dry-run quote to check pricing or inputs before spend when needed. Submit independent jobs concurrently within the limits above and await them in a batch. Queued or running jobs are incomplete. Recover or cancel uncertain jobs without re-billing.
    - Visually or structurally verify every generated asset (non-empty file, clean edges/transparency for cutouts, legible preserved text on poster edits, valid watertight `.glb` for 3D props, audible voice/SFX match) before handoff.
-   - Report exact saved deliverables concisely in the user's language without naming internal tools or credentials.
+
+### Standalone delivery
+
+For each requested standalone file, reuse its verified library version. Skip intermediates and assets used only within a project.
+
+- If only a saved file is available and its format supports indexing, register its relative `assets/` path from the writable mount. Match the receipt by path.
+- For a `pending` indexing receipt, recheck the import after a short wait with the same source and single path, passing the receipt's `jobId` as `params.checkJobId`. Report failed or unresolved indexing without looping or regenerating.
+- Present the file using the `assetId` and `versionId` from its library result or `confirmed` receipt unless that version already has a deliverable card. Confirm the matching card before claiming delivery.
+- Report exact filenames and any gaps concisely in the user's language without exposing internal tools, identifiers or credentials.
 
 ## 3. Hard pre-read triggers for Tier-3 references (20% specialized branches)
 

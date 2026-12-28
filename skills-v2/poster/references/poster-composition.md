@@ -2,14 +2,9 @@
 
 Apply this guide when authoring promotional posters, campaign key visuals, social media cards (Xiaohongshu, X/Twitter, WeChat Moments), or event banners.
 
-## 1. Output format decision: Raster PNG vs Editable HTML/SVG
+## 1. Canvas and format
 
-Choose the deliverable format strictly from the user's requested output:
-
-| User asks for | Deliverable format | Rules |
-| --- | --- | --- |
-| Independent poster image, campaign KV, store cover, PNG/JPG visual, or explicitly forbids HTML boxes | **Standalone generated raster image (PNG)** | Use multimodal image generation (and image-edit passes if needed). Never fake a requested image file with an HTML screenshot or CSS card unless the user explicitly asks for an HTML poster. |
-| Editable poster layout, multi-card social carousel with dense Chinese/English copy, printable layout, or iterative text tweaks | **Editable HTML/SVG design project** | Author crisp semantic HTML/CSS/SVG at exact target canvas dimensions, verify zero clipping in a headless browser, and export PNG/PDF cleanly. |
+Keep the format chosen in the [poster workflow](../SKILL.md). Compose at the requested canvas dimensions. For editable layouts, keep text selectable and check for clipping using the host's available checks.
 
 ## 2. Aspect ratios and safe margins
 
@@ -25,8 +20,8 @@ Choose the deliverable format strictly from the user's requested output:
    - Place typography only over calm negative space, an intentional dark/light scrim, or a dedicated typographic band—never floating raw text directly over busy textured illustrations.
    - Maintain clear scale separation: hero title ≥ 2.5× subtitle size; limit to 2 font families and 3 palette roles (dominant ground, secondary surface, 1 high-contrast accent).
 3. **Typography accuracy on generated raster images:**
-   - Keep generated in-image text ultra-short (brand name or 2–6 words max).
-   - If the poster requires long Chinese paragraphs, bulleted specs, pricing tables, or pixel-exact CJK legibility, either generate clean art-only imagery and composite crisp typography via HTML/SVG export, or verify every single glyph visually before delivery—never ship garbled or hallucinated characters.
+   - Prefer short headlines when copy is flexible. Preserve all required text.
+   - For dense copy, reserve clear space in the artwork and typeset the text precisely in the final image. Verify every glyph visually. Never deliver garbled, invented or clipped text.
 
 ## 4. Visual verification checklist
 
