@@ -947,6 +947,47 @@ describe('MediaStep', () => {
     }
   });
 
+  it.each([true, false])('ignores grant-only routes and drafts for paid generation (wallet: %s)', async hasWalletBalance => {
+    const cloudImage = (id: string): Model => ({
+      ...imageModel, provider: 'opendesign', source: 'live', id: `opendesign:${id}`, modelId: id, label: id,
+    });
+    const grant: Model = { ...cloudImage('grant-image'), imageAccess: 'grant' };
+    const scoped = cloudImage('scoped-image');
+    const ordinary = cloudImage('wallet-image');
+    const models = hasWalletBalance ? [grant, scoped, ordinary] : [grant, scoped];
+    mockUseMediaCatalog.mockReturnValue({
+      catalog: {
+        status: {
+          providers: [{
+            id: 'opendesign', available: true, credentialSource: 'environment', plan: 'free',
+            mediaEntitlement: 'not-included', hasWalletBalance, signupGrantState: 'active',
+            entitledModelIds: models.map(model => model.id), signupGrantOnlyModelIds: [scoped.id],
+          }],
+          agents: [], routes: { image: scoped.id }, capabilities: [],
+        },
+        models,
+      },
+      failed: false, retry: vi.fn(),
+    });
+    const run = makeBaseRun('motion-full-chain', {
+      steps: { storyboard: { draft: { prompt: 'Hero storyboard frame', model: grant.id } } },
+    });
+    const { props, mocks } = createStepProps('motion-full-chain', 'storyboard', { run });
+    const mounted = await mountStep(<MediaStep {...props} />);
+    try {
+      const generate = Array.from(mounted.container.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Generate');
+      if (!hasWalletBalance) {
+        expect(mounted.container.querySelector('[data-provider-setup]')).not.toBeNull();
+        expect(generate).toBeUndefined();
+        return;
+      }
+      await act(async () => { generate!.click(); });
+      expect(mocks.mutate).toHaveBeenCalledWith('generate:storyboard', 'generate', expect.objectContaining({ model: ordinary.id }));
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
   it('includes live AMR-entitled Go models like account:magi-2 in selectScenarioModels while excluding un-entitled account models', async () => {
     const { selectScenarioModels } = await import('./stepUtils');
     const magi2: Model = {
