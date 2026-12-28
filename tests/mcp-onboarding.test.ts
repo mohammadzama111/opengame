@@ -162,13 +162,17 @@ test('media example preserves setup and task continuation across supported langu
   const media = mcpCapabilities.find(capability => capability.id === 'media')!;
   const translations = loadMcpUiTranslations();
   const cloud = cloudMcpCapabilities.find(capability => capability.id === 'media')!;
+  assert.match(media.prompt, /not-included.*entitledModelIds or capabilities.*live model for the requested modality.*no upgrade entry.*continue/);
+  assert.match(media.prompt, /Only if .*no matching live entitlement.*upgrade.url/);
+  assert.doesNotMatch(cloud.prompt, /entitledModelIds or capabilities|no upgrade entry|upgrade.url|settingsHandoff/);
   for (const { prompt } of [media, cloud]) {
-    assert.match(prompt, /not-included.*entitledModelIds or capabilities.*live model for the requested modality.*no upgrade entry.*continue/);
     assert.match(prompt, /may incur charges.*required paid generation consent before submitting/);
-    assert.match(prompt, /Only if .*no matching live entitlement.*upgrade.url/);
     assert.doesNotMatch(prompt, /Free and Go do not include/);
     for (const [locale, messages] of Object.entries(translations)) {
-      for (const token of ['not-included', 'entitledModelIds', 'capabilities', 'upgrade.url', 'inspect', 'settingsHandoff']) {
+      const required = prompt === cloud.prompt
+        ? ['action=models', 'source=live', 'capabilities.available', 'entry=agent_media_upgrade_go', 'entry=agent_media_upgrade_free']
+        : ['upgrade.url', 'settingsHandoff'];
+      for (const token of ['not-included', 'entitledModelIds', 'capabilities', 'inspect', ...required]) {
         assert.ok(messages[prompt]?.includes(token), `${locale}: ${token}`);
       }
     }
