@@ -11,7 +11,7 @@ import { useI18n, type Translate } from '../i18n/I18n';
 import { Skeleton } from '../components/ui/Skeleton';
 import { isKnownCloudGuest, useCloudDisklessMode } from '../utils/cloudRuntime';
 import { initializeWorkspaceHistory, workspaceHistoryIndex, writeWorkspaceHistory } from '../utils/workspaceHistory';
-import { workspacePageHref } from './workspacePageRouting';
+import { motionStudioEntry, resolveStudioEntryPatch, workspacePageHref, type WorkspacePagePatch } from './workspacePageRouting';
 import { projectHref } from './workspaceRouting';
 import { getPrivateSwrIdentity, subscribePrivateCacheInvalidation } from './swrCache';
 import { motionApi, type ProjectCatalog, type SavedProject } from './useWorkspace';
@@ -151,25 +151,16 @@ function openTvProject(project: Pick<TvProjectSummary, 'id' | 'activeCanvasId'>)
   writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
 }
 
-function openTvStudioHome() {
-  const target = new URL('/studios/tv', location.href);
+export function navigateToStudioEntry(patch: WorkspacePagePatch | null) {
+  if (!patch) return;
+  const target = new URL(workspacePageHref(location.href, patch), location.href);
   initializeWorkspaceHistory();
   const index = workspaceHistoryIndex();
-  writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
-}
-
-function openDesignStudioHome() {
-  const target = new URL('/design', location.href);
-  initializeWorkspaceHistory();
-  const index = workspaceHistoryIndex();
-  writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
-}
-
-function navigateToMotionStudioHome() {
-  const target = new URL('/studios/motion', location.href);
-  initializeWorkspaceHistory();
-  const index = workspaceHistoryIndex();
-  writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
+  writeWorkspaceHistory(target, false, {
+    page: index === null ? null : { href: location.href, index },
+    settings: null,
+    selectedAgentMode: patch.selectedAgentMode ?? null,
+  });
 }
 
 export function useWorkspaceScopeVersion(workspaceKey: string): number {
@@ -402,6 +393,10 @@ export function DesignProjectsGrid({
   active?: boolean;
 }) {
   const { t } = useI18n();
+  const cloudDiskless = useCloudDisklessMode();
+  const designStudioEnabled = useCloudFeatureEnabled('designStudio');
+  const opendesignCloudFeatureEnabled = useCloudFeatureEnabled('opendesignCloud');
+  const opendesignCloudEnabled = cloudDiskless && opendesignCloudFeatureEnabled;
   const handleThumbAuthExpired = useBoundedThumbAuthRefresh(data.refresh, data.projects?.length ?? 0);
   const shown = useMemo(() => {
     const base = (data.projects ?? []).filter(project => {
@@ -443,7 +438,20 @@ export function DesignProjectsGrid({
         <RiLayout2Line size={36} />
         <h2 className="om-subtitle">{query.trim() ? t('No matching design projects') : t('No design projects yet')}</h2>
         {!query.trim() && (
-          <Button size="sm" variant="primary" onClick={openDesignStudioHome}>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => navigateToStudioEntry(
+              resolveStudioEntryPatch('design', {
+                cloudDiskless,
+                designStudioEnabled,
+                opendesignCloudEnabled,
+                gameStudioEnabled: false,
+                opentvCloudEnabled: false,
+                openAdsEnabled: false,
+              }),
+            )}
+          >
             {t('Create in Design Studio')}
           </Button>
         )}
@@ -1135,7 +1143,7 @@ export function MotionProjectsGrid({
         <RiFilmLine size={36} />
         <h2 className="om-subtitle">{query.trim() || visibilityFilter !== 'all' ? t('No matching Motion projects') : t('No Motion projects yet')}</h2>
         {!query.trim() && visibilityFilter === 'all' && (
-          <Button size="sm" variant="primary" onClick={navigateToMotionStudioHome}>
+          <Button size="sm" variant="primary" onClick={() => navigateToStudioEntry(motionStudioEntry)}>
             {t('Create in Motion Studio')}
           </Button>
         )}
@@ -1233,6 +1241,7 @@ export function TvProjectsGrid({
   viewMode: AssetLibraryViewMode;
 }) {
   const { t, locale } = useI18n();
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
   const isZh = (locale ?? '').toLowerCase().startsWith('zh');
   const shown = useMemo(() => {
     const base = (data.projects ?? []).filter(project => {
@@ -1274,7 +1283,20 @@ export function TvProjectsGrid({
             : t('No Short Drama projects yet')}
         </h2>
         {!query.trim() && visibilityFilter === 'all' && (
-          <Button size="sm" variant="primary" onClick={openTvStudioHome}>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => navigateToStudioEntry(
+              resolveStudioEntryPatch('tv', {
+                cloudDiskless: false,
+                designStudioEnabled: false,
+                opendesignCloudEnabled: false,
+                gameStudioEnabled: false,
+                opentvCloudEnabled,
+                openAdsEnabled: false,
+              }),
+            )}
+          >
             {t('Create in Short Drama Studio')}
           </Button>
         )}

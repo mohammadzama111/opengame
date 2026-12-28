@@ -78,8 +78,8 @@ export function workspaceSwitchExitHref(href: string): string | null {
     const url = new URL(href, 'http://localhost');
     const path = url.pathname.replace(/\/+$/, '') || '/';
     if (/^\/agent\/.+/.test(path)) return '/agent';
-    if (/^\/design\/projects\/.+/.test(path)) return '/design';
-    if (/^\/editor\/.+/.test(path)) return '/motion';
+    if (/^\/(?:studios\/)?design\/projects\/.+/.test(path)) return '/studios/design';
+    if (/^\/editor\/.+/.test(path)) return '/studios/motion';
     if (/^\/assets\/.+/.test(path)) return '/assets';
     if (/^\/scenarios\/[^/]+\/.+/.test(path)) return '/scenarios';
     if (/^\/studios\/tv\/.+/.test(path)) return '/studios/tv';
@@ -87,7 +87,7 @@ export function workspaceSwitchExitHref(href: string): string | null {
       return '/studios/game';
     }
     if (url.searchParams.has('chat')) return '/agent';
-    if (url.searchParams.has('designProject')) return '/design';
+    if (url.searchParams.has('designProject')) return '/studios/design';
     if (url.searchParams.has('project') || /^#project\/.+/.test(url.hash)) return '/explore';
     return null;
   } catch {

@@ -137,6 +137,7 @@ it('requires a distinct gateway and a single exact public origin before translat
   const app = new Hono();
   installMergedSite(app, { ...config, TRUST_PROXY_HOPS: 3 });
   app.get('/motion', c => c.text('internal'));
+  app.get('/studios/motion', c => c.text('canonical-internal'));
   app.get('/studio/motion', c => c.text('untranslated'));
   for (const incoming of [
     { ...marker, host: legacy },
@@ -151,7 +152,7 @@ it('requires a distinct gateway and a single exact public origin before translat
     assert.equal(await (await app.request('/motion', { headers: incoming })).text(), 'internal');
   }
   for (const incoming of [headers, { ...marker, host: gateway.toUpperCase() + ':443' }]) {
-    assert.equal(await (await app.request('/studio/motion', { headers: incoming })).text(), 'internal');
+    assert.equal(await (await app.request('/studio/motion', { headers: incoming })).text(), 'canonical-internal');
   }
   for (const origin of [undefined, 'https://wrong.example.test', MERGED_ORIGIN + '/', MERGED_ORIGIN + ', ' + MERGED_ORIGIN]) {
     const incoming = new Headers({ host: gateway });

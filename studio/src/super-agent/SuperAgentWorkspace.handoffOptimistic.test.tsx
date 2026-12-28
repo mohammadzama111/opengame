@@ -8,6 +8,7 @@ import { consumeSuperAgentHandoff, queueSuperAgentHandoff } from '../motion/supe
 import { readWorkspacePage, shouldDeferSuperAgentHandoffAnnounce } from '../motion/workspacePageRouting';
 import { resetAgentRuntimesCacheForTest } from '../motion/useAgentRuntimes';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
+import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { clearSuperAgentCache } from './superAgentClient';
 import { resetLaunchHostAgentForTests } from './launchHost';
 import { loadExecutionTimelineComponent } from './executionTimelinePreload';
@@ -49,6 +50,7 @@ function createHarness(options?: {
   cloud?: boolean;
   delayRuntimes?: boolean;
   delayCreate?: boolean;
+  delayCompanionLookup?: boolean;
   noLocalAgents?: boolean;
   existingChats?: Record<string, SuperAgentChat>;
 }) {
@@ -63,6 +65,7 @@ function createHarness(options?: {
 
   const runtimesGate = options?.delayRuntimes ? deferred<void>() : null;
   const createDeferred = options?.delayCreate ? deferred<Response>() : null;
+  const companionLookupDeferred = options?.delayCompanionLookup ? deferred<Response>() : null;
   const createBodies: unknown[] = [];
 
   const pilotRuntimeResponse = () =>
@@ -167,6 +170,9 @@ function createHarness(options?: {
         return new Response('Not found', { status: 404 });
       }
       if (url.pathname.endsWith('/super-agent/chats') && method === 'GET') {
+        if (companionLookupDeferred && url.searchParams.get('gameId')) {
+          return companionLookupDeferred.promise;
+        }
         return Response.json({
           conversations: Object.values(options?.existingChats ?? {}).map(c => ({
             id: c.id,
@@ -181,6 +187,13 @@ function createHarness(options?: {
           })),
           externalTasks: [],
         });
+      }
+      if (
+        url.pathname.endsWith('/design/templates')
+        || url.pathname.endsWith('/design/design-systems')
+        || url.pathname.endsWith('/design/projects')
+      ) {
+        return Response.json([]);
       }
       if (url.pathname.endsWith('/resources')) {
         return Response.json({ items: [], counts: { all: 0 } });
@@ -200,6 +213,7 @@ function createHarness(options?: {
     act(() => root.unmount());
     container.remove();
     consumeSuperAgentHandoff();
+    setCloudFeatureOverridesForTest(null);
     setCloudAuthHint(null);
     setCachedCloudDisklessMode(null);
     clearSuperAgentCache();
@@ -211,7 +225,10 @@ function createHarness(options?: {
   const render = async (props: {
     active?: boolean;
     chatId?: string | null;
-    requestedMode?: 'game' | 'motion' | 'design' | null;
+    requestedMode?: 'game' | 'motion' | 'design' | 'tv' | null;
+    requestedDesignModule?: 'prototype' | 'deck' | 'document' | null;
+    requestedDesignProjectId?: string | null;
+    requestedTvCanvas?: { kind?: 'canvas' | 'interactive'; projectId: string; canvasId?: string; workspaceId?: string } | null;
   } = {}) => {
     await act(async () => {
       root.render(
@@ -220,6 +237,9 @@ function createHarness(options?: {
             active={props.active ?? true}
             chatId={props.chatId ?? null}
             requestedMode={props.requestedMode ?? null}
+            requestedDesignModule={props.requestedDesignModule ?? null}
+            requestedDesignProjectId={props.requestedDesignProjectId ?? null}
+            requestedTvCanvas={props.requestedTvCanvas ?? null}
             onChatIdChange={onChatIdChange}
             onOpenDesignProject={vi.fn()}
             onOpenMotionProject={vi.fn()}
@@ -239,6 +259,7 @@ function createHarness(options?: {
     createBodies,
     runtimesGate,
     createDeferred,
+    companionLookupDeferred,
     pilotRuntimeResponse,
     createdChat,
     render,
@@ -490,4 +511,154 @@ it('defers announce and preserves new-chat auto-send across active mode-landing 
   await harness.render({ active: true, chatId: serverChat.id, requestedMode: null });
   expect(harness.container.querySelector('.om-sa-home')).toBeNull();
   expect(harness.container.querySelector('.om-sa-stream-title')?.textContent).toContain('Motion search campaign');
+});
+
+it('defers announce and preserves new-chat auto-send when navigating from /studios/design or /studios/motion to /agent', async () => {
+  await loadExecutionTimelineComponent();
+  const designCloudHome = readWorkspacePage('', '', '/studios/design');
+  const motionStudioHome = readWorkspacePage('', '', '/studios/motion');
+  expect(
+    shouldDeferSuperAgentHandoffAnnounce({
+      page: designCloudHome,
+      templatesPage: false,
+      gameStudioEnabled: true,
+      designStudioEnabled: true,
+      opendesignCloudEnabled: true,
+      targetChatId: null,
+    }),
+  ).toBe(true);
+  expect(
+    shouldDeferSuperAgentHandoffAnnounce({
+      page: motionStudioHome,
+      templatesPage: false,
+      gameStudioEnabled: true,
+      targetChatId: null,
+    }),
+  ).toBe(true);
+
+  const harness = createHarness({ delayCreate: true });
+  await harness.render({ active: true, chatId: null, requestedMode: 'design', requestedDesignModule: 'prototype' });
+
+  queueSuperAgentHandoff(
+    {
+      prompt: 'Ask Super Agent from /studios/design Cmd+K search',
+      title: 'Design search handoff',
+      newChat: true,
+      autoSend: true,
+    },
+    { announce: false },
+  );
+  expect(harness.createBodies.length).toBe(0);
+
+  await harness.render({ active: true, chatId: null, requestedMode: null, requestedDesignModule: null });
+  expect(harness.container.querySelector('.om-sa-home')).toBeNull();
+  expect(harness.container.textContent).toContain('Ask Super Agent from /studios/design Cmd+K search');
+  expect(harness.container.querySelector('.om-sa-stream-title[data-pending="true"]')?.textContent).toContain('Design search handoff');
+
+  await vi.waitFor(() => expect(harness.createBodies.length).toBe(1));
+  const serverChat = harness.createdChat(harness.createBodies[0] as Record<string, unknown>);
+  await act(async () => {
+    harness.createDeferred!.resolve(Response.json({ conversation: serverChat, turnStarted: true }));
+  });
+  await vi.waitFor(() => expect(harness.onChatIdChange).toHaveBeenCalledWith(serverChat.id, true));
+});
+
+it('ignores late Design project companion lookup after a deferred handoff navigates to /agent', async () => {
+  await loadExecutionTimelineComponent();
+  setCloudFeatureOverridesForTest({ designStudio: true, opendesignCloud: true });
+  const harness = createHarness({ delayCompanionLookup: true });
+  await harness.render({
+    active: true,
+    chatId: null,
+    requestedMode: 'design',
+    requestedDesignModule: 'prototype',
+    requestedDesignProjectId: 'design-proj-race',
+  });
+
+  // While the Design project companion chat lookup is still pending, user launches a new task from search.
+  queueSuperAgentHandoff(
+    {
+      prompt: 'New task while design project is still loading',
+      title: 'Fresh search task',
+      newChat: true,
+      autoSend: true,
+    },
+    { announce: false },
+  );
+  await harness.render({
+    active: true,
+    chatId: null,
+    requestedMode: null,
+    requestedDesignModule: null,
+    requestedDesignProjectId: null,
+  });
+
+  await vi.waitFor(() => expect(harness.createBodies.length).toBe(1));
+  await vi.waitFor(() => expect(harness.onChatIdChange).toHaveBeenCalledWith('chat-created-1', true));
+  await harness.render({ active: true, chatId: 'chat-created-1', requestedMode: null });
+
+  // Stale Design project lookup resolves late with a linked chat: must NOT hijack away from chat-created-1.
+  await act(async () => {
+    harness.companionLookupDeferred!.resolve(
+      Response.json({
+        conversations: [makeChat({ id: 'chat-stale-design', title: 'Stale Design Chat' })],
+        externalTasks: [],
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(harness.createBodies.length).toBe(1);
+  expect(harness.onChatIdChange).toHaveBeenCalledTimes(1);
+  expect(harness.onChatIdChange).toHaveBeenCalledWith('chat-created-1', true);
+});
+
+it('ignores late TV canvas companion lookup after a deferred handoff navigates to /agent', async () => {
+  await loadExecutionTimelineComponent();
+  setCloudFeatureOverridesForTest({ opentvCloud: true });
+  const harness = createHarness({ delayCompanionLookup: true });
+  await harness.render({
+    active: true,
+    chatId: null,
+    requestedMode: 'tv',
+    requestedTvCanvas: { kind: 'canvas', projectId: 'tv-proj-race', canvasId: 'canvas-1', workspaceId: 'ws-1' },
+  });
+
+  // While the TV canvas companion chat lookup is still pending, user launches a new task from search.
+  queueSuperAgentHandoff(
+    {
+      prompt: 'New task while TV canvas is still loading',
+      title: 'Fresh TV search task',
+      newChat: true,
+      autoSend: true,
+    },
+    { announce: false },
+  );
+  await harness.render({
+    active: true,
+    chatId: null,
+    requestedMode: null,
+    requestedTvCanvas: null,
+  });
+
+  await vi.waitFor(() => expect(harness.createBodies.length).toBe(1));
+  await vi.waitFor(() => expect(harness.onChatIdChange).toHaveBeenCalledWith('chat-created-1', true));
+  await harness.render({ active: true, chatId: 'chat-created-1', requestedMode: null });
+
+  // Stale TV companion lookup resolves late with a linked chat: must NOT hijack away from chat-created-1.
+  await act(async () => {
+    harness.companionLookupDeferred!.resolve(
+      Response.json({
+        conversations: [makeChat({ id: 'chat-stale-tv', title: 'Stale TV Chat' })],
+        externalTasks: [],
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(harness.createBodies.length).toBe(1);
+  expect(harness.onChatIdChange).toHaveBeenCalledTimes(1);
+  expect(harness.onChatIdChange).toHaveBeenCalledWith('chat-created-1', true);
 });

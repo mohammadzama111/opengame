@@ -11,6 +11,7 @@ import type { GameCard } from '../../../shared/game-contract';
 import { fixture, deferred, prepareGalleryVideos, hoverCard } from './assetPageFixtures';
 import { gameApi } from './game/gameCatalogRuntime';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { workspaceSelectedAgentMode } from '../utils/workspaceHistory';
 import { clearPersistedStudioDraft, readPersistedStudioDrafts, savePersistedStudioDraft } from './authRecoveryStore';
 
 vi.mock('../i18n/I18n', () => ({ useI18n: () => ({ t: (text: string, values?: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (match, key) => String(values?.[key] ?? match)), formatDate: () => 'Nov 15' }) }));
@@ -1438,6 +1439,7 @@ it('hides the games row without games and offers Game Studio from the empty cate
   const url = new URL(location.href);
   expect(url.pathname).toBe('/studios/game');
   expect(url.searchParams.has('game')).toBe(false);
+  expect(workspaceSelectedAgentMode()).toBe('game');
 });
 
 it('keeps the empty studio canvas model aligned with composer selection on Codex-only text-to-image and multi-ref drafts', async () => {

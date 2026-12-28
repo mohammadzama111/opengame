@@ -19,7 +19,7 @@ import { editorProjectIdFromPath } from '../../../shared/spa-routes';
 import { apiUrl } from '../../../shared/api-paths';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
-import { workspaceHistoryIndex, writeWorkspaceHistory } from '../utils/workspaceHistory';
+import { workspaceHistoryIndex, workspaceSelectedAgentMode, writeWorkspaceHistory } from '../utils/workspaceHistory';
 import { observeStudioSavedAt } from '../utils/studioSaveState';
 import { preloadAllWorkspacePages } from '../router/lazyPages';
 import { resetBannerDismissal } from './campaignAttribution';
@@ -232,7 +232,7 @@ it('redirects legacy Phase 4a, 4b, and 4c query bookmarks to canonical semantic 
     ['/?page=assets&asset=a1&version=v1&embed=1#project/' + first, '/assets/a1', 'version=v1'],
     ['/?page=scenarios&category=campaign&embed=1', '/scenarios', 'category=campaign'],
     ['/?page=scenario&scenario=black-friday&mode=agent&embed=1', '/scenarios/black-friday', 'mode=agent'],
-    ['/?page=design&scene=deck&embed=1', '/design/deck', 'embed=1'],
+    ['/?page=design&scene=deck&embed=1', '/studios/design', 'scene=deck'],
     ['/?page=cinema&scene=text-to-video&embed=1', '/cinema/text-to-video', 'embed=1'],
     ['/?page=sound&home=1&embed=1', '/sound', 'embed=1'],
     ['/?page=audio&scene=sfx&embed=1', '/audio/sfx', 'embed=1'],
@@ -3044,7 +3044,7 @@ it('fills the video reproduction prompt on the creation home without switching m
 
 it('opens the Motion Studio starter with an empty draft', async () => {
   await openCreationStarter('motion');
-  expect(location.pathname + location.search).toBe('/agent?mode=motion');
+  expect(location.pathname + location.search).toBe('/studios/motion');
   expect(container.querySelector('.om-sa-stream[data-mode="motion"]')).not.toBeNull();
   expect(container.querySelector('.om-sa-composer-editor')?.textContent).toBe('');
 });
@@ -3073,7 +3073,7 @@ it('keeps the Motion composer and navigation history stable when switching scene
     expect(container.querySelector('.om-sa-motion-tab[aria-pressed="true"]')).toBe(tab);
     expect(container.querySelector('.om-sa-composer-editor')).toBe(editor);
   }
-  expect(location.pathname + location.search).toBe('/agent?mode=motion');
+  expect(location.pathname + location.search).toBe('/studios/motion');
   expect(workspaceHistoryIndex()).toBe(index);
   await openNewTaskFromSidebar();
   expect(workspaceHistoryIndex()).toBe(index + 1);
@@ -3460,4 +3460,230 @@ it('tracks visible workspace navigation and individual header and rail clicks', 
     expect.objectContaining({ area: 'workspace_rail', element: 'brand_logo', nav_target: 'home' }),
     expect.objectContaining({ area: 'workspace_rail', element: 'nav_media', nav_target: 'audio', position: 3 }),
   ]);
+});
+
+it('unifies Motion Studio, Design Studio, and Game Studio entries onto canonical /studios/* routes in OpenDesign Cloud mode', async () => {
+  setCachedCloudDisklessMode(true);
+  setCloudFeatureOverridesForTest({
+    designStudio: true,
+    opendesignCloud: true,
+    gameStudio: true,
+    opentvCloud: true,
+  });
+  const baseFetcher = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input: string, init?: RequestInit) => {
+    const { pathname } = new URL(input, location.origin);
+    if (
+      pathname.endsWith('/design/templates')
+      || pathname.endsWith('/design/design-systems')
+      || pathname.endsWith('/design/projects')
+    ) {
+      return Response.json([]);
+    }
+    return baseFetcher(input, init);
+  });
+  try {
+    // CreationHome Design Studio card routes to clean /studios/design with explicit selectedAgentMode.
+    history.replaceState(null, '', '/agent');
+    await mount();
+    await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-home [data-starter="design"]')!.click());
+    expect(location.pathname + location.search).toBe('/studios/design');
+    expect(workspaceSelectedAgentMode()).toBe('design');
+    expect(page().designScene).toBe('prototype');
+
+    // CreationHome Interactive Prototype card routes to clean /studios/design (no ?scene=).
+    await openNewTaskFromSidebar();
+    expect(location.pathname + location.search).toBe('/agent');
+    await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-home [data-starter="prototype"]')!.click());
+    expect(location.pathname + location.search).toBe('/studios/design');
+    expect(workspaceSelectedAgentMode()).toBe('design');
+
+    // Sidebar Design Studio click preserves /studios/design with selectedAgentMode='design'.
+    await openNewTaskFromSidebar();
+    await click('Design Studio');
+    expect(location.pathname + location.search).toBe('/studios/design');
+    expect(workspaceSelectedAgentMode()).toBe('design');
+
+    // Sidebar Motion Studio click routes to canonical /studios/motion with Super Agent Motion mode.
+    await openNewTaskFromSidebar();
+    await click('Motion Studio');
+    expect(location.pathname + location.search).toBe('/studios/motion');
+    expect(workspaceSelectedAgentMode()).toBe('motion');
+    expect(container.querySelector('.om-sa-stream[data-mode="motion"]')).not.toBeNull();
+
+    // From /studios/motion, navigating to Assets shows "Back to Motion Studio" and returns to /studios/motion.
+    await act(async () => {
+      const origin = location.href;
+      const index = workspaceHistoryIndex()!;
+      writeWorkspaceHistory(new URL('/assets/asset-motion-1', location.origin), false, {
+        page: { href: origin, index },
+        settings: null,
+        selectedAgentMode: null,
+      });
+    });
+    expect(location.pathname).toBe('/assets/asset-motion-1');
+    const backToMotionBtn = button('Back to Motion Studio');
+    expect(backToMotionBtn).toBeTruthy();
+    await act(async () => { backToMotionBtn.click(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(location.pathname + location.search).toBe('/studios/motion');
+
+    // Cloud sidebar Search "Design Studio" routes through canonical /studios/design entry.
+    await openNewTaskFromSidebar();
+    await chooseSidebarResult('Design Studio', 'Studios', 'Design Studio');
+    expect(location.pathname + location.search).toBe('/studios/design');
+    expect(workspaceSelectedAgentMode()).toBe('design');
+
+    // From /studios/design, navigating to Assets with page source shows "Back to Design Studio" and returns to /studios/design.
+    await act(async () => {
+      const origin = location.href;
+      const index = workspaceHistoryIndex()!;
+      writeWorkspaceHistory(new URL('/assets/asset-design-1', location.origin), false, {
+        page: { href: origin, index },
+        settings: null,
+        selectedAgentMode: null,
+      });
+    });
+    expect(location.pathname).toBe('/assets/asset-design-1');
+    const backBtn = button('Back to Design Studio');
+    expect(backBtn).toBeTruthy();
+    await act(async () => { backBtn.click(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(location.pathname + location.search).toBe('/studios/design');
+  } finally {
+    setCloudFeatureOverridesForTest(null);
+    setCachedCloudDisklessMode(null);
+  }
+});
+
+it('opens template preview overlay on /studios/motion?template=<slug> and returns to /studios/motion on close', async () => {
+  history.replaceState(null, '', '/studios/motion?template=product-promo');
+  await mount();
+  expect(container.querySelector('.om-sa-stream[data-mode="motion"]')).not.toBeNull();
+  const detail = container.querySelector<HTMLDialogElement>('dialog[aria-label="Template preview"]');
+  expect(detail?.open).toBe(true);
+  await click('Close template preview');
+  expect(location.pathname + location.search).toBe('/studios/motion');
+  expect(container.querySelector('.om-sa-stream[data-mode="motion"]')).not.toBeNull();
+});
+
+it('falls back cleanly when opendesignCloud is disabled across cloud and local search entries', async () => {
+  setCachedCloudDisklessMode(true);
+  setCloudFeatureOverridesForTest({
+    designStudio: true,
+    opendesignCloud: false,
+    gameStudio: true,
+  });
+  try {
+    history.replaceState(null, '', '/agent');
+    await mount();
+    await chooseSidebarResult('Design Studio', 'Studios', 'Design Studio');
+    expect(location.pathname + location.search).toBe('/agent?mode=design&scene=prototype');
+    expect(workspaceSelectedAgentMode()).toBe('design');
+
+    // Local WorkspaceSearchResults quick action ("Open Design Studio") also routes via chooseStudio.
+    setCachedCloudDisklessMode(false);
+    history.replaceState(null, '', '/agent');
+    await mount(1);
+    await chooseSidebarResult('Open Design Studio', 'Quick actions', 'Open Design Studio');
+    expect(location.pathname + location.search).toBe('/agent?mode=design&scene=prototype');
+    expect(workspaceSelectedAgentMode()).toBe('design');
+  } finally {
+    setCloudFeatureOverridesForTest(null);
+    setCachedCloudDisklessMode(null);
+  }
+});
+
+it('routes ModelHub Game Remix and Build to /studios/game in same-document mode with template and model seeds intact', async () => {
+  setCloudFeatureOverridesForTest({ gameStudio: true });
+  const baseFetcher = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input: string, init?: RequestInit) => {
+    const { pathname } = new URL(input, location.origin);
+    if (pathname.endsWith('/settings/agents')) {
+      return Response.json({
+        default: { agent: 'claude', model: 'default', reasoning: 'default' },
+        agents: [
+          {
+            id: 'claude',
+            label: 'Claude Code',
+            installed: true,
+            auth: 'authenticated',
+            models: [{ id: 'claude-fable-5-2', label: 'Claude Fable 5.2', default: false }],
+          },
+        ],
+      });
+    }
+    return baseFetcher(input, init);
+  });
+  try {
+    // Same-document mode: Remix lands on canonical /studios/game with explicit selectedAgentMode and seeds the game template into the composer.
+    history.replaceState(null, '', '/model-hub/fable-5-2');
+    await mount();
+    const remixBtn = () => container.querySelector<HTMLButtonElement>('.om-fable-game-tile-remix');
+    await waitForMount(remixBtn, 'Fable tile remix button');
+    const remixedTileTitle = remixBtn()!.closest('.om-fable-game-tile')?.querySelector('strong')?.textContent?.trim();
+    expect(remixedTileTitle).toBeTruthy();
+    await act(async () => remixBtn()!.click());
+    expect(location.pathname + location.search).toBe('/studios/game');
+    expect(workspaceSelectedAgentMode()).toBe('game');
+    await waitForMount(() => container.querySelector('.om-sa-composer-editor'), 'Game Studio composer');
+    expect(container.querySelector('.om-sa-composer-editor')?.textContent).toContain(remixedTileTitle!);
+    expect(container.querySelector('.om-sa-game-remix-chip')?.textContent).toContain(remixedTileTitle!);
+
+    // Same-document mode: Hero Build CTA lands on /studios/game and applies the Claude Fable 5.2 model selection seed.
+    history.replaceState(null, '', '/model-hub/fable-5-2');
+    await mount(1);
+    const buildBtn = () => [...container.querySelectorAll<HTMLButtonElement>('.om-fable-hero-actions button')]
+      .find(btn => /Fable 5\.2/i.test(btn.textContent ?? ''));
+    await waitForMount(buildBtn, 'Fable hero build button');
+    await act(async () => buildBtn()!.click());
+    expect(location.pathname + location.search).toBe('/studios/game');
+    expect(workspaceSelectedAgentMode()).toBe('game');
+    await waitForMount(
+      () => container.textContent?.includes('Claude Fable 5.2'),
+      'Fable 5.2 model selection applied in Game Studio',
+    );
+  } finally {
+    setCloudFeatureOverridesForTest(null);
+  }
+});
+
+it('preserves ModelHub Game Remix seed in-document on /agent?mode=game when standalone Game Shell is active', async () => {
+  setCloudFeatureOverridesForTest({ gameStudio: true });
+  const gameShellMeta = document.createElement('meta');
+  gameShellMeta.setAttribute('data-game-shell', '1');
+  document.head.append(gameShellMeta);
+  try {
+    history.replaceState(null, '', '/model-hub/fable-5-2');
+    await mount();
+    const remixBtn = () => container.querySelector<HTMLButtonElement>('.om-fable-game-tile-remix');
+    await waitForMount(remixBtn, 'Fable tile remix button (standalone shell)');
+    const remixedTileTitle = remixBtn()!.closest('.om-fable-game-tile')?.querySelector('strong')?.textContent?.trim();
+    expect(remixedTileTitle).toBeTruthy();
+    await act(async () => remixBtn()!.click());
+    expect(location.pathname + location.search).toBe('/agent?mode=game');
+    expect(workspaceSelectedAgentMode()).toBe('game');
+    await waitForMount(() => container.querySelector('.om-sa-composer-editor'), 'Game Agent composer (standalone shell)');
+    expect(container.querySelector('.om-sa-stream')?.getAttribute('data-mode')).toBe('game');
+    expect(container.querySelector('.om-sa-game-remix-chip')?.textContent).toContain(remixedTileTitle!);
+    expect(container.querySelector('.om-sa-composer-editor')?.textContent).toContain(remixedTileTitle!);
+  } finally {
+    gameShellMeta.remove();
+    setCloudFeatureOverridesForTest(null);
+  }
+});
+
+it('falls back to the image generator without selectedAgentMode when clicking CreationHome design cards with designStudio disabled', async () => {
+  setCachedCloudDisklessMode(true);
+  setCloudFeatureOverridesForTest({ designStudio: false, opendesignCloud: true, gameStudio: true });
+  try {
+    for (const starter of ['design', 'prototype'] as const) {
+      history.replaceState(null, '', '/agent');
+      await mount(starter === 'design' ? 0 : 1);
+      await act(async () => container.querySelector<HTMLButtonElement>(`.om-sa-home [data-starter="${starter}"]`)!.click());
+      expect(location.pathname).toBe('/create/text-to-image');
+      expect(workspaceSelectedAgentMode()).toBeNull();
+    }
+  } finally {
+    setCloudFeatureOverridesForTest(null);
+    setCachedCloudDisklessMode(null);
+  }
 });

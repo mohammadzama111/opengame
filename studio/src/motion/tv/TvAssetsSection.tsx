@@ -5,11 +5,14 @@ import { OPENTV_API_PREFIX, OPENTV_WORKSPACE_HEADER } from '../../../../packages
 import { rankSearchResults } from '../../../../shared/fuzzy-search';
 import { readValidTvWorkspaceId } from '../../../../shared/tv-studio-host';
 import { useI18n, type Translate } from '../../i18n/I18n';
+import { useCloudFeatureEnabled } from '../../utils/cloudFeatures';
 import { isKnownCloudGuest } from '../../utils/cloudRuntime';
 import { initializeWorkspaceHistory, workspaceHistoryIndex, writeWorkspaceHistory } from '../../utils/workspaceHistory';
 import { browserRequest } from '../diagnosticRequests';
+import { resolveStudioEntryPatch } from '../workspacePageRouting';
 import {
   formatRelativeTime,
+  navigateToStudioEntry,
   ProjectSkeletonGrid,
   useWorkspaceScopeVersion,
   type AssetCardSize,
@@ -64,13 +67,6 @@ export interface MyTvWorkspace {
   assets: TvMediaAssetCard[] | null;
   error: boolean;
   retry: () => void;
-}
-
-function openTvStudioHome() {
-  const target = new URL('/studios/tv', location.href);
-  initializeWorkspaceHistory();
-  const index = workspaceHistoryIndex();
-  writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
 }
 
 export function tvProjectUrl(projectId: string, canvasId?: string | null): string {
@@ -491,6 +487,7 @@ export function TvAssetsGrid({
   viewMode: AssetLibraryViewMode;
 }) {
   const { t } = useI18n();
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
   const covers = useMemo(() => buildProjectCoversMap(data.assets), [data.assets]);
 
   const shownProjects = useMemo(() => {
@@ -536,7 +533,20 @@ export function TvAssetsGrid({
             : t('No Short Drama projects yet')}
         </h2>
         {!query.trim() && visibilityFilter === 'all' && (
-          <Button size="sm" variant="primary" onClick={openTvStudioHome}>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => navigateToStudioEntry(
+              resolveStudioEntryPatch('tv', {
+                cloudDiskless: false,
+                designStudioEnabled: false,
+                opendesignCloudEnabled: false,
+                gameStudioEnabled: false,
+                opentvCloudEnabled,
+                openAdsEnabled: false,
+              }),
+            )}
+          >
             {t('Create in Short Drama Studio')}
           </Button>
         )}
