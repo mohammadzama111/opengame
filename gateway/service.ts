@@ -1530,8 +1530,8 @@ export class ModelGateway {
       const { status, accountProvider } = resolved;
       resolvedAccountPlan = resolved.resolvedAccountPlan;
       let model = resolved.model;
-      // Keep the resolved job's defaults and validation aligned with MCP capability discovery and dry runs.
-      if (model && entrySurface === 'mcp_capability_run') model = imageToolModel(model);
+      // All MCP generation tools share the defaults and validation advertised by discovery.
+      if (model && entrySurface.startsWith('mcp_')) model = imageToolModel(model);
       resolvedModel = model;
       if (input.mode !== undefined && !['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(input.mode)) failSubmit('INVALID_MODE', 'client_validation', 'Unsupported generation mode');
       if (input.mode && input.mode !== `text-to-${input.modality}` && !(input.modality === 'audio' && input.mode === 'text-to-speech')) failSubmit('INVALID_MODE', 'client_validation', 'Generation mode does not match modality');

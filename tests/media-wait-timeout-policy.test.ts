@@ -1761,11 +1761,17 @@ test('Raw Flare MCP submissions enforce dry-run quality choices before queuing a
   t.mock.method(gateway.account, 'readLocalSessionState', async () => ({ signedIn: true, identity: 'test-account' }));
   t.mock.method(gateway.account, 'mediaModels', async () => [model]);
   const api = makePhase1(store);
-  const raw = { model: model.id, modality: 'image', prompt: 'A mug' };
+  const raw = { model: model.id, modality: 'image', prompt: 'A mug' } as const;
   for (const flags of [{ dryRun: true }, { dryRun: false }, {}]) {
     await assert.rejects(dispatchKernelTool(api, 'opendesign_capability_run', {
       ...raw, ...flags, requestId: crypto.randomUUID(), parameters: { quality: 'high' },
     }), { code: 'OPTIONS_INVALID', message: /quality.*allowed: low, medium/ });
+  }
+  const surfaces = ['mcp_assets_use', 'mcp_media_use'] as const;
+  for (const entrySurface of surfaces) {
+    await assert.rejects(gateway.submit({
+      ...raw, parameters: { quality: 'high' },
+    }, undefined, { entrySurface }), { code: 'OPTIONS_INVALID', message: /quality.*allowed: low, medium/ });
   }
   assert.deepEqual(await gateway.listJobs(), []);
   await dispatchKernelTool(api, 'opendesign_capability_run', { ...raw, requestId: crypto.randomUUID() });
@@ -1773,6 +1779,11 @@ test('Raw Flare MCP submissions enforce dry-run quality choices before queuing a
   assert.equal(job.state, 'queued');
   assert.equal(job.model.defaults?.quality, undefined);
   assert.equal(job.parameters.quality, undefined);
+  for (const entrySurface of surfaces) {
+    const submitted = await gateway.submit(raw, undefined, { entrySurface });
+    assert.equal(submitted.model.defaults?.quality, undefined);
+    assert.equal(submitted.parameters.quality, undefined);
+  }
   await dispatchKernelTool(api, 'opendesign_capability_run', {
     ...raw, requestId: crypto.randomUUID(), parameters: { quality: 'medium' },
   });

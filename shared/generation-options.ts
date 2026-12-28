@@ -565,6 +565,7 @@ export function resolveGenerationParameters(model: Model, parameters: Record<str
   const hasInputImage = hasGenerationImage(input);
   const resolved = { ...modelDefaults(model), ...parameters };
   if (isOpenDesignMedia(model) && model.modality === 'image') {
+    // Reapply saved pair values only when they match the requested side in the active profile below.
     const sizing = ['size', 'output', 'aspect_ratio', 'resolution'];
     if (sizing.some(key => parameters[key] !== undefined)) {
       for (const key of sizing) if (parameters[key] === undefined) delete resolved[key];
@@ -673,11 +674,13 @@ export function resolveGenerationParameters(model: Model, parameters: Record<str
         }
       } else if (hasRatio) {
         const matching = imageProfiles.profiles.filter(p => p.aspect_ratio === resolved.aspect_ratio);
-        const preferred = matching.find(p => p.resolution === imageProfiles.default?.resolution) ?? matching[0];
+        const preferred = matching.find(p => p.resolution === model.defaults?.resolution)
+          ?? matching.find(p => p.resolution === imageProfiles.default?.resolution) ?? matching[0];
         if (preferred) resolved.resolution = preferred.resolution;
       } else if (hasResolution) {
         const matching = imageProfiles.profiles.filter(p => p.resolution === resolved.resolution);
-        const preferred = matching.find(p => p.aspect_ratio === imageProfiles.default?.aspect_ratio) ?? matching[0];
+        const preferred = matching.find(p => p.aspect_ratio === model.defaults?.aspect_ratio)
+          ?? matching.find(p => p.aspect_ratio === imageProfiles.default?.aspect_ratio) ?? matching[0];
         if (preferred) resolved.aspect_ratio = preferred.aspect_ratio;
       }
     } else if (!imageProfiles && (resolved.aspect_ratio !== undefined || resolved.resolution !== undefined)) {
