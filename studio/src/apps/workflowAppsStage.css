@@ -189,6 +189,23 @@
   color: var(--wa-strong);
 }
 
+/* Fit the sheet and its approval action in the visible stage before the details tray. */
+.od-wa-cinema-card:has(> .od-wa-render-button) {
+  flex: none;
+  max-height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.od-wa-cinema-card:has(> .od-wa-render-button) .od-wa-cinema-viewport {
+  min-height: 0;
+}
+
+.od-wa-cinema-card:has(> .od-wa-render-button) .od-wa-cast-img {
+  height: 100%;
+}
+
 .od-wa-stage .od-wa-render-button {
   height: auto;
   min-height: var(--motion-control);
