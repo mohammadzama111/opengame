@@ -91,6 +91,9 @@ export function mapChatToTurnResult(chat: SuperAgentChat): ChannelSuperAgentTurn
       previewUrl: art.previewUrl,
       downloadUrl: art.downloadUrl,
       mimeType: art.mimeType,
+      width: art.width,
+      height: art.height,
+      durationSec: art.durationSec,
     })),
     approvals: (chat.approvals ?? []).map((a) => ({
       id: a.id,
@@ -475,6 +478,10 @@ export function createCloudChannelBridgeMethods(deps: {
             url: art.url,
             previewUrl: art.previewUrl,
             downloadUrl: art.downloadUrl,
+            mimeType: art.mimeType,
+            width: art.width,
+            height: art.height,
+            durationSec: art.durationSec,
           })),
           approvals: (chat.approvals ?? []).map((a) => ({
             id: a.id,
