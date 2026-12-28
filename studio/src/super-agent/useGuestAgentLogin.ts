@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import type { GameCard } from '../../../shared/game-contract';
+import type { GuestDraftRestorePayload, resolveInstantSignInContext } from './instantStarterComposer';
+import type { InstantStarterHandoff } from './instantStarterPool';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import { useI18n } from '../i18n/I18n';
 import { trackV2ElementClicked } from '../motion/trackingV2';
 import type { useV2RouteContext } from '../router/V2RouteContext';
-import type { MotionGallerySelection, SuperAgentCreationModeId } from './ModeResourceShowcase';
-import type { ModeComposerOptions } from './ModeComposerControls';
-import type { resolvePickerStudioId } from './chatStudioId';
+import type { MotionGallerySelection } from './ModeResourceShowcase';
 import { getCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { getPrivateSwrIdentity } from '../motion/swrCache';
 import type { useAccountSummary } from '../motion/AccountSettings';
@@ -17,25 +16,19 @@ import { cancelledLoginReturn, confirmedOwner, logoutRevision, ownsDraft, ownsSe
 import { startAccountLogin } from '../motion/accountLogin';
 import { currentReturnToPath, matchesAuthReturnPath } from '../motion/authRecoveryStore';
 import { hasEntitlementModalListeners, openEntitlementModal } from '../motion/entitlementModalBus';
-import { newTrackingId, send as sendMotionReport } from '../motion/reporting';
+import { send as sendMotionReport } from '../motion/reporting';
 
 // A cloud guest's draft, kept across the sign-in page round trip started from the send button (OPEND-6277 / OPEND-6439 / OPEND-6463).
 const GUEST_SEND_DRAFT_KEY = 'om:sa-guest-send-draft';
-type GuestSendDraft = {
+export type GuestSendDraft = GuestDraftRestorePayload<MotionGallerySelection> & {
+  hiddenInstructions?: string;
+  supportsChoiceCard?: boolean;
   sendTicket?: string;
   owner?: DraftOwner;
   revision?: string | null;
   reviewOwner?: boolean;
   /** An unsent draft kept only for a page refresh. It restores text and never authorizes a send. */
   refresh?: { identity: string | null; revision: string | null };
-  text: string;
-  example: boolean;
-  gameTemplate: GameCard | null;
-  projectStarterId?: string;
-  motionGallery?: MotionGallerySelection;
-  modeId?: SuperAgentCreationModeId | null;
-  modeOptions?: ModeComposerOptions;
-  appliedMoneyDefaultPortrait?: boolean;
   returnTo?: string;
   savedAt?: number;
 };
@@ -137,7 +130,8 @@ export function readAgentDraft(
 
 interface GuestLoginOptions {
   getDraft: () => GuestSendDraft;
-  pickerStudioId: ReturnType<typeof resolvePickerStudioId>;
+  resolveSignIn: (pickerEntryId?: string, handoff?: InstantStarterHandoff) => ReturnType<typeof resolveInstantSignInContext>;
+  applyRestoredGuestDraft: (saved: GuestSendDraft) => void;
   routeCtx: ReturnType<typeof useV2RouteContext>;
   guestDraftIdentity: string;
   resourceIdentity: string;
@@ -156,7 +150,7 @@ interface GuestLoginOptions {
 }
 
 export function useGuestAgentLogin({
-  getDraft, pickerStudioId, routeCtx, guestDraftIdentity, resourceIdentity, uploadState,
+  getDraft, resolveSignIn, applyRestoredGuestDraft, routeCtx, guestDraftIdentity, resourceIdentity, uploadState,
   incompleteUploads, hasAttachments, active, mountedRef, activeRef, sendVersion, effectiveScopeKey,
   isHomeComposer, cloudGuest, notifyUnsent, cloneUrl,
 }: GuestLoginOptions) {
@@ -165,6 +159,8 @@ export function useGuestAgentLogin({
   const [pendingSend, setPendingSend] = useState<{
     owner: SendOwner; identity: string; returnTo: string; requestId: string; resources: string; savedAt: number;
   } | null>(null);
+  const cloudGuestRef = useRef(cloudGuest);
+  cloudGuestRef.current = cloudGuest;
   const guestSignInIntentRef = useRef<string | null>(null);
   const guestDraftIdentityRef = useRef(guestDraftIdentity);
   guestDraftIdentityRef.current = guestDraftIdentity;
@@ -198,16 +194,14 @@ export function useGuestAgentLogin({
     window.addEventListener('pagehide', onPageHide);
     return () => window.removeEventListener('pagehide', onPageHide);
   }, [active, cloudGuest]);
-  async function startSignInToSend(pickerEntryId?: string) {
+  async function startSignInToSend(pickerEntryId?: string, handoff?: InstantStarterHandoff) {
     const snapshot = getDraft();
-    const { text, gameTemplate } = snapshot;
-    const hookId = pickerEntryId ? 'model_picker_upgrade' : 'studio_generate';
-    const entryId = pickerEntryId ?? newTrackingId();
-    const studioId = pickerEntryId ? pickerStudioId : snapshot.modeId === 'game' ? 'game' : undefined;
-    const mediaDraft = snapshot.modeId === 'image' || snapshot.modeId === 'audio'
-      || snapshot.modeId === 'motion' || snapshot.modeId === 'media'
-      || (snapshot.modeId === 'design' && snapshot.modeOptions?.designFormat === 'image');
-    if (!pickerEntryId) {
+    const {
+      resolvedInstantHandoff, instantTracking, instantTrackingAlreadyReported, effectiveDraftText: text,
+      effectiveGameTemplate: gameTemplate, instantTemplateAttachment, effectiveModeIdForDraft,
+      effectiveModeOptionsForDraft, hookId, entryId, studioId, mediaDraft, modalAttribution,
+    } = resolveSignIn(pickerEntryId, handoff);
+    if (!pickerEntryId && !instantTrackingAlreadyReported) {
       sendMotionReport('ui_click', {
         page_name: 'creative_studio',
         area: studioId ? 'game_composer' : 'asset_create',
@@ -221,8 +215,16 @@ export function useGuestAgentLogin({
         area: 'composer', element: 'sign_in', hook_id: 'onboarding_signin', entry_id: entryId,
       }, { studio: studioId ?? 'super_agent', workType: studioId === 'game' ? 'game' : 'none' });
     }
-    const draft = { ...snapshot, returnTo: currentReturnToPath(), savedAt: Date.now() };
-    const hasSavedDraft = Boolean(draft.text.trim() || draft.gameTemplate || draft.projectStarterId || cloneUrl);
+    const draft = {
+      ...snapshot, text, gameTemplate, modeId: effectiveModeIdForDraft,
+      ...(instantTemplateAttachment ? { templateAttachment: instantTemplateAttachment } : {}),
+      ...(resolvedInstantHandoff ? { example: false, instantHandoffRestore: true } : {}),
+      ...(resolvedInstantHandoff?.contextInstructions ? { hiddenInstructions: resolvedInstantHandoff.contextInstructions } : {}),
+      ...(resolvedInstantHandoff?.supportsChoiceCard ? { supportsChoiceCard: true } : {}),
+      ...(snapshot.modeOptions || gameTemplate || resolvedInstantHandoff?.projectTemplate ? { modeOptions: effectiveModeOptionsForDraft } : {}),
+      returnTo: currentReturnToPath(), savedAt: Date.now(),
+    };
+    const hasSavedDraft = Boolean(draft.text.trim() || draft.gameTemplate || draft.templateAttachment || draft.projectStarterId || cloneUrl);
     const serializedDraft = JSON.stringify(draft);
     const storageFailed = () => {
       notifyUnsent(t('Could not save your draft. Keep this page open and try again.'));
@@ -239,8 +241,16 @@ export function useGuestAgentLogin({
       guestSignInIntentRef.current = entryId;
       const isCurrentDraft = () => mountedRef.current && activeRef.current
         && guestSignInIntentRef.current === entryId && guestDraftIdentityRef.current === guestDraftIdentity;
-      const agentSend = hostedPopupApi && !pickerEntryId && isHomeComposer && !gameTemplate && text.trim();
+      const agentSend = hostedPopupApi && !pickerEntryId && !resolvedInstantHandoff && isHomeComposer && !gameTemplate && text.trim();
       const initialOwner = getPrivateSwrIdentity();
+      const clearSavedDraft = () => {
+        try {
+          const saved = readStorage('session', GUEST_SEND_DRAFT_KEY);
+          if (saved !== null && (saved === serializedDraft || JSON.parse(saved)?.refresh)) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
+        } catch {
+          console.warn('[auth] Could not clear the Agent draft after sign-in.');
+        }
+      };
       saveRefreshDraft();
       openEntitlementModal({
         mode: 'guest',
@@ -248,7 +258,16 @@ export function useGuestAgentLogin({
         entryId,
         ...(pickerEntryId ? { signInClickTracked: true, preferPopup: true } : mediaDraft ? { preferPopup: true } : {}),
         returnTo: currentReturnToPath(),
-        ...(studioId ? { attribution: { studioId } } : {}),
+        ...(modalAttribution ? { attribution: modalAttribution } : {}),
+        ...(resolvedInstantHandoff ? {
+          onAuthSuccess: () => {
+            if (!mountedRef.current || !activeRef.current || guestSignInIntentRef.current !== entryId) return;
+            guestSignInIntentRef.current = null;
+            if (cloudGuestRef.current) { saveRedirectDraft(); return; }
+            clearSavedDraft();
+            applyRestoredGuestDraft(draft);
+          },
+        } : {}),
         onAgentLogin: agentSend ? account => {
           if (!isCurrentDraft() || !matchesAuthReturnPath(draft.returnTo)) return false;
           guestSignInIntentRef.current = null;
@@ -283,12 +302,7 @@ export function useGuestAgentLogin({
         },
         onAuthCancel: () => {
           if (guestSignInIntentRef.current === entryId) guestSignInIntentRef.current = null;
-          try {
-            const saved = readStorage('session', GUEST_SEND_DRAFT_KEY);
-            if (saved !== null && (saved === serializedDraft || JSON.parse(saved)?.refresh)) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
-          } catch {
-            console.warn('[auth] Could not clear the cancelled Agent draft.');
-          }
+          clearSavedDraft();
         },
       });
       return;
@@ -296,7 +310,10 @@ export function useGuestAgentLogin({
     saveRedirectDraft();
     setStartingSignIn(true);
     try {
-      await startAccountLogin({ hookId, entryId, ...(studioId ? { studioId } : {}) });
+      await startAccountLogin({
+        hookId, entryId, ...(studioId ? { studioId } : {}),
+        ...(instantTracking?.workType && instantTracking.workType !== 'none' ? { workType: instantTracking.workType } : {}),
+      });
     } catch {
       const message = t('Could not update account');
       notifyUnsent(message);
