@@ -677,9 +677,9 @@ export function RouteViewport({
             hasProject={Boolean(projectId)}
             active={assetsOpen && !settings && !templatesPage}
             onKeepAliveStateChange={setAssetsRetained}
-            routeId={page.assetId}
-            routeVersion={page.assetVersion}
+            routeId={page.assetId} routeVersion={page.assetVersion}
             onAssetRoute={selectAssetRoute}
+            onOpenStudio={openStudioFromPage}
             requestedTab={libraryTabRequest}
             onOpenBrandKit={brandKitEnabled ? openLibraryBrandKit : undefined}
             backLabel={fromSuperAgent ? t('Back to {studio}', { studio: 'Super Agent' }) : undefined}

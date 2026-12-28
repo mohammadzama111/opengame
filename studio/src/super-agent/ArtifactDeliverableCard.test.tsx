@@ -1238,7 +1238,7 @@ describe('ArtifactDeliverableCard', () => {
     container.remove();
   });
 
-  it('aligns OpenDesign Cloud card export menu with top-right CloudExportMenu (HTML, ZIP, PDF, Print/Vector PDF, PPTX)', async () => {
+  it('aligns OpenDesign Cloud card export menu with top-right CloudExportMenu (HTML, ZIP, PNG, JPG, PDF, Print/Vector PDF, PPTX)', async () => {
     setCachedCloudDisklessMode(true);
     setCloudFeatureOverridesForTest({ opendesignCloud: true });
 
@@ -1254,13 +1254,7 @@ describe('ArtifactDeliverableCard', () => {
     };
     const { container: deckContainer, root: deckRoot } = renderCard(deckArtifact);
     const deckMenu = await openDesignExportMenu(deckContainer);
-    expect(deckMenu.items.map(item => item.textContent?.trim())).toEqual([
-      'Export HTML',
-      'Export ZIP',
-      'Export PDF',
-      'Print / Vector PDF',
-      'Export PPTX',
-    ]);
+    expect(deckMenu.items.map(item => item.textContent?.trim())).toEqual(['Export HTML', 'Export ZIP', 'Export PNG', 'Export JPG', 'Export PDF', 'Print / Vector PDF', 'Export PPTX']);
     const deckPptx = deckMenu.items.find(item => item.dataset.testid === 'card-cloud-export-pptx')!;
     expect(deckPptx.getAttribute('aria-disabled')).not.toBe('true');
     act(() => deckRoot.unmount());
@@ -1291,13 +1285,7 @@ describe('ArtifactDeliverableCard', () => {
     const { container: webContainer, root: webRoot } = renderCard(webArtifact);
     const webMenu = await openDesignExportMenu(webContainer);
     await flush();
-    expect(webMenu.items.map(item => item.textContent?.trim())).toEqual([
-      'Export HTML',
-      'Export ZIP',
-      'Export PDF',
-      'Print / Vector PDF',
-      'Export PPTX',
-    ]);
+    expect(webMenu.items.map(item => item.textContent?.trim())).toEqual(['Export HTML', 'Export ZIP', 'Export PNG', 'Export JPG', 'Export PDF', 'Print / Vector PDF', 'Export PPTX']);
     const webPptx = webMenu.items.find(item => item.dataset.testid === 'card-cloud-export-pptx')!;
     expect(webPptx.getAttribute('aria-disabled')).toBe('true');
     expect(readProjectFileText).toHaveBeenCalledWith('d-od-web', 'index.html', expect.objectContaining({ signal: expect.any(AbortSignal) }));

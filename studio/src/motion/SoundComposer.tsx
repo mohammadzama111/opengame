@@ -744,6 +744,17 @@ export function SoundComposer({
                 guestLocked={cloudGuestSubmit}
                 onLockedModelClick={() => {
                   const entryId = tracking.newTrackingId();
+                  trackV2ElementClicked(
+                    {
+                      page: 'studio',
+                      scene: 'audio',
+                      area: 'entitlement_gate',
+                      element: cloudGuestSubmit ? 'sign_in' : 'upgrade',
+                      hook_id: 'model_switcher_gate',
+                      entry_id: entryId,
+                    },
+                    v2SoundCtx,
+                  );
                   openModelPickerPricing({
                     locale,
                     entryId,

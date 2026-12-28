@@ -6,6 +6,7 @@ import { normalizeHookId } from '../../../../tracking/v2/contract';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { useV2RouteContext } from '../../router/V2RouteContext';
+import { publicUrl } from '../../utils/publicBase';
 import { useAccountSummary } from '../AccountSettings';
 import { useOptionalWorkspaceChrome } from '../WorkspaceChromeContext';
 import { newCampaignEntryId } from '../campaignAttribution';
@@ -109,7 +110,7 @@ export function SignupGrantRescueHint({
     } else if (chrome?.openFreeImageStudio) {
       chrome.openFreeImageStudio(defaultModelId);
     } else if (typeof window !== 'undefined') {
-      window.location.assign('/create/text-to-image');
+      window.location.assign(publicUrl('/create/text-to-image'));
     }
   }
 

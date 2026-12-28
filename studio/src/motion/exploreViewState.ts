@@ -42,15 +42,12 @@ export function focusReturnTarget(target: ReturnFocusTarget | null): void {
   element?.focus({ preventScroll: true });
 }
 
-export function useExploreShelfFilters(
+export function useExploreTemplateFilter(
   viewStateRef: RefObject<ExploreViewState> | undefined,
   initialTemplateCollection?: TemplateCollection | null,
 ) {
   const [templateFilter, setTemplateFilterState] = useState<ExploreTemplateFilter>(
     () => initialTemplateCollection ?? viewStateRef?.current.templateFilter ?? 'all',
-  );
-  const [skillFilter, setSkillFilterState] = useState<SkillCategory | 'all'>(
-    () => viewStateRef?.current.skillFilter ?? 'all',
   );
 
   const setTemplateFilter = useCallback((next: ExploreTemplateFilter) => {
@@ -58,12 +55,20 @@ export function useExploreShelfFilters(
     setTemplateFilterState(next);
   }, [viewStateRef]);
 
+  return [templateFilter, setTemplateFilter] as const;
+}
+
+export function useExploreSkillFilter(viewStateRef: RefObject<ExploreViewState> | undefined) {
+  const [skillFilter, setSkillFilterState] = useState<SkillCategory | 'all'>(
+    () => viewStateRef?.current.skillFilter ?? 'all',
+  );
+
   const setSkillFilter = useCallback((next: SkillCategory | 'all') => {
     if (viewStateRef) viewStateRef.current.skillFilter = next;
     setSkillFilterState(next);
   }, [viewStateRef]);
 
-  return { templateFilter, setTemplateFilter, skillFilter, setSkillFilter };
+  return [skillFilter, setSkillFilter] as const;
 }
 
 export function useExploreScrollRestore(

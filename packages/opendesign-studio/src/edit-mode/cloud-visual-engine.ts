@@ -9,13 +9,19 @@
  */
 
 import { ownerRelativeAssetPath } from '../components/file-viewer-preview-assets';
+import {
+  applyExtendedVisualStyles,
+  readExtendedVisualStyles,
+  type CloudVisualExtendedPatch,
+  type CloudVisualExtendedStyles,
+} from './cloud-visual-styles';
 
 export const MAX_VISUAL_HISTORY_STEPS = 50;
 export const VISUAL_COALESCE_WINDOW_MS = 1500;
 export const MAX_STAGED_VISUAL_IMAGE_BYTES = 5 * 1024 * 1024;
 export const VISUAL_OUTLINE_ATTR = 'data-od-visual-outline';
 
-export interface CloudVisualStyles {
+export interface CloudVisualStyles extends CloudVisualExtendedStyles {
   color: string;
   backgroundColor: string;
   fontSize: string;
@@ -49,7 +55,7 @@ export interface CloudVisualSelectedElement {
   rect: { x: number; y: number; width: number; height: number };
 }
 
-export interface CloudVisualPatch {
+export interface CloudVisualPatch extends CloudVisualExtendedPatch {
   text?: string;
   imageSrc?: string;
   imageAlt?: string;
@@ -153,17 +159,9 @@ export function pushVisualSnapshot(
   };
 }
 
-export function canUndoVisualHistory(history: CloudVisualHistory): boolean {
-  return history.past.length > 0;
-}
-
-export function canRedoVisualHistory(history: CloudVisualHistory): boolean {
-  return history.future.length > 0;
-}
-
-export function isVisualHistoryDirty(history: CloudVisualHistory): boolean {
-  return history.present !== history.baseHtml;
-}
+export function canUndoVisualHistory(history: CloudVisualHistory): boolean { return history.past.length > 0; }
+export function canRedoVisualHistory(history: CloudVisualHistory): boolean { return history.future.length > 0; }
+export function isVisualHistoryDirty(history: CloudVisualHistory): boolean { return history.present !== history.baseHtml; }
 
 export function undoVisualHistory(history: CloudVisualHistory): CloudVisualHistory {
   if (history.past.length === 0) return history;
@@ -245,11 +243,8 @@ let cssValidationNode: HTMLElement | null = null;
 /** Test whether the browser/jsdom CSSOM accepts `value` for a given style property (empty clears it). */
 export function isCssPropertyValueAccepted(prop: CloudVisualStyleProp, value: string): boolean {
   const trimmed = value.trim();
-  if (!trimmed) return true;
-  if (typeof document === 'undefined') return true;
-  if (!cssValidationNode) {
-    cssValidationNode = document.createElement('div');
-  }
+  if (!trimmed || typeof document === 'undefined') return true;
+  if (!cssValidationNode) cssValidationNode = document.createElement('div');
   const style = cssValidationNode.style;
   style[prop] = '';
   style[prop] = trimmed;
@@ -277,17 +272,12 @@ export function formatVisualColorInput(value: string | undefined): string {
   if (!value) return '';
   const v = value.trim();
   if (!v) return '';
-  if (v.toLowerCase() === 'transparent' || /^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0(?:\.0+)?\s*\)$/i.test(v)) {
-    return 'transparent';
-  }
+  if (v.toLowerCase() === 'transparent' || /^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0(?:\.0+)?\s*\)$/i.test(v)) return 'transparent';
   return cssColorToHex(v, '') || v;
 }
 
 function escapeCssIdentifier(value: string): string {
-  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
-    return CSS.escape(value);
-  }
-  return value.replace(/([^\w-])/g, '\\$1');
+  return typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(value) : value.replace(/([^\w-])/g, '\\$1');
 }
 
 function hasUniqueElementId(el: Element, doc: Document): boolean {
@@ -522,6 +512,7 @@ export function describeVisualElement(
       margin: htmlEl.style.margin || cs?.margin || '',
       borderRadius: htmlEl.style.borderRadius || cs?.borderRadius || '',
       opacity: htmlEl.style.opacity || cs?.opacity || '',
+      ...readExtendedVisualStyles(htmlEl, cs),
     },
     rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
   };
@@ -591,14 +582,16 @@ export function applyVisualPatchToElement(
   if (patch.margin !== undefined) htmlEl.style.margin = patch.margin;
   if (patch.borderRadius !== undefined) htmlEl.style.borderRadius = patch.borderRadius;
   if (patch.opacity !== undefined) htmlEl.style.opacity = patch.opacity;
-
+  applyExtendedVisualStyles(htmlEl, patch);
   return true;
 }
 
 function serializeDocument(doc: Document, originalHtml: string): string {
-  doc
-    .querySelectorAll(`[${VISUAL_OUTLINE_ATTR}], [data-om-hover], [data-om-visual-outline]`)
-    .forEach(node => node.remove());
+  doc.querySelectorAll(`[${VISUAL_OUTLINE_ATTR}], [data-om-hover], [data-om-visual-outline]`).forEach(n => n.remove());
+  doc.querySelectorAll('[data-od-inline-editing]').forEach(n => {
+    n.removeAttribute('data-od-inline-editing');
+    n.removeAttribute('contenteditable');
+  });
   const doctypeMatch = /^\s*(<!doctype\b[^>]*>)/i.exec(originalHtml);
   const doctype = doctypeMatch ? `${doctypeMatch[1]}\n` : '<!DOCTYPE html>\n';
   return `${doctype}${doc.documentElement.outerHTML}`;

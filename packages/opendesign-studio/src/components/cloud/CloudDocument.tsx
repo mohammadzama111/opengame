@@ -43,6 +43,7 @@ import {
   type CloudVisualSelectedElement,
   type StagedCloudVisualAsset,
 } from '../../edit-mode/cloud-visual-engine';
+import { handleCanvasInlineDblClick, type CanvasInlineTextSession } from '../../edit-mode/cloud-inline-text';
 import { useI18n } from '../../i18n';
 import {
   DesignCloudApiError,
@@ -155,6 +156,7 @@ interface CloudPreviewHandle {
   getScrollY(): number;
   getIframe(): HTMLIFrameElement | null;
   getStaticSrcDoc(): string | undefined;
+  stopInlineEdit(): void;
 }
 
 function toCommentTarget(path: string, el: CloudVisualSelectedElement): PreviewCommentTarget {
@@ -201,6 +203,7 @@ export function CloudDocument(props: Props) {
   const [visual, setVisual] = useState(false);
   const [selected, setSelected] = useState<CloudVisualSelectedElement | null>(null);
   const [propertiesHidden, setPropertiesHidden] = useState(false);
+  const [focusTextSeq, setFocusTextSeq] = useState(0);
   const [attempt, retry] = useState(0);
   const [stagedAssets, setStagedAssets] = useState<Map<string, StagedCloudVisualAsset>>(() => new Map());
 
@@ -256,6 +259,8 @@ export function CloudDocument(props: Props) {
   stagedAssetsRef.current = stagedAssets;
   const latestTextRef = useRef(text);
   latestTextRef.current = text;
+  const hasUnsavedChangesRef = useRef(state.hasUnsavedChanges);
+  hasUnsavedChangesRef.current = state.hasUnsavedChanges;
   const activePathRef = useRef(path);
   activePathRef.current = path;
 
@@ -405,6 +410,7 @@ export function CloudDocument(props: Props) {
   ) => {
     if (!writable || saving || agentBusy) return false;
     if (!overwrite && hasConflict) return false;
+    previewRef.current?.stopInlineEdit();
     if (html && !hasVisibleBodyContent(content)) {
       const promptMessage = locale === 'zh-CN'
         ? '当前保存后页面正文将没有任何可见内容，确认继续保存吗？'
@@ -474,74 +480,52 @@ export function CloudDocument(props: Props) {
     const targetSelector = options?.target?.selector ?? selected?.selector;
     const targetElementId = options?.target ? options.target.elementId : selected?.elementId;
     if (!targetSelector) return;
-
-    const { html: nextHtml, applied } = applyVisualPatchToHtml(
-      history.present,
-      targetSelector,
-      patch,
-      targetElementId,
-    );
+    const { html: nextHtml, applied } = applyVisualPatchToHtml(history.present, targetSelector, patch, targetElementId);
     if (!applied) return;
     const nextHistory = pushVisualSnapshot(history, nextHtml, { coalesceKey: options?.coalesceKey });
-    setHistory(nextHistory);
-    setText(nextHtml);
-    setVisual(true);
-    setError('');
+    setHistory(nextHistory); setText(nextHtml); setVisual(true); setError('');
     controller.setDirty(isVisualHistoryDirty(nextHistory));
-
-    // Apply directly to the live iframe DOM at 60fps without reloading srcDoc.
-    const liveResult = previewRef.current?.applyLivePatch(targetSelector, targetElementId, patch)
-      ?? { applied: false, element: null };
+    if (options?.skipLiveDom) {
+      if (selected?.selector === targetSelector && selected?.elementId === targetElementId && patch.text !== undefined) {
+        const compact = patch.text.replace(/\s+/g, ' ').trim();
+        setSelected(prev => (prev ? { ...prev, text: patch.text!, label: compact ? compact.slice(0, 48) : prev.tagName } : null));
+        setPanelSyncVersion(n => n + 1);
+      }
+      return;
+    }
+    const liveResult = previewRef.current?.applyLivePatch(targetSelector, targetElementId, patch) ?? { applied: false, element: null };
     if (!liveResult.applied) {
-      setRestoreScrollY(previewRef.current?.getScrollY());
-      setPreviewMarkup(nextHtml);
-      setPreviewReloadSeq(n => n + 1);
+      setRestoreScrollY(previewRef.current?.getScrollY()); setPreviewMarkup(nextHtml); setPreviewReloadSeq(n => n + 1);
     }
-
-    const editingCurrentSelection = selected?.selector === targetSelector
-      && selected?.elementId === targetElementId;
-    if (!editingCurrentSelection) return;
-
-    if (patch.delete) {
-      setSelected(null);
-      setPanelSyncVersion(n => n + 1);
-      return;
-    }
-    if (liveResult.element) {
-      setSelected(withCleanImageSrc(liveResult.element, nextHtml));
-      return;
-    }
+    if (selected?.selector !== targetSelector || selected?.elementId !== targetElementId) return;
+    if (patch.delete) { setSelected(null); setPanelSyncVersion(n => n + 1); return; }
+    if (liveResult.element) { setSelected(withCleanImageSrc(liveResult.element, nextHtml)); return; }
     setSelected(prev => (prev ? inspectElementInHtml(nextHtml, prev) ?? prev : null));
   }, [writable, saving, agentBusy, selected, history, controller, withCleanImageSrc]);
 
   const handleUndo = useCallback(() => {
     if (!writable || saving || agentBusy || !history || !canUndoVisualHistory(history)) return;
+    previewRef.current?.stopInlineEdit();
     const nextHistory = undoVisualHistory(history);
-    setHistory(nextHistory);
-    setText(nextHistory.present);
-    setRestoreScrollY(previewRef.current?.getScrollY());
-    setPreviewMarkup(nextHistory.present);
-    setPreviewReloadSeq(n => n + 1);
-    setPanelSyncVersion(n => n + 1);
+    setHistory(nextHistory); setText(nextHistory.present); setRestoreScrollY(previewRef.current?.getScrollY());
+    setPreviewMarkup(nextHistory.present); setPreviewReloadSeq(n => n + 1); setPanelSyncVersion(n => n + 1);
     controller.setDirty(isVisualHistoryDirty(nextHistory));
     setSelected(prev => inspectElementInHtml(nextHistory.present, prev));
   }, [writable, saving, agentBusy, history, controller]);
 
   const handleRedo = useCallback(() => {
     if (!writable || saving || agentBusy || !history || !canRedoVisualHistory(history)) return;
+    previewRef.current?.stopInlineEdit();
     const nextHistory = redoVisualHistory(history);
-    setHistory(nextHistory);
-    setText(nextHistory.present);
-    setRestoreScrollY(previewRef.current?.getScrollY());
-    setPreviewMarkup(nextHistory.present);
-    setPreviewReloadSeq(n => n + 1);
-    setPanelSyncVersion(n => n + 1);
+    setHistory(nextHistory); setText(nextHistory.present); setRestoreScrollY(previewRef.current?.getScrollY());
+    setPreviewMarkup(nextHistory.present); setPreviewReloadSeq(n => n + 1); setPanelSyncVersion(n => n + 1);
     controller.setDirty(isVisualHistoryDirty(nextHistory));
     setSelected(prev => inspectElementInHtml(nextHistory.present, prev));
   }, [writable, saving, agentBusy, history, controller]);
 
   const handleDiscard = useCallback(() => {
     if (saving) return;
+    previewRef.current?.stopInlineEdit();
     stagedAssetsRef.current = new Map();
     setStagedAssets(stagedAssetsRef.current);
     controller.setDirty(false);
@@ -1236,24 +1220,21 @@ export function CloudDocument(props: Props) {
               </div>
             )}
             <CloudPreview
-              ref={previewRef}
-              {...props}
-              interactivePreview={interactivePreview}
-              slideCount={slideCount}
+              ref={previewRef} {...props}
+              interactivePreview={interactivePreview} slideCount={slideCount}
               onStepSlide={showStaticSlideNav ? stepStaticSlide : undefined}
-              visualEdit={visualEditing}
-              inspect={interactiveElementPick && !submittingAnnotation}
-              fileComments={fileComments}
+              visualEdit={visualEditing} canInlineEdit={visualEditing && writable && !saving && !agentBusy}
+              inspect={interactiveElementPick && !submittingAnnotation} fileComments={fileComments}
               markup={markdown ? wrapMarkdownDocument(previewContent, path) : previewContent}
-              reloadSeq={previewReloadSeq}
-              stagedAssets={stagedAssets}
-              getStagedAsset={getStagedAsset}
+              reloadSeq={previewReloadSeq} stagedAssets={stagedAssets} getStagedAsset={getStagedAsset}
               selectedSelector={focusedComment ? undefined : selected?.selector}
-              selectedElementId={selected?.elementId}
-              restoreScrollY={restoreScrollY}
-              onSyncPreviewMarkup={syncPreviewMarkupToLatest}
-              onShortcut={handleVisualShortcut}
+              selectedElementId={selected?.elementId} restoreScrollY={restoreScrollY}
+              onSyncPreviewMarkup={syncPreviewMarkupToLatest} onShortcut={handleVisualShortcut}
               onPinsLayout={handlePinsLayout}
+              onInlineText={(selector, elementId, nextText) => handleApplyVisualPatch(
+                { text: nextText }, { coalesceKey: `${selector}:text`, target: { selector, elementId }, skipLiveDom: true },
+              )}
+              onFocusPanelText={() => { setPropertiesHidden(false); setFocusTextSeq(n => n + 1); }}
               onSelect={(element, fromHydration) => {
                 setSelected(withCleanImageSrc(element));
                 setPanelSyncVersion(n => n + 1);
@@ -1267,29 +1248,18 @@ export function CloudDocument(props: Props) {
             {visualEditing && !propertiesHidden && (
               <div className={styles.visualLayer}>
                 <CloudVisualEditPanel
-                  selected={selected}
-                  onClose={() => setPropertiesHidden(true)}
-                  syncVersion={panelSyncVersion}
-                  writable={writable}
-                  dirty={state.hasUnsavedChanges}
-                  canUndo={canUndoVisualHistory(history)}
-                  canRedo={canRedoVisualHistory(history)}
-                  saving={saving}
-                  conflict={hasConflict}
-                  busy={Boolean(state.busy)}
-                  agentBusy={agentBusy}
+                  selected={selected} focusTextSeq={focusTextSeq} onClose={() => setPropertiesHidden(true)}
+                  syncVersion={panelSyncVersion} writable={writable} dirty={state.hasUnsavedChanges}
+                  canUndo={canUndoVisualHistory(history)} canRedo={canRedoVisualHistory(history)}
+                  saving={saving} conflict={hasConflict} busy={Boolean(state.busy)} agentBusy={agentBusy}
                   onPreviewColor={patch => {
-                    // Dragging previews only in the iframe. Commit one undo step on release.
                     if (selected && writable && !saving && !agentBusy) {
                       previewRef.current?.applyLivePatch(selected.selector, selected.elementId, patch);
                     }
                   }}
-                  onApplyPatch={handleApplyVisualPatch}
-                  onUploadImage={handleUploadImage}
-                  onUndo={handleUndo}
-                  onRedo={handleRedo}
+                  onApplyPatch={handleApplyVisualPatch} onUploadImage={handleUploadImage}
+                  onUndo={handleUndo} onRedo={handleRedo} onDiscard={handleDiscard}
                   onSave={overwrite => void save(text, true, overwrite)}
-                  onDiscard={handleDiscard}
                 />
               </div>
             )}
@@ -1409,14 +1379,17 @@ export function CloudDocument(props: Props) {
               </form>
             )}
           </div>
+        ) : toolbar?.CodeEditor ? (
+          <toolbar.CodeEditor
+            value={text} filePath={path} readOnly={!writable || saving || agentBusy}
+            ariaLabel={t('fileViewer.source')}
+            onChange={next => { setSelected(null); edit(next, false); }}
+            onSave={() => { if (hasUnsavedChangesRef.current && latestTextRef.current !== undefined) void save(latestTextRef.current, false); }}
+          />
         ) : (
           <textarea
-            className={styles.source}
-            dir="ltr"
-            spellCheck={false}
-            aria-label={t('fileViewer.source')}
-            value={text}
-            readOnly={!writable || saving || agentBusy}
+            className={styles.source} dir="ltr" spellCheck={false} aria-label={t('fileViewer.source')}
+            value={text} readOnly={!writable || saving || agentBusy}
             onChange={event => { setSelected(null); edit(event.target.value, false); }}
             onKeyDown={event => {
               if ((event.ctrlKey || event.metaKey) && event.key === 's') {
@@ -1469,6 +1442,7 @@ interface CloudPreviewProps extends Props {
   slideCount: number;
   onStepSlide?: (delta: number) => void;
   visualEdit: boolean;
+  canInlineEdit?: boolean;
   markup: string;
   reloadSeq: number;
   fileComments: DesignCommentRecord[];
@@ -1480,6 +1454,8 @@ interface CloudPreviewProps extends Props {
   onSyncPreviewMarkup: () => void;
   onShortcut: (action: VisualShortcutAction) => void;
   onPinsLayout: (pins: CanvasPinLayout[], brokenIds: Set<string>) => void;
+  onInlineText?: (selector: string, elementId: string | undefined, nextText: string) => void;
+  onFocusPanelText?: () => void;
   onSelect: (target: CloudVisualSelectedElement, fromHydration?: boolean) => void;
 }
 
@@ -1505,9 +1481,10 @@ function positionOutline(box: HTMLDivElement | null, target: Element | null) {
 
 const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function CloudPreview(
   {
-    interactivePreview, visualEdit, markup, cloud, reloadSeq, fileComments, stagedAssets, getStagedAsset, controller, manifest, versionId,
-    path, inspect, speakerNotes, slideCount, onStepSlide, selectedSelector, selectedElementId, restoreScrollY,
-    onSyncPreviewMarkup, onShortcut, onModeEscape, onPinsLayout, onSelect,
+    interactivePreview, visualEdit, canInlineEdit = false, markup, cloud, reloadSeq, fileComments, stagedAssets,
+    getStagedAsset, controller, manifest, versionId, path, inspect, speakerNotes, slideCount, onStepSlide,
+    selectedSelector, selectedElementId, restoreScrollY, onSyncPreviewMarkup, onShortcut, onModeEscape,
+    onPinsLayout, onInlineText, onFocusPanelText, onSelect,
   },
   ref,
 ) {
@@ -1517,35 +1494,27 @@ const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function 
   const selectBoxRef = useRef<HTMLDivElement | null>(null);
   const selectedElRef = useRef<Element | null>(null);
   const locatedElRef = useRef<Element | null>(null);
+  const inlineEditRef = useRef<CanvasInlineTextSession | null>(null);
   const pendingLocateRef = useRef<CloudLocateRequest | null>(null);
   const cleanupListenersRef = useRef<(() => void) | null>(null);
   const lastPinsSignatureRef = useRef('');
 
-  const onSelectRef = useRef(onSelect);
-  onSelectRef.current = onSelect;
-  const onModeEscapeRef = useRef(onModeEscape);
-  onModeEscapeRef.current = onModeEscape;
-  const onShortcutRef = useRef(onShortcut);
-  onShortcutRef.current = onShortcut;
-  const onSyncPreviewMarkupRef = useRef(onSyncPreviewMarkup);
-  onSyncPreviewMarkupRef.current = onSyncPreviewMarkup;
-  const onPinsLayoutRef = useRef(onPinsLayout);
-  onPinsLayoutRef.current = onPinsLayout;
-  const fileCommentsRef = useRef(fileComments);
-  fileCommentsRef.current = fileComments;
-  const inspectRef = useRef(inspect);
-  inspectRef.current = inspect;
-  const pathRef = useRef(path);
-  pathRef.current = path;
+  const onSelectRef = useRef(onSelect); onSelectRef.current = onSelect;
+  const onModeEscapeRef = useRef(onModeEscape); onModeEscapeRef.current = onModeEscape;
+  const onShortcutRef = useRef(onShortcut); onShortcutRef.current = onShortcut;
+  const onSyncPreviewMarkupRef = useRef(onSyncPreviewMarkup); onSyncPreviewMarkupRef.current = onSyncPreviewMarkup;
+  const onPinsLayoutRef = useRef(onPinsLayout); onPinsLayoutRef.current = onPinsLayout;
+  const onInlineTextRef = useRef(onInlineText); onInlineTextRef.current = onInlineText;
+  const onFocusPanelTextRef = useRef(onFocusPanelText); onFocusPanelTextRef.current = onFocusPanelText;
+  const canInlineEditRef = useRef(canInlineEdit); canInlineEditRef.current = canInlineEdit;
+  const fileCommentsRef = useRef(fileComments); fileCommentsRef.current = fileComments;
+  const inspectRef = useRef(inspect); inspectRef.current = inspect;
+  const pathRef = useRef(path); pathRef.current = path;
   const activeSlideIndex = slideCount > 0 ? Math.max(0, Math.min(speakerNotes?.slideIndex ?? 0, slideCount - 1)) : 0;
-  const activeSlideIndexRef = useRef(activeSlideIndex);
-  activeSlideIndexRef.current = activeSlideIndex;
-  const slideCountRef = useRef(slideCount);
-  slideCountRef.current = slideCount;
-  const onSlideIndexChangeRef = useRef(speakerNotes?.onSlideIndexChange);
-  onSlideIndexChangeRef.current = speakerNotes?.onSlideIndexChange;
-  const onStepSlideRef = useRef(onStepSlide);
-  onStepSlideRef.current = onStepSlide;
+  const activeSlideIndexRef = useRef(activeSlideIndex); activeSlideIndexRef.current = activeSlideIndex;
+  const slideCountRef = useRef(slideCount); slideCountRef.current = slideCount;
+  const onSlideIndexChangeRef = useRef(speakerNotes?.onSlideIndexChange); onSlideIndexChangeRef.current = speakerNotes?.onSlideIndexChange;
+  const onStepSlideRef = useRef(onStepSlide); onStepSlideRef.current = onStepSlide;
 
   const paths = useMemo(() => new Set(manifest.map(item => item.path)), [manifest]);
   const effectivePaths = useMemo(() => {
@@ -1608,9 +1577,14 @@ const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function 
   const lastReadyRef = useRef<{ scope: string; srcDoc: string } | null>(null);
 
   useEffect(() => () => {
+    inlineEditRef.current?.stop();
+    inlineEditRef.current = null;
     cleanupListenersRef.current?.();
     cleanupListenersRef.current = null;
   }, []);
+  useEffect(() => {
+    if (!canInlineEdit) { inlineEditRef.current?.stop(); inlineEditRef.current = null; }
+  }, [canInlineEdit]);
 
   const recomputePins = useCallback((doc: Document | null | undefined) => {
     if (!doc || doc.URL !== 'about:srcdoc') return;
@@ -1879,12 +1853,9 @@ const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function 
       if (!doc || doc.URL !== 'about:srcdoc') return 0;
       return iframeRef.current?.contentWindow?.scrollY ?? 0;
     },
-    getIframe() {
-      return iframeRef.current;
-    },
-    getStaticSrcDoc() {
-      return staticSrcDocRef.current;
-    },
+    getIframe() { return iframeRef.current; },
+    getStaticSrcDoc() { return staticSrcDocRef.current; },
+    stopInlineEdit() { inlineEditRef.current?.stop(); inlineEditRef.current = null; },
   }), [resolveLiveImageSrc, recomputePins, applyLocateInDoc]);
 
   // Hide outlines when leaving inspect/element-pick mode and restore when re-entering.
@@ -2022,6 +1993,8 @@ const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function 
         const iframe = event.currentTarget;
         const doc = iframe.contentDocument;
         if (!doc || doc.URL !== 'about:srcdoc') return;
+        inlineEditRef.current?.stop();
+        inlineEditRef.current = null;
         cleanupListenersRef.current?.();
         cleanupListenersRef.current = null;
         hoverBoxRef.current = null;
@@ -2115,31 +2088,29 @@ const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function 
 
         doc.onmousemove = move => {
           if (!inspectRef.current) return;
-          const raw = move.target as Element | null;
-          const target = normalizeVisualTarget(raw);
-          if (!target || target === doc.body || target === doc.documentElement || isVisualOutlineNode(target)) {
+          const target = normalizeVisualTarget(move.target as Element | null);
+          if (!target || target === doc.body || target === doc.documentElement
+            || isVisualOutlineNode(target) || inlineEditRef.current?.target === target) {
             positionOutline(hoverBoxRef.current, null);
             return;
           }
           ensureOutlines(doc);
           positionOutline(hoverBoxRef.current, target);
         };
-        doc.onmouseleave = () => {
-          positionOutline(hoverBoxRef.current, null);
-        };
+        doc.onmouseleave = () => { positionOutline(hoverBoxRef.current, null); };
         doc.onclick = click => {
-          // Always block link navigation inside the sandboxed srcdoc preview so the iframe
-          // cannot escape `about:srcdoc` into same-origin host routes.
+          if (inlineEditRef.current) {
+            if (inlineEditRef.current.target.contains(click.target as Node | null)) return;
+            inlineEditRef.current.stop();
+            inlineEditRef.current = null;
+          }
+          // Block link navigation inside the sandboxed srcdoc preview so the iframe stays on about:srcdoc.
           click.preventDefault();
           if (!inspectRef.current) {
-            if (locatedElRef.current) {
-              locatedElRef.current = null;
-              positionOutline(selectBoxRef.current, null);
-            }
+            if (locatedElRef.current) { locatedElRef.current = null; positionOutline(selectBoxRef.current, null); }
             return;
           }
-          const raw = click.target as Element | null;
-          const target = normalizeVisualTarget(raw);
+          const target = normalizeVisualTarget(click.target as Element | null);
           if (!target || target === doc.body || target === doc.documentElement || !doc.body.contains(target)) return;
           selectedElRef.current = target;
           locatedElRef.current = null;
@@ -2148,6 +2119,19 @@ const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function 
           const described = describeVisualElement(target, doc);
           if (described) onSelectRef.current(described, false);
         };
+        doc.ondblclick = dbl => handleCanvasInlineDblClick({
+          event: dbl, doc, canInlineEdit: canInlineEditRef.current, inspect: inspectRef.current,
+          selectBox: selectBoxRef.current, hoverBox: hoverBoxRef.current, currentSession: inlineEditRef.current,
+          onSelectElement: (target, described) => {
+            selectedElRef.current = target; locatedElRef.current = null;
+            ensureOutlines(doc); positionOutline(selectBoxRef.current, target); onSelectRef.current(described, false);
+          },
+          onFocusPanelText: () => onFocusPanelTextRef.current?.(),
+          onLiveText: (sel, id, next) => onInlineTextRef.current?.(sel, id, next),
+          onSyncOutline: el => positionOutline(selectBoxRef.current, el),
+          onSaveShortcut: () => onShortcutRef.current('save'),
+          onSessionChange: session => { inlineEditRef.current = session; },
+        });
       }}
     />
   );

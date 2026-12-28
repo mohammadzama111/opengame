@@ -12,22 +12,25 @@ import {
   formatRelativeTime,
   ProjectSkeletonGrid,
   useWorkspaceScopeVersion,
+  type AssetCardSize,
   type AssetLibraryViewMode,
   type AssetVisibilityFilter,
   type StudioProjectCardActions,
   type StudioProjectSelection,
 } from '../StudioProjectsSection';
 import {
+  buildProjectMenuCallbacks,
   ProjectCardCaption,
   ProjectCardMoreMenu,
   ProjectCoverVisibilityBadge,
-  ProjectCreatorMeta,
+  ProjectListRowShell,
+  ProjectSelectableTileShell,
   type ProjectOwnerFallback,
 } from '../ProjectCardPrimitives';
 import { getPrivateSwrIdentity, subscribePrivateCacheInvalidation } from '../swrCache';
 import '../assets.css';
 import '../studioProjects.css';
-import { RiArrowRightSLine, RiCheckLine, RiGroupLine, RiLockLine, RiMovieLine } from 'open-design-ui/icons';
+import { RiArrowRightSLine, RiMovieLine } from 'open-design-ui/icons';
 
 export interface TvProjectCard {
   id: string;
@@ -70,12 +73,16 @@ function openTvStudioHome() {
   writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
 }
 
-function openTvProject(projectId: string, canvasId?: string | null) {
+export function tvProjectUrl(projectId: string, canvasId?: string | null): string {
   const cleanProject = encodeURIComponent(projectId);
   const path = canvasId
     ? `/studios/tv/projects/${cleanProject}/canvas/${encodeURIComponent(canvasId)}`
     : `/studios/tv/projects/${cleanProject}/canvas`;
-  const target = new URL(path, location.href);
+  return new URL(path, location.href).href;
+}
+
+function openTvProject(projectId: string, canvasId?: string | null) {
+  const target = new URL(tvProjectUrl(projectId, canvasId), location.href);
   initializeWorkspaceHistory();
   const index = workspaceHistoryIndex();
   writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
@@ -280,23 +287,40 @@ export function useMyTvWorkspace(
   };
 }
 
-function buildProjectCoverMap(assets: readonly TvMediaAssetCard[] | null): Map<string, TvMediaAssetCard> {
-  const covers = new Map<string, TvMediaAssetCard>();
+function buildProjectCoversMap(assets: readonly TvMediaAssetCard[] | null): Map<string, TvMediaAssetCard[]> {
+  const covers = new Map<string, TvMediaAssetCard[]>();
   if (!assets) return covers;
+  const mediaByProject = new Map<string, TvMediaAssetCard[]>();
   for (const asset of assets) {
     if ((asset.kind !== 'image' && asset.kind !== 'video') || !(asset.previewUrl || asset.url)) continue;
-    const existing = covers.get(asset.projectId);
-    // Prefer image cover over video cover when available.
-    if (!existing || (existing.kind !== 'image' && asset.kind === 'image')) {
-      covers.set(asset.projectId, asset);
-    }
+    const list = mediaByProject.get(asset.projectId);
+    if (list) list.push(asset);
+    else mediaByProject.set(asset.projectId, [asset]);
+  }
+  for (const [projectId, list] of mediaByProject) {
+    const ordered = [...list].sort((a, b) => {
+      const aImg = a.kind === 'image' ? 0 : 1;
+      const bImg = b.kind === 'image' ? 0 : 1;
+      if (aImg !== bImg) return aImg - bImg;
+      return parseTimestamp(b.createdAt) - parseTimestamp(a.createdAt);
+    });
+    covers.set(projectId, ordered.slice(0, 3));
   }
   return covers;
 }
 
+function TvCoverMedia({ item, className }: { item: TvMediaAssetCard; className?: string }) {
+  const src = item.previewUrl || item.url;
+  if (!src) return null;
+  if (item.kind === 'image') {
+    return <img src={src} alt="" className={className ?? 'om-asset-tv-thumb'} loading="lazy" decoding="async" />;
+  }
+  return <video src={src} className={className ?? 'om-asset-tv-thumb'} muted playsInline preload="metadata" />;
+}
+
 function TvProjectTile({
   project,
-  cover,
+  covers = [],
   isTeamWorkspace,
   readOnly = false,
   currentUser,
@@ -305,7 +329,7 @@ function TvProjectTile({
   t,
 }: {
   project: TvProjectCard;
-  cover?: TvMediaAssetCard;
+  covers?: TvMediaAssetCard[];
   isTeamWorkspace: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
@@ -315,48 +339,40 @@ function TvProjectTile({
 }) {
   const timeLabel = formatRelativeTime(project.updatedAt ?? project.createdAt, t);
   const typeLabel = tvKindLabel(project.kind, t);
-  const coverSrc = cover?.previewUrl || cover?.url;
   const canManage = !readOnly && (isTeamWorkspace ? project.isOwner !== false : true);
+  const canSelect = !readOnly;
   const selecting = Boolean(selection?.active);
-  const canSelect = selecting && canManage;
-  const isSelected = canSelect && Boolean(selection?.isSelected(project.id));
+  const isSelected = selecting && canSelect && Boolean(selection?.isSelected(project.id));
+  const collageCount = Math.min(3, covers.length);
 
   return (
-    <div
-      className="om-asset-tile om-card"
-      data-project-card=""
-      data-selectable={selecting ? 'true' : undefined}
-      data-selected={isSelected ? 'true' : undefined}
-      data-select-disabled={selecting && !canManage ? 'true' : undefined}
-    >
-      <Button
-        variant="plain"
-        className="om-nav-item om-asset-open"
-        disabled={selecting && !canManage}
-        aria-pressed={canSelect ? isSelected : undefined}
-        onClick={() => {
-          if (selecting) {
-            if (canSelect) selection?.onToggle(project.id);
-            return;
-          }
-          openTvProject(project.id);
-        }}
-      >
+    <ProjectSelectableTileShell
+      selecting={selecting}
+      canManage={canManage}
+      canSelect={canSelect}
+      isSelected={isSelected}
+      onOpen={() => openTvProject(project.id, project.activeCanvasId)}
+      onToggle={() => selection?.onToggle(project.id)}
+      onQuickToggle={selection?.onQuickToggle ? () => selection.onQuickToggle!(project.id) : undefined}
+      preview={
         <span className="om-asset-preview om-media-surface" data-kind="tv">
-          {coverSrc && cover?.kind === 'image' ? (
-            <img src={coverSrc} alt="" className="om-asset-tv-thumb" loading="lazy" decoding="async" />
-          ) : coverSrc && cover?.kind === 'video' ? (
-            <video src={coverSrc} className="om-asset-tv-thumb" muted playsInline preload="metadata" />
+          {collageCount >= 2 ? (
+            <span className="om-tv-collage" data-count={collageCount} aria-hidden="true">
+              {covers.slice(0, 3).map((item, idx) => (
+                <span key={item.assetId} className={idx === 0 ? 'om-tv-collage-cell is-primary' : 'om-tv-collage-cell'}>
+                  <TvCoverMedia item={item} className="om-asset-tv-thumb om-tv-collage-media" />
+                </span>
+              ))}
+            </span>
+          ) : collageCount === 1 ? (
+            <TvCoverMedia item={covers[0]} />
           ) : (
             <RiMovieLine size={30} />
           )}
           <ProjectCoverVisibilityBadge visibility={project.visibility} isTeamWorkspace={isTeamWorkspace} />
         </span>
-        {canSelect && (
-          <span className="om-asset-select-check" data-checked={isSelected || undefined} aria-hidden="true">
-            {isSelected && <RiCheckLine size={13} />}
-          </span>
-        )}
+      }
+      caption={
         <ProjectCardCaption
           title={project.title}
           ownerName={project.ownerName}
@@ -367,32 +383,26 @@ function TvProjectTile({
           timeLabel={timeLabel}
           typePill={`# ${typeLabel}`}
         />
-      </Button>
-      {!selecting && canManage && actions && (
+      }
+      menu={actions ? (
         <ProjectCardMoreMenu
           visibility={project.visibility}
           isTeamWorkspace={isTeamWorkspace}
-          canToggleVisibility={Boolean(actions.onToggleVisibility)}
-          canRename={Boolean(actions.onRename)}
-          canDelete={Boolean(actions.onDelete)}
-          callbacks={{
-            onToggleVisibility: actions.onToggleVisibility
-              ? next => actions.onToggleVisibility!(project, next)
-              : undefined,
-            onRename: actions.onRename ? () => actions.onRename!(project) : undefined,
-            onDelete: actions.onDelete ? () => actions.onDelete!(project) : undefined,
-            deleteKind: 'delete',
-            busy: actions.busyId === project.id,
-          }}
+          canToggleVisibility={canManage && Boolean(actions.onToggleVisibility)}
+          canRename={canManage && Boolean(actions.onEdit || actions.onRename)}
+          canDelete={canManage && Boolean(actions.onDelete)}
+          callbacks={buildProjectMenuCallbacks(project, actions, 'delete')}
         />
-      )}
-    </div>
+      ) : undefined}
+    />
   );
 }
 
 /** Shelf row inside the host `/assets` "All" tab showing recent TV Studio projects. */
 export function TvProjectsRow({
   data,
+  query = '',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
@@ -401,6 +411,8 @@ export function TvProjectsRow({
   onViewAll,
 }: {
   data: MyTvWorkspace;
+  query?: string;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
@@ -409,13 +421,19 @@ export function TvProjectsRow({
   onViewAll: () => void;
 }) {
   const { t } = useI18n();
-  const covers = useMemo(() => buildProjectCoverMap(data.assets), [data.assets]);
-  const items = useMemo(
-    () => [...(data.projects ?? [])]
-      .sort((a, b) => parseTimestamp(b.updatedAt ?? b.createdAt) - parseTimestamp(a.updatedAt ?? a.createdAt))
-      .slice(0, 5),
-    [data.projects],
-  );
+  const covers = useMemo(() => buildProjectCoversMap(data.assets), [data.assets]);
+  const items = useMemo(() => {
+    const base = data.projects ?? [];
+    const matched = query.trim()
+      ? rankSearchResults(base, query, project => ({
+          id: project.id,
+          title: project.title,
+          subtitle: tvKindLabel(project.kind, t),
+          tags: [project.kind ?? 'tv'],
+        })).map(entry => entry.item)
+      : [...base].sort((a, b) => parseTimestamp(b.updatedAt ?? b.createdAt) - parseTimestamp(a.updatedAt ?? a.createdAt));
+    return matched.slice(0, 5);
+  }, [data.projects, query, t]);
   if (!items.length) return null;
   const heading = t('Short Drama projects');
   return (
@@ -427,12 +445,12 @@ export function TvProjectsRow({
           <RiArrowRightSLine size={14} />
         </Button>
       </header>
-      <div className="om-asset-grid">
+      <div className="om-asset-grid" data-card-size={cardSize}>
         {items.map(project => (
           <TvProjectTile
             key={project.id}
             project={project}
-            cover={covers.get(project.id)}
+            covers={covers.get(project.id)}
             isTeamWorkspace={isTeamWorkspace}
             readOnly={readOnly}
             currentUser={currentUser}
@@ -451,25 +469,29 @@ export function TvAssetsGrid({
   data,
   query,
   visibilityFilter = 'all',
+  cardSize = 'md',
   isTeamWorkspace = false,
   readOnly = false,
   currentUser,
   actions,
+  selection,
   sort,
   viewMode,
 }: {
   data: MyTvWorkspace;
   query: string;
   visibilityFilter?: AssetVisibilityFilter;
+  cardSize?: AssetCardSize;
   isTeamWorkspace?: boolean;
   readOnly?: boolean;
   currentUser?: ProjectOwnerFallback | null;
   actions?: StudioProjectCardActions<TvProjectCard>;
+  selection?: StudioProjectSelection;
   sort: string;
   viewMode: AssetLibraryViewMode;
 }) {
   const { t } = useI18n();
-  const covers = useMemo(() => buildProjectCoverMap(data.assets), [data.assets]);
+  const covers = useMemo(() => buildProjectCoversMap(data.assets), [data.assets]);
 
   const shownProjects = useMemo(() => {
     const base = (data.projects ?? []).filter(project => {
@@ -502,6 +524,8 @@ export function TvAssetsGrid({
   }
   if (!data.projects) return <ProjectSkeletonGrid previewKind="tv" />;
 
+  const projectsHeading = t('Short Drama projects');
+
   if (shownProjects.length === 0) {
     return (
       <div className="om-empty om-asset-empty">
@@ -520,61 +544,45 @@ export function TvAssetsGrid({
     );
   }
 
-  const projectsHeading = t('Short Drama projects');
-
   if (viewMode === 'list') {
+    const selecting = Boolean(selection?.active);
     return (
       <div className="om-asset-list" role="list" aria-label={projectsHeading}>
         {shownProjects.map(project => {
-          const timeLabel = formatRelativeTime(project.updatedAt ?? project.createdAt, t);
-          const typeLabel = tvKindLabel(project.kind, t);
-          const isTeamItem = project.visibility === 'team';
           const canManage = !readOnly && (isTeamWorkspace ? project.isOwner !== false : true);
+          const projectCovers = covers.get(project.id) ?? [];
           return (
-            <div key={project.id} className="om-asset-list-row om-card" role="listitem">
-              <Button variant="plain" className="om-nav-item om-asset-list-open" onClick={() => openTvProject(project.id)}>
-                <span className="om-asset-list-thumb om-media-surface">
-                  <RiMovieLine size={18} />
-                </span>
-                <span className="om-asset-list-main">
-                  <strong title={project.title}>{project.title}</strong>
-                  <ProjectCreatorMeta
-                    ownerName={project.ownerName}
-                    ownerAvatarUrl={project.ownerAvatarUrl}
-                    isOwner={project.isOwner}
-                    currentUser={currentUser}
-                    fallbackLabel={t('Short Drama Studio')}
-                    timeLabel={timeLabel}
-                  />
-                </span>
-                {isTeamWorkspace && (
-                  <span className="om-asset-visibility-pill">
-                    {isTeamItem ? <RiGroupLine size={12} /> : <RiLockLine size={12} />}
-                    {isTeamItem ? t('Team') : t('Private')}
-                  </span>
-                )}
-                <span className="om-asset-type-pill">{`# ${typeLabel}`}</span>
-              </Button>
-              {canManage && actions && (
+            <ProjectListRowShell
+              key={project.id}
+              title={project.title}
+              thumb={projectCovers[0] ? <TvCoverMedia item={projectCovers[0]} /> : <RiMovieLine size={18} />}
+              ownerName={project.ownerName}
+              ownerAvatarUrl={project.ownerAvatarUrl}
+              isOwner={project.isOwner}
+              currentUser={currentUser}
+              fallbackLabel={t('Short Drama Studio')}
+              timeLabel={formatRelativeTime(project.updatedAt ?? project.createdAt, t)}
+              visibility={project.visibility}
+              isTeamWorkspace={isTeamWorkspace}
+              typePill={`# ${tvKindLabel(project.kind, t)}`}
+              selecting={selecting}
+              canManage={canManage}
+              canSelect={!readOnly}
+              isSelected={selecting && !readOnly && Boolean(selection?.isSelected(project.id))}
+              onToggle={() => selection?.onToggle(project.id)}
+              onOpen={() => openTvProject(project.id, project.activeCanvasId)}
+              menu={actions ? (
                 <ProjectCardMoreMenu
+                  variant="list"
                   visibility={project.visibility}
                   isTeamWorkspace={isTeamWorkspace}
-                  canToggleVisibility={Boolean(actions.onToggleVisibility)}
-                  canRename={Boolean(actions.onRename)}
-                  canDelete={Boolean(actions.onDelete)}
-                  variant="list"
-                  callbacks={{
-                    onToggleVisibility: actions.onToggleVisibility
-                      ? next => actions.onToggleVisibility!(project, next)
-                      : undefined,
-                    onRename: actions.onRename ? () => actions.onRename!(project) : undefined,
-                    onDelete: actions.onDelete ? () => actions.onDelete!(project) : undefined,
-                    deleteKind: 'delete',
-                    busy: actions.busyId === project.id,
-                  }}
+                  canToggleVisibility={canManage && Boolean(actions.onToggleVisibility)}
+                  canRename={canManage && Boolean(actions.onEdit || actions.onRename)}
+                  canDelete={canManage && Boolean(actions.onDelete)}
+                  callbacks={buildProjectMenuCallbacks(project, actions, 'delete')}
                 />
-              )}
-            </div>
+              ) : undefined}
+            />
           );
         })}
       </div>
@@ -582,16 +590,17 @@ export function TvAssetsGrid({
   }
 
   return (
-    <div className="om-asset-grid" aria-label={projectsHeading}>
+    <div className="om-asset-grid" data-card-size={cardSize} aria-label={projectsHeading}>
       {shownProjects.map(project => (
         <TvProjectTile
           key={project.id}
           project={project}
-          cover={covers.get(project.id)}
+          covers={covers.get(project.id)}
           isTeamWorkspace={isTeamWorkspace}
           readOnly={readOnly}
           currentUser={currentUser}
           actions={actions}
+          selection={selection}
           t={t}
         />
       ))}
