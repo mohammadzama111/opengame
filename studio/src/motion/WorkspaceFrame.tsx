@@ -1,4 +1,5 @@
 import { WorkspaceSidebar } from './WorkspaceSidebar';
+import { captureReturnFocusTarget, focusReturnTarget, type ReturnFocusTarget } from './exploreViewState';
 import { useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { preloadWorkspaceSurface } from './workspacePreload';
 import { motionLaneEnabled } from '../utils/motionLane';
@@ -326,14 +327,12 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   // A later visit through history or a pasted link has no control behind it.
   useEffect(() => { if (settings !== 'mcp') connectionEntry.current = 'direct_link'; }, [settings]);
   const libraryTrigger = useRef<HTMLElement | null>(null);
-  const skillsTrigger = useRef<HTMLElement | null>(null);
-  const skillsReturnFocus = useRef<HTMLElement | null>(null);
+  const skillsTrigger = useRef<ReturnFocusTarget | null>(null);
+  const skillsReturnFocus = useRef<ReturnFocusTarget | null>(null);
   useEffect(() => {
     if (skillsOpen) return;
-    const trigger = skillsReturnFocus.current;
-    skillsReturnFocus.current = null;
-    skillsTrigger.current = null;
-    if (page.explore && !page.templates) trigger?.focus({ preventScroll: true });
+    const target = skillsReturnFocus.current; skillsReturnFocus.current = null; skillsTrigger.current = null;
+    if (page.explore && !page.templates) focusReturnTarget(target);
   }, [skillsOpen, page.explore, page.templates]);
   const cardPreview = useRef<{ template: GalleryTemplate; locale: string } | null>(null);
   const closeStandalonePreview = () => {
@@ -422,7 +421,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const openAssets = useCallback(() => { navigatePage({ assets: true, assetId: null, assetVersion: null, templates: false }); }, [navigatePage]);
   const openAsset = useCallback((assetId: string, assetVersion: string | null) => { navigatePage({ assets: true, assetId, assetVersion, templates: false }); }, [navigatePage]);
   const openSkills = useCallback((skillCategory: SkillCategory | null = null, trigger?: HTMLElement) => {
-    skillsTrigger.current = trigger ?? null;
+    skillsTrigger.current = captureReturnFocusTarget(trigger);
     navigatePage({ skills: true, skill: null, skillCategory, templates: false });
   }, [navigatePage]);
   const openSettings = useCallback((section: SettingsSection, entry?: McpEntry) => {
@@ -521,43 +520,37 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   }, [opening, routerLocation.pathname, routerLocation.search, routerLocation.hash]);
   const startGuestSignIn = useCallback((intent: GuestSignInIntent) => {
     const returnTo = currentReturnToPath();
-    const draftOnly = isHomeBriefDraftAction(intent.action);
-    // Opening existing work is not generation; only creation actions report `studio_generate`.
+    const isHomeBrief = isHomeBriefDraftAction(intent.action);
     const hookId: EntitlementHookId = intent.hookId
       ?? (intent.action === 'use_template' ? 'template_use' : intent.action === 'open_editor' ? 'other_hook' : 'studio_generate');
-    const persistDraft = () => saveAuthPendingDraft({
+    const pendingRedirectDraft = {
       action: intent.action,
-      templateId: intent.templateId,
-      instruction: intent.instruction,
-      idempotencyKey: intent.idempotencyKey,
-      returnTo,
-      autoResume: !draftOnly,
-    });
+      ...(intent.templateId ? { templateId: intent.templateId } : {}),
+      ...(intent.instruction ? { instruction: intent.instruction } : {}),
+    };
+    const persistDraft = () => saveAuthPendingDraft({ ...pendingRedirectDraft, idempotencyKey: intent.idempotencyKey, returnTo, autoResume: true });
     if (cloudWeb && !isDesktopApp() && hasEntitlementModalListeners()) {
-      // Home Send saves text only when sign-in starts. Opening clicks stay in this dialog.
       const manual = hostedPopupApi && (intent.action === 'open_editor' || intent.action === 'use_template');
       const offerOpening = async () => {
         if (!matchesAuthReturnPath(returnTo)) return;
         const epoch = getPrivateStorageEpoch();
         const parent = new URL(returnTo, location.origin);
-        // Close the inert preview without changing the original page, including its trailing slash.
         if (parent.searchParams.has('template')) {
           parent.searchParams.delete('template');
           await navigateWorkspaceHistory(parent, true);
         }
         const target = parent.pathname + parent.search + parent.hash;
         if (!isCurrentPrivateStorageEpoch(epoch) || !matchesAuthReturnPath(target)) return;
-        setOpening({ epoch, draft: {
-          action: intent.action, templateId: intent.templateId, returnTo: target,
-          idempotencyKey: intent.idempotencyKey ?? crypto.randomUUID(), savedAt: Date.now(),
-        } });
+        setOpening({ epoch, draft: { action: intent.action, templateId: intent.templateId, returnTo: target, idempotencyKey: intent.idempotencyKey ?? crypto.randomUUID(), savedAt: Date.now() } });
       };
-      if (!draftOnly && !manual) persistDraft();
+      const saved = !manual ? persistDraft() : null;
+      const resolvedEntryId = intent.entryId ?? (isHomeBrief ? saved?.idempotencyKey : undefined);
       openEntitlementModal({
         mode: 'guest', hookId, returnTo,
-        ...(intent.entryId ? { entryId: intent.entryId } : {}),
+        ...(resolvedEntryId ? { entryId: resolvedEntryId } : {}),
         ...(intent.signInClickTracked ? { signInClickTracked: true } : {}),
-        ...(draftOnly ? { onBeforeAuthRedirect: persistDraft } : {}),
+        ...(isHomeBrief ? { pendingRedirectDraft, onBeforeAuthRedirect: persistDraft } : {}),
+        ...(intent.onAuthSuccess ? { onAuthSuccess: intent.onAuthSuccess } : {}),
         ...(manual ? { onOfferContinue: offerOpening } : {}),
       });
       return;
@@ -648,6 +641,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   useEffect(() => {
     const pending = readAuthPendingDraft();
     if (!pending?.autoResume) return;
+    // Home brief composers and GameStudio remix consume their own pending drafts once mounted & signed in.
+    if (isHomeBriefDraftAction(pending.action) || pending.action === 'remix_game') return;
     const isGameDraft = pending.action === 'game_reaction' || pending.action === 'game_favorite';
     const hostedSignedOut =
       hostedAccount?.state === 'signed-out' || hostedAccount?.state === 'reauth-required';

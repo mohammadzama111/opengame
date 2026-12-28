@@ -14,6 +14,7 @@ import { useI18n } from '../../store/useI18n';
 import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
 import { isStudioEmbed } from '../../utils/studioEmbed';
+import { watchBannerVideo } from './bannerVideo';
 import bannerCss from './home-seedance-banner.css?inline';
 import { requestSuperAgentHandoff } from './superAgentHandoff';
 import {
@@ -106,16 +107,8 @@ export function HomeSeedanceBanner({ busy, openingCaseId, onOpeningChange }: Hom
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (!shouldPlay) {
-      video.pause();
-      return;
-    }
-    video.defaultMuted = true;
-    video.muted = true;
-    video.play().catch((err: unknown) => {
-      if (err instanceof Error && err.name === 'NotAllowedError') return;
-    });
-  }, [shouldPlay]);
+    return watchBannerVideo(video, reducedMotion ? undefined : SEEDANCE_BANNER_MEDIA.videoUrl, shouldPlay);
+  }, [shouldPlay, reducedMotion]);
 
   const handleLaunchNode = async () => {
     if (busy || opening) return;
@@ -215,7 +208,6 @@ export function HomeSeedanceBanner({ busy, openingCaseId, onOpeningChange }: Hom
           <video
             ref={videoRef}
             className="otv-sd26-video"
-            src={reducedMotion ? undefined : SEEDANCE_BANNER_MEDIA.videoUrl}
             poster={SEEDANCE_BANNER_MEDIA.posterUrl}
             muted
             loop

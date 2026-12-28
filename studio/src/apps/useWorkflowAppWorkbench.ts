@@ -26,6 +26,7 @@ import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { isCloudSignOutDispatch } from '../utils/cloudRuntime';
 import {
   analyzeDraft,
+  analyzeDraftsForVideoModel,
   clipSummary,
   CLONE_PERSONA_POOL,
   CLONE_SCENE_POOL,
@@ -146,13 +147,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     [apps, activeSlug],
   );
   const maxShots = activeApp.config.dramaAd?.shotCount;
-  const drafts = useMemo(
+  const baseDrafts = useMemo(
     () => draftInputs.map((draft) => analyzeDraft(draft, maxShots, adaptationNote)),
     [draftInputs, maxShots, adaptationNote],
-  );
-  const activeDraft = useMemo(
-    () => drafts.find((item) => item.id === activeDraftId) ?? drafts[0] ?? null,
-    [drafts, activeDraftId],
   );
   const selectedRun = useMemo(
     () => runs.find((r) => r.runId === selectedRunId) ?? runs[0] ?? null,
@@ -377,13 +374,20 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     }
   };
 
-  const selectedDrafts = useMemo(() => drafts.filter((d) => d.selected && d.script.trim()), [drafts]);
-  const selectedClips = useMemo(() => selectedDrafts.flatMap((draft) => draft.plan.shots), [selectedDrafts]);
+  const baseSelectedDrafts = useMemo(() => baseDrafts.filter((d) => d.selected && d.script.trim()), [baseDrafts]);
+  const baseSelectedClips = useMemo(() => baseSelectedDrafts.flatMap((draft) => draft.plan.shots), [baseSelectedDrafts]);
   // Reopening a run after refresh may leave the editor empty. Keep the
   // default retry model compatible with its saved timeline in that case.
-  const modelClips = stageOpen && !selectedDrafts.length && selectedRun?.state.plan?.sourceTimeline
-    ? selectedRun.state.shots ?? selectedClips : selectedClips;
+  const modelClips = stageOpen && !baseSelectedDrafts.length && selectedRun?.state.plan?.sourceTimeline
+    ? selectedRun.state.shots ?? baseSelectedClips : baseSelectedClips;
   const models = useDramaAdModels(bootstrap?.modelPresets, modelClips);
+  const drafts = useMemo(
+    () => analyzeDraftsForVideoModel(draftInputs, baseDrafts, models.selectedVideoModel, maxShots, adaptationNote),
+    [draftInputs, baseDrafts, models.selectedVideoModel, maxShots, adaptationNote],
+  );
+  const activeDraft = useMemo(() => drafts.find((item) => item.id === activeDraftId) ?? drafts[0] ?? null, [drafts, activeDraftId]);
+  const selectedDrafts = useMemo(() => drafts.filter((d) => d.selected && d.script.trim()), [drafts]);
+  const selectedClips = useMemo(() => selectedDrafts.flatMap((draft) => draft.plan.shots), [selectedDrafts]);
   const batchWarning = productPhotoWarning(selectedDrafts, models.selectedImageModel, models.selectedVideoModel, t)
     ?? (selectedDrafts.length ? dramaVideoWarning(models.selectedVideoModel, selectedClips, t) : undefined);
   const selectedShotCounts = useMemo(() => selectedDrafts.map((d) => d.plan.shots.length), [selectedDrafts]);

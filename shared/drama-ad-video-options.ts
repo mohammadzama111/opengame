@@ -49,3 +49,25 @@ export function snapVideoDurationToModel(
   const chosen = numericChoices.find((v) => v >= clampedTarget) ?? numericChoices[numericChoices.length - 1];
   return { paramDuration: chosen, effectiveSec: chosen };
 }
+
+/**
+ * Returns the maximum clip duration (in whole seconds) supported by the selected video model
+ * for the current user/tier catalog entry, or undefined when the catalog omits duration limits.
+ */
+export function maxDramaClipSeconds(model: Model | undefined, hasInputs = true): number | undefined {
+  if (!model || model.modality !== 'video') return undefined;
+  const opts = generationOptions(model, hasInputs);
+  const durationField = opts?.fields.find((f) => f.key === 'duration');
+  if (!durationField) return undefined;
+  if (durationField.kind === 'number') {
+    const max = typeof durationField.max === 'number' && Number.isFinite(durationField.max)
+      ? Math.floor(durationField.max)
+      : undefined;
+    return max !== undefined && max >= 4 ? max : undefined;
+  }
+  const numericChoices = (durationField.choices ?? [])
+    .map((c) => Number(c.value))
+    .filter((v) => Number.isFinite(v) && v >= 4);
+  if (!numericChoices.length) return undefined;
+  return Math.floor(Math.max(...numericChoices));
+}

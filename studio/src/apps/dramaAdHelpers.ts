@@ -1,3 +1,4 @@
+import { maxDramaClipSeconds } from '../../../shared/drama-ad-video-options';
 import { commerceSchedule } from '../../../shared/drama-ad-template';
 import { planDramaScript } from '../../../shared/drama-ad-timeline';
 import { incompatibleDramaClip, supportsDramaProductReference } from '../../../shared/drama-ad-video';
@@ -144,11 +145,16 @@ export function clipSummary(clips: readonly TimedClip[], t: Translate): string {
   return clips.length ? t('Clips: {count} · {sec}s', { count: clips.length, sec: totalSeconds(clips) }) : '';
 }
 
-export function analyzeDraft(draft: DraftScriptItem, maxShots?: number, adaptationNote?: string) {
+export function analyzeDraft(
+  draft: DraftScriptItem,
+  maxShots?: number,
+  adaptationNote?: string,
+  maxClipSec?: number,
+) {
   // Keep an explicit opt-out. Otherwise revalidate the script's timing after every edit.
   const mode = draft.timingMode === 'smart' ? 'smart' : undefined;
-  const schedule = commerceSchedule(draft.script, maxShots, mode, adaptationNote);
-  const plan = schedule?.timeline ?? planDramaScript(draft.script, maxShots, mode);
+  const schedule = commerceSchedule(draft.script, maxShots, mode, adaptationNote, maxClipSec);
+  const plan = schedule?.timeline ?? planDramaScript(draft.script, maxShots, mode, maxClipSec);
   const { timingMode, canUseOriginal } = plan;
   const sections = new Map<number, number>();
   for (const { sectionIndex, durationSec } of plan.shots) {
@@ -158,6 +164,18 @@ export function analyzeDraft(draft: DraftScriptItem, maxShots?: number, adaptati
 }
 
 export type PlannedDraft = ReturnType<typeof analyzeDraft>;
+
+export function analyzeDraftsForVideoModel(
+  draftInputs: readonly DraftScriptItem[],
+  baseDrafts: readonly PlannedDraft[],
+  videoModel: Model | undefined,
+  maxShots?: number,
+  adaptationNote?: string,
+): readonly PlannedDraft[] {
+  const cap = maxDramaClipSeconds(videoModel, true);
+  if (cap === undefined || cap >= 10) return baseDrafts;
+  return draftInputs.map((draft) => analyzeDraft(draft, maxShots, adaptationNote, cap));
+}
 
 /** The cast step is billable before any video. Without an exact video preset,
  * use the workspace cast rate only if it is shared by every preset. */
@@ -240,8 +258,11 @@ export function mediaStageLabel(
   switch (stage) {
     case 'awaiting_confirmation':
       return t('Checking the original job without resubmitting');
-    case 'queued':
+    case 'queued_concurrency':
+      return t('Queued · waiting for concurrency slot...');
     case 'queued_busy':
+      return t('Cloud busy · retrying automatically...');
+    case 'queued':
       return t('Queued in cloud...');
     case 'uploading':
       return t('Uploading reference...');

@@ -220,7 +220,15 @@
     "Account switched to {account}. Refresh the page before submitting; your scripts have been kept.": "当前登录账号已切换为 {account}，已阻止提交并保留脚本，请刷新页面后再试。",
     "The signed-in account changed. Refresh the page before submitting; your scripts have been kept.": "当前登录账号已切换，已阻止提交并保留脚本，请刷新页面后再试。",
     "Your workspace changed. Refresh the page before submitting; your scripts have been kept.": "当前工作区已切换，已阻止提交并保留脚本，请刷新页面后再试。",
-    "Could not verify the account and workspace. Please try again.": "暂时无法确认账号和工作区，请稍后再试。"
+    "Could not verify the account and workspace. Please try again.": "暂时无法确认账号和工作区，请稍后再试。",
+    "Reloading image...": "正在重新加载图片...",
+    "Image failed to load": "图片加载失败",
+    "Image failed to load. Check your network connection or reload.": "图片加载失败，请检查网络连接或点击重试。",
+    "Reload image": "重新加载",
+    "Open image": "原图新窗口打开",
+    "Queued · waiting for concurrency slot...": "当前并发已满，正在逐段排队生成...",
+    "Cloud busy · retrying automatically...": "云端繁忙，正在自动排队重试...",
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "当前受套餐/活动并发限制，视频正在逐段排队生成，无需重复提交。"
   },
   "ja": {
     "24h Production Queue": "24時間制作キュー",
@@ -443,7 +451,15 @@
     "Account switched to {account}. Refresh the page before submitting; your scripts have been kept.": "ログイン中のアカウントが {account} に切り替わりました。送信を中止し台本を保持しています。ページを再読み込みしてから再試行してください。",
     "The signed-in account changed. Refresh the page before submitting; your scripts have been kept.": "ログイン中のアカウントが切り替わりました。送信を中止し台本を保持しています。ページを再読み込みしてから再試行してください。",
     "Your workspace changed. Refresh the page before submitting; your scripts have been kept.": "ワークスペースが切り替わりました。送信を中止し台本を保持しています。ページを再読み込みしてから再試行してください。",
-    "Could not verify the account and workspace. Please try again.": "アカウントとワークスペースを確認できませんでした。もう一度お試しください。"
+    "Could not verify the account and workspace. Please try again.": "アカウントとワークスペースを確認できませんでした。もう一度お試しください。",
+    "Reloading image...": "画像を再読み込みしています...",
+    "Image failed to load": "画像の読み込みに失敗しました",
+    "Image failed to load. Check your network connection or reload.": "画像の読み込みに失敗しました。ネットワーク接続を確認するか再読み込みしてください。",
+    "Reload image": "再読み込み",
+    "Open image": "画像を開く",
+    "Queued · waiting for concurrency slot...": "同時実行枠の空きを待機中...",
+    "Cloud busy · retrying automatically...": "クラウド混雑中・自動再試行中...",
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "同時実行枠の上限により順次生成されます。再送信は不要です。"
   },
   "ko": {
     "24h Production Queue": "24시간 제작 대기열",
@@ -666,7 +682,15 @@
     "Account switched to {account}. Refresh the page before submitting; your scripts have been kept.": "로그인 계정이 {account}(으)로 변경되었습니다. 제출을 중단하고 스크립트를 보관했습니다. 페이지를 새로고침한 후 다시 시도해 주세요.",
     "The signed-in account changed. Refresh the page before submitting; your scripts have been kept.": "로그인 계정이 변경되었습니다. 제출을 중단하고 스크립트를 보관했습니다. 페이지를 새로고침한 후 다시 시도해 주세요.",
     "Your workspace changed. Refresh the page before submitting; your scripts have been kept.": "워크스페이스가 변경되었습니다. 제출을 중단하고 스크립트를 보관했습니다. 페이지를 새로고침한 후 다시 시도해 주세요.",
-    "Could not verify the account and workspace. Please try again.": "계정과 워크스페이스를 확인할 수 없습니다. 다시 시도해 주세요."
+    "Could not verify the account and workspace. Please try again.": "계정과 워크스페이스를 확인할 수 없습니다. 다시 시도해 주세요.",
+    "Reloading image...": "이미지를 다시 불러오는 중...",
+    "Image failed to load": "이미지를 불러오지 못했습니다",
+    "Image failed to load. Check your network connection or reload.": "이미지를 불러오지 못했습니다. 네트워크 연결을 확인하거나 다시 불러오세요.",
+    "Reload image": "다시 불러오기",
+    "Open image": "이미지 열기",
+    "Queued · waiting for concurrency slot...": "동시 실행 슬롯 대기 중...",
+    "Cloud busy · retrying automatically...": "클라우드 혼잡 · 자동 재시도 중...",
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "동시 실행 한도로 인해 클립이 순차적으로 렌더링됩니다. 다시 제출할 필요가 없습니다."
   },
   "de": {
     "24h Production Queue": "24h-Produktionswarteschlange",
@@ -889,7 +913,15 @@
     "Account switched to {account}. Refresh the page before submitting; your scripts have been kept.": "Das angemeldete Konto wurde auf {account} umgestellt. Das Absenden wurde gestoppt und deine Skripte wurden behalten. Bitte Seite neu laden und erneut versuchen.",
     "The signed-in account changed. Refresh the page before submitting; your scripts have been kept.": "Das angemeldete Konto wurde geändert. Das Absenden wurde gestoppt und deine Skripte wurden behalten. Bitte Seite neu laden und erneut versuchen.",
     "Your workspace changed. Refresh the page before submitting; your scripts have been kept.": "Dein Workspace wurde gewechselt. Das Absenden wurde gestoppt und deine Skripte wurden behalten. Bitte Seite neu laden und erneut versuchen.",
-    "Could not verify the account and workspace. Please try again.": "Konto und Arbeitsbereich konnten nicht überprüft werden. Bitte versuche es erneut."
+    "Could not verify the account and workspace. Please try again.": "Konto und Arbeitsbereich konnten nicht überprüft werden. Bitte versuche es erneut.",
+    "Reloading image...": "Bild wird neu geladen...",
+    "Image failed to load": "Bild konnte nicht geladen werden",
+    "Image failed to load. Check your network connection or reload.": "Bild konnte nicht geladen werden. Überprüfen Sie Ihre Netzwerkverbindung oder laden Sie es neu.",
+    "Reload image": "Bild neu laden",
+    "Open image": "Bild öffnen",
+    "Queued · waiting for concurrency slot...": "In Warteschlange · warte auf freien Slot...",
+    "Cloud busy · retrying automatically...": "Cloud ausgelastet · automatischer Neuversuch...",
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Warten auf einen freien Parallelitäts-Slot — Clips werden nacheinander automatisch gerendert."
   },
   "fr": {
     "24h Production Queue": "File de production 24h",
@@ -1112,7 +1144,15 @@
     "Account switched to {account}. Refresh the page before submitting; your scripts have been kept.": "Le compte connecté est désormais {account}. L'envoi a été bloqué et vos scripts ont été conservés. Actualisez la page avant de réessayer.",
     "The signed-in account changed. Refresh the page before submitting; your scripts have been kept.": "Le compte connecté a changé. L'envoi a été bloqué et vos scripts ont été conservés. Actualisez la page avant de réessayer.",
     "Your workspace changed. Refresh the page before submitting; your scripts have been kept.": "Votre espace de travail a changé. L'envoi a été bloqué et vos scripts ont été conservés. Actualisez la page avant de réessayer.",
-    "Could not verify the account and workspace. Please try again.": "Impossible de vérifier le compte et l’espace de travail. Veuillez réessayer."
+    "Could not verify the account and workspace. Please try again.": "Impossible de vérifier le compte et l’espace de travail. Veuillez réessayer.",
+    "Reloading image...": "Rechargement de l'image...",
+    "Image failed to load": "Échec du chargement de l'image",
+    "Image failed to load. Check your network connection or reload.": "Échec du chargement de l'image. Vérifiez votre connexion réseau ou rechargez.",
+    "Reload image": "Recharger l'image",
+    "Open image": "Ouvrir l'image",
+    "Queued · waiting for concurrency slot...": "En file · en attente d'un créneau de concurrence...",
+    "Cloud busy · retrying automatically...": "Cloud occupé · nouvelle tentative automatique...",
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "En attente d'un créneau disponible — les clips seront générés séquentiellement sans renvoyer la demande."
   },
   "ru": {
     "24h Production Queue": "Очередь производства 24ч",
@@ -1335,7 +1375,15 @@
     "Account switched to {account}. Refresh the page before submitting; your scripts have been kept.": "Активный аккаунт переключён на {account}. Отправка отменена, сценарии сохранены. Обновите страницу и повторите попытку.",
     "The signed-in account changed. Refresh the page before submitting; your scripts have been kept.": "Активный аккаунт изменился. Отправка отменена, сценарии сохранены. Обновите страницу и повторите попытку.",
     "Your workspace changed. Refresh the page before submitting; your scripts have been kept.": "Рабочее пространство изменилось. Отправка отменена, сценарии сохранены. Обновите страницу и повторите попытку.",
-    "Could not verify the account and workspace. Please try again.": "Не удалось проверить аккаунт и рабочее пространство. Повторите попытку."
+    "Could not verify the account and workspace. Please try again.": "Не удалось проверить аккаунт и рабочее пространство. Повторите попытку.",
+    "Reloading image...": "Повторная загрузка изображения...",
+    "Image failed to load": "Не удалось загрузить изображение",
+    "Image failed to load. Check your network connection or reload.": "Не удалось загрузить изображение. Проверьте подключение к сети или обновите.",
+    "Reload image": "Загрузить снова",
+    "Open image": "Открыть изображение",
+    "Queued · waiting for concurrency slot...": "В очереди · ожидание слота параллельности...",
+    "Cloud busy · retrying automatically...": "Облако занято · автоматическая повторная попытка...",
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Ожидание свободного слота — клипы будут рендериться по очереди, повторная отправка не требуется."
   },
   "es": {
     "24h Production Queue": "Cola de producción 24h",
@@ -1558,7 +1606,15 @@
     "Account switched to {account}. Refresh the page before submitting; your scripts have been kept.": "La cuenta conectada cambió a {account}. Se detuvo el envío y se conservaron tus guiones. Recarga la página antes de volver a intentarlo.",
     "The signed-in account changed. Refresh the page before submitting; your scripts have been kept.": "La cuenta conectada cambió. Se detuvo el envío y se conservaron tus guiones. Recarga la página antes de volver a intentarlo.",
     "Your workspace changed. Refresh the page before submitting; your scripts have been kept.": "Tu espacio de trabajo cambió. Se detuvo el envío y se conservaron tus guiones. Recarga la página antes de volver a intentarlo.",
-    "Could not verify the account and workspace. Please try again.": "No se pudieron verificar la cuenta y el espacio de trabajo. Vuelve a intentarlo."
+    "Could not verify the account and workspace. Please try again.": "No se pudieron verificar la cuenta y el espacio de trabajo. Vuelve a intentarlo.",
+    "Reloading image...": "Recargando imagen...",
+    "Image failed to load": "No se pudo cargar la imagen",
+    "Image failed to load. Check your network connection or reload.": "No se pudo cargar la imagen. Comprueba tu conexión de red o vuelve a cargarla.",
+    "Reload image": "Recargar imagen",
+    "Open image": "Abrir imagen",
+    "Queued · waiting for concurrency slot...": "En cola · esperando cupo de concurrencia...",
+    "Cloud busy · retrying automatically...": "Nube ocupada · reintentando automáticamente...",
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Esperando un cupo disponible — los clips se renderizarán en secuencia sin necesidad de reenviar."
   },
   "pt-BR": {
     "24h Production Queue": "Fila de produção 24h",
@@ -1781,7 +1837,15 @@
     "Account switched to {account}. Refresh the page before submitting; your scripts have been kept.": "A conta conectada mudou para {account}. O envio foi bloqueado e seus roteiros foram mantidos. Recarregue a página antes de tentar novamente.",
     "The signed-in account changed. Refresh the page before submitting; your scripts have been kept.": "A conta conectada mudou. O envio foi bloqueado e seus roteiros foram mantidos. Recarregue a página antes de tentar novamente.",
     "Your workspace changed. Refresh the page before submitting; your scripts have been kept.": "Seu espaço de trabalho mudou. O envio foi bloqueado e seus roteiros foram mantidos. Recarregue a página antes de tentar novamente.",
-    "Could not verify the account and workspace. Please try again.": "Não foi possível verificar a conta e o espaço de trabalho. Tente novamente."
+    "Could not verify the account and workspace. Please try again.": "Não foi possível verificar a conta e o espaço de trabalho. Tente novamente.",
+    "Reloading image...": "Recarregando imagem...",
+    "Image failed to load": "Falha ao carregar imagem",
+    "Image failed to load. Check your network connection or reload.": "Falha ao carregar a imagem. Verifique sua conexão de rede ou recarregue.",
+    "Reload image": "Recarregar imagem",
+    "Open image": "Abrir imagem",
+    "Queued · waiting for concurrency slot...": "Na fila · aguardando vaga de concorrência...",
+    "Cloud busy · retrying automatically...": "Nuvem ocupada · tentando novamente automaticamente...",
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Aguardando uma vaga disponível — os clipes serão renderizados em sequência sem precisar reenviar."
   },
   "it": {
     "24h Production Queue": "Coda di produzione 24h",
@@ -2004,7 +2068,15 @@
     "Account switched to {account}. Refresh the page before submitting; your scripts have been kept.": "L'account connesso è passato a {account}. L'invio è stato bloccato e gli script sono stati mantenuti. Ricarica la pagina prima di riprovare.",
     "The signed-in account changed. Refresh the page before submitting; your scripts have been kept.": "L'account connesso è cambiato. L'invio è stato bloccato e gli script sono stati mantenuti. Ricarica la pagina prima di riprovare.",
     "Your workspace changed. Refresh the page before submitting; your scripts have been kept.": "Il tuo spazio di lavoro è cambiato. L'invio è stato bloccato e gli script sono stati mantenuti. Ricarica la pagina prima di riprovare.",
-    "Could not verify the account and workspace. Please try again.": "Impossibile verificare l’account e lo spazio di lavoro. Riprova."
+    "Could not verify the account and workspace. Please try again.": "Impossibile verificare l’account e lo spazio di lavoro. Riprova.",
+    "Reloading image...": "Ricaricamento immagine...",
+    "Image failed to load": "Impossibile caricare l'immagine",
+    "Image failed to load. Check your network connection or reload.": "Impossibile caricare l'immagine. Controlla la connessione di rete o ricarica.",
+    "Reload image": "Ricarica immagine",
+    "Open image": "Apri immagine",
+    "Queued · waiting for concurrency slot...": "In coda · in attesa di uno slot di concorrenza...",
+    "Cloud busy · retrying automatically...": "Cloud occupato · nuovo tentativo automatico...",
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "In attesa di uno slot disponibile — le clip verranno generate in sequenza senza dover reinviare."
   },
   "tr": {
     "24h Production Queue": "24s Üretim Kuyruğu",
@@ -2227,6 +2299,14 @@
     "Account switched to {account}. Refresh the page before submitting; your scripts have been kept.": "Oturum açılan hesap {account} olarak değişti. Gönderim durduruldu ve senaryolarınız korundu. Tekrar denemeden önce sayfayı yenileyin.",
     "The signed-in account changed. Refresh the page before submitting; your scripts have been kept.": "Oturum açılan hesap değişti. Gönderim durduruldu ve senaryolarınız korundu. Tekrar denemeden önce sayfayı yenileyin.",
     "Your workspace changed. Refresh the page before submitting; your scripts have been kept.": "Çalışma alanınız değişti. Gönderim durduruldu ve senaryolarınız korundu. Tekrar denemeden önce sayfayı yenileyin.",
-    "Could not verify the account and workspace. Please try again.": "Hesap ve çalışma alanı doğrulanamadı. Lütfen tekrar deneyin."
+    "Could not verify the account and workspace. Please try again.": "Hesap ve çalışma alanı doğrulanamadı. Lütfen tekrar deneyin.",
+    "Reloading image...": "Görsel yeniden yükleniyor...",
+    "Image failed to load": "Görsel yüklenemedi",
+    "Image failed to load. Check your network connection or reload.": "Görsel yüklenemedi. Ağ bağlantınızı kontrol edin veya yeniden yükleyin.",
+    "Reload image": "Görseli yeniden yükle",
+    "Open image": "Görseli aç",
+    "Queued · waiting for concurrency slot...": "Sırada · eşzamanlılık yuvası bekleniyor...",
+    "Cloud busy · retrying automatically...": "Bulut meşgul · otomatik yeniden deneniyor...",
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Uygun eşzamanlılık yuvası bekleniyor — klipler yeniden göndermeye gerek kalmadan sırayla işlenecektir."
   }
 }

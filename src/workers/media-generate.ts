@@ -32,6 +32,13 @@ import { CloudError, isCloudError } from '../contracts/errors.ts';
 import type { JobProgressEvent } from '../contracts/events.ts';
 import { readRetrySaveRequestId, type MediaGenerateJobName, type MediaGeneratePayloadMap } from '../contracts/jobs.ts';
 import type { StoragePort } from '../contracts/storage.ts';
+import {
+  applyWorkspaceBlobRefDeltas,
+  normalizeBlobRefDeltas,
+  registerUnreferencedWorkspaceBlobs,
+  withBlobGcRetry,
+  type BlobRefDelta,
+} from '../db/cas.ts';
 import type { Database, DbExecutor } from '../db/client.ts';
 import { DEFAULT_LIBRARY_QUOTA_SETTINGS } from '../services/library-quota-config.ts';
 import { hasLibraryCopyReservation, lockWorkspaceLibraryQuota, refreshLibraryCopyReservation, refreshWorkerQuotaReservation, resolveWorkerLibraryQuotaLimit, settleLibraryQuotaReservation, type LibraryQuotaGuard } from '../services/library-quota-ledger.ts';
@@ -51,8 +58,11 @@ import { thumbnailKey, workspaceBlobKey } from '../infra/storage.ts';
 import type { ThumbnailFormat } from '../services/image-thumbnail.ts';
 import {
   deterministicUuid,
+  isShelfFileBytesLimit,
   locationColumns,
   readLibraryBuffer,
+  SHELF_MAX_FILE_BYTES,
+  uploadLocalFileToWorkspaceBlob,
   type LibraryFileLocation,
   type LibraryFileStore,
 } from '../services/shelf-asset-store.ts';
@@ -143,6 +153,8 @@ export interface MediaGenerateDeps {
     options: { width: number; format?: ThumbnailFormat },
   ) => Promise<Buffer | null>;
   readonly library?: LibraryFileStore | null;
+  readonly applyBlobDeltas?: typeof applyWorkspaceBlobRefDeltas;
+  readonly registerUnreferencedBlobs?: typeof registerUnreferencedWorkspaceBlobs;
   readonly delayJob?: (delayMs: number) => Promise<void>;
   readonly promoteToInFlightPriority?: () => Promise<void>;
   readonly coordination?: MediaQueueCoordinationStore;
@@ -338,7 +350,8 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
   let pgCommitted = false;
   let claimTokenLost = false;
   let placements: Array<{ assetId: string; versionId: string }> = [];
-  const locations: LibraryFileLocation[] = [];
+  const locations: Array<LibraryFileLocation | null> = [];
+  const s3FallbackOutputs: Array<{ localPath: string; delta: BlobRefDelta }> = [];
   let resolvedLibrary: LibraryFileStore | null = null;
   let actorUserId: string | undefined;
   let resolvedExternalWorkspaceId: string | null = null;
@@ -533,7 +546,16 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       // fail-open: best-effort SSE progress broadcast.
     });
   };
+  const registerUncommittedS3FallbackBlobs = async (): Promise<void> => {
+    if (pgCommitted || s3FallbackOutputs.length === 0) return;
+    const blobs = s3FallbackOutputs.splice(0, s3FallbackOutputs.length).map((entry) => entry.delta);
+    const register = deps.registerUnreferencedBlobs ?? registerUnreferencedWorkspaceBlobs;
+    await register(deps.db, workspaceId, blobs).catch(() => {
+      // fail-open: best-effort zero-ref CAS registration so blob GC can reclaim uncommitted fallback uploads.
+    });
+  };
   const cleanupUncommittedLibraryLocations = async (): Promise<void> => {
+    await registerUncommittedS3FallbackBlobs();
     if (pgCommitted || claimTokenLost || locations.length === 0 || !resolvedLibrary) return;
     await cleanupUncommittedShelfLocations({
       db: deps.db,
@@ -1353,23 +1375,78 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       await publishProgress('running', 'saving', 92);
 
       // Files go to the workspace's Shelf library project (with shard rollover, OPEND-7848) before the PG transaction.
+      // Single files exceeding Shelf's per-file blob cap fall back to the workspace S3 CAS store so paid large videos
+      // (e.g. 45s 1080p outputs > 100 MiB, OPEND-9284) are preserved and streamed cleanly without data loss.
       const library = requireLibrary(deps);
       resolvedLibrary = library;
-      for (const [index, item] of downloadedFiles.entries()) {
-        locations.push(
-          await commitLocalFileToLibrary({
-            library,
-            workspaceId,
-            assetId: placements[index].assetId,
-            versionId: placements[index].versionId,
-            filename: `media.${item.probed.extension}`,
-            filePath: item.localPath,
-            sha256: item.sha256,
-            sizeBytes: item.sizeBytes,
-            contentType: item.probed.mimeType,
-            requestId: `og-library-put:${placements[index].versionId}:${claimToken}`,
-          }),
+      const persistOutputToS3Fallback = async (
+        item: (typeof downloadedFiles)[number],
+        index: number,
+        reason: 'exceeds_shelf_max_file_bytes' | 'shelf_file_bytes_limit',
+      ) => {
+        const blobKey = workspaceBlobKey(workspaceId, item.sha256);
+        await uploadLocalFileToWorkspaceBlob(
+          deps.storage,
+          blobKey,
+          item.localPath,
+          item.sizeBytes,
+          item.probed.mimeType,
         );
+        locations.push(null);
+        s3FallbackOutputs.push({
+          localPath: item.localPath,
+          delta: {
+            sha256: item.sha256,
+            delta: 1,
+            sizeBytes: item.sizeBytes,
+            mimeType: item.probed.mimeType,
+            s3Key: blobKey,
+            metadata: {
+              modality: item.probed.modality,
+              mimeType: item.probed.mimeType,
+              ...(item.probed.width !== undefined ? { width: item.probed.width } : {}),
+              ...(item.probed.height !== undefined ? { height: item.probed.height } : {}),
+              ...(item.probed.durationSec !== undefined ? { durationSec: item.probed.durationSec } : {}),
+              ...(item.probed.fps !== undefined ? { fps: item.probed.fps } : {}),
+              ...(item.probed.codec ? { codec: item.probed.codec } : {}),
+              ...(item.probed.audioCodec ? { audioCodec: item.probed.audioCodec } : {}),
+              ...(item.probed.hasAudio !== undefined ? { hasAudio: item.probed.hasAudio } : {}),
+              ...(item.probed.hasVideo !== undefined ? { hasVideo: item.probed.hasVideo } : {}),
+            },
+          },
+        });
+        deps.logger.info('media_generate_library_s3_fallback', {
+          jobId,
+          workspaceId,
+          versionId: placements[index].versionId,
+          sizeBytes: item.sizeBytes,
+          reason,
+        });
+      };
+      for (const [index, item] of downloadedFiles.entries()) {
+        if (item.sizeBytes > SHELF_MAX_FILE_BYTES) {
+          await persistOutputToS3Fallback(item, index, 'exceeds_shelf_max_file_bytes');
+        } else {
+          try {
+            locations.push(
+              await commitLocalFileToLibrary({
+                library,
+                workspaceId,
+                assetId: placements[index].assetId,
+                versionId: placements[index].versionId,
+                filename: `media.${item.probed.extension}`,
+                filePath: item.localPath,
+                sha256: item.sha256,
+                sizeBytes: item.sizeBytes,
+                contentType: item.probed.mimeType,
+                requestId: `og-library-put:${placements[index].versionId}:${claimToken}`,
+              }),
+            );
+          } catch (saveError) {
+            if (!isShelfFileBytesLimit(saveError)) throw saveError;
+            await persistOutputToS3Fallback(item, index, 'shelf_file_bytes_limit');
+          }
+        }
         preparedOutputs.push({ sha256: item.sha256, sizeBytes: item.sizeBytes, probed: item.probed });
       }
     });
@@ -1386,10 +1463,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       ...(r.role ? { role: r.role } : {}),
     }));
 
-    const committedResult: {
-      cancelled: boolean;
-      libraryAssets: Array<{ assetId: string; versionId: string; sha256: string }>;
-    } = await deps.db.transaction(async (tx) => {
+    const commitOnce = () => deps.db.transaction(async (tx) => {
       const currentRows = await tx
         .select({ state: jobs.state, claimToken: jobs.claimToken })
         .from(jobs)
@@ -1436,6 +1510,10 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         const generationAllowed = await refreshLibraryCopyReservation(tx, workspaceId, jobId, totalOutputBytes, deps.libraryQuotaReservationTtlSec, generationCommitLimit, true, deps.libraryQuotaFailOpen, generationRequestId);
         if (!generationAllowed) throw new CloudError('LIBRARY_QUOTA_EXCEEDED', 'Generation library quota is full', { status: 413 });
       }
+      if (s3FallbackOutputs.length > 0) {
+        const applyDeltas = deps.applyBlobDeltas ?? applyWorkspaceBlobRefDeltas;
+        await applyDeltas(tx, workspaceId, normalizeBlobRefDeltas(s3FallbackOutputs.map((entry) => entry.delta)));
+      }
 
       for (const [index, item] of preparedOutputs.entries()) {
         let assetId: string | undefined = placements[index].assetId;
@@ -1465,6 +1543,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         }
 
         const versionId = placements[index].versionId;
+        const shelfLocation = locations[index];
         await tx.insert(assetVersions).values(
           asInsert(assetVersions, {
             id: versionId,
@@ -1486,7 +1565,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             parentVersionId: index === 0 ? spec.parentVersionId ?? null : null,
             jobId,
             providerResult: pollResult?.metadata ?? null,
-            ...locationColumns(locations[index]),
+            ...(shelfLocation ? locationColumns(shelfLocation) : {}),
             createdAt: commitNow,
           }),
         );
@@ -1529,6 +1608,28 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
 
       return { cancelled: false, libraryAssets };
     });
+
+    let commitAttempt = 0;
+    const committedResult: {
+      cancelled: boolean;
+      libraryAssets: Array<{ assetId: string; versionId: string; sha256: string }>;
+    } = s3FallbackOutputs.length > 0
+      ? await withBlobGcRetry(async () => {
+          if (commitAttempt > 0) {
+            for (const entry of s3FallbackOutputs) {
+              await uploadLocalFileToWorkspaceBlob(
+                deps.storage,
+                entry.delta.s3Key!,
+                entry.localPath,
+                entry.delta.sizeBytes!,
+                entry.delta.mimeType!,
+              );
+            }
+          }
+          commitAttempt += 1;
+          return commitOnce();
+        })
+      : await commitOnce();
 
     if (committedResult.cancelled) {
       await settleGenerationReservation(deps.db, 'released');

@@ -5,6 +5,7 @@ import type { DramaAdModelPreset, WorkflowAppRunRecord } from '../../../shared/w
 import { Checkbox } from '../components/ui/Checkbox';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
+import { DramaResilientImage } from './DramaResilientImage';
 import {
   buildExportTreePreview,
   CLONE_PERSONA_POOL,
@@ -277,7 +278,7 @@ export function DramaAdModals({
           <Dialog.Backdrop className="od-wa-dialog-backdrop" />
           <Dialog.Popup className="od-wa-lightbox-popup" aria-label={t('Zoom preview')}>
             {lightboxUrl && (
-              <img
+              <DramaResilientImage
                 src={lightboxUrl}
                 alt={t('Zoom preview')}
                 className="od-wa-lightbox-img"

@@ -25,6 +25,7 @@ export const channel = (ws: string) => 'tv:events:ws:' + ws + ':';
 const planKey = (ws: string, run: string) => 'tv:gen:plan:' + ws + ':' + run;
 const slots = (ws: string) => 'tv:video-slots:' + ws;
 const modalitySlots = (ws: string, modality: string) => 'tv:gen:slots:' + ws + ':' + modality;
+const slotOwner = (ws: string, job: string) => 'tv:gen:owner:' + ws + ':' + job;
 const concurrencyPaceKey = (ws: string, modality: string) => 'tv:gen:pace:' + ws + ':' + modality;
 const ticketKey = (ws: string, id: string) => digest(JSON.stringify([ws, id]));
 
@@ -42,6 +43,7 @@ export type SlotAcquisitionResult =
 export interface ReleaseSlotOptions {
   readonly modality?: string;
   readonly clearCooldown?: boolean;
+  readonly owner?: string;
 }
 
 function normalizeSlotModality(modality?: string): string {
@@ -52,51 +54,51 @@ function normalizeSlotModality(modality?: string): string {
   return 'video';
 }
 
-const RESERVE_SLOT_LUA = `
-local now = tonumber(redis.call('TIME')[1])
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-if not redis.call('ZSCORE', KEYS[1], ARGV[1]) and redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2])
-  then return 0 end
-redis.call('ZADD', KEYS[1], now + 65, ARGV[1])
-redis.call('EXPIRE', KEYS[1], 90)
-if KEYS[2] then
-  redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
-  redis.call('ZADD', KEYS[2], now + 65, ARGV[1])
-  redis.call('EXPIRE', KEYS[2], 90)
-end
-return 1`;
-
-const ACQUIRE_SLOT_LUA = `
+// A dispatch must pass admission. A poll may recover an expired slot for a paid
+// task. A heartbeat may only extend a live slot belonging to the same order.
+const SLOT_LUA = `
 local t = redis.call('TIME')
 local nowSec = tonumber(t[1])
 local nowMs = nowSec * 1000 + math.floor(tonumber(t[2]) / 1000)
+local mode = ARGV[3]
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', nowSec)
 redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', nowSec)
-if redis.call('ZSCORE', KEYS[1], ARGV[1]) then
-  redis.call('ZADD', KEYS[1], nowSec + 65, ARGV[1])
-  redis.call('EXPIRE', KEYS[1], 90)
-  redis.call('ZADD', KEYS[2], nowSec + 65, ARGV[1])
-  redis.call('EXPIRE', KEYS[2], 90)
-  return {1, 0, 0}
+local active = redis.call('ZSCORE', KEYS[1], ARGV[1])
+local owner = redis.call('GET', KEYS[4])
+if mode == 'renew' then
+  if not active or owner ~= ARGV[4] or not redis.call('ZSCORE', KEYS[2], ARGV[1]) then
+    return {0, 3, 0}
+  end
+elseif mode == 'acquire' then
+  if active then return {0, 3, 0} end
+  local cooldownUntil = tonumber(redis.call('HGET', KEYS[3], 'cooldown_until') or '0')
+  if cooldownUntil > nowMs then
+    return {0, 1, cooldownUntil - nowMs}
+  end
+  local cap = tonumber(redis.call('HGET', KEYS[3], 'cap') or '0')
+  if cap > 0 and redis.call('ZCARD', KEYS[2]) >= cap then
+    return {0, 2, 0}
+  end
+elseif active and owner and owner ~= ARGV[4] then
+  return {0, 3, 0}
 end
-local cooldownUntil = tonumber(redis.call('HGET', KEYS[3], 'cooldown_until') or '0')
-if cooldownUntil > nowMs then
-  return {0, 1, cooldownUntil - nowMs}
-end
-local cap = tonumber(redis.call('HGET', KEYS[3], 'cap') or '0')
-if cap > 0 and redis.call('ZCARD', KEYS[2]) >= cap then
-  return {0, 2, 0}
-end
-if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then
+if not active and redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then
   return {0, 3, 0}
 end
 redis.call('ZADD', KEYS[1], nowSec + 65, ARGV[1])
 redis.call('EXPIRE', KEYS[1], 90)
 redis.call('ZADD', KEYS[2], nowSec + 65, ARGV[1])
 redis.call('EXPIRE', KEYS[2], 90)
+redis.call('SET', KEYS[4], ARGV[4], 'EX', 65)
+local ttl = redis.call('PTTL', KEYS[3])
+if ttl >= 0 and ttl < tonumber(ARGV[5]) then
+  redis.call('PEXPIRE', KEYS[3], ARGV[5])
+end
 return {1, 0, 0}`;
 
 const PACE_CONCURRENCY_LIMIT_LUA = `
+if redis.call('GET', KEYS[4]) ~= ARGV[4] then return {0, 0} end
+redis.call('DEL', KEYS[4])
 local t = redis.call('TIME')
 local nowSec = tonumber(t[1])
 local nowMs = nowSec * 1000 + math.floor(tonumber(t[2]) / 1000)
@@ -126,13 +128,15 @@ redis.call('PEXPIRE', KEYS[3], ttl)
 return {nextCap, nextCooldown}`;
 
 const RELEASE_SLOT_LUA = `
+if redis.call('GET', KEYS[#KEYS]) ~= ARGV[4] then return 0 end
+redis.call('DEL', KEYS[#KEYS])
 local removed = redis.call('ZREM', KEYS[1], ARGV[1])
 local clearCooldown = tonumber(ARGV[2]) == 1
 local modKeyCount = tonumber(ARGV[3]) or 0
 for i = 2, 1 + modKeyCount do
   redis.call('ZREM', KEYS[i], ARGV[1])
 end
-if clearCooldown and KEYS[2 + modKeyCount] then
+if removed == 1 and clearCooldown then
   redis.call('HDEL', KEYS[2 + modKeyCount], 'cooldown_until')
 end
 return removed`;
@@ -147,6 +151,13 @@ export function transport(
   const queue = new Queue<Ticket>(queueName, { prefix, connection: { ...connection, maxRetriesPerRequest: 1 } });
   let mediaQueue: Queue<MediaJob> | null = null;
   const limit = Number(env.OPENTV_VIDEO_CONCURRENCY || 4);
+  function slot(mode: 'acquire' | 'reserve' | 'renew', ws: string, job: string, modality?: string, owner = job) {
+    const mod = normalizeSlotModality(modality);
+    return client.eval(
+      SLOT_LUA, 4, slots(ws), modalitySlots(ws, mod), concurrencyPaceKey(ws, mod), slotOwner(ws, job),
+      job, limit, mode, owner, CONCURRENCY_PACE_TTL_MS,
+    ) as Promise<[number, number, number]>;
+  }
   const currentTrace = (): OpenTvTraceCarrier | undefined => {
     const carrier = getTrace?.();
     return carrier && Object.keys(carrier).length > 0 ? carrier : undefined;
@@ -166,24 +177,14 @@ export function transport(
       const raw = await client.get(planKey(ws, run));
       return raw && JSON.parse(raw);
     },
-    async reserve(ws: string, job: string, modality?: string) {
-      if (modality) {
-        const mod = normalizeSlotModality(modality);
-        return await client.eval(RESERVE_SLOT_LUA, 2, slots(ws), modalitySlots(ws, mod), job, limit) === 1;
-      }
-      return await client.eval(RESERVE_SLOT_LUA, 1, slots(ws), job, limit) === 1;
+    async reserve(ws: string, job: string, modality?: string, owner?: string) {
+      return (await slot('reserve', ws, job, modality, owner))[0] === 1;
     },
-    async acquireSlot(ws: string, job: string, modality?: string): Promise<SlotAcquisitionResult> {
-      const mod = normalizeSlotModality(modality);
-      const raw = await client.eval(
-        ACQUIRE_SLOT_LUA,
-        3,
-        slots(ws),
-        modalitySlots(ws, mod),
-        concurrencyPaceKey(ws, mod),
-        job,
-        limit,
-      ) as [number, number, number];
+    async renewSlot(ws: string, job: string, modality: string, owner: string) {
+      return (await slot('renew', ws, job, modality, owner))[0] === 1;
+    },
+    async acquireSlot(ws: string, job: string, modality?: string, owner?: string): Promise<SlotAcquisitionResult> {
+      const raw = await slot('acquire', ws, job, modality, owner);
       const [acquired, reasonCode, remainingMs] = Array.isArray(raw) ? raw : [0, 3, 0];
       if (Number(acquired) === 1) return { acquired: true };
       if (Number(reasonCode) === 1) {
@@ -205,18 +206,20 @@ export function transport(
       }
       return { acquired: false, reason: 'workspace_limit', retryAfterMs: 2500 };
     },
-    async paceConcurrencyLimit(ws: string, modality: string, job: string, cooldownMs: number) {
+    async paceConcurrencyLimit(ws: string, modality: string, job: string, cooldownMs: number, owner = job) {
       const mod = normalizeSlotModality(modality);
       const boundedCooldown = Math.min(MAX_CONCURRENCY_PACE_DELAY_MS, Math.max(1_500, Math.ceil(cooldownMs)));
       const raw = await client.eval(
         PACE_CONCURRENCY_LIMIT_LUA,
-        3,
+        4,
         slots(ws),
         modalitySlots(ws, mod),
         concurrencyPaceKey(ws, mod),
+        slotOwner(ws, job),
         job,
         boundedCooldown,
         CONCURRENCY_PACE_TTL_MS,
+        owner,
       ) as [number, number];
       return {
         cap: Math.max(1, Number(raw?.[0]) || 1),
@@ -224,28 +227,14 @@ export function transport(
       };
     },
     async release(ws: string, job: string, options?: ReleaseSlotOptions) {
-      if (options?.modality) {
-        const mod = normalizeSlotModality(options.modality);
-        const keys = [slots(ws), modalitySlots(ws, mod)];
-        if (options.clearCooldown) keys.push(concurrencyPaceKey(ws, mod));
-        return Number(await client.eval(
-          RELEASE_SLOT_LUA,
-          keys.length,
-          ...keys,
-          job,
-          options.clearCooldown ? 1 : 0,
-          1,
-        )) || 0;
-      }
-      const modKeys = KNOWN_SLOT_MODALITIES.map(m => modalitySlots(ws, m));
+      const mod = options?.modality && normalizeSlotModality(options.modality);
+      const modKeys = mod ? [modalitySlots(ws, mod)] : KNOWN_SLOT_MODALITIES.map(m => modalitySlots(ws, m));
+      const keys = [slots(ws), ...modKeys];
+      if (mod && options?.clearCooldown) keys.push(concurrencyPaceKey(ws, mod));
+      keys.push(slotOwner(ws, job));
       return Number(await client.eval(
-        RELEASE_SLOT_LUA,
-        1 + modKeys.length,
-        slots(ws),
-        ...modKeys,
-        job,
-        0,
-        modKeys.length,
+        RELEASE_SLOT_LUA, keys.length, ...keys, job,
+        mod && options?.clearCooldown ? 1 : 0, modKeys.length, options?.owner ?? job,
       )) || 0;
     },
     async enqueue(workspaceId: string, jobId: string, delay = 0, traceOverride?: OpenTvTraceCarrier) {
@@ -270,9 +259,10 @@ export function transport(
 }
 export type Transport = Omit<
   ReturnType<typeof transport>,
-  'enqueueMedia' | 'acquireSlot' | 'paceConcurrencyLimit' | 'reserve' | 'release'
+  'enqueueMedia' | 'renewSlot' | 'acquireSlot' | 'paceConcurrencyLimit' | 'reserve' | 'release'
 > & {
-  reserve(ws: string, job: string, modality?: string): Promise<boolean>;
+  reserve: ReturnType<typeof transport>['reserve'];
+  renewSlot?: ReturnType<typeof transport>['renewSlot'];
   release(ws: string, job: string, options?: ReleaseSlotOptions): Promise<number>;
   acquireSlot?: ReturnType<typeof transport>['acquireSlot'];
   paceConcurrencyLimit?: ReturnType<typeof transport>['paceConcurrencyLimit'];
@@ -319,7 +309,9 @@ export const jobDiagnosticView = `SELECT j.job_id AS id, j.run_id AS "runId", r.
   END AS kind,
   j.status, j.error_code AS "errorCode", j.error_message AS "errorMessage",
   j.heartbeat_at AS "heartbeatAt", r.created_at AS "createdAt", r.created_at AS "runCreatedAt",
-  lo.task_id AS "upstreamTaskId", lo.status AS "upstreamStatus"
+  lo.task_id AS "upstreamTaskId",
+  CASE WHEN j.status = 'failed' AND j.error_code IN ('UPSTREAM_REQUEST_STATE_UNKNOWN', 'request_state_unknown')
+    THEN 'needs_reconciliation' ELSE lo.status END AS "upstreamStatus"
   FROM tv_jobs j JOIN tv_dag_runs r USING (workspace_id, run_id)
   LEFT JOIN LATERAL (
     SELECT o.task_id, o.status, o.modality FROM tv_video_orders o
@@ -371,8 +363,6 @@ export async function publishJobSnapshots(db: Pool, events: Pick<Redis, 'publish
   const { rows } = await db.query<JobView>(jobView + ' AND j.job_id = ANY($2::text[])', [ws, ids]);
   await Promise.all(rows.map(job => publishProgress(events, ws, job)));
 }
-
-const blocked = new Set(['failed', 'cancelled', 'cancelling', 'skipped_upstream_failed']);
 
 // A run lock serializes fan-in. Replaying this after a queue outage is safe:
 // BullMQ coalesces pending tickets and only a queued -> submitting CAS can authorize a POST.
