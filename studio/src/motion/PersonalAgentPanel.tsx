@@ -10,13 +10,13 @@ import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useToast } from '../hooks/useToast';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { useI18n } from '../i18n/I18n';
-import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { isDesktopApp, startDesktopBrowserLogin } from '../utils/platformHost';
 import { publicUrl } from '../utils/publicBase';
 import { buildLoginUrl } from './accountLogin';
+import { readCloudAuthGate, useCloudAuthGate, useSequencedLoadAbort } from './channels/cloudAuthGate';
 import { currentReturnToPath } from './authRecoveryStore';
 import { gatewayRequest, type CloudApiError } from './gatewayClient';
-import { isOdSilentSignInPending, useOdSilentSignInPending } from './odSilentSignIn';
+import { isOdSilentSignInPending } from './odSilentSignIn';
 import {
   getPrivateSwrIdentity,
   isPrivateAccountSignOutDispatch,
@@ -80,13 +80,22 @@ export function PersonalAgentPanel({
     [locale],
   );
   const toast = useToast();
-  const silentSignInPending = useOdSilentSignInPending();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const {
+    cloudDiskless,
+    silentSignInPending,
+    guest: cloudGuestBlocked,
+    hydrating: cloudAuthHydrating,
+    initialGuest,
+  } = useCloudAuthGate();
   const prevSilentSignInPendingRef = useRef(silentSignInPending);
   const deferredForSilentAuthRef = useRef(false);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialGuest);
   const [error, setError] = useState<string | null>(null);
-  const [authRequired, setAuthRequired] = useState(false);
+  const [authRequired, setAuthRequired] = useState(initialGuest);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [state, setState] = useState<PersonalAgentStateSnapshot | null>(null);
 
   const [nameDraft, setNameDraft] = useState(DEFAULT_PERSONAL_AGENT_NAME);
@@ -121,6 +130,7 @@ export function PersonalAgentPanel({
 
   const streamRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const { abortInflightLoad, beginLoad } = useSequencedLoadAbort();
   const sendingRef = useRef(false);
   const sendEpochRef = useRef(0);
   const accountEpochRef = useRef(0);
@@ -180,13 +190,29 @@ export function PersonalAgentPanel({
     raw: PersonalAgentStateSnapshot,
     _options?: { forceRefresh?: boolean; touchedChatId?: string },
   ) => {
-    const normalized = normalizeSnapshot(raw, t);
+    const normalized = normalizeSnapshot(raw, tRef.current);
     setState(normalized);
     return normalized;
-  }, [t]);
+  }, []);
 
-  const loadState = useCallback(async (quiet = false) => {
+  const loadState = useCallback(async (
+    quiet = false,
+    opts?: { signal?: AbortSignal; throwOnError?: boolean },
+  ) => {
     if (quiet && sendingRef.current) return;
+    const authGate = readCloudAuthGate();
+    if (authGate.blocked) {
+      if (!isOdSilentSignInPending() && authGate.guest) {
+        abortInflightLoad();
+        setState(null);
+        setAuthRequired(true);
+        setError(null);
+        setLoading(false);
+      }
+      return;
+    }
+    const attempt = beginLoad(opts?.signal);
+    if (!attempt) return;
     const requestEpoch = sendEpochRef.current;
     const accountEpoch = accountEpochRef.current;
     if (!quiet) {
@@ -196,11 +222,12 @@ export function PersonalAgentPanel({
     try {
       const data = await odiRequest<PersonalAgentStateSnapshot>('personal-agent', 'GET', undefined, {
         suppressAuthRecovery: true,
+        signal: attempt.signal,
       });
-      if (accountEpoch !== accountEpochRef.current) return;
+      if (!attempt.isCurrent() || accountEpoch !== accountEpochRef.current) return;
       if (quiet && (sendingRef.current || requestEpoch !== sendEpochRef.current)) return;
       if (!data || !data.profile || !Array.isArray(data.messages)) {
-        if (!quiet) setError(t('Could not load Personal Agent.'));
+        if (!quiet) setError(tRef.current('Could not load Personal Agent.'));
         return;
       }
       const normalized = applySnapshot(data);
@@ -208,7 +235,7 @@ export function PersonalAgentPanel({
       setAuthRequired(false);
       setError(null);
     } catch (err) {
-      if (accountEpoch !== accountEpochRef.current) return;
+      if (!attempt.isCurrent() || accountEpoch !== accountEpochRef.current) return;
       const apiErr = err as CloudApiError;
       if (apiErr.status === 401) {
         if (isOdSilentSignInPending()) {
@@ -217,22 +244,26 @@ export function PersonalAgentPanel({
           setAuthRequired(true);
         }
       } else if (!quiet) {
-        setError(apiErr.message || t('Could not load Personal Agent.'));
+        setError(apiErr.message || tRef.current('Could not load Personal Agent.'));
       }
+      if (opts?.throwOnError) throw err;
     } finally {
+      attempt.release();
       if (
-        accountEpoch === accountEpochRef.current
+        attempt.isLatest()
+        && accountEpoch === accountEpochRef.current
         && !quiet
         && !(deferredForSilentAuthRef.current && isOdSilentSignInPending())
       ) {
         setLoading(false);
       }
     }
-  }, [applySnapshot, odiRequest, t]);
+  }, [abortInflightLoad, applySnapshot, beginLoad, odiRequest]);
 
   useEffect(() => {
-    if (silentSignInPending) {
-      prevSilentSignInPendingRef.current = true;
+    if (cloudAuthHydrating) {
+      prevSilentSignInPendingRef.current = silentSignInPending;
+      abortInflightLoad();
       return;
     }
     const justSettled = prevSilentSignInPendingRef.current && !silentSignInPending;
@@ -240,12 +271,21 @@ export function PersonalAgentPanel({
     if (justSettled) {
       deferredForSilentAuthRef.current = false;
     }
+    if (cloudGuestBlocked) {
+      abortInflightLoad();
+      setState(null);
+      setAuthRequired(true);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     void loadState(false);
-  }, [loadState, silentSignInPending]);
+  }, [abortInflightLoad, cloudAuthHydrating, cloudGuestBlocked, loadState, reloadSeq, silentSignInPending]);
 
   useEffect(() => {
     const handleAccountBoundary = () => {
       const signedOut = isPrivateAccountSignOutDispatch();
+      const authGate = readCloudAuthGate();
       const nextIdentity = getPrivateSwrIdentity();
       const identityChanged = nextIdentity !== lastAccountIdentityRef.current;
       lastAccountIdentityRef.current = nextIdentity;
@@ -253,16 +293,17 @@ export function PersonalAgentPanel({
       if (!signedOut && !identityChanged) {
         // Same-account balance/plan updates fire bare account-changed events; preserve
         // archived history and composer reply/attachment context unless recovering from 401.
-        if (authRequiredRef.current) {
+        if (authRequiredRef.current && !authGate.blocked) {
           accountEpochRef.current += 1;
           sendEpochRef.current += 1;
           deferredForSilentAuthRef.current = false;
           setAuthRequired(false);
-          void loadState(false);
+          setReloadSeq((seq) => seq + 1);
         }
         return;
       }
 
+      abortInflightLoad();
       accountEpochRef.current += 1;
       sendEpochRef.current += 1;
       sendingRef.current = false;
@@ -275,7 +316,7 @@ export function PersonalAgentPanel({
       setArchivedHasMore(null);
       setReplyTarget(null);
       setAttachedTarget(null);
-      if (signedOut) {
+      if (signedOut || authGate.guest) {
         setState(null);
         setAuthRequired(true);
         setError(null);
@@ -284,7 +325,9 @@ export function PersonalAgentPanel({
       }
       setState(null);
       setAuthRequired(false);
-      void loadState(false);
+      if (!authGate.blocked) {
+        setReloadSeq((seq) => seq + 1);
+      }
     };
 
     const unsubAccount = subscribePrivateAccountChanged(handleAccountBoundary);
@@ -293,7 +336,7 @@ export function PersonalAgentPanel({
       unsubAccount();
       unsubIdentity();
     };
-  }, [loadState]);
+  }, [abortInflightLoad]);
 
   const hasActiveBackgroundWork = useMemo(
     () => Boolean(
@@ -303,12 +346,15 @@ export function PersonalAgentPanel({
     [state?.sessions, state?.activities],
   );
 
-  useVisibilityPolling(
-    useCallback(() => {
-      if (!authRequired && !sendingRef.current) void loadState(true);
-    }, [authRequired, loadState]),
-    { intervalMs: hasActiveBackgroundWork ? 2_500 : 6_000, enabled: !authRequired && !sending, immediate: false },
+  const pollState = useCallback(
+    (signal: AbortSignal) => loadState(true, { signal, throwOnError: true }),
+    [loadState],
   );
+  useVisibilityPolling(pollState, {
+    intervalMs: hasActiveBackgroundWork ? 2_500 : 6_000,
+    enabled: !authRequired && !cloudGuestBlocked && !cloudAuthHydrating && !sending && Boolean(state),
+    immediate: false,
+  });
 
   useEffect(() => {
     if (skipNextAutoScrollRef.current) {
@@ -476,7 +522,6 @@ export function PersonalAgentPanel({
   }, [state]);
 
   const isPaused = Boolean(state?.profile.paused);
-  const cloudDiskless = useCloudDisklessMode();
   const showProactiveUpdatesToggle = !cloudDiskless;
   const sessions = state?.sessions ?? [];
   const approval = activeSession?.pendingApprovalCount ? activeSession : sessions.find((s) => s.pendingApprovalCount > 0);
@@ -600,6 +645,7 @@ export function PersonalAgentPanel({
         <PersonalAgentDock
             composerRef={composerRef}
             authRequired={authRequired}
+            authPending={!authRequired && (cloudAuthHydrating || (loading && !state))}
             onSignIn={handleSignIn}
             isEmpty={isEmptyThread}
             composerFocused={composerFocused}
