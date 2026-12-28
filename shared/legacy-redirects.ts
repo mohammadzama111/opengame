@@ -195,7 +195,7 @@ export function isStudioDesignHtmlScenarioPath(relativePathname: string): boolea
   const normalized = normalizePath(relativePathname);
   if (normalized.includes('//') || !normalized.startsWith('/studios/design/')) return false;
   const parts = normalized.slice(1).split('/').map(decodeSegment);
-  return parts.length === 3 && normalizeDesignScenario(parts[2]) !== null;
+  return parts.length === 3 && Boolean(normalizeDesignScenario(parts[2]));
 }
 
 /**

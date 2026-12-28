@@ -407,6 +407,7 @@ test('shared legacy redirect engine enforces Tier A permanent deprecations, Tier
     CANONICAL_SOUND_TAB_IDS,
     canonicalizeAuthReturnUrl,
     isDeprecatedMergedStudioPath,
+    isStudioDesignHtmlScenarioPath,
     resolveLegacyRedirect,
   } = await import('../shared/legacy-redirects.ts');
 
@@ -566,6 +567,22 @@ test('shared legacy redirect engine enforces Tier A permanent deprecations, Tier
     '/studios//3d',
   ]) {
     assert.equal(isDeprecatedMergedStudioPath(nonBypass), false, nonBypass);
+  }
+
+  // Prefixed merged-site `/studios/design/<htmlScenario>` allowlist guard
+  for (const htmlDesignPath of ['/studios/design/deck', '/studios/design/prototype', '/studios/design/slides', '/studios/design/deck/']) {
+    assert.equal(isStudioDesignHtmlScenarioPath(htmlDesignPath), true, htmlDesignPath);
+  }
+  for (const nonHtmlDesignPath of [
+    '/studios/design',
+    '/studios/design/unknown',
+    '/studios/design/projects',
+    '/studios/design/text-to-image',
+    '/studios/design/projects/p1',
+    '/studios//design/deck',
+    '/design/deck',
+  ]) {
+    assert.equal(isStudioDesignHtmlScenarioPath(nonHtmlDesignPath), false, nonHtmlDesignPath);
   }
 
   // Auth return canonicalization preserves resource IDs, gates opentvCloud, & sorts query params
