@@ -53,6 +53,7 @@ import { DeliverableExportUpsell } from './DeliverableExportUpsell';
 import { resolveMotionExportDownloadUrl, resolveMotionExportPlayUrl } from './motionExportUrls';
 import { buildGamePublishOpenInput, resolveGameCloudTarget, resolvePublishableGameId } from './gamePublish/gamePublishEntry';
 import { gamePublishActions, useGamePublishSession } from './gamePublish/gamePublishStore';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { isKnownCloudGuest, useCloudDisklessMode } from '../utils/cloudRuntime';
 import { apiUrl } from '../../../shared/api-paths';
@@ -1225,12 +1226,9 @@ export function ArtifactDeliverableCard({
       }
       if (pub?.url) {
         const shareHref = new URL(pub.url, window.location.origin).href;
-        if (onCopyText) {
-          onCopyText(shareHref);
-        } else if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(shareHref);
-        }
-        onNotify?.(t('Share link copied'), 'info');
+        const copied = await copyTextToClipboard(shareHref);
+        if (copied) onNotify?.(t('Share link copied'), 'info');
+        else onNotify?.(t('Could not copy to clipboard'), 'error');
       } else {
         onOpenArtifactId(artifact.id);
       }
