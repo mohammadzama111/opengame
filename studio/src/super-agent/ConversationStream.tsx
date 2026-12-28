@@ -1450,7 +1450,10 @@ export function ConversationStream({
   const canSubmit = !sessionRetry && hasDraft && !signInToSend && !waitingForBriefRuntime && !sending && !effectivePendingSubmission && !uploading && !stopping && !scaffoldingGame && !hasPendingApproval && !loading && (Boolean(editingQueuedId) || runnableEngines.length > 0);
   const [startingSignIn, setStartingSignIn] = useState(false);
   const guestSignInIntentRef = useRef<string | null>(null);
-  const guestDraftIdentity = JSON.stringify([effectiveScopeKey, text, activeMode?.id, modeOptions.gameTemplate?.id, starterTemplate?.id, cloneUrl]);
+  const guestDraftIdentity = chat?.messages.length ? '' : JSON.stringify([
+    effectiveScopeKey, text, activeMode?.id, modeOptions, selectedStarter, starterTemplate?.id, cloneUrl, permissionMode,
+    attachments, inlineMentions, localMotionFiles.map(file => [file.name, file.size, file.lastModified]),
+  ]);
   const guestDraftIdentityRef = useRef(guestDraftIdentity);
   guestDraftIdentityRef.current = guestDraftIdentity;
   const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
@@ -1459,9 +1462,9 @@ export function ConversationStream({
     motionGallery, modeId: activeMode?.id ?? null, modeOptions,
     appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current, cloneUrl, ...options,
   });
-  const { armPendingAutoSend, clearPendingAutoSend, onGuestDraftRestored } = useGuestSendDraftLifecycle({
+  const { startAutoSend, clearPendingAutoSend, onGuestDraftRestored } = useGuestSendDraftLifecycle({
     active, cloudGuest, awaitingCloudIdentity, hasMessages: Boolean(chat?.messages.length),
-    canSubmit, submittingRef, activeModeId: activeMode?.id, gameTemplateId: modeOptionsRef.current.gameTemplate?.id,
+    canSubmit, submittingRef, identity: guestDraftIdentity, activeModeId: activeMode?.id, gameTemplateId: modeOptionsRef.current.gameTemplate?.id,
     routeCtx, getPageHideSnapshot: () => buildGuestDraftSnapshot({ autoSend: false }),
     onAutoSubmit: () => handleSubmitRef.current(),
   });
@@ -1490,7 +1493,7 @@ export function ConversationStream({
     const shouldAutoSend = !pickerEntryId && hasDraft;
     const { hasSavedDraft, serializedDraft } = buildGuestDraftSnapshot({ autoSend: shouldAutoSend, idempotencyKey: entryId });
     const saveRedirectDraft = () => saveGuestSendDraft(hasSavedDraft, serializedDraft);
-    // Persist immediately when login opens so refreshing while the modal/popup is open never loses input (OPEND-9112).
+    const confirm = shouldAutoSend ? startAutoSend(entryId) : null;
     saveRedirectDraft();
     if (pickerEntryId || mediaDraft || hasEntitlementModalListeners()) {
       guestSignInIntentRef.current = entryId;
@@ -1501,12 +1504,12 @@ export function ConversationStream({
         ...(pickerEntryId ? { signInClickTracked: true, preferPopup: true } : mediaDraft ? { preferPopup: true } : {}),
         ...(studioId ? { attribution: { studioId } } : {}),
         onBeforeAuthRedirect: () => { if (isCurrentDraft()) saveRedirectDraft(); },
-        ...(shouldAutoSend ? {
+        ...(confirm ? {
           onAuthSuccess: () => {
             if (!isCurrentDraft()) return;
             guestSignInIntentRef.current = null;
             clearMatchingGuestSendDraft(serializedDraft);
-            armPendingAutoSend(entryId);
+            confirm();
           },
         } : {}),
         onAuthCancel: () => {
@@ -1728,9 +1731,7 @@ export function ConversationStream({
     restoredStudioRef.current = false;
   });
 
-  // Back from sign-in or after refreshing while the login modal was open:
-  // - Still guest: restore draft without arming auto-send (OPEND-9112).
-  // - Signed in after explicit Send: consume atomically, restore draft, and arm one-shot auto-send.
+  // Restoring a draft is independent of the login permission checked at submit time.
   useEffect(() => {
     if (!active || awaitingCloudIdentity) return;
     if (cloudGuest && guestSignInIntentRef.current) return;
@@ -3240,7 +3241,7 @@ export function ConversationStream({
       browsingEngine={browsingEngine}
       inspectingEngine={inspectingEngine}
       onBrowseEngine={setBrowsingEngine}
-      onChangeSelection={onChangeSelection}
+      onChangeSelection={next => { clearPendingAutoSend(); onChangeSelection(next); }}
       onOpenRuntimeSettings={onOpenRuntimeSettings}
       onOpenAgentSettings={onOpenAgentSettings}
       mediaToolsExpected={!codingConversation}
