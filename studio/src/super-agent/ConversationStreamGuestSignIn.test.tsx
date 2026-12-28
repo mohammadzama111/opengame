@@ -112,6 +112,7 @@ function render(
   return { onSend };
 }
 
+const starterView = { event_name: 'element_viewed', properties: { element: 'starter_prompt' } };
 const sendButton = () => container!.querySelector<HTMLButtonElement>('.om-sa-send-btn');
 
 it('lets a cloud guest press send to sign in, keeping the prompt for the return trip', async () => {
@@ -129,7 +130,7 @@ it('lets a cloud guest press send to sign in, keeping the prompt for the return 
   expect(startAccountLogin).toHaveBeenCalledTimes(1);
   expect(startAccountLogin).toHaveBeenCalledWith(expect.objectContaining({ hookId: 'studio_generate', studioId: 'game' }));
   const loginArgs = startAccountLogin.mock.calls[0]?.[0] as { entryId?: string } | undefined;
-  expect(await events()).toMatchObject([{
+  expect(await events()).toMatchObject([starterView, {
     event_name: 'element_clicked', studio: 'game', work_type: 'game',
     properties: {
       page: 'chat', area: 'composer', element: 'sign_in',
@@ -329,7 +330,7 @@ it.each(['button', 'Enter'])('reports one guest modal request on %s when the mod
       autoSend: true,
     });
     expect(immediate.idempotencyKey).toBeTruthy();
-    expect(await events()).toMatchObject([{
+    expect(await events()).toMatchObject([starterView, {
       event_name: 'element_clicked', studio: 'game', work_type: 'game',
       properties: {
         page: 'chat', area: 'composer', element: 'open_sign_in_modal',
@@ -622,7 +623,7 @@ it.each(['popup', 'redirect'])('keeps the Motion prompt after %s sign-in and wai
     await act(async () => { sendButton()!.click(); });
     expect(guest.onSend).not.toHaveBeenCalled();
     expect(requests[0]).toMatchObject({ mode: 'guest', preferPopup: true });
-    expect(await events()).toMatchObject([{
+    expect(await events()).toMatchObject([starterView, {
       event_name: 'element_clicked',
       properties: { element: 'open_sign_in_modal', hook_id: 'onboarding_signin', entry_id: requests[0].entryId },
     }]);

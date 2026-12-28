@@ -52,6 +52,8 @@ import {
   type BrowserTrackingRuntimeConfig,
 } from '../../../shared/tracking-runtime-config.ts';
 
+import { appendLoginReferral, captureLoginReferral } from './loginReferral';
+
 const THIRTY_DAYS_SEC = 30 * 24 * 60 * 60;
 const ONE_YEAR_SEC = 365 * 24 * 60 * 60;
 const AUTH_CTX_TTL_SEC = 30 * 60;
@@ -604,6 +606,7 @@ export function captureV2AttributionFromLocation(
   // and Super Agent retain agent-launch attribution without mutating `od_first_touch` or leaking
   // across separate browser tabs.
   const visitId = getV2VisitId(now);
+  if (referralCode) captureLoginReferral(params, visitId);
   let resolvedUtmSource = utmSource;
   let resolvedUtmMedium = utmMedium;
   let resolvedUtmCampaign = utmCampaign;
@@ -688,12 +691,7 @@ export function appendV2AuthHandoffParams(
   const refWork = lastTouch?.ref_work_id ?? firstTouch?.ref_work_id;
   if (refShare && !params.has('od_ref_share')) params.set('od_ref_share', refShare);
   if (refWork && !params.has('od_ref_work')) params.set('od_ref_work', refWork);
-  if (firstTouch?.referral_code && !params.has('ref')) params.set('ref', firstTouch.referral_code);
-  if (firstTouch?.utm_source && !params.has('utm_source')) params.set('utm_source', firstTouch.utm_source);
-  if (firstTouch?.utm_medium && !params.has('utm_medium')) params.set('utm_medium', firstTouch.utm_medium);
-  if (firstTouch?.utm_campaign && !params.has('utm_campaign')) params.set('utm_campaign', firstTouch.utm_campaign);
-  if (firstTouch?.utm_content && !params.has('utm_content')) params.set('utm_content', firstTouch.utm_content);
-  if (firstTouch?.utm_term && !params.has('utm_term')) params.set('utm_term', firstTouch.utm_term);
+  appendLoginReferral(params, firstTouch, getV2VisitId);
 
   const testRunId = resolveActiveTestRunId();
   if (testRunId) params.set('test_run_id', testRunId);
