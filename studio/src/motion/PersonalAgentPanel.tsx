@@ -120,7 +120,6 @@ export function PersonalAgentPanel({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('activity');
 
-  const [channelMenuOpen, setChannelMenuOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [scheduleComposerOpen, setScheduleComposerOpen] = useState(false);
   const [archivedPrefix, setArchivedPrefix] = useState<PersonalAgentMessage[]>([]);
@@ -319,7 +318,6 @@ export function PersonalAgentPanel({
       setError(null);
       setDrawerOpen(false);
       setAlertsOpen(false);
-      setChannelMenuOpen(false);
       setScheduleComposerOpen(false);
       setBusySessionId(null);
       setNameDraft(DEFAULT_PERSONAL_AGENT_NAME);
@@ -402,7 +400,6 @@ export function PersonalAgentPanel({
   };
 
   const handlePickPlatform = (platform: ChannelPlatform) => {
-    setChannelMenuOpen(false);
     if (authRequired) {
       handleSignIn();
       return;
@@ -412,7 +409,6 @@ export function PersonalAgentPanel({
   };
 
   const handleManageChannels = () => {
-    setChannelMenuOpen(false);
     if (authRequired) {
       handleSignIn();
       return;
@@ -653,7 +649,6 @@ export function PersonalAgentPanel({
             isEmpty={isEmptyThread}
             composerFocused={composerFocused}
             showChannelBanner={false}
-            hideChannelMenu={isEmptyChannelOnboarding}
             onDismissBanner={() => {}}
             activeWorkerChatId={state?.profile.activeWorkerChatId ?? null}
             activeSession={activeSession}
@@ -684,10 +679,6 @@ export function PersonalAgentPanel({
               setTyping(false);
             }}
             onOpenTriggerButton={openTriggerButton}
-            channelMenuOpen={channelMenuOpen}
-            onChannelMenuOpenChange={setChannelMenuOpen}
-            enabledChannelCount={enabledChannels.length}
-            connectedPlatforms={connectedPlatforms}
             onPickPlatform={handlePickPlatform}
             onManageChannels={handleManageChannels}
             sending={sending}

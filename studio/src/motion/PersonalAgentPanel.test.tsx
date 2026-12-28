@@ -242,6 +242,19 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     expect(container.querySelector('.om-pa-status-pill-title')?.textContent).toBe(session.title);
   });
 
+  it('keeps channel management in the header and only command and mention shortcuts in the composer', async () => {
+    const onOpenChannels = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(makeSnapshot())));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="en"><PersonalAgentPanel channels={[]} onOpenChannels={onOpenChannels} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    const shortcuts = container.querySelectorAll('.om-pa-composer-left button');
+    expect(Array.from(shortcuts, button => button.textContent)).toEqual(['/', '@']);
+    await act(async () => container.querySelector<HTMLButtonElement>('.om-pa-top-ch-btn')!.click());
+    expect(onOpenChannels).toHaveBeenCalledOnce();
+  });
+
   it('offers continuation only for other tasks and moves the action when focus changes', async () => {
     const snapshot = makeSnapshot();
     const current = snapshot.messages[0]!;
