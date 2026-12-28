@@ -85,13 +85,12 @@ export function SidebarAnimatedIcon({ name, size = 18 }: { name: string; size?: 
     case 'ads-studio-line':
       return (
         <svg {...common} className="om-sidebar-anim-icon om-ic-marketing" data-sidebar-icon={name}>
-          <g className="om-ic-mega-body">
-            <path d="M4.2 12.6a2.1 2.1 0 0 0 1.2 2.7l1.8.7 7.1 1.4a1.1 1.1 0 0 0 1.3-1.1V6.7a1.1 1.1 0 0 0-1.4-1.05L7.1 8.4l-1.7.7a2.1 2.1 0 0 0-1.2 2.6Z" />
-            <path d="M8.4 8.2v7.6" />
-          </g>
-          <path className="om-ic-mega-w1" d="M18.4 9.1 20.4 8" />
-          <path className="om-ic-mega-w2" d="M18.7 12.2h2.1" />
-          <path className="om-ic-mega-w3" d="M18.4 15.2 20.4 16.3" />
+          <path
+            className="om-ic-mega-body"
+            d="M4 10.2v3.6a1.4 1.4 0 0 0 1.4 1.4h2.4l6.2 3.3V5.5L7.8 8.8H5.4A1.4 1.4 0 0 0 4 10.2Z"
+          />
+          <path className="om-ic-mega-w1" d="M17.2 9.2a3.8 3.8 0 0 1 0 5.6" />
+          <path className="om-ic-mega-w2" d="M19.6 7a6.8 6.8 0 0 1 0 10" />
         </svg>
       );
 
@@ -100,19 +99,19 @@ export function SidebarAnimatedIcon({ name, size = 18 }: { name: string; size?: 
         <svg {...common} className="om-sidebar-anim-icon om-ic-motion" data-sidebar-icon={name}>
           <defs>
             <clipPath id={`${uid}-motion-rail`}>
-              <rect x="3.5" y="4.5" width="4" height="15" rx="1" />
+              <rect x="4.2" y="5.4" width="2.6" height="13.2" />
             </clipPath>
           </defs>
           <path d="M13 4.5H5.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V11" />
           <path d="M7.5 4.5v15" />
           <g clipPath={`url(#${uid}-motion-rail)`}>
             <g className="om-ic-motion-ticks">
-              <path d="M3.5 9.5h4M3.5 14.5h4M3.5 19.5h4" />
+              <path d="M3.5 9.5h4M3.5 14.5h4M3.5 19.5h4" strokeLinecap="butt" />
             </g>
           </g>
           <path
             className="om-ic-motion-star"
-            d="M18 2.6 19.1 5.1 21.6 6.2 19.1 7.3 18 9.8 16.9 7.3 14.4 6.2 16.9 5.1Z"
+            d="M17.6 3.4 18.55 5.45 20.6 6.4 18.55 7.35 17.6 9.4 16.65 7.35 14.6 6.4 16.65 5.45Z"
             fill="currentColor"
             stroke="none"
           />

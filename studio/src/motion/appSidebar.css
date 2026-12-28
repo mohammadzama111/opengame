@@ -514,10 +514,19 @@ button.om-app-brand {
   height: var(--motion-space-20);
   padding-inline: var(--motion-space-6) var(--motion-space-8);
   border: 0;
-  color: var(--motion-warning);
-  background: var(--motion-warning-soft);
+  color: var(--motion-muted);
+  background: light-dark(
+    color-mix(in srgb, var(--motion-text) 6%, transparent),
+    color-mix(in srgb, var(--motion-neutral-n0) 7.5%, transparent)
+  );
   font-weight: var(--motion-weight-medium);
   line-height: 1;
+  transition: color var(--motion-duration-fast) var(--motion-ease-out),
+    background-color var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.om-app-sidebar-item:is(:hover, [data-active='true']) .om-badge.om-app-sidebar-model {
+  color: var(--motion-text);
 }
 
 /* Long translations take priority over the decorative mark. */
