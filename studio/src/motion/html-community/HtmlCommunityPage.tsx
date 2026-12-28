@@ -25,6 +25,11 @@ import { HtmlCommunityUploadDialog } from './HtmlCommunityUploadDialog';
 import { createHtmlFeedSessionSeed, HtmlCommunityApiError, htmlCommunityClient } from './htmlCommunityClient';
 import { assignUniquePixelAvatars } from './htmlCommunityVisuals';
 import { extractDroppedFiles, looksLikePasteableHtml } from './htmlDropIngestion';
+import {
+  trackHtmlExploreAction,
+  trackHtmlExploreHubViewed,
+  trackHtmlExploreSearch,
+} from './htmlExploreTracking';
 import './htmlCommunity.css';
 
 const HTML_FEED_PAGE_SIZE = 21;
@@ -180,6 +185,7 @@ export function HtmlCommunityPage({
     }
     const seq = requestSeqRef.current;
     const version = followVersion.current;
+    const searchStartMs = !append && debouncedQuery ? performance.now() : 0;
 
     try {
       const res = await htmlCommunityClient.fetchFeed({
@@ -195,6 +201,9 @@ export function HtmlCommunityPage({
       if (requestSeqRef.current !== seq) return;
       const preserveFollows = followQueue.current.length > 0 || version !== followVersion.current;
       setFeed(prev => prev && preserveFollows ? withFollows(res, prev.viewer.follows) : res);
+      if (!append && debouncedQuery && searchStartMs > 0) {
+        trackHtmlExploreSearch(debouncedQuery, res.items.length, performance.now() - searchStartMs);
+      }
       setItems(prev => {
         if (!append) return res.items;
         const seen = new Set(prev.map(entry => entry.id));
@@ -314,6 +323,7 @@ export function HtmlCommunityPage({
   });
 
   const handleQuickLike = async (item: HtmlCommunityItem) => {
+    trackHtmlExploreAction('like', { page: 'explore', area: 'explore_feed', item });
     const res = await write(() => htmlCommunityClient.interact(item.id, { action: 'like', on: !(feed?.viewer.likedIds.includes(item.id) ?? false) }));
     if (!res) return;
     setItems(prev => prev.map(entry => (entry.id === item.id ? mergeUpdatedItem(entry, res.item) : entry)));
@@ -321,6 +331,7 @@ export function HtmlCommunityPage({
   };
 
   const handleQuickBookmark = async (item: HtmlCommunityItem) => {
+    trackHtmlExploreAction('favorite', { page: 'explore', area: 'explore_feed', item });
     const res = await write(() => htmlCommunityClient.interact(item.id, { action: 'bookmark', on: !(feed?.viewer.bookmarkedIds.includes(item.id) ?? false) }));
     if (!res) return;
     setFeed(prev => prev ? { ...prev, viewer: { ...prev.viewer, bookmarkedIds: res.viewer.bookmarkedIds } } : prev);
@@ -334,6 +345,7 @@ export function HtmlCommunityPage({
 
   const copyItemLink = async (item: HtmlCommunityItem) => {
     const full = item.shareUrl.startsWith('/') ? `${window.location.origin}${item.shareUrl}` : item.shareUrl;
+    trackHtmlExploreAction('copy_link', { page: 'explore', area: 'explore_feed', item });
     // fail-open: clipboard API may be restricted in non-HTTPS or unfocused frames
     await navigator.clipboard.writeText(full).catch(() => {});
     // fail-open: share metric increment is best-effort telemetry
@@ -342,18 +354,38 @@ export function HtmlCommunityPage({
   };
 
   const handleRemixCard = (item: HtmlCommunityItem) => {
+    trackHtmlExploreAction('remix', { page: 'explore', area: 'explore_feed', item });
     // fail-open: remix counter telemetry must not block navigation into Super Agent
     void htmlCommunityClient.interact(item.id, { action: 'remix' }).catch(() => {});
     onRemixItem(item);
   };
 
-  const openFreshUpload = () => { setDroppedFiles(null); setPastedHtml(null); setUploadOpen(true); };
+  const openFreshUpload = () => {
+    trackHtmlExploreAction('create', { page: 'explore', area: 'explore_tabs', target: 'html_upload' });
+    setDroppedFiles(null); setPastedHtml(null); setUploadOpen(true);
+  };
+
+  const hubTrackedRef = useRef(false);
+  useEffect(() => {
+    if (detailId) {
+      hubTrackedRef.current = false;
+      return;
+    }
+    if (hubTrackedRef.current) return;
+    hubTrackedRef.current = true;
+    trackHtmlExploreHubViewed({
+      category: category === 'all' ? null : category,
+      tag: topic || null,
+    });
+  }, [detailId, category, topic]);
+
   const resetAllFilters = () => { setCategory('all'); setTopic(''); setQuery(''); setSort('for_you'); };
 
   const handleDropFiles = (dataTransfer: DataTransfer | null) => {
     clearDragState();
     void extractDroppedFiles(dataTransfer).then(files => {
       if (files.length === 0) return;
+      trackHtmlExploreAction('create', { page: 'explore', area: 'explore_feed', target: 'html_drop_upload' });
       setPastedHtml(null);
       setDroppedFiles(files);
       setUploadOpen(true);
@@ -379,6 +411,7 @@ export function HtmlCommunityPage({
       const text = e.clipboardData?.getData('text/plain') || '';
       if (!looksLikePasteableHtml(text)) return;
       e.preventDefault();
+      trackHtmlExploreAction('create', { page: 'explore', area: 'explore_feed', target: 'html_paste_upload' });
       setDroppedFiles(null);
       setPastedHtml(text);
       setUploadOpen(true);
