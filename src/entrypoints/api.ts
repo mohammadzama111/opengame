@@ -371,7 +371,7 @@ import { jobs } from '../db/schema/jobs.ts';
 import { projects } from '../db/schema/projects.ts';
 import { cloudDataRoot, gamePlayOrigins, getConfig, isCloudBridgeEnabled, isProductionCloudConfig, type AppConfig } from '../infra/config.ts';
 import type { NodeLensClient } from '@powerformer/lens/node';
-import { createLogger, type Logger } from '../infra/logger.ts';
+import { createLogger, sanitizeLogErrorMessage, type Logger } from '../infra/logger.ts';
 import {
   createCloudNodeLens,
   lensLogContextProvider,
@@ -1163,6 +1163,7 @@ function createCloudMediaJobsPort(deps: {
   eventBus: Pick<RedisEventBus, 'publish'>;
   assets: AssetLibraryService;
   cloudTracking?: CloudTrackingHandle;
+  logger?: Pick<Logger, 'warn' | 'error'>;
   queuedCapPerWorkspace?: number;
   balanceCircuitRedis?: MediaBalanceCircuitRedis;
   mcpRecovery?: McpRecoveryReporter;
@@ -1700,6 +1701,29 @@ function createCloudMediaJobsPort(deps: {
           ...(turnId ? { turn_id: turnId } : {}),
         },
       );
+      deps.logger?.error('media_generation_finished_failure', {
+        event: 'media_generation_finished_failure',
+        surface: caller === 'external_client' ? 'external_mcp' : 'cloud_web',
+        studio: v2Studio,
+        caller,
+        billing_route: 'platform',
+        outcome: 'failure',
+        failure_category: 'infra',
+        failure_code: 'internal_error',
+        failure_stage: 'queue',
+        model_id: modelId,
+        model_provider: 'opendesign_gateway',
+        ...(capabilityId ? { capability_id: capabilityId } : {}),
+        modality,
+        generation_id: jobId,
+        attempt_no: 1,
+        ...(chatId ? { chat_id: chatId } : {}),
+        ...(turnId ? { turn_id: turnId } : {}),
+        trace_id: requestId,
+        duration_ms: 0,
+        error_summary: sanitizeLogErrorMessage(error, 240),
+        ...(context?.isSynthetic ? { is_synthetic: true } : {}),
+      });
       throw new CloudError('SERVICE_UNAVAILABLE', 'Could not enqueue media generation job', {
         status: 503,
         applied: false,
@@ -3425,7 +3449,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
         },
       );
     },
-    onGenerationFinished: (actor, event) => forwardCloudBridgeGenerationFinished(cloudTracking, actor, event),
+    onGenerationFinished: (actor, event) =>
+      forwardCloudBridgeGenerationFinished(cloudTracking, actor, event, logger),
     onExportFinished: (actor, event) => forwardCloudBridgeExportFinished(cloudTracking, actor, event),
   };
 
@@ -3493,6 +3518,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
     assets,
     gateway,
     cloudTracking,
+    logger,
     consoleUrl: config.OPENDESIGN_CONSOLE_URL,
     queuedCapPerWorkspace: config.APP_MEDIA_QUEUED_CAP_PER_WORKSPACE,
     balanceCircuitRedis,

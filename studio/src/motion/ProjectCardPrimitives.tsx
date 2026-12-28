@@ -8,8 +8,9 @@ import { useAccountSummary } from './AccountSettings';
 import { canInviteToWorkspace, openTeamInvitePage } from './teamInvite';
 import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { SettingsDialog } from './settingsPrimitives';
+import { UserAvatar } from './UserAvatar';
 import './studioProjects.css';
-import { RiAddLine, RiCheckLine, RiDeleteBinLine, RiEditLine, RiExternalLinkLine, RiGroupLine, RiLink, RiLockLine, RiMoreLine } from 'open-design-ui/icons';
+import { RiAddLine, RiCheckLine, RiDeleteBinLine, RiEditLine, RiExternalLinkLine, RiGroupLine, RiLink, RiLockLine, RiMoreLine, RiSparklingLine } from 'open-design-ui/icons';
 
 export type ProjectOwnerFallback = {
   name?: string | null;
@@ -19,6 +20,7 @@ export type ProjectOwnerFallback = {
 export type ProjectCardMenuCallbacks = {
   onOpenInNewTab?: () => void;
   onCopyLink?: () => void;
+  onCreateWithProject?: () => void;
   onToggleVisibility?: (nextVisibility: 'private' | 'team') => void;
   onEdit?: () => void;
   onRename?: () => void;
@@ -30,6 +32,7 @@ export type ProjectCardMenuCallbacks = {
 export type ProjectCardActionHandlers<T> = {
   onOpenInNewTab?: (project: T) => void;
   onCopyLink?: (project: T) => void;
+  onCreateWithProject?: (project: T) => void;
   onToggleVisibility?: (project: T, nextVisibility: 'private' | 'team') => void;
   onEdit?: (project: T) => void;
   onRename?: (project: T) => void;
@@ -48,6 +51,7 @@ export function buildProjectMenuCallbacks<T extends { id: string }>(
     deleteKind,
     onOpenInNewTab: actions.onOpenInNewTab ? () => actions.onOpenInNewTab!(project) : undefined,
     onCopyLink: actions.onCopyLink ? () => actions.onCopyLink!(project) : undefined,
+    onCreateWithProject: actions.onCreateWithProject ? () => actions.onCreateWithProject!(project) : undefined,
     onToggleVisibility: actions.onToggleVisibility ? next => actions.onToggleVisibility!(project, next) : undefined,
     onEdit: actions.onEdit ? () => actions.onEdit!(project) : undefined,
     onRename: actions.onRename ? () => actions.onRename!(project) : undefined,
@@ -58,35 +62,42 @@ export function buildProjectMenuCallbacks<T extends { id: string }>(
 export function ProjectSelectableTileShell({
   selecting,
   canManage,
+  canSelect: canSelectProp,
   isSelected,
   onOpen,
   onToggle,
+  onQuickToggle,
   preview,
   caption,
   menu,
 }: {
   selecting: boolean;
   canManage: boolean;
+  canSelect?: boolean;
   isSelected: boolean;
   onOpen: () => void;
   onToggle?: () => void;
+  onQuickToggle?: () => void;
   preview: ReactNode;
   caption: ReactNode;
   menu?: ReactNode;
 }) {
-  const canSelect = selecting && canManage;
+  const { t } = useI18n();
+  const selectable = canSelectProp ?? canManage;
+  const canSelect = selecting && selectable;
+  const showHoverCheck = selectable && (selecting || Boolean(onQuickToggle));
   return (
     <div
       className="om-asset-tile om-card"
       data-project-card=""
       data-selectable={selecting ? 'true' : undefined}
       data-selected={isSelected ? 'true' : undefined}
-      data-select-disabled={selecting && !canManage ? 'true' : undefined}
+      data-select-disabled={selecting && !selectable ? 'true' : undefined}
     >
       <Button
         variant="plain"
         className="om-nav-item om-asset-open"
-        disabled={selecting && !canManage}
+        disabled={selecting && !selectable}
         aria-pressed={canSelect ? isSelected : undefined}
         onClick={() => {
           if (selecting) {
@@ -97,13 +108,26 @@ export function ProjectSelectableTileShell({
         }}
       >
         {preview}
-        {canSelect && (
-          <span className="om-asset-select-check" data-checked={isSelected || undefined} aria-hidden="true">
-            {isSelected && <RiCheckLine size={13} />}
-          </span>
-        )}
         {caption}
       </Button>
+      {showHoverCheck && (
+        <Button
+          variant="plain"
+          type="button"
+          className="om-asset-hover-check"
+          data-checked={isSelected ? 'true' : undefined}
+          data-always-visible={selecting || isSelected ? 'true' : undefined}
+          aria-label={isSelected ? t('Deselect asset') : t('Select asset')}
+          aria-pressed={isSelected}
+          onClick={event => {
+            event.stopPropagation();
+            if (selecting) onToggle?.();
+            else onQuickToggle?.();
+          }}
+        >
+          {isSelected && <RiCheckLine size={13} />}
+        </Button>
+      )}
       {!selecting && menu}
     </div>
   );
@@ -121,6 +145,11 @@ export function ProjectListRowShell({
   visibility,
   isTeamWorkspace,
   typePill,
+  selecting = false,
+  canManage = true,
+  canSelect: canSelectProp,
+  isSelected = false,
+  onToggle,
   onOpen,
   menu,
 }: {
@@ -135,14 +164,38 @@ export function ProjectListRowShell({
   visibility?: 'private' | 'team';
   isTeamWorkspace: boolean;
   typePill: string;
+  selecting?: boolean;
+  canManage?: boolean;
+  canSelect?: boolean;
+  isSelected?: boolean;
+  onToggle?: () => void;
   onOpen: () => void;
   menu?: ReactNode;
 }) {
   const { t } = useI18n();
   const isTeamItem = visibility === 'team';
+  const selectable = canSelectProp ?? canManage;
+  const canSelect = selecting && selectable;
   return (
-    <div className="om-asset-list-row om-card" role="listitem">
-      <Button variant="plain" className="om-nav-item om-asset-list-open" onClick={onOpen}>
+    <div className="om-asset-list-row om-card" role="listitem" data-selected={canSelect && isSelected ? 'true' : undefined}>
+      <Button
+        variant="plain"
+        className="om-nav-item om-asset-list-open"
+        disabled={selecting && !selectable}
+        aria-pressed={canSelect ? isSelected : undefined}
+        onClick={() => {
+          if (selecting) {
+            if (canSelect) onToggle?.();
+            return;
+          }
+          onOpen();
+        }}
+      >
+        {canSelect && (
+          <span className="om-asset-list-check" data-checked={isSelected || undefined} aria-hidden="true">
+            {isSelected && <RiCheckLine size={13} />}
+          </span>
+        )}
         <span className="om-asset-list-thumb om-media-surface">{thumb}</span>
         <span className="om-asset-list-main">
           <strong title={title}>{title}</strong>
@@ -163,7 +216,7 @@ export function ProjectListRowShell({
         )}
         <span className="om-asset-type-pill">{typePill}</span>
       </Button>
-      {menu}
+      {!selecting && menu}
     </div>
   );
 }
@@ -171,59 +224,50 @@ export function ProjectListRowShell({
 export function resolveProjectOwner(
   project: { ownerName?: string | null; ownerAvatarUrl?: string | null; isOwner?: boolean },
   currentUser?: ProjectOwnerFallback | null,
-): { name: string | null; avatarUrl: string | null } {
+): { name: string | null; avatarUrl: string | null; isSelf: boolean } {
   const explicitName = typeof project.ownerName === 'string' && project.ownerName.trim() ? project.ownerName.trim() : null;
   const explicitAvatar =
     typeof project.ownerAvatarUrl === 'string' && project.ownerAvatarUrl.trim() ? project.ownerAvatarUrl.trim() : null;
+  const currentName = currentUser?.name?.trim() || null;
+  const matchesCurrentUser = Boolean(
+    explicitName && currentName && explicitName.toLowerCase() === currentName.toLowerCase(),
+  );
   if (explicitName) {
+    const isSelf = project.isOwner === true || (project.isOwner !== false && matchesCurrentUser);
     return {
       name: explicitName,
       avatarUrl: explicitAvatar ?? (project.isOwner !== false ? currentUser?.avatarUrl?.trim() || null : null),
+      isSelf,
     };
   }
-  if (project.isOwner !== false && currentUser?.name?.trim()) {
+  if (project.isOwner !== false && currentName) {
     return {
-      name: currentUser.name.trim(),
-      avatarUrl: explicitAvatar ?? (currentUser.avatarUrl?.trim() || null),
+      name: currentName,
+      avatarUrl: explicitAvatar ?? (currentUser?.avatarUrl?.trim() || null),
+      isSelf: true,
     };
   }
-  return { name: null, avatarUrl: explicitAvatar };
-}
-
-function ownerInitial(name: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return '?';
-  const [first] = Array.from(trimmed);
-  return (first ?? '?').toUpperCase();
+  return { name: null, avatarUrl: explicitAvatar, isSelf: false };
 }
 
 export function ProjectOwnerAvatar({
   name,
   avatarUrl,
+  isSelf = false,
 }: {
   name: string;
   avatarUrl?: string | null;
+  isSelf?: boolean;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
-  useEffect(() => {
-    setImgFailed(false);
-  }, [avatarUrl]);
-  const showImage = Boolean(avatarUrl && !imgFailed);
   return (
-    <span className="om-project-owner-avatar" aria-hidden="true">
-      {showImage ? (
-        <img
-          src={avatarUrl!}
-          alt=""
-          className="om-project-owner-avatar-img"
-          loading="lazy"
-          decoding="async"
-          onError={() => setImgFailed(true)}
-        />
-      ) : (
-        ownerInitial(name)
-      )}
-    </span>
+    <UserAvatar
+      size={18}
+      tone={isSelf ? 'self' : 'peer'}
+      seed={name}
+      src={avatarUrl}
+      className="om-project-owner-avatar"
+      aria-hidden="true"
+    />
   );
 }
 
@@ -253,7 +297,7 @@ export function ProjectCreatorMeta({
   }
   return (
     <span className="om-muted om-project-owner-row" title={owner.name}>
-      <ProjectOwnerAvatar name={owner.name} avatarUrl={owner.avatarUrl} />
+      <ProjectOwnerAvatar name={owner.name} avatarUrl={owner.avatarUrl} isSelf={owner.isSelf} />
       <span className="om-project-owner-name">{owner.name}</span>
       {timeLabel && <span className="om-project-owner-time">{`· ${timeLabel}`}</span>}
     </span>
@@ -345,11 +389,12 @@ export function ProjectCardMoreMenu({
   const showInvite = Boolean(cloudMode && canInviteToWorkspace(account));
   const showOpenNewTab = Boolean(callbacks?.onOpenInNewTab);
   const showCopyLink = Boolean(callbacks?.onCopyLink);
+  const showCreateWithProject = Boolean(callbacks?.onCreateWithProject);
   const showToggle = Boolean(isTeamWorkspace && canToggleVisibility && callbacks?.onToggleVisibility);
   const editHandler = callbacks?.onEdit ?? callbacks?.onRename;
   const showEdit = Boolean(canRename && editHandler);
   const showDelete = Boolean(canDelete && callbacks?.onDelete);
-  if (!showInvite && !showOpenNewTab && !showCopyLink && !showToggle && !showEdit && !showDelete) return null;
+  if (!showInvite && !showOpenNewTab && !showCopyLink && !showCreateWithProject && !showToggle && !showEdit && !showDelete) return null;
 
   const isTeam = visibility === 'team';
   const nextVisibility: 'private' | 'team' = isTeam ? 'private' : 'team';
@@ -414,7 +459,15 @@ export function ProjectCardMoreMenu({
           </span>
         </MenuItem>
       )}
-      {(showInvite || showOpenNewTab || showCopyLink) && (showToggle || showEdit) && <MenuSeparator />}
+      {showCreateWithProject && (
+        <MenuItem onClick={() => callbacks!.onCreateWithProject!()}>
+          <span className="om-menu-label">
+            <RiSparklingLine size={15} />
+            {t('Create from asset')}
+          </span>
+        </MenuItem>
+      )}
+      {(showInvite || showOpenNewTab || showCopyLink || showCreateWithProject) && (showToggle || showEdit) && <MenuSeparator />}
       {showEdit && (
         <MenuItem onClick={() => editHandler!()}>
           <span className="om-menu-label">
@@ -433,7 +486,7 @@ export function ProjectCardMoreMenu({
       )}
       {showDelete && (
         <>
-          {(showInvite || showOpenNewTab || showCopyLink || showToggle || showEdit) && <MenuSeparator />}
+          {(showInvite || showOpenNewTab || showCopyLink || showCreateWithProject || showToggle || showEdit) && <MenuSeparator />}
           <MenuItem tone="danger" onClick={() => callbacks!.onDelete!()}>
             <span className="om-menu-label">
               <RiDeleteBinLine size={15} />
