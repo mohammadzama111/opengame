@@ -1333,7 +1333,7 @@ describe('SoundStudioWorkspace', () => {
         host.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
       });
       expect(startAccountLogin).toHaveBeenCalledExactlyOnceWith({
-        hookId: 'studio_generate', entryId: expect.any(String), studioId: 'sound', modality: 'audio', workType: 'none',
+        hookId: 'studio_generate', entryId: expect.any(String), studioId: 'sound', modality: 'audio', workType: 'none', onAuthCancel: expect.any(Function),
       });
       expect(modal).not.toHaveBeenCalled();
       expect(assetRequestMock).not.toHaveBeenCalled();
@@ -1446,7 +1446,7 @@ describe('SoundStudioWorkspace', () => {
       modal.mockClear();
       await act(async () => submit().click());
       expect(startAccountLogin).toHaveBeenCalledExactlyOnceWith({
-        hookId: 'studio_generate', entryId: expect.any(String), studioId: 'sound', modality: 'audio', workType: 'none',
+        hookId: 'studio_generate', entryId: expect.any(String), studioId: 'sound', modality: 'audio', workType: 'none', onAuthCancel: expect.any(Function),
       });
       expect(hasPendingGuestStudioAutoSubmit('sound/music')).toBe(true);
       expect(modal).not.toHaveBeenCalled();
@@ -1476,7 +1476,7 @@ describe('SoundStudioWorkspace', () => {
       expect(submitButton.disabled).toBe(false);
       await act(async () => submitButton.click());
       expect(startAccountLogin).toHaveBeenCalledExactlyOnceWith({
-        hookId: 'studio_generate', entryId: expect.any(String), studioId: 'sound', modality: 'audio', workType: 'none',
+        hookId: 'studio_generate', entryId: expect.any(String), studioId: 'sound', modality: 'audio', workType: 'none', onAuthCancel: expect.any(Function),
       });
       expect(submitButton.disabled).toBe(true);
       expect(modal).not.toHaveBeenCalled();
