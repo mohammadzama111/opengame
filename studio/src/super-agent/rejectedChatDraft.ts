@@ -2,7 +2,7 @@ import { currentReturnToPath } from '../motion/authRecoveryStore';
 import { captureChatSubmission } from '../motion/chatOwner';
 import type { CloudSummaryApiResponse } from '../motion/cloudAccountTypes';
 import { gatewayRequest } from '../motion/gatewayClient';
-import { getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch } from '../motion/swrCache';
+import { getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch, stayedWithSameUserSince } from '../motion/swrCache';
 import type { ChatOwner, ChatSubmission } from '../../../shared/chat-submission';
 import type { SuperAgentPromptSegment, SuperAgentQueuedMessage } from '../../../shared/super-agent';
 import type { SuperAgentDraftSeed } from './optimisticHandoff';
@@ -44,6 +44,15 @@ function currentDraftScope(route: string) {
 export function accountMismatch(error: unknown) {
   const conflict = error as { status?: number; code?: string };
   return conflict?.status === 409 && conflict.code === 'DRAFT_OWNER_MISMATCH';
+}
+
+export function canRestoreWorkspaceHandoff(route: string, error: unknown, submission: ChatSubmission | undefined, ownerEpoch: number) {
+  const conflict = error as { status?: number; code?: string; current?: ChatOwner };
+  if (conflict?.status !== 409 || conflict.code !== 'DRAFT_WORKSPACE_MISMATCH' || !stayedWithSameUserSince(ownerEpoch)) return false;
+  const user = submission?.binding.owner?.user;
+  const current = currentDraftScope(route);
+  return Boolean(user && user === conflict.current?.user && user === current?.submission.binding.owner?.user
+    && current.session === submission.session);
 }
 
 export function holdRejectedDraft(route: string, draft: Draft) {

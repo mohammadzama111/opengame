@@ -3,7 +3,7 @@ import type { ChatSubmission } from '../../../shared/chat-submission';
 import { captureChatSubmission } from '../motion/chatOwner';
 import { AcceptedChatOutsideScope } from '../utils/chatResponseScope';
 import { chatConflict } from '../utils/chatConflict';
-import { accountMismatch, draftRoute, holdRejectedDraft } from './rejectedChatDraft';
+import { accountMismatch, canRestoreWorkspaceHandoff, draftRoute, holdRejectedDraft } from './rejectedChatDraft';
 import { artifactKindFromContentType } from './artifactContentType';
 import { SessionActionsInViewer } from '../contexts/SessionActions';
 import { SectionErrorBoundary } from '../components/SectionErrorBoundary';
@@ -3712,6 +3712,9 @@ export function SuperAgentWorkspace({
         }
       } catch (error) {
         if (error instanceof AcceptedChatOutsideScope) return;
+        if (canRestoreWorkspaceHandoff(returnRoute, error, payload.submission, pendingAutoSend.ownerEpoch)) {
+          return restoreRejectedDraft(composerRoute, error, { ...buildHandoffDraftSeed(0, payload), attachments: handoffAttachments });
+        }
         if (accountMismatch(error) || !ownsHandoff(pendingAutoSend)) {
           holdHandoff(payload);
           showConflict(error, payload.submission);
@@ -3737,7 +3740,7 @@ export function SuperAgentWorkspace({
     active, chatId, cloud, cloudGuest, loadFailed, pendingAutoSend, sending, agentsLoaded, agentDir, agents,
     runtimesDir, runtimesError, agentStatus.ready, activeChat, conversations, launchHostAgent,
     availableRuntimes, selection.runtimeId, selection.engine, selection.model, selection.reasoning,
-    turnModel, effectivePermissionMode, applyChatSnapshot, createChat, onChatIdChange, holdHandoff, setPendingAutoSends, showConflict, showToast, t,
+    turnModel, effectivePermissionMode, applyChatSnapshot, createChat, onChatIdChange, composerRoute, returnRoute, restoreRejectedDraft, holdHandoff, setPendingAutoSends, showConflict, showToast, t,
   ]);
 
   const [feedbackOpen, setFeedbackOpen] = useState(false);

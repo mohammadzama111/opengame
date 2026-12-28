@@ -27,6 +27,8 @@ const privateCacheListeners = new Set<() => void>();
 const privateStorageListeners = new Set<(leavingAccount: boolean) => void>();
 let privateStorageEpoch = 0;
 let privateAccountLeaveEpoch = 0;
+let lastUserLeaveEpoch = 0;
+let verifiedUserInTab = '';
 let scopeVerifiedInTab = false;
 type RemoteAccountChange = 'account-changed' | 'signed-out' | 'scope-cleared' | 'scope-changed';
 const remoteAccountListeners = new Set<(change: RemoteAccountChange) => void>();
@@ -57,6 +59,11 @@ export function getPrivateStorageEpoch(): number {
 export function getPrivateAccountLeaveEpoch(): number {
   getPrivateSwrIdentity();
   return privateAccountLeaveEpoch;
+}
+
+// Workspace conflicts may return a draft across workspace switches, but never across a user change.
+export function stayedWithSameUserSince(ownerEpoch: number): boolean {
+  return ownerEpoch >= lastUserLeaveEpoch;
 }
 
 export function subscribePrivateStorageInvalidation(listener: (leavingAccount: boolean) => void): () => void {
@@ -93,6 +100,7 @@ function invalidatePrivateAccountCaches(
   storageBoundary = false,
   leavingAccount = false,
   leavingVerifiedAccount = false,
+  nextUser = '',
 ): void {
   if (remote) {
     // The originating tab already purged shared storage. Do not delete its new snapshots.
@@ -109,7 +117,18 @@ function invalidatePrivateAccountCaches(
       } catch { /* Storage may be unavailable; retire in-memory state regardless. */ }
     }
     privateStorageEpoch++;
-    if (leavingVerifiedAccount) privateAccountLeaveEpoch++;
+    // A storage event can preserve a verified user, but cannot establish a new one.
+    if (remote) {
+      const scope = getPrivateSwrIdentity();
+      if (scope?.startsWith(verifiedUserInTab + ':') && scope.lastIndexOf(':') === verifiedUserInTab.length) {
+        nextUser = verifiedUserInTab;
+      }
+    }
+    if (leavingVerifiedAccount) {
+      privateAccountLeaveEpoch++;
+      if (!nextUser || nextUser !== verifiedUserInTab) lastUserLeaveEpoch = privateAccountLeaveEpoch;
+    }
+    verifiedUserInTab = nextUser;
     for (const listener of [...privateStorageListeners]) {
       try { listener(leavingAccount); } catch { /* Keep invalidation independent of individual subscribers. */ }
     }
@@ -217,6 +236,7 @@ export function setPrivateSwrIdentity(
   if (nextScope !== null) scopeVerifiedInTab = true;
   retireWorkspaceRetry(nextScope, userPart);
   if (currentScope === nextScope) {
+    verifiedUserInTab = userPart;
     return false;
   }
   if (nextScope === null) scopeVerifiedInTab = false;
@@ -233,7 +253,7 @@ export function setPrivateSwrIdentity(
       // Ignore storage write failures.
     }
   }
-  invalidatePrivateAccountCaches(false, true, currentScope !== null, wasVerified && currentScope !== null);
+  invalidatePrivateAccountCaches(false, true, currentScope !== null, wasVerified && currentScope !== null, userPart);
   notifyPrivateIdentityChanged();
   return true;
 }

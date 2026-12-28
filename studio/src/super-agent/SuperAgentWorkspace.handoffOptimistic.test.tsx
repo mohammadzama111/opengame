@@ -9,6 +9,9 @@ import { readWorkspacePage, shouldDeferSuperAgentHandoffAnnounce } from '../moti
 import { resetAgentRuntimesCacheForTest } from '../motion/useAgentRuntimes';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { bindChatAccount } from '../motion/chatOwner';
+import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
+import { safeLocalStorage } from '../utils/safeStorage';
+import { PRIVATE_SCOPE_STORAGE_KEY } from '../motion/privateAccountStorage';
 import { setPrivateSwrIdentity } from '../motion/swrCache';
 import { chatHydration, hydrationCases } from '../motion/chatHydrationTestHarness';
 import { clearSuperAgentCache, peekCachedSuperAgentChat } from './superAgentClient';
@@ -505,7 +508,11 @@ it('defers announce and preserves new-chat auto-send across active mode-landing 
   expect(harness.container.querySelector('.om-sa-stream-title')?.textContent).toContain('Motion search campaign');
 });
 
-it.each(['before mount', 'before announcement', 'runtime', 'workspace switch', 'late workspace 409', 'late 503', 'same owner refresh'])(
+it.each([
+  'before mount', 'before announcement', 'runtime', 'workspace switch', 'late 503', 'same owner refresh',
+  'late workspace 409', 'late workspace 409 after account return',
+  'late workspace 409 without account change', 'late workspace 409 from another tab',
+])(
   'keeps a Home handoff private through %s and requires an explicit retry', async scenario => {
     await loadExecutionTimelineComponent();
     const { container, render, runtimesGate, createDeferred, createBodies } = createHarness({ delayRuntimes: true, delayCreate: true });
@@ -530,14 +537,22 @@ it.each(['before mount', 'before announcement', 'runtime', 'workspace switch', '
       attachments: [{ id: 'source', kind: 'asset', title: file, modality: 'image', versionId: 'v1' }] }, { announce: !staged }));
     const inFlight = scenario.startsWith('late');
     const refresh = scenario === 'same owner refresh';
+    const remote = scenario === 'late workspace 409 from another tab';
+    const workspaceRetry = remote || scenario === 'late workspace 409 without account change';
     if (scenario === 'before mount') await publish('second');
     if (!staged) await render();
     if (inFlight) await act(async () => runtimesGate!.resolve());
     expect(createBodies).toHaveLength(inFlight ? 1 : 0);
     if (scenario !== 'before mount') {
       for (const value of [prompt, title, file]) expect(container.textContent).toContain(value);
-      if (scenario === 'workspace switch') await publish('first', 'other');
+      if (remote) await act(async () => {
+        const storageArea = safeLocalStorage()!;
+        storageArea.setItem(PRIVATE_SCOPE_STORAGE_KEY, 'first:other');
+        simulateBrowserEvent(window, new StorageEvent('storage', { key: PRIVATE_SCOPE_STORAGE_KEY, storageArea }));
+      });
+      if (scenario === 'workspace switch' || workspaceRetry) await publish('first', 'other');
       else await publish(refresh ? 'first' : 'second');
+      if (scenario === 'late workspace 409 after account return') await publish('first', 'other');
     }
     if (refresh) expect(container.textContent).toContain(prompt);
     else expectPrivate();
@@ -548,10 +563,11 @@ it.each(['before mount', 'before announcement', 'runtime', 'workspace switch', '
     if (!inFlight) await act(async () => runtimesGate!.resolve());
     const posts = inFlight || refresh ? 1 : 0;
     expect.soft(createBodies).toHaveLength(posts);
-    await act(async () => createDeferred!.resolve(scenario === 'late workspace 409'
+    await act(async () => createDeferred!.resolve(scenario.startsWith('late workspace 409')
       ? Response.json({ code: 'DRAFT_WORKSPACE_MISMATCH', current: { user: 'first', workspace: 'other' } }, { status: 409 })
       : new Response(null, { status: 503 })));
-    if (!refresh) {
+    if (workspaceRetry) expect(document.body.textContent).toContain('Your workspace changed');
+    else if (!refresh) {
       expectPrivate();
       await send();
       expect.soft(createBodies).toHaveLength(posts);
@@ -564,10 +580,10 @@ it.each(['before mount', 'before announcement', 'runtime', 'workspace switch', '
     expect(createBodies).toHaveLength(posts + 1);
     expect(createBodies.at(-1)).toMatchObject({ turn: { text: prompt, attachments: [{ id: 'source' }] } });
     const writes = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith('/chats') && init?.method === 'POST');
-    for (const [, init] of writes) {
+    for (const [index, [, init]] of writes.entries()) {
       const headers = new Headers(init?.headers);
       expect(headers.get('x-studio-draft-user-id')).toBe('first');
-      expect(headers.get('x-studio-draft-workspace-id')).toBe('shared');
+      expect(headers.get('x-studio-draft-workspace-id')).toBe(workspaceRetry && index === posts ? 'other' : 'shared');
     }
   },
 );
