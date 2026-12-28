@@ -1,6 +1,6 @@
 import { toPublic } from '../../../../shared/public-base.ts';
 import { tvPublicHref } from '../../../../shared/tv-route.ts';
-import { cloudScope, isCloud, isCloudGuest, setCloudGuest, standaloneWorkspace, switchWorkspace } from './api/cloud';
+import { cloudScope, cloudWorkspaceReady, isCloud, isCloudGuest, setCloudGuest, standaloneWorkspace, switchWorkspace } from './api/cloud';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import 'open-design-ui/fonts.css';
@@ -40,8 +40,8 @@ function startApp() {
   installVitePreloadErrorHandler();
   const initialUrl = new URL(window.location.href);
   const initialGuest = initialUrl.searchParams.get('guest') === '1';
-  const initialWorkspace = initialGuest ? '' : standaloneWorkspace(initialUrl, tabStorage());
   const studioEmbed = isStudioEmbed();
+  const initialWorkspace = initialGuest ? '' : standaloneWorkspace(initialUrl, tabStorage(), studioEmbed);
   switchWorkspace(initialWorkspace);
   if (studioEmbed && initialGuest) {
     setCloudGuest(true);
@@ -91,7 +91,7 @@ function startApp() {
         });
         return;
       }
-      if (data.type !== 'opentv:host-sync') return;
+      if (data.type !== 'opentv:host-sync' || event.source !== window.parent) return;
       // The ready handshake may finish before the lazy routes subscribe.
       syncHostVisibility(event);
       if (data.theme === 'light' || data.theme === 'dark') {
@@ -101,24 +101,17 @@ function startApp() {
       if (nextLocale) {
         useAppStore.getState().setLocale(nextLocale);
       }
-      if (typeof data.guest === 'boolean') {
-        const wasGuest = isCloudGuest();
-        setCloudGuest(data.guest);
-        if (data.guest && !wasGuest) {
+      if (data.guest === true) {
+        if (!isCloudGuest()) {
           switchWorkspace('');
-          void useAppStore.getState().bootstrap().catch(() => {});
-        } else if (wasGuest && !data.guest && typeof data.workspaceId === 'string' && /^[\w-]+$/.test(data.workspaceId)) {
-          tabStorage().setItem('opentv.cloud.workspace', data.workspaceId);
-          setCloudObservabilityContext({ workspaceId: data.workspaceId });
-          switchWorkspace(data.workspaceId);
+          setCloudGuest(true);
           void useAppStore.getState().bootstrap().catch(() => {});
         }
-      }
-      if (typeof data.workspaceId === 'string' && /^[\w-]+$/.test(data.workspaceId)) {
-        tabStorage().setItem('opentv.cloud.workspace', data.workspaceId);
+      } else if (typeof data.workspaceId === 'string' && /^[\w-]+$/.test(data.workspaceId)) {
         setCloudObservabilityContext({ workspaceId: data.workspaceId });
         if (cloudScope()?.id !== data.workspaceId) {
           switchWorkspace(data.workspaceId);
+          void useAppStore.getState().bootstrap().catch(() => {});
         }
       }
       if (
@@ -189,7 +182,7 @@ function startApp() {
   } else {
     initializeStore(prefs);
   }
-  if (isCloud() && (studioEmbed || Boolean(initialWorkspace))) {
+  if (cloudWorkspaceReady()) {
     // Collapse CloudGate -> RootLayout -> HomeShell -> bootstrap serial waterfall
     // by warming features, Home chunks, and read-only bootstrap data immediately in parallel.
     void api.cloudFeatures().catch(() => {});

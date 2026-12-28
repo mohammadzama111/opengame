@@ -155,19 +155,8 @@ export async function syncAmrWorkspacesForUser(
       });
   }
 
-  const hasDirectory = Array.isArray(lookup.data.workspaces);
-  if (hasDirectory && liveByExternalId.size > 0) {
-    // Preserve the session's currently bound workspace membership row until safe GET bootstrap
-    // moves the session to Personal; deleting it prematurely causes resolveBrowserSession to 401
-    // instead of failing closed on writes (404) and auto-recovering on GET /summary.
-    const pruneKeep = new Set(liveByExternalId.keys());
-    if (auth.externalWorkspaceId) pruneKeep.add(auth.externalWorkspaceId);
-    const pruned = await deps.store
-      .pruneStaleAmrMemberships?.(auth.userId, [...pruneKeep])
-      .catch(() => 0);
-    if (pruned && pruned > 0) projectedAny = true;
-  }
-
+  // A directory read can race a switch or omit memberships. Filter this
+  // response only. Pruning also reassigns other active sessions in the store.
   const refreshed = projectedAny ? await deps.store.listUserWorkspaces(auth.userId) : localBefore;
   // Filter out stale local projections that no longer exist in the user's live AMR directory,
   // and attach fresh AMR lifecycle/write-access metadata so callers (like GET /account/summary?refresh=true)
@@ -365,7 +354,7 @@ export async function recoverRevokedBrowserSessionWorkspace(
     verified.workspaceId,
     auth.workspaceId,
   );
-  await syncSessionCachesAfterWorkspaceSwitch(deps.cache, tokenHash, verified.externalWorkspaceId);
+  if (changed) await syncSessionCachesAfterWorkspaceSwitch(deps.cache, tokenHash, verified.externalWorkspaceId);
 
   if (!changed) {
     const latest = await deps.store.findActiveSessionByTokenHash(tokenHash);
