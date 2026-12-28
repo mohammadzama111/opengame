@@ -440,33 +440,6 @@ button.om-app-brand {
   background: color-mix(in srgb, var(--motion-text) 5%, transparent);
 }
 
-.om-app-sidebar-hover-icon {
-  position: relative;
-}
-
-.om-app-sidebar-hover-icon > [data-variant='line'],
-.om-app-sidebar-hover-icon > [data-variant='fill'] {
-  position: absolute;
-  inset: 0;
-  margin: auto;
-  transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.om-app-sidebar-hover-icon > [data-variant='line'] {
-  opacity: 1;
-}
-
-.om-app-sidebar-hover-icon > [data-variant='fill'] {
-  opacity: 0;
-}
-
-.om-app-sidebar-hover-icon[data-filled='true'],
-.om-app-sidebar-new-task:hover .om-app-sidebar-hover-icon,
-.om-app-sidebar[data-workspace-only='true'] .om-app-sidebar-item:hover .om-app-sidebar-hover-icon {
-  & > [data-variant='line'] { opacity: 0; }
-  & > [data-variant='fill'] { opacity: 1; }
-}
-
 :root[data-motion-ui][data-motion-studio] .om-app-sidebar-new-task:hover {
   background: light-dark(color-mix(in srgb, var(--motion-text) 9%, transparent), color-mix(in srgb, var(--motion-neutral-n0) 7.5%, transparent));
 }

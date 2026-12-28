@@ -344,8 +344,6 @@
 @media (prefers-reduced-motion: reduce) {
   .om-app-sidebar-slot,
   .om-app-sidebar-slot > .om-app-sidebar,
-  .om-app-sidebar-hover-icon > [data-variant='line'],
-  .om-app-sidebar-hover-icon > [data-variant='fill'],
   .om-app-sidebar-item-icon {
     transition: none;
   }
