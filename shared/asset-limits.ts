@@ -1,4 +1,6 @@
 export const MAX_ASSET_BYTES = 500_000_000;
+/** Shelf hard per-file blob cap (`DefaultMaxFileBytes` / `SHELF_QUOTAS.maxFileBytes`: 100 MiB). */
+export const SHELF_MAX_FILE_BYTES = 100 * 1024 * 1024;
 export const MAX_GENERATION_PROMPT_LENGTH = 20_000;
 
 /** Source-image acceptance cap for OpenDesign reference inputs (covers AMR's 25 MiB output ceiling and OPEND-5519's 30 MiB upload cap). */
@@ -18,4 +20,18 @@ export const LOCAL_ADAPTER_MAX_REFERENCE_BYTES = 20 * 1024 * 1024;
 
 export function isAssetFileWithinLimit(file: { isFile(): boolean; size: number }) {
   return file.isFile() && file.size <= MAX_ASSET_BYTES;
+}
+
+/** True when Shelf rejected a single file because it exceeded Shelf's per-file blob size limit (`file_bytes`). */
+export function isShelfFileBytesLimit(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { code?: unknown; status?: unknown; details?: unknown };
+  const details = record.details && typeof record.details === 'object'
+    ? (record.details as { quotaReason?: unknown })
+    : null;
+  return (
+    record.code === 'LIBRARY_STORAGE_LIMIT'
+    && record.status === 413
+    && details?.quotaReason === 'file_bytes'
+  );
 }
