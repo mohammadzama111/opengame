@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NearScreenIntersectionObserver } from '../hooks/intersectionObserverTestUtils';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import * as availability from '../gameHostBoundary/availability';
+import { V2RouteContext } from '../router/V2RouteContext';
 import { I18nProvider } from '../i18n/I18n';
 import type { AgentRuntimeInfo } from '../../../shared/agent-runtimes';
 import { PILOT_AGENT_ID, PILOT_RUNTIME_ID } from '../../../shared/agent-runtimes';
@@ -24,7 +25,7 @@ const startAccountLogin = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../motion/accountLogin', () => ({ startAccountLogin }));
 
 vi.mock('../motion/tracking', () => ({ trackMotion: vi.fn(async () => 'queued') }));
-const trackV2ElementClicked = vi.hoisted(() => vi.fn(() => 'queued'));
+const trackV2ElementClicked = vi.hoisted(() => vi.fn<typeof import('../motion/trackingV2').trackV2ElementClicked>(() => 'queued'));
 vi.mock('../motion/trackingV2', async importOriginal => ({
   ...(await importOriginal<typeof import('../motion/trackingV2')>()),
   trackV2ElementClicked,
@@ -68,13 +69,14 @@ const template = (id: string, title: string): GameCard => ({
 function render(
   promptText?: string,
   gameTemplate?: GameCard,
-  overrides?: { runtimes?: AgentRuntimeInfo[]; selection?: AgentSelection; key?: number; mode?: 'game' | 'image' | 'motion' | null },
+  overrides?: { suppressed?: boolean; runtimes?: AgentRuntimeInfo[]; selection?: AgentSelection; key?: number; mode?: 'game' | 'image' | 'motion' | null },
 ) {
   const id = seedId++;
   const onSend = vi.fn(async () => true);
   act(() => {
     root!.render(
       <I18nProvider initialLocale="en">
+        <V2RouteContext.Provider value={overrides?.suppressed ? { arrival: null, suppressed: true } : null}>
         <ConversationStream
           key={overrides?.key ?? id}
           active
@@ -112,6 +114,7 @@ function render(
           onOpenMcp={vi.fn()}
           onError={vi.fn()}
         />
+        </V2RouteContext.Provider>
       </I18nProvider>,
     );
   });
@@ -486,6 +489,41 @@ it('leaves a redirect draft untouched on a different route', async () => {
   }
 });
 
+
+it('keeps Game starter clicks in the Game context without a Motion trace', async () => {
+  render();
+  await flush();
+  const editor = container!.querySelector<HTMLElement>('.om-sa-composer-editor')!;
+  await act(async () => {
+    editor.focus();
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  });
+  const click = trackV2ElementClicked.mock.calls.find(([props]) => props.element === 'starter_prompt');
+  expect(click?.[1]?.studio).toBe('game');
+  expect(click?.[1]?.traceId).toBeUndefined();
+});
+
+it.each([false, true])('tracks Motion starter interactions with the selected trace only on visible routes (suppressed=%s)', async suppressed => {
+  render(undefined, undefined, { mode: 'motion', suppressed });
+  await flush();
+  await act(async () => container!.querySelector<HTMLButtonElement>('.om-sa-motion-tab')!.click());
+  const editor = container!.querySelector<HTMLElement>('.om-sa-composer-editor')!;
+  await act(async () => {
+    editor.focus();
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  });
+  expect(editor.textContent?.trim()).toBeTruthy();
+  await act(async () => container!.querySelector<HTMLButtonElement>('.om-sa-inspire-btn')!.click());
+  const clicks = trackV2ElementClicked.mock.calls.filter(([props]) => ['category_select', 'starter_prompt', 'random_inspiration'].includes(props.element));
+  if (suppressed) {
+    expect(clicks).toEqual([]);
+    return;
+  }
+  expect(clicks.map(([props]) => props.element)).toEqual(['category_select', 'starter_prompt', 'random_inspiration']);
+  const traceId = clicks[0][1]?.traceId;
+  expect(traceId).toBeTruthy();
+  for (const [, ctx] of clicks) expect(ctx).toMatchObject({ studio: 'motion', workType: 'motion', traceId });
+});
 
 it.each(['popup', 'redirect'])('keeps the Motion prompt after %s sign-in and waits for another Send', async flow => {
   const requests: EntitlementModalRequest[] = [];

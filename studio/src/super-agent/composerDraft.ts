@@ -15,6 +15,10 @@ export type GuestSendDraft = {
   text: string;
   example: boolean;
   gameTemplate: GameCard | null;
+  templateAttachment?: SuperAgentResourceAttachment;
+  instantHandoffRestore?: boolean;
+  hiddenInstructions?: string;
+  supportsChoiceCard?: boolean;
   projectStarterId?: string;
   motionGallery?: MotionGallerySelection;
   motionSelection?: MotionSelection;

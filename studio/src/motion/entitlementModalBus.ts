@@ -28,6 +28,7 @@ export interface EntitlementAttributionContext {
   hubId?: string;
   skillId?: string;
   subGate?: string;
+  placementId?: string;
   gateReason?: EntitlementGateReason;
   userPlan?: string;
 }
