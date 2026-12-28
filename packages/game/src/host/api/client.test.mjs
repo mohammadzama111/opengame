@@ -22,6 +22,10 @@ test('mounted clients route account operations to the host and isolate late tuni
   const entry = resolve(dir, 'entry.ts');
   writeFileSync(entry, `
     export * as chats from '../../../studio/src/super-agent/superAgentClient';
+    export * as handoff from '../../../studio/src/motion/superAgentHandoff';
+    export { recoverRejectedHandoff } from '../../../studio/src/super-agent/optimisticHandoff';
+    export { takeRejectedDraft } from '../../../studio/src/super-agent/rejectedChatDraft';
+    export { installCache } from '../src/host/storage/swrCache';
     export { buildHostedChannelPackage } from '../../../studio/src/super-agent/gamePublish/gamePackage';
     export { wechatClient } from '../../../studio/src/super-agent/gamePublish/wechatClient';
     export { bindGameHost } from '../src/host/binding';
@@ -66,6 +70,32 @@ test('mounted clients route account operations to the host and isolate late tuni
     detachAccount();
     accountMount.abort();
   }
+  await t.test('a handoff rechecks the click before fetch and restores rejected drafts through the shell', async t => {
+    const { host, state, account } = await mount(t, signedIn());
+    ui.bindGameHost(host);
+    ui.installCache(account, host.signal);
+    host.api = { request: t.mock.fn() };
+    ui.handoff.queueSuperAgentHandoff({ prompt: 'Private', autoSend: true });
+    const entry = ui.handoff.consumeSuperAgentHandoffEntry();
+    const pending = ui.chats.createSuperAgentChat({}, entry.payload.submission);
+    state.change(signedIn('next'));
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.equal(host.api.request.mock.callCount(), 0);
+    const current = { user: 'user', workspace: 'next' };
+    const draft = ui.recoverRejectedHandoff('/', entry, { status: 409, code: 'DRAFT_WORKSPACE_MISMATCH', current });
+    assert.equal(draft.text, 'Private');
+    assert.deepEqual(draft.submission.binding.owner, current);
+
+    ui.handoff.queueSuperAgentHandoff({ prompt: 'Retry', autoSend: true });
+    const retry = ui.handoff.consumeSuperAgentHandoffEntry();
+    assert.equal(ui.recoverRejectedHandoff('/', retry, { status: 409, code: 'DRAFT_OWNER_MISMATCH' }), 'held');
+    assert.equal(ui.takeRejectedDraft('/'), undefined);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(host.session.getAccount.mock.calls.at(-1).arguments, [{ refresh: true }]);
+    assert.equal(ui.takeRejectedDraft('/').text, 'Retry');
+    assert.equal(ui.takeRejectedDraft('/'), undefined);
+    assert.equal(host.api.request.mock.callCount(), 0);
+  });
   for (const diskless of [true, false]) {
     await t.test(diskless ? 'cloud skips unknown account plan refresh' : 'local consumers share plan discovery', async t => {
       const window = testWindow(t);
