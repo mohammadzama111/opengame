@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { Modal } from 'open-design-ui-studio/modal';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type {
@@ -6,6 +7,7 @@ import type {
   PersonalAgentMemoryScope,
   PersonalAgentStateSnapshot,
 } from '../../../../shared/personal-agent';
+import { FieldInput } from '../../components/ui/FormField';
 import { Select } from '../../components/ui/Select';
 import { Tooltip } from '../../components/ui/Tooltip';
 import { useI18n } from '../../i18n/I18n';
@@ -16,7 +18,7 @@ export type PersonalAgentDrawerMemoryTabProps = {
   state: PersonalAgentStateSnapshot | null;
   compacting: boolean;
   onAddMemory: (scope: PersonalAgentMemoryScope, key: string, content: string) => Promise<boolean>;
-  onDeleteMemory: (id: string) => void;
+  onDeleteMemory: (id: string) => Promise<boolean>;
   onCompactContext?: (focus?: string) => Promise<void>;
   onSearchArchive?: (query: string, platform?: string) => Promise<PersonalAgentHistoryHit[]>;
   onExportArchive?: () => Promise<void>;
@@ -56,6 +58,7 @@ export function PersonalAgentDrawerMemoryTab({
   const [memKey, setMemKey] = useState('');
   const [memContent, setMemContent] = useState('');
   const [memBusy, setMemBusy] = useState(false);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
 
   const [archiveQuery, setArchiveQuery] = useState('');
   const [archivePlatform, setArchivePlatform] = useState<string>('all');
@@ -69,6 +72,7 @@ export function PersonalAgentDrawerMemoryTab({
     workingMemoryUsedChars: 0,
   };
   const memories = state?.memories ?? [];
+  const pendingDelete = memories.find((item) => item.id === deleteId);
   const hasMemoryUsage = limits.userProfileUsedChars > 0 || limits.workingMemoryUsedChars > 0;
   const savedMessageCount = state?.contextStatus?.totalMessages ?? state?.messages.length ?? 0;
   const compactionCount = state?.contextStatus?.compactionCount ?? 0;
@@ -207,7 +211,7 @@ export function PersonalAgentDrawerMemoryTab({
                   <IconButton
                     icon={<RemixIcon name="delete-bin-line" size={13} />}
                     aria-label={t('Remove note')}
-                    onClick={() => onDeleteMemory(item.id)}
+                    onClick={() => setDeleteId(item.id)}
                   />
                 </Tooltip>
               </div>
@@ -215,6 +219,19 @@ export function PersonalAgentDrawerMemoryTab({
           )}
         </div>
       </div>
+
+      <Modal
+        className="om-studio-modal"
+        open={Boolean(pendingDelete)}
+        onOpenChange={(open) => { if (!open) setDeleteId(null); }}
+        title={t('Delete this memory?')}
+        labels={{ cancel: t('Cancel'), confirm: t('Delete'), close: t('Close') }}
+        confirmVariant="danger"
+        onConfirm={() => pendingDelete ? onDeleteMemory(pendingDelete.id) : false}
+      >
+        <div>{pendingDelete?.content}</div>
+        <div>{t('Odi will forget this information. This cannot be undone.')}</div>
+      </Modal>
 
       <details className="om-pa-drawer-card om-pa-archive-card om-pa-archive-disclosure">
         <summary className="om-pa-archive-summary">
@@ -272,13 +289,20 @@ export function PersonalAgentDrawerMemoryTab({
           )}
           {onSearchArchive && (
             <form className="om-pa-archive-search-form" onSubmit={(e) => void handleArchiveSearchSubmit(e)}>
-              <div className="om-pa-archive-search-controls">
-                <div className="om-pa-search-wrap">
+              <div className="om-control-row om-pa-archive-search-controls">
+                <div className="om-field">
                   <RemixIcon name="search-line" size={13} />
-                  <input
+                  <FieldInput
+                    appearance="embedded"
                     type="text"
+                    aria-label={t('Search past messages…')}
                     data-panel-search-input
                     value={archiveQuery}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                      event.preventDefault();
+                      event.currentTarget.form?.requestSubmit();
+                    }}
                     placeholder={t('Search past messages…')}
                     onChange={(e) => {
                       const nextVal = e.target.value;

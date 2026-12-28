@@ -232,7 +232,7 @@ test('Feishu adapter isolates group threads via message.thread_id and keeps cons
   assert.equal(fileCall?.body.reply_in_thread, true, 'Supplementary file in omt_* topic must set reply_in_thread');
 });
 
-test('Feishu Card 2.0 wraps 4 link buttons into 2x2 bisect rows with localized numbered Chinese labels (OPEND-8922)', async () => {
+test('Feishu Card 2.0 wraps 4 link buttons into two left-aligned rows with localized numbered Chinese labels (OPEND-8922)', async () => {
   const channel = makeTestChannel({ platform: 'feishu', transport: 'feishu_ws' });
   const outbound = await buildPersonalAgentOutboundMessage({
     deps: {
@@ -285,21 +285,26 @@ test('Feishu Card 2.0 wraps 4 link buttons into 2x2 bisect rows with localized n
     `https://studio.example.test${assetMediaUrl('a1', 'v1')}?download=1`,
   );
 
-  // Feishu Card 2.0 splits 4 link buttons into two 2-column bisect rows (never 4 buttons on 1 row)
   const card = buildFeishuCardPayload(outbound);
   const elements = (card.body as { elements: Array<Record<string, unknown>> }).elements;
   const markdownEl = elements.find((el) => el.tag === 'markdown') as { content: string };
   assert.equal(markdownEl.content.includes('/super-agent/file-content'), false, 'Markdown must not leak clickable /super-agent/file-content URLs');
   const linkRows = elements.filter((el) => el.tag === 'column_set') as Array<{
     flex_mode: string;
+    horizontal_align: string;
+    horizontal_spacing: string;
     columns: Array<{ width: string; weight?: number; elements: Array<{ text: { content: string } }> }>;
   }>;
   assert.equal(linkRows.length, 2, 'Expected 4 link buttons split across 2 rows');
   for (const row of linkRows) {
-    assert.equal(row.flex_mode, 'bisect');
+    assert.equal(row.flex_mode, 'none');
+    assert.equal(row.horizontal_align, 'left');
+    assert.equal(row.horizontal_spacing, '8px');
     assert.equal(row.columns.length, 2);
-    assert.equal(row.columns[0]!.width, 'weighted');
-    assert.equal(row.columns[0]!.weight, 1);
+    for (const column of row.columns) {
+      assert.equal(column.width, 'auto');
+      assert.equal(column.weight, undefined);
+    }
   }
   const renderedLabels = linkRows.flatMap((row) => row.columns.map((c) => c.elements[0]!.text.content));
   assert.deepEqual(renderedLabels, ['下载图片 1', '下载图片 2', '下载图片 3', '打开 Odi']);

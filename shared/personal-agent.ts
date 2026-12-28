@@ -10,6 +10,7 @@
  * Strictly erasable TypeScript with zero Node-only or browser-only imports so
  * `src/`, `server.ts`, `gateway/`, and `studio/` share one canonical contract.
  */
+import type { SuperAgentIntent } from './super-agent.ts';
 import type { ChannelPlatform } from './channels.ts';
 
 export const DEFAULT_PERSONAL_AGENT_NAME = 'Odi';
@@ -343,6 +344,7 @@ export type ManagedSessionState =
 export type ManagedSessionProjectKind = 'game' | 'design' | 'motion';
 
 export type ManagedSessionSummary = {
+  intent?: SuperAgentIntent;
   chatId: string;
   title: string;
   state: ManagedSessionState;

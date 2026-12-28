@@ -391,7 +391,6 @@
 /* Standalone IconButton states inside Personal Agent (exempted from control-states.css wash) */
 :root[data-motion-ui][data-motion-studio] .om-pa-canvas [data-odui-component='icon-button']:not(
   .om-pa-dot-orb,
-  .om-pa-activity-more-btn,
   .om-pa-output-btn,
   .om-pa-archive-hit-delete,
   .om-pa-msg-rail-btn,
@@ -412,7 +411,6 @@
 
 :root[data-motion-ui][data-motion-studio] .om-pa-canvas [data-odui-component='icon-button']:not(
   .om-pa-dot-orb,
-  .om-pa-activity-more-btn,
   .om-pa-output-btn,
   .om-pa-archive-hit-delete,
   .om-pa-msg-rail-btn,
@@ -428,7 +426,6 @@
 
 :root[data-motion-ui][data-motion-studio] .om-pa-canvas [data-odui-component='icon-button']:not(
   .om-pa-dot-orb,
-  .om-pa-activity-more-btn,
   .om-pa-output-btn,
   .om-pa-archive-hit-delete,
   .om-pa-msg-rail-btn,
@@ -531,7 +528,6 @@
   .om-pa-drawer-tab,
   .om-pa-drawer-tabs-arrow,
   .om-pa-activity-row,
-  .om-pa-activity-more-btn,
   .om-pa-output-row,
   .om-pa-output-btn,
   .om-pa-output-link-btn,

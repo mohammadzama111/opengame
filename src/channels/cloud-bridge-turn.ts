@@ -129,6 +129,7 @@ function summarizeManagedChat(chat: SuperAgentChat): ManagedSessionSummary {
   const projectKind = latestArt ? mapArtifactProjectKind(latestArt.kind) : undefined;
   return {
     chatId: chat.id,
+    ...(chat.intent ? { intent: chat.intent } : {}),
     title: chat.title || 'Untitled session',
     state: chat.state,
     updatedAt: new Date(chat.updatedAt || Date.now()).toISOString(),
