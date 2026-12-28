@@ -66,6 +66,20 @@
   background: var(--motion-neutral-n11);
 }
 
+.od-wa-stage[data-ratio="16:9"] .od-wa-cinema-viewport:has(.od-wa-media-el) {
+  min-height: 0;
+}
+
+.od-wa-stage[data-ratio="16:9"] .od-wa-media-el {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+
+.od-wa-stage[data-ratio="16:9"] .od-wa-shot-preview {
+  aspect-ratio: 16 / 9;
+}
+
 .od-wa-cast-img {
   max-width: 100%;
   max-height: 420px;
@@ -107,6 +121,11 @@
   white-space: normal;
   height: auto;
   min-height: 28px;
+}
+
+.od-wa-stage[data-ratio="16:9"] .od-wa-stage-phone {
+  width: 104px;
+  height: 66px;
 }
 
 .od-wa-stage-phone {

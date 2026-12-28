@@ -30,10 +30,13 @@ export function prepareDramaFinish(plan: DramaFinishingPlan, indices: readonly n
       !indices.length || indices.length > 12) {
     throw new Error('Invalid clip list for ad finishing.');
   }
-  if (plan.templateId && plan.aspectRatio && plan.aspectRatio !== '9:16') {
-    throw new Error('The commerce-dialogue template requires a 9:16 delivery.');
+  const aspectRatio = plan.aspectRatio ?? (plan.templateId ? '9:16' : undefined);
+  if (plan.templateId && aspectRatio !== '9:16' && aspectRatio !== '16:9') {
+    throw new Error('The commerce-dialogue template requires 9:16 or 16:9 video.');
   }
-  const aspectRatio = plan.templateId ? '9:16' : plan.aspectRatio;
+  if (plan.templateId === 'commerce-dialogue/yam-v1' && aspectRatio !== '9:16') {
+    throw new Error('The archived recording requires its original 9:16 delivery.');
+  }
   const keywords = plan.keywords ?? [];
   const cues: { text: string; start: number; end: number }[] = [];
   let offset = 0;
@@ -104,8 +107,8 @@ export async function finishDramaVideo(input: {
   const { dir, env, clips, metadata, timeline, font, fontsDir, ffmpeg } = input;
   if (timeline.templateId) {
     // No paths, user-provided code or reviewed edits cross this boundary.
-    const { scenes, keywords, music } = timeline;
-    await writeFile(path.join(dir, 'finish.json'), JSON.stringify({ scenes, keywords, music, font }));
+    const { scenes, keywords, music, aspectRatio } = timeline;
+    await writeFile(path.join(dir, 'finish.json'), JSON.stringify({ scenes, keywords, music, font, aspectRatio }));
     await run('python3', ['-I', '-B', templateFinishScript], {
       cwd: dir, env: { ...env, OPENBLAS_NUM_THREADS: '1', OMP_NUM_THREADS: '1' },
       timeout: 330_000, maxBuffer: 2 * 1024 * 1024,

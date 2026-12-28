@@ -1,4 +1,7 @@
 import { pauseSeconds, speechUnits, type SpeechUnit as Unit } from './drama-ad-speech.ts';
+import {
+  dialogueSubject, dramaCastMembers, dramaLineBreak, isDramaDirection, isWrappedNote, splitDialogueRow, unwrapDialogueRow,
+} from './drama-ad-cues.ts';
 
 /** Deterministic dialogue timing shared by the Studio preview and AMR planner. */
 type Line = { speaker: string; text: string; startSec: number; offscreen?: true };
@@ -24,10 +27,8 @@ const SECTION = /^(?:[（(]\s*\d+\s*[)）]|第\s*\d+\s*段)\s*(\d+(?:\.\d+)?)\s*
 // Accept an explicit total when there are no numbered sections. Only whole
 // header lines qualify, so a price or duration mentioned in speech is untouched.
 const TOTAL = /^(?:(?:预估|预计|建议)?(?:总|视频|成片|脚本)?时长|(?:total\s+)?duration)\s*[:：]?\s*约?\s*(\d+(?:\.\d+)?)\s*(?:秒|s|sec(?:onds?)?)$/iu;
-const META = /^(?:画面(?:描述)?|场景|镜头|动作|音效|字幕|背景音乐|标题|脚本|时间|scene|camera|sfx|music|title|action)\s*\d*$/iu;
-const SPEECH_CUE = /(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$/u;
-const ENSEMBLE_CUE = /^(?:\d+|[两二三四五六七八九十百千多众几])人|^(?:众人|大家|所有人|全员|全体|合|齐声|一起)(?:$|[\s，,、\u4e00-\u9fff])|(?:一起|齐声|异口同声)/u;
-const ACTION = /(?<=.)(?:身穿|穿着|西装|手持|拿着|看向|望向|面向|转向|跑向|走向|走进|从侧面|[红黄蓝绿白黑紫灰橙棕粉]色|[，,])/u;
+const SPEECH_CUE = /(?:大声|轻声|小声|高声|笑着|哭着|生气地|急忙|激动地|接着|继续)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$/u;
+const ACTION = /(?:身穿|穿着|手持|拿着|看向|望向|面向|转向|跑向|走向|走进|[，,])/u;
 
 function matchSectionHeader(line: string) {
   return SECTION.exec(line.replace(/([)）]|段)\s*[:：]\s*/u, '$1'));
@@ -41,33 +42,37 @@ export function isDramaVoiceOnly(prefix: string): boolean {
   return OFFSCREEN_CUE.test(prefix) || OFFSCREEN_PREFIX.test(prefix.trim()) || VOICE_OVER.test(dramaSpeakerName(prefix));
 }
 
-/** Group/chorus cues keep spoken dialogue without inventing a single character to cast. */
-export function isDramaEnsembleCue(speaker: string): boolean {
-  return ENSEMBLE_CUE.test(speaker.trim());
-}
-
 /** Extract the subject of a speech cue, never the person being addressed. */
 export function dramaSpeakerName(prefix: string): string {
   const cue = prefix.trim();
-  const subject = speakerSubject(cue);
+  // An entire parenthesized voice label is itself the cue, not an annotation.
+  const voice = /^[（(]([^（）()]+)[）)]$/u.exec(cue)?.[1].trim();
+  if (voice && VOICE_OVER.test(voice)) return voice;
+  const subject = dialogueSubject(cue, speakerSubject);
   // A narrator with a direction or a speech verb is still the entire subject.
   if (VOICE_OVER.test(subject) || !OFFSCREEN_PREFIX.test(cue)) return subject;
   return speakerSubject(cue.replace(OFFSCREEN_PREFIX, ''));
 }
 
 function speakerSubject(prefix: string): string {
-  const rawLabel = prefix.trim().replace(/^[【[]|[】\]]$/gu, '').replace(/[（(][^（）()]*[）)]/gu, '').trim();
-  if (VOICE_OVER.test(rawLabel)) return rawLabel;
-  if (META.test(rawLabel) || /^(?:https?|[0-9]+)$/iu.test(rawLabel)) return '';
-  const clauses = rawLabel.split(/[，,]/u).map(part => part.trim()).filter(Boolean);
-  const label = clauses.length >= 3 || (clauses.length === 2 && ENSEMBLE_CUE.test(clauses[1]))
-    ? clauses[clauses.length - 1]
-    : rawLabel;
+  const label = prefix.trim().replace(/^[【[]|[】\]]$/gu, '').replace(/[（(][^（）()]*[）)]/gu, '').trim();
+  if (VOICE_OVER.test(label)) return label;
+  if (isDramaDirection(label) || /^(?:https?|[0-9]+)$/iu.test(label)) return '';
   const subject = label.replace(SPEECH_CUE, '').replace(/\s+(?:says?|said|asks?|asked)(?:\s+to\s+.+)?$/iu, '');
   let name = subject.split(ACTION, 1)[0];
   if (subject !== label) name = name.replace(/(?<=.)(?:对着?|跟|向着?|冲着).+$/u, '');
-  name = name.trim().replace(/^([男女]生)路人$/u, '$1');
+  name = name.trim();
   return /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'’_-]{0,23}$/u.test(name) ? name : '';
+}
+
+/** A missing name must not discard an otherwise well-formed dialogue turn.
+ * The internal index distinguishes pauses and continuations, never cast members. */
+export function dialogueTurn(cue: string, text: string, turn: number, mode?: DramaTimelineMode) {
+  const legacy = mode === 'legacy';
+  const name = legacy ? speakerSubject(cue) : dramaSpeakerName(cue);
+  const speaker = name || (legacy || mode === 'smart-v1' ? '' : `#${turn + 1}`);
+  const voice = legacy ? OFFSCREEN_CUE.test(cue) || VOICE_OVER.test(speaker) : isDramaVoiceOnly(cue);
+  return { speaker, text, ...(voice && { offscreen: true as const }) };
 }
 
 type Section = { seconds: number; units: Unit[]; visual?: boolean };
@@ -111,6 +116,12 @@ function timedLines(units: Unit[], durationSec: number): Line[] {
     elapsed += unit.seconds;
   }
   return lines;
+}
+
+/** A saved source clip is at most 10s. Both parts need at least 4s on the template timeline. */
+export function validDramaRetryCut(firstSec: number, totalSec = 10): boolean {
+  return Number.isInteger(totalSec) && totalSec <= 10 && Number.isInteger(firstSec) &&
+    firstSec >= 4 && totalSec - firstSec >= 4;
 }
 
 /** Re-time an existing shot for two provider clips without changing the saved plan. */
@@ -247,8 +258,8 @@ export function planDramaScript(
   const units: Unit[] = [];
   let unparsed = false;
   let totalHint: number | undefined;
-  for (const raw of script.split(/\r\n?|\n/u)) {
-    const line = raw.trim();
+  for (const raw of script.split(current ? dramaLineBreak : /\r\n?|\n/u)) {
+    const line = unwrapDialogueRow(raw.trim());
     if (!line) continue;
     const total = current && TOTAL.exec(line);
     if (total) {
@@ -270,26 +281,28 @@ export function planDramaScript(
       continue;
     }
     const section = sections.at(-1);
-    if (/^[（(][^（）()]*[）)]$/u.test(line)) {
+    if (current ? isWrappedNote(line) : /^[（(][^（）()]*[）)]$/u.test(line)) {
       if (section) section.visual = true;
       continue;
     }
-    const match = /^([^：:]{1,64})[:：]\s*(.+)$/u.exec(line);
-    if (match && META.test(match[1].trim())) {
+    // Keep the original delimiter and cue length for persisted v1 timings.
+    const legacy = !current && /^([^：:]{1,64})[:：]\s*(.+)$/u.exec(line);
+    const row = current ? splitDialogueRow(line) : legacy && { cue: legacy[1], text: legacy[2] };
+    if (row && isDramaDirection(row.cue)) {
       if (section) section.visual = true;
       continue;
     }
-    const speaker = match && (smart ? dramaSpeakerName(match[1]) : speakerSubject(match[1]));
-    if (!match || !speaker) {
+    const turn = row && dialogueTurn(row.cue, row.text, plan.turns, mode);
+    if (!turn || !turn.speaker) {
       unparsed = true;
       continue;
     }
-    const words = speechUnits(plan.turns, speaker, match[2], smart);
+    const { speaker, offscreen } = turn;
+    const words = speechUnits(plan.turns, speaker, turn.text, smart);
     if (!words.length) unparsed = true;
     plan.turns++;
-    const offscreen = smart ? isDramaVoiceOnly(match[1]) : OFFSCREEN_CUE.test(match[1]) || VOICE_OVER.test(speaker);
-    if (!offscreen && !isDramaEnsembleCue(speaker) && !plan.roles.includes(speaker)) {
-      plan.roles.push(speaker);
+    if (!offscreen) {
+      for (const name of dramaCastMembers(speaker)) if (!plan.roles.includes(name)) plan.roles.push(name);
     }
     const previous = (section?.units ?? units).at(-1);
     if (smart && previous && previous.speaker !== speaker) {
