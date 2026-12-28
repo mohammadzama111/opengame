@@ -16,6 +16,7 @@ import {
   compileDramaAdVideoPrompt,
   detectDramaScriptLanguage,
   estimateNaturalShotDurationSec,
+  fitBeatLinesToDuration,
   type resolveDramaAdVideoTarget,
   snapVideoDurationToModel,
 } from './workflow-app-drama-director.ts';
@@ -85,14 +86,18 @@ export async function advanceDramaShots(
     const references = product && !currentPlan.templateId
       ? [...turnaroundRef, { ...product, role: 'reference' as const }]
       : turnaroundRef;
+    const fittedLines =
+      !currentPlan.sourceTimeline && shot.lines?.length && duration.effectiveSec !== shot.durationSec
+        ? fitBeatLinesToDuration(shot.lines, shot.durationSec, duration.effectiveSec)
+        : undefined;
     const prompt = compileDramaAdVideoPrompt({
       plan: currentPlan,
-      shot,
+      shot: fittedLines ? { ...shot, durationSec: duration.effectiveSec, lines: fittedLines } : shot,
       script: run.input.script,
       feedback: turnaroundFeedback,
       hasProductReference,
     });
-    return { ...duration, paramDuration: duration.paramDuration ?? (currentPlan.templateId ? targetSec : undefined), prompt, references };
+    return { ...duration, fittedLines, paramDuration: duration.paramDuration ?? (currentPlan.templateId ? targetSec : undefined), prompt, references };
   });
   const updatedShots: WorkflowAppShotState[] = [];
   let traces = state.traces;
@@ -117,6 +122,7 @@ export async function advanceDramaShots(
     const reviewOriginal = shot.status === 'pending' && shot.stage === 'checking_original' && Boolean(shot.mediaJobId);
     let result: ParsedMediaJobResult = missingReceipt;
     let effectiveDurationSec = shot.durationSec;
+    let effectiveLines = shot.lines;
 
     if (isNewSubmission) {
       if (newActiveClips >= MAX_NEW_ACTIVE_CLIPS_PER_TICK) {
@@ -128,9 +134,10 @@ export async function advanceDramaShots(
       if (!stillOwned) {
         return;
       }
-      const { paramDuration, effectiveSec, prompt: compiledPrompt, references } = submissions[i]!;
+      const { paramDuration, effectiveSec, fittedLines, prompt: compiledPrompt, references } = submissions[i]!;
       const resolution = dramaVideoResolution(matchedVideoModel, aspectRatio);
       effectiveDurationSec = effectiveSec;
+      if (fittedLines) effectiveLines = fittedLines;
       const videoParams: Record<string, unknown> = {
         ...(resolvedRatio ? { ratio: resolvedRatio } : {}),
         ...(resolution ? { resolution } : {}),
@@ -214,6 +221,7 @@ export async function advanceDramaShots(
     const updatedShot: WorkflowAppShotState = {
       ...shot,
       durationSec: effectiveDurationSec,
+      ...(effectiveLines ? { lines: effectiveLines } : {}),
       statusReadFailures: undefined,
       version: shotVersion,
       mediaJobId: result.jobId || shot.mediaJobId,

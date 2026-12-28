@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { fitBeatLinesToDuration, normalizeBeatLines } from '../../src/services/workflow-app-drama-director.ts';
 import { prepareDramaFinish, resolveDramaCanvas } from '../../src/services/workflow-app-drama-finish.ts';
+import { WorkflowAppRunner } from '../../src/services/workflow-app-runner.ts';
+import { createMemoryWorkflowAppsStore } from '../../src/services/workflow-apps-store.ts';
 import {
   createFfmpegWorkflowAppStitcher,
   DramaClipAspectError,
@@ -179,6 +182,100 @@ describe('drama ad post-production', () => {
         ...meta, videoDurationSec: seconds + direction * 0.091,
       }, meta, seconds), /clean video duration/);
     }
+  });
+
+  it('keeps freeform unsorted/clamped lines and snapped durations valid for ad finishing', () => {
+    const normalized = normalizeBeatLines(
+      [
+        { speaker: 'B', text: 'Second line', startSec: 4.95 },
+        { speaker: 'A', text: 'First line', startSec: 0.2 },
+        { speaker: 'C', text: 'Third line', startSec: 9.5 },
+      ],
+      5,
+      '',
+    );
+    const finishFromNormalized = prepareDramaFinish({
+      shots: [{ index: 1, durationSec: 5, dialogue: 'fallback', lines: normalized }],
+    }, [1]);
+    assert.equal(finishFromNormalized.scenes[0].lines.length, 3);
+    assert.deepEqual(finishFromNormalized.scenes[0].lines.map((l) => l.text), ['First line', 'Second line', 'Third line']);
+
+    const snapped = fitBeatLinesToDuration(
+      [
+        { speaker: 'A', text: 'Opening', startSec: 0.2 },
+        { speaker: 'B', text: 'Late reveal', startSec: 6.4 },
+      ],
+      8,
+      5,
+    );
+    assert.ok(snapped[0].startSec < snapped[1].startSec && snapped[1].startSec < 5);
+    const finishFromSnapped = prepareDramaFinish({
+      shots: [{ index: 1, durationSec: 5, dialogue: 'fallback', lines: snapped }],
+    }, [1]);
+    assert.equal(finishFromSnapped.duration, 5);
+  });
+
+  it('uses legacy SRT-only stitch compatibility path when re-stitching pre-v2 saved plans', async () => {
+    const store = createMemoryWorkflowAppsStore();
+    const owner = { workspaceId: 'ws-legacy', userId: 'u-legacy' };
+    const [created] = await store.createRuns(owner, [{
+      batchId: 'b_legacy',
+      appSlug: 'drama-ad',
+      title: 'Legacy Run',
+      mode: 'auto',
+      input: { title: 'Legacy Run', script: 'Host: Hi' },
+      state: {
+        steps: [
+          { id: 'plan', label: 'Plan', kind: 'llm', status: 'succeeded' },
+          { id: 'turnaround', label: 'Turnaround', kind: 'image', status: 'succeeded' },
+          { id: 'shots', label: 'Shots', kind: 'video', status: 'succeeded' },
+          { id: 'stitch', label: 'Stitch', kind: 'stitch', status: 'pending' },
+        ],
+        outputs: {},
+        traces: [],
+        plan: {
+          title: 'Legacy Run',
+          visualStyle: '9:16',
+          characters: [{ name: 'Host', appearance: 'host', wardrobe: 'shirt' }],
+          beats: [{ index: 1, durationSec: 5, camera: 'wide', action: 'talk', dialogue: 'Hi', visualPrompt: 'talk' }],
+          srt: '1\n00:00:00,000 --> 00:00:05,000\nHi\n',
+        },
+        turnaround: { version: 1, prompt: 'cast', status: 'succeeded', assetId: 'a0', versionId: 'v0' },
+        shots: [{
+          index: 1, slot: 'shot_01', label: 'Clip 01', version: 1, durationSec: 5,
+          dialogue: 'Hi', lines: [{ speaker: 'Host', text: 'Hi', startSec: 6.5 }],
+          visualPrompt: 'talk', status: 'succeeded', assetId: 'a1', versionId: 'v1',
+        }],
+      },
+      actorSnapshot: { userId: 'u-legacy', workspaceId: 'ws-legacy', workspaceType: 'personal', role: 'owner', authMode: 'oidc', scopes: ['assets:read', 'media:generate'] },
+    }]);
+    await store.updateRunProgress(owner.workspaceId, created.runId, { status: 'running', currentStep: 'stitch', releaseLease: true });
+    let receivedFinish: unknown = 'unset';
+    const runner = new WorkflowAppRunner({
+      store,
+      mediaJobs: {
+        async submitGeneration() { throw new Error('unexpected'); },
+        async getJob() { throw new Error('unexpected'); },
+        async cancelJob() { return {}; },
+      },
+      readAssetBytes: async () => Buffer.from('0000ftypmp42' + 'x'.repeat(64)),
+      stitcher: {
+        async stitchDramaAd({ workspaceId, runId, finish }) {
+          receivedFinish = finish;
+          return {
+            cleanStorageKey: `workspaces/${workspaceId}/workflow-apps/${runId}/clean.mp4`,
+            cleanBytes: 100,
+            finalStorageKey: `workspaces/${workspaceId}/workflow-apps/${runId}/final.mp4`,
+            finalBytes: 100,
+            usedFfmpeg: true,
+          };
+        },
+      },
+    });
+    assert.equal(await runner.tickOnce(), true);
+    assert.equal(receivedFinish, undefined);
+    const done = await store.getRun(owner, 'drama-ad', created.runId);
+    assert.equal(done?.status, 'succeeded');
   });
 
   it('accepts the original director’s frame clock for fractional-rate video from Seedance', async t => {

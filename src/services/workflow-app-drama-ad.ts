@@ -644,6 +644,7 @@ export async function advanceDramaAdRun(
   }, renewEveryMs);
   renewTimer.unref();
 
+  const isLegacyPlan = !state.plan.timingVersion && !state.plan.sourceTimeline && !state.plan.templateId;
   let stitchResult;
   try {
     stitchResult = await ctx.stitcher.stitchDramaAd({
@@ -651,7 +652,9 @@ export async function advanceDramaAdRun(
       runId: run.runId,
       clips,
       srt: state.plan.srt,
-      finish: { shots: existingShots, keywords: state.plan.lockedKeywords, templateId: state.plan.templateId, aspectRatio: cfg.aspectRatio },
+      ...(!isLegacyPlan
+        ? { finish: { shots: existingShots, keywords: state.plan.lockedKeywords, templateId: state.plan.templateId, aspectRatio: cfg.aspectRatio } }
+        : {}),
     });
   } catch (error) {
     if (!(error instanceof DramaClipAspectError || error instanceof DramaClipDurationError)) throw error;

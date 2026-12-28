@@ -391,6 +391,52 @@ export function compileDramaAdVideoPrompt(input: {
   return prompt;
 }
 
+function enforceMonotonicBeatLines(lines: readonly WorkflowAppPlanLine[], durationSec: number): WorkflowAppPlanLine[] {
+  if (lines.length === 0) return [];
+  const dur = Math.max(0.5, Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 5);
+  const maxStart = Number(Math.max(0, dur - 0.05).toFixed(2));
+  const sorted = [...lines]
+    .map((line, idx) => ({
+      line,
+      idx,
+      startSec: Number(Math.max(0, Math.min(maxStart, Number.isFinite(line.startSec) ? line.startSec : 0)).toFixed(2)),
+    }))
+    .sort((a, b) => a.startSec - b.startSec || a.idx - b.idx);
+  const needsRepair = sorted.some((entry, i) => i > 0 && entry.startSec <= sorted[i - 1].startSec);
+  if (!needsRepair) {
+    return sorted.map(({ line, startSec }) => (line.startSec === startSec ? line : { ...line, startSec }));
+  }
+  const minGap = Math.max(0.01, Math.min(0.1, Number(((dur - 0.05) / Math.max(1, sorted.length)).toFixed(2))));
+  const starts = sorted.map((entry) => entry.startSec);
+  for (let i = 1; i < starts.length; i += 1) {
+    if (starts[i] <= starts[i - 1]) {
+      starts[i] = Number((starts[i - 1] + minGap).toFixed(2));
+    }
+  }
+  if (starts[starts.length - 1] >= dur) {
+    const span = Math.max(0.1, dur - 0.1);
+    return sorted.map(({ line }, i) => ({
+      ...line,
+      startSec: Number(((span * i) / sorted.length).toFixed(2)),
+    }));
+  }
+  return sorted.map(({ line }, i) => ({ ...line, startSec: starts[i] }));
+}
+
+export function fitBeatLinesToDuration(
+  lines: readonly WorkflowAppPlanLine[],
+  fromDurationSec: number,
+  toDurationSec: number,
+): WorkflowAppPlanLine[] {
+  if (lines.length === 0) return [];
+  const scale = fromDurationSec > 0 && toDurationSec > 0 ? toDurationSec / fromDurationSec : 1;
+  const scaled = lines.map((line) => ({
+    ...line,
+    startSec: Number((Math.max(0, Number.isFinite(line.startSec) ? line.startSec : 0) * scale).toFixed(2)),
+  }));
+  return enforceMonotonicBeatLines(scaled, toDurationSec);
+}
+
 /**
  * Normalizes optional `lines[]` from LLM JSON into sorted, bounded `WorkflowAppPlanLine[]`.
  */
@@ -419,7 +465,7 @@ export function normalizeBeatLines(
       );
       parsed.push({ speaker, text, startSec });
     }
-    if (parsed.length > 0) return parsed;
+    if (parsed.length > 0) return enforceMonotonicBeatLines(parsed, durationSec);
   }
   return buildFallbackLinesFromDialogue(fallbackDialogue, durationSec);
 }
