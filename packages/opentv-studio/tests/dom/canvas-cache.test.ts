@@ -128,21 +128,24 @@ test('ten open tabs keep undo and redo across visits and save notifications unti
   assert.deepEqual(store.getState().canvases, {});
 });
 
-test('reconnect refreshes the active canvas after pending edits and ignores late reads after close', async () => {
+test('reconnect refreshes assets immediately, defers the canvas during edits and ignores late reads after close', async () => {
   const initial = doc('p');
+  const refreshProjectAssets = vi.fn(async () => {});
   store.setState({
     route: 'workspace', activeProjectId: 'p', activeCanvasId: 'a', openProjectIds: ['p'],
     canvases: { 'p:a': initial }, loadAgentTasks: async () => {}, loadSessions: async () => {},
-    refreshCanvasMediaHealth: async () => ({}), refreshProjectJobs: async () => {},
+    refreshCanvasMediaHealth: async () => ({}), refreshProjectJobs: async () => {}, refreshProjectAssets,
   });
   const { handleAppEvent, getActiveCanvas } = store.getState();
   const remote = { ...initial, revision: '2' };
   const read = vi.spyOn(api, 'getCanvas').mockResolvedValue(remote);
   const connected = { type: 'connected', timestamp: initial.updatedAt } as const;
   handleAppEvent({ ...connected, payload: { graceful: true } });
+  assert.deepEqual(refreshProjectAssets.mock.calls, []);
   assert.equal(read.mock.calls.length, 0);
   app.canvasSaves.enqueue('p:a', async () => {});
   handleAppEvent(connected);
+  assert.deepEqual(refreshProjectAssets.mock.calls, [['p']]);
   assert.equal(read.mock.calls.length, 0);
   await app.canvasSaves.flushAll();
   assert.deepEqual(read.mock.calls, [['p', 'a']]);

@@ -11,24 +11,27 @@ import { syncHostVisibility } from '../../web/src/utils/pageVisibility';
 
 afterEach(() => {
   switchWorkspace();
+  syncHostVisibility(message(true));
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
+function message(visible: boolean, source = window.parent, origin = window.location.origin) {
+  return new MessageEvent('message', { source, origin, data: { type: 'opentv:host-sync', visible } });
+}
+
 function embed() {
   const parent = document.createElement('iframe');
   document.body.append(parent);
   vi.stubGlobal('parent', parent.contentWindow);
-  const message = (visible: boolean, source = window.parent, origin = window.location.origin) =>
-    new MessageEvent('message', { source, origin, data: { type: 'opentv:host-sync', visible } });
   const send = (visible: boolean) => window.dispatchEvent(message(visible));
-  return { parent, message, send };
+  return { parent, send };
 }
 
 it('combines host, browser and frame visibility, releases video buffers and cancels stream retries', () => {
   vi.useFakeTimers();
-  const { parent, message, send } = embed();
+  const { parent, send } = embed();
   let hidden = false;
   vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
   const hide = (value: boolean) => {
@@ -114,7 +117,7 @@ it('keeps standalone command streams live in background tabs', () => {
 
 it('honors an early hidden handshake and aborts the cloud stream on hide and unmount', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const { parent, message, send } = embed();
+  const { parent, send } = embed();
   syncHostVisibility(message(false));
   switchWorkspace('ws');
   const app = initializeStore({ get: () => null, set() {} });

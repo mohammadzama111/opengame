@@ -408,9 +408,17 @@ export function compactPlaySession(state: PlaySessionState, story?: InteractiveS
     const path = snapshot.pathBeforeEntry;
     if (path.length <= PLAY_HISTORY_LIMIT) return [id, snapshot];
     // Old saves predate the window. Recover a choice even if it falls outside the retained suffix.
-    const previousChoiceNodeId = snapshot.previousChoiceNodeId ?? (story &&
-      path.findLast(nodeId => story.nodes.some(node => node.id === nodeId && node.choices.length)));
-    return [id, { ...snapshot, pathBeforeEntry: path.slice(-PLAY_HISTORY_LIMIT),
+    const pathBeforeEntry = path.slice(-PLAY_HISTORY_LIMIT);
+    let previousChoiceNodeId = snapshot.previousChoiceNodeId;
+    if (previousChoiceNodeId === undefined) {
+      if (story) {
+        previousChoiceNodeId = path.findLast(nodeId => story.nodes.some(node => node.id === nodeId && node.choices.length));
+      } else if (state.lastChoiceNodeId && !pathBeforeEntry.includes(state.lastChoiceNodeId)
+        && path.includes(state.lastChoiceNodeId)) {
+        previousChoiceNodeId = state.lastChoiceNodeId;
+      }
+    }
+    return [id, { ...snapshot, pathBeforeEntry,
       ...(previousChoiceNodeId && { previousChoiceNodeId }),
       pathOffset: (snapshot.pathOffset ?? 0) + path.length - PLAY_HISTORY_LIMIT }];
   }));
@@ -424,9 +432,9 @@ export function compactPlaySession(state: PlaySessionState, story?: InteractiveS
   });
 }
 
-export function serializeSave(state: PlaySessionState): InteractiveSaveSnapshot {
+export function serializeSave(state: PlaySessionState, story?: InteractiveStoryDocument): InteractiveSaveSnapshot {
   return { schemaVersion: INTERACTIVE_SCHEMA_VERSION, storyId: state.storyId, storyVersion: state.storyVersion,
-    savedAt: new Date().toISOString(), session: compactPlaySession(state) };
+    savedAt: new Date().toISOString(), session: compactPlaySession(state, story) };
 }
 
 export function restoreSave(story: InteractiveStoryDocument, raw: unknown): SaveRestoreResult {

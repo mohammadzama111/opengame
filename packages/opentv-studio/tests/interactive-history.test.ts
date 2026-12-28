@@ -24,7 +24,7 @@ test('2,000 transitions bound playback and save size without losing visits, unlo
     const previous = state;
     state = stepPlaySession(story, state, { type: 'clip_end', actionKey: String(i) }).state;
     assert.equal(state.nodeSnapshots[state.currentNodeId].pathBeforeEntry, previous.currentPath);
-    if (i === 1000) firstSize = Buffer.byteLength(JSON.stringify(serializeSave(state)));
+    if (i === 1000) firstSize = Buffer.byteLength(JSON.stringify(serializeSave(state, story)));
   }
   assert.equal(state.trace.length, 64);
   assert.equal(state.trace.at(-1)?.seq, 2002);
@@ -32,7 +32,7 @@ test('2,000 transitions bound playback and save size without losing visits, unlo
   assert.equal(state.pathOffset, 1938);
   assert.equal(state.processedEventKeys.length, 64);
   assert.equal(stepPlaySession(story, state, { type: 'clip_end', actionKey: '2000' }).changed, false);
-  const save = serializeSave(state);
+  const save = serializeSave(state, story);
   assert.ok(Object.values(save.session.nodeSnapshots).every(snapshot => snapshot.pathBeforeEntry.length <= 64));
   assert.ok(firstSize < 24 * 1024);
   assert.ok(Buffer.byteLength(JSON.stringify(save)) <= firstSize + 150);
@@ -66,7 +66,7 @@ test('rewind does not turn a hidden choice into a decision after the path rolls 
 
 test('legacy saves compact paths, traces and action keys but retain the current visit and earlier choice', () => {
   const { story, start, left } = loopStory();
-  const save = serializeSave(createPlaySession(story, { autoStart: true }));
+  const save = serializeSave(createPlaySession(story, { autoStart: true }), story);
   const old = save.session;
   old.currentPath = Array(1001).fill(start.id);
   old.nodeSnapshots[start.id].pathBeforeEntry = [start.id, ...Array(999).fill(left.id)];
@@ -74,7 +74,7 @@ test('legacy saves compact paths, traces and action keys but retain the current 
   old.processedEventKeys = ['visit:event', ...Array.from({ length: 1000 }, (_, i) => 'action:' + i)];
   const restored = restoreSave(story, save);
   assert.ok(restored.ok && restored.session);
-  assert.equal(serializeSave(old).session.nodeSnapshots[start.id].pathBeforeEntry.length, 64);
+  assert.equal(serializeSave(old, story).session.nodeSnapshots[start.id].pathBeforeEntry.length, 64);
   assert.equal(restored.session.nodeSnapshots[start.id].previousChoiceNodeId, start.id);
   assert.equal(restored.session.currentPath.length, 64);
   assert.equal(restored.session.pathOffset, 937);
@@ -85,6 +85,41 @@ test('legacy saves compact paths, traces and action keys but retain the current 
   assert.equal(old.currentPath.length, 1001);
   old.pathOffset = -1;
   assert.equal(restoreSave(story, save).ok, false);
+});
+
+test('resaving a long legacy path preserves the earlier choice across both rewinds', () => {
+  const { story, start, right } = loopStory();
+  const initial = createPlaySession(story, { autoStart: true });
+  const ready = stepPlaySession(story, initial, { type: 'clip_end' }).state;
+  let legacy = stepPlaySession(story, ready, { type: 'choose', choiceId: start.choices[0].id }).state;
+  for (let i = 0; i < 1000; i++) {
+    legacy = stepPlaySession(story, legacy, { type: 'clip_end' }, 'simulation').state;
+  }
+  assert.equal(legacy.nodeSnapshots[right.id].pathBeforeEntry.length, 1000);
+  for (const save of [serializeSave(legacy, story), serializeSave(legacy)]) {
+    const restored = restoreSave(story, JSON.parse(JSON.stringify(save)));
+    assert.ok(restored.ok && restored.session);
+    const rewind = stepPlaySession(story, restored.session, { type: 'rewind', targetNodeId: right.id }).state;
+    assert.equal(rewind.currentNodeId, right.id);
+    assert.equal(rewind.lastChoiceNodeId, start.id);
+    const back = stepPlaySession(story, rewind, { type: 'rewind_last_choice' });
+    assert.ok(back.changed);
+    assert.equal(back.state.currentNodeId, start.id);
+  }
+});
+
+test('legacy choice recovery respects explicit nulls and leaves retained choices to rewind', () => {
+  const { story, start, left } = loopStory();
+  const legacy = createPlaySession(story, { autoStart: true });
+  const snapshot = legacy.nodeSnapshots[start.id];
+  snapshot.pathBeforeEntry = [start.id, ...Array(64).fill(left.id)];
+  assert.equal(serializeSave(legacy, story).session.nodeSnapshots[start.id].previousChoiceNodeId, start.id);
+  legacy.lastChoiceNodeId = start.id;
+  snapshot.previousChoiceNodeId = null;
+  assert.equal(serializeSave(legacy).session.nodeSnapshots[start.id].previousChoiceNodeId, null);
+  delete snapshot.previousChoiceNodeId;
+  snapshot.pathBeforeEntry.push(start.id);
+  assert.equal(serializeSave(legacy).session.nodeSnapshots[start.id].previousChoiceNodeId, undefined);
 });
 
 test('simulation retains complete routes and cuts cycles beyond the playback window', () => {

@@ -5390,6 +5390,7 @@ function createAppStore(
       const projectId = state.activeProjectId;
       if (state.activeCanvasId) refreshRemoteCanvas(projectId, state.activeCanvasId);
       void state.refreshProjectJobs(projectId);
+      void state.refreshProjectAssets(projectId);
       return;
     }
     if (event.type === 'project:updated') {

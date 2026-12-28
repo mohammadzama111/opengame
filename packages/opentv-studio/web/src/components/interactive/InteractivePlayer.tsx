@@ -188,12 +188,12 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
         if (previous) preferences.set(`homeDraft.interactive.backup.${story.id}`, previous);
         preservePrevious.current = false;
       }
-      preferences.set(`homeDraft.interactive.${story.id}`, JSON.stringify(serializeSave(state)));
+      preferences.set(`homeDraft.interactive.${story.id}`, JSON.stringify(serializeSave(state, story)));
       setSaveError(false);
     } catch {
       setSaveError(true);
     }
-  }, [mode, preferences, story.id]);
+  }, [mode, preferences, story]);
 
   function commit(next: PlaySessionState) {
     const previous = current.current;
