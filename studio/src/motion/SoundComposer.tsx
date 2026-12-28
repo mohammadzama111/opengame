@@ -1,3 +1,6 @@
+import { DockableModeComposer } from '../super-agent/DockableModeComposer';
+import { HomeMediaPrompt } from '../super-agent/HomeMediaPrompt';
+import { HomeInspirationIcon, HomePromptInput, HomeSendButton } from '../super-agent/HomePromptInput';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { CloudEmptyModelsNotice, isCloudEmptyCatalog, isUnifiedCloudGateway } from './ProviderSetupNotice';
 import { upgradePlan, useAccountSummary } from './AccountSettings';
@@ -9,7 +12,7 @@ import { needsUnifiedCloudMediaUpgrade } from './imageMenuModels';
 import { getStudioRandomInspirations, pickNextRandomInspiration, resolvePromptStarterStudio } from '../super-agent/studioPromptStarters';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useEffect, useId, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useEffect, useId, useRef, useState, type ComponentProps, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import {
   buildCapabilityParameters,
   buildCapabilityPrompt,
@@ -39,7 +42,7 @@ import * as tracking from './pageTracking';
 import { send } from './reporting';
 import { trackV2ElementClicked, trackV2ElementViewed, trackV2ElementViewedWithEntryId } from './trackingV2';
 import { normalizeHookId, sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
-import { SoundAdvancedParameters, SoundParameters } from './SoundParameters';
+import { SoundAdvancedParameters, SoundParameters, soundParameterSummary } from './SoundParameters';
 import {
   SOUND_MUSIC_TAGS,
   SOUND_SFX_TAGS,
@@ -48,8 +51,8 @@ import {
   hasPromptTag,
   togglePromptTag,
 } from './soundPresets';
-import { isSfxModel, type SoundLiveTabId, type SoundTabId } from './soundTabs';
-import type { VoicePreviewController } from './voicePreviews';
+import { findSoundTab, isSfxModel, type SoundLiveTabId, type SoundTabId } from './soundTabs';
+import { useVoiceAudition, type VoicePreviewController } from './voicePreviews';
 import { useWorkspaceChrome } from './WorkspaceFrame';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 
@@ -109,6 +112,25 @@ const SUBMIT_LABEL: Record<SoundTabId, string> = {
   stems: 'Separate stems',
 };
 
+export function HomeSoundComposer(props: Pick<ComponentProps<typeof SoundComposer>,
+  'active' | 'studio' | 'draft' | 'setDraft' | 'onCreated' | 'onError' | 'onPickReference' | 'onUploadReference'>) {
+  const { t } = useI18n();
+  const [parameterDrafts, setParameterDrafts] = useState<Record<string, ParameterDraft>>({});
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const tab = props.studio.soundTab ?? 'music';
+  const tabId = tab === 'music' || tab === 'sfx' || tab === 'speech' ? tab : findSoundTab(tab)?.pivotTab ?? 'speech';
+  const audition = useVoiceAudition({
+    active: props.active && tabId === 'speech',
+    onError: () => props.onError(t('Preview failed to load')),
+  });
+  return <>
+    <SoundComposer {...props} tabId={tabId} capabilityTabId={tab}
+      parameterDrafts={parameterDrafts} setParameterDrafts={setParameterDrafts}
+      promptRef={promptRef} voicePreview={audition.controller} />
+    {audition.audioProps && <audio {...audition.audioProps} />}
+  </>;
+}
+
 export function SoundComposer({
   active,
   tabId,
@@ -143,6 +165,8 @@ export function SoundComposer({
   const { t, locale } = useI18n();
   const customVoiceIdEnabled = useCloudFeatureEnabled('customVoiceId');
   const { openModelSettings, openProviderSettings, openAccountSettings, openSubscriptionSettings } = useWorkspaceChrome();
+  const home = studio.homeMediaControls;
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const effectiveTab: SoundTabId = capabilityTabId ?? tabId;
   const modelId = studio.destination.model;
   const promptId = useId();
@@ -258,7 +282,8 @@ export function SoundComposer({
   const promptTooLong = draft.prompt.length > promptMaxLength;
   const promptReady = Boolean(draft.prompt.trim()) || !promptRequired;
   const referencesReady = draft.references.length >= minReferences && (maxReferences === 0 || draft.references.length <= maxReferences);
-  const canSubmit = !busy && (cloudGuestSubmit || cloudFreeUpgradeSubmit || Boolean(selected && promptReady && referencesReady));
+  const canSubmit = !busy && (!home || (promptReady && referencesReady && !promptTooLong))
+    && (cloudGuestSubmit || cloudFreeUpgradeSubmit || Boolean(selected && promptReady && referencesReady));
 
   const cjkLocale = locale === 'zh-CN' || locale === 'ja';
   const tags = tabId === 'sfx' ? SOUND_SFX_TAGS : SOUND_MUSIC_TAGS;
@@ -430,6 +455,513 @@ export function SoundComposer({
     </div>
   );
 
+  const sourceControls = <>
+    {maxReferences > 0 && (
+      <section className="om-sound-block" aria-label={t('Source media')}>
+        <span className="om-sound-field-label">{t('Source media')}</span>
+        {draft.references.length > 0 && (
+          <div className="om-scene-source-files">
+            {draft.references.map(item => (
+              <Button
+                key={`${item.reference.assetId}/${item.reference.versionId}`}
+                type="button"
+                variant="plain"
+                className="om-nav-item"
+                aria-label={t('Remove reference: {name}', { name: item.name })}
+                onClick={() => setDraft(current => ({
+                  ...current,
+                  references: current.references.filter(ref => ref !== item),
+                }))}
+              >
+                <RemixIcon name="music-2-line" size={15} />
+                <span>{item.name}</span>
+                <RemixIcon name="close-line" size={14} />
+              </Button>
+            ))}
+          </div>
+        )}
+        {draft.references.length < maxReferences && (
+          <div className="om-source-actions">
+            {onPickReference && (
+              <Button type="button" variant="ghost" className="om-button h-auto" onClick={onPickReference}>
+                <RemixIcon name="folder-open-line" size={16} />
+                <span>{t('Choose an asset')}</span>
+              </Button>
+            )}
+            {onUploadReference && (
+              <Button type="button" variant="plain" className="om-nav-item" onClick={onUploadReference}>
+                <RemixIcon name="upload-2-line" size={15} />
+                <span>{t('Upload audio or video')}</span>
+              </Button>
+            )}
+          </div>
+        )}
+      </section>
+    )}
+
+    {capabilityControls.length > 0 && (
+      <section className="om-sound-block om-relight-controls" aria-label={t(activeCapability?.title ?? 'Options')}>
+        {capabilityControls.map(control => (
+          <div className="om-relight-field" key={control.key}>
+            <span className="om-sound-field-label">{t(control.label)}</span>
+            <Select
+              label={t(control.label)}
+              value={capabilityOptions[control.key] ?? defaultCapabilityControlChoice(control).value}
+              options={control.choices.map(choice => ({ value: choice.value, label: t(choice.label) }))}
+              onCommit={value => setDraft(current => ({
+                ...current,
+                capabilityOptions: { ...current.capabilityOptions, [control.key]: value },
+              }))}
+            />
+          </div>
+        ))}
+      </section>
+    )}
+  </>;
+  const promptMeta = (
+    <div className="om-sound-prompt-meta">
+      <Button
+        type="button"
+        variant="plain"
+        className={home ? 'om-sa-inspire-btn om-creation-mode-trigger' : 'om-nav-item'}
+        onClick={handlePickRandomSoundStarter}
+      >
+        {home ? <HomeInspirationIcon /> : <RemixIcon name="sparkling-line" size={14} />}
+        <span>{t('Random inspiration')}</span>
+      </Button>
+      {effectiveTab === 'speech' && estimatedSeconds > 0 && (
+        <span className="om-badge om-sound-estimate" title={t('Estimated speaking duration')}>
+          ~{t('{value}s', { value: estimatedSeconds })}
+        </span>
+      )}
+      {(effectiveTab === 'sfx' ? draft.prompt.length >= 300 : draft.prompt.length >= 1000) && (
+        <span className="om-eyebrow om-sound-char-count">{draft.prompt.length.toLocaleString(locale)} / {promptMaxLength.toLocaleString(locale)}</span>
+      )}
+      {draft.prompt.length > 0 && (
+        <Button
+          type="button"
+          variant="plain"
+          className="om-nav-item om-sound-clear-btn"
+          disabled={busy}
+          onClick={() => {
+            setDraft(current => ({ ...current, prompt: '' }));
+            promptRef.current?.focus();
+          }}
+        >
+          {t('Clear')}
+        </Button>
+      )}
+    </div>
+  );
+  const starters = !home && showStarterChips && (
+    <div className="om-sound-prompt-tools">
+      {effectiveTab === 'speech' ? (
+        <div className="om-sound-tag-rail" role="group" aria-label={t('Script starters')}>
+          {SOUND_SPEECH_SCRIPTS.map(item => {
+            const localizedScript = t(item.script);
+            return (
+              <Button
+                type="button"
+                variant="plain"
+                key={item.id}
+                className="om-sound-tag"
+                disabled={busy}
+                onClick={() => {
+                  trackV2ElementClicked(
+                    {
+                      page: 'studio',
+                      scene: 'audio',
+                      area: 'prompt_starters',
+                      element: 'starter_prompt',
+                      option_value: sanitizeSnakeEnum(item.id),
+                    },
+                    v2SoundCtx,
+                  );
+                  setDraft(current => ({ ...current, prompt: localizedScript }));
+                  promptRef.current?.focus();
+                }}
+              >
+                <RemixIcon name="add-line" size={12} />
+                <span>{t(item.title)}</span>
+              </Button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="om-sound-tag-rail" role="group" aria-label={t(tabId === 'sfx' ? 'Sound cue tags' : 'Style & mood tags')}>
+          {tags.map(tag => {
+            const phrase = t(tag.phrase);
+            const pressed = hasPromptTag(draft.prompt, phrase);
+            return (
+              <Button
+                type="button"
+                variant="plain"
+                key={tag.id}
+                className="om-sound-tag"
+                aria-pressed={pressed}
+                disabled={busy}
+                onClick={() => {
+                  trackV2ElementClicked(
+                    {
+                      page: 'studio',
+                      scene: 'audio',
+                      area: 'prompt_starters',
+                      element: 'starter_prompt',
+                      option_value: sanitizeSnakeEnum(tag.id),
+                    },
+                    v2SoundCtx,
+                  );
+                  setDraft(current => ({ ...current, prompt: togglePromptTag(current.prompt, phrase, cjkLocale) }));
+                  promptRef.current?.focus();
+                }}
+              >
+                <RemixIcon name={pressed ? 'check-line' : 'add-line'} size={12} />
+                <span>{t(tag.label)}</span>
+              </Button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+  const primary = <>
+    {previewModel && effectiveTab !== 'stems' && (
+      <SoundParameters
+        key={`primary:${previewModel.id}`}
+        tabId={tabId}
+        model={previewModel}
+        draft={parameters}
+        disabled={busy}
+        voicePreview={voicePreview}
+        onChange={value => handleParamChange(previewModel, value)}
+      />
+    )}
+  </>;
+  const advanced = <>
+    {previewModel && (
+      <SoundAdvancedParameters
+        key={`advanced:${previewModel.id}`}
+        model={previewModel}
+        draft={parameters}
+        disabled={busy}
+        onChange={value => handleParamChange(previewModel, value)}
+      />
+    )}
+  </>;
+  const hasPicker = (!cloudGuestSubmit || (home && studio.guestPreview)) && gateway && !failed && compatible.length > 0;
+  const modelPicker = <>
+    {studio.guestPreview && !home ? (
+      <GenerationModelPickers models={compatible} preferred={preferred} modelHeading={fallbackModelHeading} disabled={!compatible.length} onChoose={studio.chooseModel} />
+    ) : hasPicker ? (
+      <CreationModelPicker
+        layout={home ? 'dock' : 'default'}
+        imageDock={home && {
+          compact: true,
+          open: settingsOpen && active,
+          onOpenChange: setSettingsOpen,
+          preview: studio.guestPreview,
+          autoSelected: false,
+          summary: previewModel ? soundParameterSummary(previewModel, parameters, customVoiceIdEnabled, t) : [],
+          panel: (
+            <div className="om-sa-mode-menu om-home-sound-settings">
+              <div className="om-sa-mode-menu-head"><span className="om-sa-popover-label">{t('Generation parameters')}</span></div>
+              {primary}
+              {advanced}
+            </div>
+          ),
+        }}
+        active={active}
+        hideProvider={Boolean(home && unifiedCloudOnly)}
+        models={compatible}
+        providers={gateway.status.providers}
+        selected={preferred}
+        account={account}
+        providerHeading={providerHeading}
+        modelHeading={<span className="om-eyebrow">{t('Model')}</span>}
+        suppressCampaign
+        disabled={busy}
+        onChoose={model => studio.chooseModel(model)}
+        onLockedModelClick={() => {
+          const entryId = tracking.newTrackingId();
+          trackV2ElementClicked(
+            {
+              page: 'studio',
+              scene: 'audio',
+              area: 'entitlement_gate',
+              element: 'upgrade',
+              hook_id: 'model_switcher_gate',
+              entry_id: entryId,
+            },
+            v2SoundCtx,
+          );
+          openBalanceGate({
+            reason: 'plan_not_included',
+            pageName: 'creative_studio',
+            studioId,
+            modality: 'audio',
+            entryId,
+            hookId: 'model_picker_upgrade',
+          });
+        }}
+        onManageProviders={modelProvidersEnabled ? openModelSettings : undefined}
+        onConfigureProvider={providerId => providerId === 'account'
+          ? (openAccountSettings ?? openModelSettings)()
+          : openProviderSettings ? openProviderSettings(providerId) : openModelSettings()}
+      />
+    ) : (
+      <>
+        {!home && !(cloudEmptyCatalog && hostedPlanUpgrade) && fallbackModelHeading}
+        {cloudGuestSubmit && (failed || cloudEmptyCatalog || cloudMediaLocked) ? (
+          <div className="om-creation-setup" role="status" data-guest-model-guide="true">
+            <RemixIcon name="lock-line" size={18} />
+            <p className="om-muted">{t('Sign in with OpenDesign to continue.')}</p>
+            <Button
+              type="button"
+              variant="ghost"
+              className="om-button h-auto"
+              onClick={() => {
+                const entryId = guestModelGuideEntryIdRef.current ?? tracking.newTrackingId();
+                trackV2ElementClicked(
+                  {
+                    page: 'studio',
+                    scene: 'audio',
+                    area: 'entitlement_gate',
+                    element: 'sign_in',
+                    hook_id: normalizeHookId('studio_generate'),
+                    entry_id: entryId,
+                  },
+                  v2SoundCtx,
+                );
+                openEntitlementModal({ mode: 'guest', hookId: 'studio_generate', entryId }, { signInClickReported: true });
+              }}
+            >
+              {t('Sign in with OpenDesign')}
+            </Button>
+          </div>
+        ) : failed ? (
+          <Button type="button" variant="ghost" className="om-button h-auto" onClick={retry}>
+            <RemixIcon name="refresh-line" size={16} />
+            {t('Retry loading models')}
+          </Button>
+        ) : !gateway ? (
+          <Skeleton className="om-asset-model-skeleton" />
+        ) : cloudEmptyCatalog ? (
+          hostedPlanUpgrade ? null : (
+            <CloudEmptyModelsNotice
+              consoleUrl={gateway.status.consoleUrl}
+              onOpenSubscription={openSubscription}
+            />
+          )
+        ) : unifiedCloudOnly ? (
+          <div className="om-creation-setup" role="status">
+            <RemixIcon name="information-line" size={18} />
+            <p className="om-muted">{t('No models available')}</p>
+            {modelProvidersEnabled && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="om-button h-auto"
+                onClick={openModelSettings}
+              >
+                {t('Model settings')}
+              </Button>
+            )}
+          </div>
+        ) : accountNotIncluded ? null : (
+          <div className="om-creation-setup">
+            <RemixIcon name="plug-line" size={18} />
+            <p className="om-muted">
+              {t(tabId === 'sfx'
+                ? 'Configure a sound-effects provider such as fal.'
+                : 'Configure a provider or sign in to use media models.')}
+            </p>
+            {modelProvidersEnabled && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="om-button h-auto"
+                onClick={() => tabId === 'sfx' && openProviderSettings ? openProviderSettings('fal') : openModelSettings()}
+              >
+                {tabId === 'sfx' ? t('Configure {provider}', { provider: 'fal' }) : t('Model providers')}
+              </Button>
+            )}
+          </div>
+        )}
+      </>
+    )}
+  </>;
+  const notices = <>
+    {!studio.guestPreview && !cloudGuestSubmit && !hostedPlanUpgrade && unconfiguredPreferred && (
+      <div className="om-creation-setup" role="status">
+        <RemixIcon name="plug-line" size={18} />
+        <p className="om-muted">
+          {t('{provider} needs setup before generating.', { provider: preferredProvider!.label ?? preferredProvider!.id })}
+        </p>
+        <Button
+          type="button"
+          variant="ghost"
+          className="om-button h-auto"
+          onClick={() => {
+            if (preferredProvider!.id === 'account') {
+              const entryId = signInGateEntryIdRef.current ?? tracking.newTrackingId();
+              setPendingAttribution('sign_in', 'studio_generate', entryId, { studioId, modality: 'audio' });
+              trackV2ElementClicked(
+                {
+                  page: 'studio',
+                  scene: 'audio',
+                  area: 'entitlement_gate',
+                  element: 'sign_in',
+                  hook_id: normalizeHookId('studio_generate'),
+                  entry_id: entryId,
+                },
+                v2SoundCtx,
+              );
+              send('ui_click', {
+                page_name: 'creative_studio',
+                area: 'asset_create',
+                element: 'start_sign_in',
+                hook_id: 'studio_generate',
+                entry_id: entryId,
+                studio_id: studioId,
+                modality: 'audio',
+              });
+              (openAccountSettings ?? openModelSettings)();
+            } else if (openProviderSettings) {
+              trackV2ElementClicked(
+                {
+                  page: 'studio',
+                  scene: 'audio',
+                  area: 'media_generator',
+                  element: 'connect_provider',
+                  option_value: sanitizeSnakeEnum(preferredProvider!.id),
+                },
+                v2SoundCtx,
+              );
+              openProviderSettings(preferredProvider!.id);
+            } else {
+              trackV2ElementClicked(
+                {
+                  page: 'studio',
+                  scene: 'audio',
+                  area: 'media_generator',
+                  element: 'connect_provider',
+                  option_value: sanitizeSnakeEnum(preferredProvider!.id),
+                },
+                v2SoundCtx,
+              );
+              openModelSettings();
+            }
+          }}
+        >
+          {preferredProvider!.id === 'account'
+            ? t('Sign in with OpenDesign')
+            : t('Configure {provider}', { provider: preferredProvider!.label ?? preferredProvider!.id })}
+        </Button>
+      </div>
+    )}
+
+    {!studio.guestPreview && !cloudGuestSubmit && !hostedPlanUpgrade && !cloudMediaLocked && gateway && !available.length && compatible.length > 0 && !unconfiguredPreferred && (
+      modelProvidersEnabled ? (
+        <Button type="button" variant="ghost" className="om-button h-auto" onClick={openModelSettings}>
+          {t('Configure a provider or sign in to use media models.')}
+        </Button>
+      ) : (
+        <p className="om-muted" role="status">{t('Configure a provider or sign in to use media models.')}</p>
+      )
+    )}
+
+    {!studio.guestPreview && accountBalanceLow && (
+      <div className="om-creation-setup" role="status" data-balance-warning="true">
+        <RemixIcon name="bank-card-line" size={18} />
+        <p className="om-muted">{t('Your OpenDesign balance is too low for this request. Top up in OpenDesign Console, then try again.')}</p>
+        <Button
+          type="button"
+          variant="ghost"
+          className="om-button h-auto"
+          onClick={() => {
+            trackV2ElementClicked(
+              {
+                page: 'studio',
+                scene: 'audio',
+                area: 'entitlement_gate',
+                element: 'recharge',
+                hook_id: 'insufficient_balance_gate',
+              },
+              v2SoundCtx,
+            );
+            openSubscription();
+          }}
+        >
+          {t('Top up balance')}
+        </Button>
+      </div>
+    )}
+
+    {!studio.guestPreview && gateway && modelId && !selected && !unconfiguredPreferred && !cloudEmptyCatalog && !cloudMediaLocked && (
+      <p className="om-muted" role="status">
+        <strong>{gateway.models.find(model => model.id === modelId)?.label ?? modelId} · </strong>
+        {t('This task’s model is unavailable. Choose a model to continue.')}
+      </p>
+    )}
+  </>;
+
+  const updatePrompt = (prompt: string) => {
+    clearGuestStudioAutoSubmit(soundDraftKey);
+    setDraft(current => ({ ...current, prompt }));
+  };
+  const promptInput = {
+    id: promptId,
+    maxLength: home ? promptMaxLength : 20000,
+    'aria-label': t('Asset prompt'),
+    placeholder: t(INPUT_PLACEHOLDER[effectiveTab]),
+    value: draft.prompt,
+    onChange: event => updatePrompt(event.target.value),
+    onKeyDown: event => {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.nativeEvent.isComposing && canSubmit) {
+        event.preventDefault();
+        void submitOrSignIn();
+      }
+    },
+  } satisfies ComponentProps<'textarea'>;
+
+  if (home) {
+    return (
+      <aside className="om-asset-composer om-image-dock-composer" data-active={active} data-mode="direct"
+        data-layout="dock" data-form-surface="subtle" aria-label={t('Audio generator')}>
+        {sourceControls}
+        {!hasPicker && modelPicker}
+        {notices}
+        {!accountNotIncluded && entitlementGate}
+        <DockableModeComposer home scrollRef={home.scrollRef} templateRevision={0}
+          preview={draft.prompt.trim() || promptInput.placeholder}
+          focusEditor={() => promptRef.current?.focus({ preventScroll: true })}>
+          <HomePromptInput>
+            <div className="om-image-dock-card">
+              <div className="om-dock-body">
+                <div className="om-dock-prompt-row">
+                  <HomeMediaPrompt ref={promptRef} {...promptInput} className="om-media-prompt om-dock-prompt-input" rows={2}
+                    active={active} examples={showStarterChips ? soundRandomInspirations : []} onFill={updatePrompt} />
+                </div>
+                <div className="om-dock-bottom-bar">
+                  <div className="om-dock-controls-row">
+                    {home.mode}
+                    {hasPicker && <div className="om-creation-model om-dock-model-slot">{modelPicker}</div>}
+                    {home.feature}
+                    {showStarterChips && promptMeta}
+                  </div>
+                  <div className="om-dock-actions">
+                    <HomeSendButton label={t(SUBMIT_LABEL[effectiveTab])} loading={busy}
+                      disabled={!canSubmit} onClick={() => void submitOrSignIn()} />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </HomePromptInput>
+        </DockableModeComposer>
+      </aside>
+    );
+  }
+
   return (
     <aside
       className="om-asset-composer om-creation-surface om-sound-composer"
@@ -438,461 +970,23 @@ export function SoundComposer({
       aria-label={t('Audio generator')}
     >
       <div className="om-sound-composer-scroll">
-        {maxReferences > 0 && (
-          <section className="om-sound-block" aria-label={t('Source media')}>
-            <span className="om-sound-field-label">{t('Source media')}</span>
-            {draft.references.length > 0 && (
-              <div className="om-scene-source-files">
-                {draft.references.map(item => (
-                  <Button
-                    key={`${item.reference.assetId}/${item.reference.versionId}`}
-                    type="button"
-                    variant="plain"
-                    className="om-nav-item"
-                    aria-label={t('Remove reference: {name}', { name: item.name })}
-                    onClick={() => setDraft(current => ({
-                      ...current,
-                      references: current.references.filter(ref => ref !== item),
-                    }))}
-                  >
-                    <RemixIcon name="music-2-line" size={15} />
-                    <span>{item.name}</span>
-                    <RemixIcon name="close-line" size={14} />
-                  </Button>
-                ))}
-              </div>
-            )}
-            {draft.references.length < maxReferences && (
-              <div className="om-source-actions">
-                {onPickReference && (
-                  <Button type="button" variant="ghost" className="om-button h-auto" onClick={onPickReference}>
-                    <RemixIcon name="folder-open-line" size={16} />
-                    <span>{t('Choose an asset')}</span>
-                  </Button>
-                )}
-                {onUploadReference && (
-                  <Button type="button" variant="plain" className="om-nav-item" onClick={onUploadReference}>
-                    <RemixIcon name="upload-2-line" size={15} />
-                    <span>{t('Upload audio or video')}</span>
-                  </Button>
-                )}
-              </div>
-            )}
-          </section>
-        )}
-
-        {capabilityControls.length > 0 && (
-          <section className="om-sound-block om-relight-controls" aria-label={t(activeCapability?.title ?? 'Options')}>
-            {capabilityControls.map(control => (
-              <div className="om-relight-field" key={control.key}>
-                <span className="om-sound-field-label">{t(control.label)}</span>
-                <Select
-                  label={t(control.label)}
-                  value={capabilityOptions[control.key] ?? defaultCapabilityControlChoice(control).value}
-                  options={control.choices.map(choice => ({ value: choice.value, label: t(choice.label) }))}
-                  onCommit={value => setDraft(current => ({
-                    ...current,
-                    capabilityOptions: { ...current.capabilityOptions, [control.key]: value },
-                  }))}
-                />
-              </div>
-            ))}
-          </section>
-        )}
-
+        {sourceControls}
         <section className="om-sound-block om-sound-prompt-block">
           <div className="om-sound-prompt-header">
             <label className="om-sound-field-label" htmlFor={promptId}>
               {t(INPUT_LABEL[effectiveTab])}
             </label>
-            <div className="om-sound-prompt-meta">
-              <Button
-                type="button"
-                variant="plain"
-                className="om-nav-item"
-                onClick={handlePickRandomSoundStarter}
-              >
-                <RemixIcon name="sparkling-line" size={14} />
-                <span>{t('Random inspiration')}</span>
-              </Button>
-              {effectiveTab === 'speech' && estimatedSeconds > 0 && (
-                <span className="om-badge om-sound-estimate" title={t('Estimated speaking duration')}>
-                  ~{estimatedSeconds}s
-                </span>
-              )}
-              {(effectiveTab === 'sfx' ? draft.prompt.length >= 300 : draft.prompt.length >= 1000) && (
-                <span className="om-eyebrow om-sound-char-count">{draft.prompt.length.toLocaleString()} / {effectiveTab === 'sfx' ? '450' : '20k'}</span>
-              )}
-              {draft.prompt.length > 0 && (
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="om-nav-item om-sound-clear-btn"
-                  disabled={busy}
-                  onClick={() => {
-                    setDraft(current => ({ ...current, prompt: '' }));
-                    promptRef.current?.focus();
-                  }}
-                >
-                  {t('Clear')}
-                </Button>
-              )}
-            </div>
+            {promptMeta}
           </div>
-
-          <textarea
-            ref={promptRef}
-            id={promptId}
-            className="om-sound-textarea"
-            maxLength={20000}
-            aria-label={t('Asset prompt')}
-            placeholder={t(INPUT_PLACEHOLDER[effectiveTab])}
-            value={draft.prompt}
-            onChange={event => {
-              clearGuestStudioAutoSubmit(soundDraftKey);
-              setDraft(current => ({ ...current, prompt: event.target.value }));
-            }}
-            onKeyDown={event => {
-              if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canSubmit) {
-                event.preventDefault();
-                void submitOrSignIn();
-              }
-            }}
-          />
-
-          {showStarterChips && (
-          <div className="om-sound-prompt-tools">
-            {effectiveTab === 'speech' ? (
-              <div className="om-sound-tag-rail" role="group" aria-label={t('Script starters')}>
-                {SOUND_SPEECH_SCRIPTS.map(item => {
-                  const localizedScript = t(item.script);
-                  return (
-                    <Button
-                      type="button"
-                      variant="plain"
-                      key={item.id}
-                      className="om-sound-tag"
-                      disabled={busy}
-                      onClick={() => {
-                        trackV2ElementClicked(
-                          {
-                            page: 'studio',
-                            scene: 'audio',
-                            area: 'prompt_starters',
-                            element: 'starter_prompt',
-                            option_value: sanitizeSnakeEnum(item.id),
-                          },
-                          v2SoundCtx,
-                        );
-                        setDraft(current => ({ ...current, prompt: localizedScript }));
-                        promptRef.current?.focus();
-                      }}
-                    >
-                      <RemixIcon name="add-line" size={12} />
-                      <span>{t(item.title)}</span>
-                    </Button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="om-sound-tag-rail" role="group" aria-label={t(tabId === 'sfx' ? 'Sound cue tags' : 'Style & mood tags')}>
-                {tags.map(tag => {
-                  const phrase = t(tag.phrase);
-                  const pressed = hasPromptTag(draft.prompt, phrase);
-                  return (
-                    <Button
-                      type="button"
-                      variant="plain"
-                      key={tag.id}
-                      className="om-sound-tag"
-                      aria-pressed={pressed}
-                      disabled={busy}
-                      onClick={() => {
-                        trackV2ElementClicked(
-                          {
-                            page: 'studio',
-                            scene: 'audio',
-                            area: 'prompt_starters',
-                            element: 'starter_prompt',
-                            option_value: sanitizeSnakeEnum(tag.id),
-                          },
-                          v2SoundCtx,
-                        );
-                        setDraft(current => ({ ...current, prompt: togglePromptTag(current.prompt, phrase, cjkLocale) }));
-                        promptRef.current?.focus();
-                      }}
-                    >
-                      <RemixIcon name={pressed ? 'check-line' : 'add-line'} size={12} />
-                      <span>{t(tag.label)}</span>
-                    </Button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          )}
+          <textarea ref={promptRef} {...promptInput} className="om-sound-textarea" />
+          {starters}
         </section>
-
-        {previewModel && effectiveTab !== 'stems' && (
-          <SoundParameters
-            key={`primary:${previewModel.id}`}
-            tabId={tabId}
-            model={previewModel}
-            draft={parameters}
-            disabled={busy}
-            voicePreview={voicePreview}
-            onChange={value => handleParamChange(previewModel, value)}
-          />
-        )}
-
+        {primary}
         <section className="om-sound-block om-sound-model-block">
-          <div className="om-creation-model">
-            {studio.guestPreview ? (
-              <GenerationModelPickers models={compatible} preferred={preferred} modelHeading={fallbackModelHeading} disabled={!compatible.length} onChoose={studio.chooseModel} />
-            ) : !cloudGuestSubmit && gateway && !failed && compatible.length > 0 ? (
-              <CreationModelPicker
-                models={compatible}
-                providers={gateway.status.providers}
-                selected={preferred}
-                account={account}
-                providerHeading={providerHeading}
-                modelHeading={<span className="om-eyebrow">{t('Model')}</span>}
-                suppressCampaign
-                disabled={busy}
-                onChoose={model => studio.chooseModel(model)}
-                onLockedModelClick={() => {
-                  const entryId = tracking.newTrackingId();
-                  trackV2ElementClicked(
-                    {
-                      page: 'studio',
-                      scene: 'audio',
-                      area: 'entitlement_gate',
-                      element: 'upgrade',
-                      hook_id: 'model_switcher_gate',
-                      entry_id: entryId,
-                    },
-                    v2SoundCtx,
-                  );
-                  openBalanceGate({
-                    reason: 'plan_not_included',
-                    pageName: 'creative_studio',
-                    studioId,
-                    modality: 'audio',
-                    entryId,
-                    hookId: 'model_picker_upgrade',
-                  });
-                }}
-                onManageProviders={modelProvidersEnabled ? openModelSettings : undefined}
-                onConfigureProvider={providerId => providerId === 'account'
-                  ? (openAccountSettings ?? openModelSettings)()
-                  : openProviderSettings ? openProviderSettings(providerId) : openModelSettings()}
-              />
-            ) : (
-              <>
-                {!(cloudEmptyCatalog && hostedPlanUpgrade) && fallbackModelHeading}
-                {cloudGuestSubmit && (failed || cloudEmptyCatalog || cloudMediaLocked) ? (
-                  <div className="om-creation-setup" role="status" data-guest-model-guide="true">
-                    <RemixIcon name="lock-line" size={18} />
-                    <p className="om-muted">{t('Sign in with OpenDesign to continue.')}</p>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      className="om-button h-auto"
-                      onClick={() => {
-                        const entryId = guestModelGuideEntryIdRef.current ?? tracking.newTrackingId();
-                        trackV2ElementClicked(
-                          {
-                            page: 'studio',
-                            scene: 'audio',
-                            area: 'entitlement_gate',
-                            element: 'sign_in',
-                            hook_id: normalizeHookId('studio_generate'),
-                            entry_id: entryId,
-                          },
-                          v2SoundCtx,
-                        );
-                        openEntitlementModal({ mode: 'guest', hookId: 'studio_generate', entryId }, { signInClickReported: true });
-                      }}
-                    >
-                      {t('Sign in with OpenDesign')}
-                    </Button>
-                  </div>
-                ) : failed ? (
-                  <Button type="button" variant="ghost" className="om-button h-auto" onClick={retry}>
-                    <RemixIcon name="refresh-line" size={16} />
-                    {t('Retry loading models')}
-                  </Button>
-                ) : !gateway ? (
-                  <Skeleton className="om-asset-model-skeleton" />
-                ) : cloudEmptyCatalog ? (
-                  hostedPlanUpgrade ? null : (
-                    <CloudEmptyModelsNotice
-                      consoleUrl={gateway.status.consoleUrl}
-                      onOpenSubscription={openSubscription}
-                    />
-                  )
-                ) : unifiedCloudOnly ? (
-                  <div className="om-creation-setup" role="status">
-                    <RemixIcon name="information-line" size={18} />
-                    <p className="om-muted">{t('No models available')}</p>
-                    {modelProvidersEnabled && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        className="om-button h-auto"
-                        onClick={openModelSettings}
-                      >
-                        {t('Model settings')}
-                      </Button>
-                    )}
-                  </div>
-                ) : accountNotIncluded ? null : (
-                  <div className="om-creation-setup">
-                    <RemixIcon name="plug-line" size={18} />
-                    <p className="om-muted">
-                      {t(tabId === 'sfx'
-                        ? 'Configure a sound-effects provider such as fal.'
-                        : 'Configure a provider or sign in to use media models.')}
-                    </p>
-                    {modelProvidersEnabled && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        className="om-button h-auto"
-                        onClick={() => tabId === 'sfx' && openProviderSettings ? openProviderSettings('fal') : openModelSettings()}
-                      >
-                        {tabId === 'sfx' ? t('Configure {provider}', { provider: 'fal' }) : t('Model providers')}
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-
-          {!studio.guestPreview && !cloudGuestSubmit && !hostedPlanUpgrade && unconfiguredPreferred && (
-            <div className="om-creation-setup" role="status">
-              <RemixIcon name="plug-line" size={18} />
-              <p className="om-muted">
-                {t('{provider} needs setup before generating.', { provider: preferredProvider!.label ?? preferredProvider!.id })}
-              </p>
-              <Button
-                type="button"
-                variant="ghost"
-                className="om-button h-auto"
-                onClick={() => {
-                  if (preferredProvider!.id === 'account') {
-                    const entryId = signInGateEntryIdRef.current ?? tracking.newTrackingId();
-                    setPendingAttribution('sign_in', 'studio_generate', entryId, { studioId, modality: 'audio' });
-                    trackV2ElementClicked(
-                      {
-                        page: 'studio',
-                        scene: 'audio',
-                        area: 'entitlement_gate',
-                        element: 'sign_in',
-                        hook_id: normalizeHookId('studio_generate'),
-                        entry_id: entryId,
-                      },
-                      v2SoundCtx,
-                    );
-                    send('ui_click', {
-                      page_name: 'creative_studio',
-                      area: 'asset_create',
-                      element: 'start_sign_in',
-                      hook_id: 'studio_generate',
-                      entry_id: entryId,
-                      studio_id: studioId,
-                      modality: 'audio',
-                    });
-                    (openAccountSettings ?? openModelSettings)();
-                  } else if (openProviderSettings) {
-                    trackV2ElementClicked(
-                      {
-                        page: 'studio',
-                        scene: 'audio',
-                        area: 'media_generator',
-                        element: 'connect_provider',
-                        option_value: sanitizeSnakeEnum(preferredProvider!.id),
-                      },
-                      v2SoundCtx,
-                    );
-                    openProviderSettings(preferredProvider!.id);
-                  } else {
-                    trackV2ElementClicked(
-                      {
-                        page: 'studio',
-                        scene: 'audio',
-                        area: 'media_generator',
-                        element: 'connect_provider',
-                        option_value: sanitizeSnakeEnum(preferredProvider!.id),
-                      },
-                      v2SoundCtx,
-                    );
-                    openModelSettings();
-                  }
-                }}
-              >
-                {preferredProvider!.id === 'account'
-                  ? t('Sign in with OpenDesign')
-                  : t('Configure {provider}', { provider: preferredProvider!.label ?? preferredProvider!.id })}
-              </Button>
-            </div>
-          )}
-
-          {!studio.guestPreview && !cloudGuestSubmit && !hostedPlanUpgrade && !cloudMediaLocked && gateway && !available.length && compatible.length > 0 && !unconfiguredPreferred && (
-            modelProvidersEnabled ? (
-              <Button type="button" variant="ghost" className="om-button h-auto" onClick={openModelSettings}>
-                {t('Configure a provider or sign in to use media models.')}
-              </Button>
-            ) : (
-              <p className="om-muted" role="status">{t('Configure a provider or sign in to use media models.')}</p>
-            )
-          )}
-
-          {!studio.guestPreview && accountBalanceLow && (
-            <div className="om-creation-setup" role="status" data-balance-warning="true">
-              <RemixIcon name="bank-card-line" size={18} />
-              <p className="om-muted">{t('Your OpenDesign balance is too low for this request. Top up in OpenDesign Console, then try again.')}</p>
-              <Button
-                type="button"
-                variant="ghost"
-                className="om-button h-auto"
-                onClick={() => {
-                  trackV2ElementClicked(
-                    {
-                      page: 'studio',
-                      scene: 'audio',
-                      area: 'entitlement_gate',
-                      element: 'recharge',
-                      hook_id: 'insufficient_balance_gate',
-                    },
-                    v2SoundCtx,
-                  );
-                  openSubscription();
-                }}
-              >
-                {t('Top up balance')}
-              </Button>
-            </div>
-          )}
-
-          {!studio.guestPreview && gateway && modelId && !selected && !unconfiguredPreferred && !cloudEmptyCatalog && !cloudMediaLocked && (
-            <p className="om-muted" role="status">
-              <strong>{gateway.models.find(model => model.id === modelId)?.label ?? modelId} · </strong>
-              {t('This task’s model is unavailable. Choose a model to continue.')}
-            </p>
-          )}
+          <div className="om-creation-model">{modelPicker}</div>
+          {notices}
         </section>
-
-        {previewModel && (
-          <SoundAdvancedParameters
-            key={`advanced:${previewModel.id}`}
-            model={previewModel}
-            draft={parameters}
-            disabled={busy}
-            onChange={value => handleParamChange(previewModel, value)}
-          />
-        )}
+        {advanced}
       </div>
 
       <div className="om-creation-submit om-sound-submit">

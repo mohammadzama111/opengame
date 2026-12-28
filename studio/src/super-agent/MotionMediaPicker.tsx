@@ -1,9 +1,9 @@
 import { Tooltip } from '@base-ui/react/tooltip';
-import { Button } from 'open-design-ui/button';
+import { MotionMediaUpload } from './MotionMediaUpload';
+export { pointerAnchor } from './MotionMediaUpload';
 import { IconButton } from 'open-design-ui/icon-button';
-import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { SuperAgentResourceAttachment as Attachment } from '../../../shared/super-agent';
-import { Menu, MenuItem } from '../components/ui/Menu';
 import { POPUP_LAYER } from '../components/ui/floatingSurface';
 import { useI18n } from '../i18n/I18n';
 import { ensureActiveLocaleNamespaces } from '../i18n/messages';
@@ -47,26 +47,14 @@ function MediaArtwork({ item, preview = false }: { item: Attachment; preview?: b
 
 type MediaItem = Attachment & { localIndex?: number };
 
-// Keep the click point attached to the button when the composer scrolls.
-function pointerAnchor(event: Event, trigger?: Element) {
-  if (!trigger || !(event instanceof MouseEvent) || !event.detail) return undefined;
-  const rect = trigger.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
-  return {
-    contextElement: trigger,
-    getBoundingClientRect() {
-      const { left, top } = trigger.getBoundingClientRect();
-      return new DOMRect(left + x, top + y, 0, 0);
-    },
-  };
-}
+const noLocalFiles: File[] = [];
 
-export function MotionMediaPicker({ scene, items, attachments, localFiles, onRemoveLocal, disabled, uploading, onUpload, onAddAssets, onPreview, onRemove }: {
+export function MotionMediaPicker({ scene, accept = 'image/*,video/*,audio/*', items, attachments, localFiles = noLocalFiles, onRemoveLocal, disabled, uploading, onUpload, onAddAssets, onPreview, onRemove }: {
   scene?: MotionScene;
+  accept?: string;
   items: Attachment[];
   attachments: Attachment[];
-  localFiles: File[];
+  localFiles?: File[];
   onRemoveLocal: (index: number) => void;
   disabled: boolean;
   uploading: boolean;
@@ -75,14 +63,69 @@ export function MotionMediaPicker({ scene, items, attachments, localFiles, onRem
   onPreview: (item: Attachment) => void;
   onRemove: (item: Attachment) => void;
 }) {
-  const { t } = useI18n();
   const input = useRef<HTMLInputElement>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const remaining = Math.max(0, MAX_TURN_ATTACHMENTS - attachments.length - localFiles.length);
+
+  return (
+    <>
+      <MotionMediaTray scene={scene} items={items} localFiles={localFiles} onRemoveLocal={onRemoveLocal}
+        disabled={disabled} uploading={uploading} libraryOpen={libraryOpen}
+        onUpload={() => input.current?.click()} onLibrary={() => setLibraryOpen(true)}
+        onPreview={onPreview} onRemove={onRemove}>
+        <input ref={input} type="file" accept={accept || undefined} multiple hidden
+          onChange={event => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = '';
+            if (files.length) onUpload(files);
+          }} />
+      </MotionMediaTray>
+      {libraryOpen && (
+        <Suspense fallback={null}>
+          <AssetPicker
+            multiple
+            title="Add from asset library"
+            multiConfirmLabel="Add ({count})"
+            maxSelect={remaining}
+            attachedVersionKeys={new Set(attachments.filter(item => item.kind === 'asset').map(item => `${item.id}/${item.versionId}`))}
+            busy={disabled}
+            onClose={() => setLibraryOpen(false)}
+            onPickMany={picks => {
+              onAddAssets(assetAttachments(picks.map(({ asset, reference }) => ({
+                ...asset, currentVersionId: reference.versionId,
+              }))));
+              setLibraryOpen(false);
+            }}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
+// Image generation and Agent use different upload pipelines but share one thumbnail tray.
+export function MotionMediaTray({ children, scene, slotLabel, items, localFiles = noLocalFiles, onRemoveLocal, disabled, uploading,
+  libraryOpen = false, canAdd = true, onUpload, onLibrary, onPreview, onRemove }: {
+  scene?: MotionScene;
+  items: Attachment[];
+  localFiles?: File[];
+  onRemoveLocal?: (index: number) => void;
+  disabled: boolean;
+  uploading: boolean;
+  libraryOpen?: boolean;
+  children?: ReactNode;
+  slotLabel?: string;
+  canAdd?: boolean;
+  onUpload: () => void;
+  onLibrary: () => void;
+  onPreview?: (item: Attachment) => void;
+  onRemove: (item: Attachment) => void;
+}) {
+  const { t } = useI18n();
   const tray = useRef<HTMLDivElement>(null);
   const [settled, setSettled] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [expandedAtMenuOpen, setExpandedAtMenuOpen] = useState<boolean | null>(null);
-  const [menuAnchor, setMenuAnchor] = useState<ReturnType<typeof pointerAnchor>>();
-  const [libraryOpen, setLibraryOpen] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [localItems, setLocalItems] = useState<MediaItem[]>([]);
   useEffect(() => {
@@ -115,15 +158,13 @@ export function MotionMediaPicker({ scene, items, attachments, localFiles, onRem
     return () => { active = false; };
   }, [open]);
   const visible = open ? all : all.slice(-3);
-  const upload = scene === 'explain' || scene === 'launch'
+  const upload = slotLabel ? { label: slotLabel, icon: 'add-line' } : scene === 'explain' || scene === 'launch'
     ? { label: t('Upload product'), icon: 'box-3-line' }
     : scene === 'logo' ? { label: t('Upload logo'), icon: 'sparkling-line' }
     : scene === 'social' ? { label: t('Upload media'), icon: 'add-line' }
     : null;
-  const remaining = Math.max(0, MAX_TURN_ATTACHMENTS - attachments.length - localFiles.length);
-
   return (
-    <div ref={tray} className="om-sa-motion-media" data-open={open || undefined} data-has-items={all.length > 0 || undefined}
+    <div ref={tray} className="om-sa-motion-media" data-open={open || undefined} data-settled={open && settled || undefined} data-has-items={all.length > 0 || undefined}
       onPointerLeave={event => {
         if (event.pointerType === 'mouse' && !event.currentTarget.querySelector(':focus-visible')) setExpanded(false);
       }}
@@ -134,6 +175,7 @@ export function MotionMediaPicker({ scene, items, attachments, localFiles, onRem
         if (event.key === 'Escape') setExpanded(false);
       }}
     >
+      {children}
       {all.length > 0 && (
         <div className="om-sa-motion-media-list">
           {visible.map(item => (
@@ -150,7 +192,7 @@ export function MotionMediaPicker({ scene, items, attachments, localFiles, onRem
                     aria-label={item.title} icon={<MediaArtwork item={item} />}
                     onClick={() => {
                       if (!open) setExpanded(true);
-                      else if (item.localIndex !== undefined) setPreviewId(item.id);
+                      else if (!onPreview || item.localIndex !== undefined) setPreviewId(item.id);
                       else onPreview(item);
                     }} />
                 } />
@@ -165,70 +207,20 @@ export function MotionMediaPicker({ scene, items, attachments, localFiles, onRem
                   </Tooltip.Portal>
                 )}
               </Tooltip.Root>
+              {slotLabel && <span className="om-media-slot-caption">{slotLabel}</span>}
               {open && (
                 <IconButton type="button" variant="plain" className="om-sa-motion-media-remove"
                   aria-label={t('Remove {title}', { title: item.title })} icon={<RemixIcon name="close-line" size={13} />}
                   disabled={uploading && item.localIndex !== undefined}
-                  onClick={() => item.localIndex === undefined ? onRemove(item) : onRemoveLocal(item.localIndex)} />
+                  onClick={() => item.localIndex === undefined ? onRemove(item) : onRemoveLocal?.(item.localIndex)} />
               )}
             </div>
           ))}
         </div>
       )}
-      <Menu
-        modal={false}
-        aria-label={t('Upload media')}
-        className="om-menu-panel min-w-48"
-        anchor={menuAnchor}
-        sideOffset={menuAnchor ? 0 : undefined}
-        onOpenChange={(next, { event, trigger }) => {
-          setExpandedAtMenuOpen(next ? expanded : null);
-          if (next) setMenuAnchor(pointerAnchor(event, trigger));
-        }}
-        trigger={upload && !all.length ? (
-          <Button type="button" variant="plain" className="om-sa-motion-media-add om-sa-motion-media-labeled"
-            disabled={disabled}>
-            <RemixIcon name={uploading ? 'loader-4-line' : upload.icon} size={21} />
-            <span>{upload.label}</span>
-          </Button>
-        ) : (
-          <IconButton type="button" variant="plain" className="om-sa-motion-media-add"
-            aria-label={t('Upload media')} disabled={disabled}
-            icon={<RemixIcon name={uploading ? 'loader-4-line' : 'add-line'} size={all.length ? 19 : 22} />} />
-        )}
-      >
-        <MenuItem icon={<RemixIcon name="upload-2-line" size={16} />} onClick={() => input.current?.click()}>
-          {t('Upload files')}
-        </MenuItem>
-        <MenuItem icon={<RemixIcon name="folder-open-line" size={16} />} onClick={() => setLibraryOpen(true)}>
-          {t('Add from asset library')}
-        </MenuItem>
-      </Menu>
-      {libraryOpen && (
-        <Suspense fallback={null}>
-          <AssetPicker
-            multiple
-            title="Add from asset library"
-            multiConfirmLabel="Add ({count})"
-            maxSelect={remaining}
-            attachedVersionKeys={new Set(attachments.filter(item => item.kind === 'asset').map(item => `${item.id}/${item.versionId}`))}
-            busy={disabled}
-            onClose={() => setLibraryOpen(false)}
-            onPickMany={picks => {
-              onAddAssets(assetAttachments(picks.map(({ asset, reference }) => ({
-                ...asset, currentVersionId: reference.versionId,
-              }))));
-              setLibraryOpen(false);
-            }}
-          />
-        </Suspense>
-      )}
-      <input ref={input} type="file" accept="image/*,video/*,audio/*" multiple hidden
-        onChange={event => {
-          const files = Array.from(event.currentTarget.files ?? []);
-          event.currentTarget.value = '';
-          if (files.length) onUpload(files);
-        }} />
+      {canAdd && <MotionMediaUpload upload={upload} hasItems={Boolean(all.length)} disabled={disabled} uploading={uploading}
+        onOpen={next => setExpandedAtMenuOpen(next ? expanded : null)}
+        onUpload={onUpload} onLibrary={onLibrary} />}
     </div>
   );
 }

@@ -45,6 +45,7 @@ import type { StudioCreation } from './CreativeWorkspace';
 import { sceneLayout } from './sceneShowcase';
 import { StudioIdeas } from './StudioIdeas';
 import { AudioStudioLanding } from './AudioStudioLanding';
+import { HomeSoundComposer } from './SoundComposer';
 import { SoundStudioWorkspace } from './SoundStudioWorkspace';
 import { resolveAudioModelLabel, resolveSavedVoiceName } from './soundPresets';
 import { classifyAudioTrackTab } from './soundTabs';
@@ -80,6 +81,7 @@ export type LibraryAssetTab = AssetKind | 'games';
 
 export function AssetsPage({ active, hasProject = false, studio, routeId, routeVersion, onAssetRoute, backLabel, onBackToSource, requestedTab, onOpenBrandKit }: { routeId?: string | null; routeVersion?: string | null; onAssetRoute?: (id: string | null, version: string | null) => void; backLabel?: string; onBackToSource?: () => void; active: boolean; hasProject?: boolean; studio?: StudioCreation; requestedTab?: { kind: LibraryAssetTab; epoch: number } | null; onOpenBrandKit?: (kitId?: string | null) => void }) {
   const { t } = useI18n(), toast = useToast();
+  const homeMedia = Boolean(studio?.homeMediaControls);
   const cloudWeb = useCloudWebMode();
   const knownCloudGuest = useIsKnownCloudGuest();
   const { account } = useAccountSummary({ eager: active && !studio });
@@ -299,6 +301,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     if ((current.find(item => item.id === chat.id)?.updatedAt ?? -1) > chat.updatedAt) return current;
     return [chat, ...current.filter(item => item.id !== chat.id)];
   }), []);
+  const referenceUploadRole = useRef<AssetReferenceRole | undefined>(undefined);
   const referenceUpload = useRef<HTMLInputElement>(null), soundReferenceUpload = useRef<HTMLInputElement>(null), upload = useRef<HTMLInputElement>(null), replace = useRef<HTMLInputElement>(null), knownJobs = useRef<GenerationJob[]>(initialHistory?.jobs ?? []), jobsHydrated = useRef(Boolean(initialHistory)), firstJobsPollFailed = useRef(false);
   const mountedRef = useRef(true);
   const uploadingRef = useRef(false);
@@ -395,7 +398,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
           const outputsChanged = JSON.stringify(next.flatMap(job => job.libraryAssets ?? [])) !== JSON.stringify(knownJobs.current.flatMap(job => job.libraryAssets ?? []));
           if (wasHydrated) {
             const failures = newExternalBalanceFailures(knownJobs.current, jobResult.value.jobs);
-            if (failures.length) setSessionJobIds(prev => [...new Set([...prev, ...failures])]);
+            if (!homeMedia && failures.length) setSessionJobIds(prev => [...new Set([...prev, ...failures])]);
           }
           knownJobs.current = next; setJobs(next);
           // Skip refreshing on the first clean cold jobs hydration because useAssetBrowser already fetches the list on mount;
@@ -421,7 +424,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
         if (isCurrent()) setHistoryLoading(false);
       }
     },
-    { enabled: active && !hostedGuest, intervalMs: 2500, immediate: true, resetKey: historyRetry },
+    { enabled: active && !hostedGuest && (!homeMedia || sessionJobIds.length > 0), intervalMs: 2500, immediate: true, resetKey: historyRetry },
   );
   useEffect(() => {
     if (!active || !selected) return; let cancelled = false;
@@ -616,8 +619,8 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   };
   const studioModality = studio?.destination.scene.modality;
   useEffect(() => {
-    setSessionJobIds(prev => rememberActiveJobs(prev, jobs, studioModality));
-  }, [jobs, studioModality]);
+    if (!homeMedia) setSessionJobIds(prev => rememberActiveJobs(prev, jobs, studioModality));
+  }, [homeMedia, jobs, studioModality]);
   const savedVersions = useMemo(() => {
     const keys = new Set<string>();
     for (const asset of browser.data?.assets ?? []) {
@@ -686,7 +689,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     ? findCapability(soundTabId, studio?.catalog.catalog?.capabilities)
     : undefined;
   const { resolvedModels, guestGrantSignup } = useCreationModels(
-    studioForm?.catalog.catalog, draft, studioForm?.destination, account, cloudWeb, hostedGuest,
+    studioForm?.catalog.catalog, draft, studioForm, account, cloudWeb, hostedGuest,
   );
   const studioModels = studioForm ? resolvedModels : undefined;
   const studioAttachableReferences = soundWorkbench
@@ -953,7 +956,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     setDockCollapsedState(false);
   };
   const blankCanvas = (layout === 'canvas' || isImageDockStudio) && browser.data?.total === 0 && !placeholderJobs.length && !browser.query && (mediaGenerations || browser.source === 'all');
-  const canCollapseDock = Boolean(isImageDockStudio && creating && !selected && (communityView || (!guide && !blankCanvas)));
+  const canCollapseDock = Boolean(!homeMedia && isImageDockStudio && creating && !selected && (communityView || (!guide && !blankCanvas)));
   useEffect(() => {
     if (!canCollapseDock) {
       setDockCollapsed(false);
@@ -1001,14 +1004,30 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const taskMenu = <AssetTaskMenu {...history} disabled={selectingTask} />;
   const selectedJobInGallery = !selected && showGalleryPlaceholders
     && placeholderJobs.some(job => job.id === taskIds.direct);
-  const inImageDock = isImageDockStudio && !selected;
-  const composer = <AssetComposer studio={studioForm} dockCardRef={inImageDock ? dockCardRef : undefined} composerLayout={inImageDock ? 'dock' : 'sidebar'} dockHeader={inImageDock ? studio?.dockSceneSwitcher : undefined} dockCollapsed={canCollapseDock && dockCollapsed} canCollapseDock={canCollapseDock} onDockCollapsedChange={setDockCollapsedState} key={taskEpoch} active={active} draft={draft} setDraft={setDraft} promptAppliedToken={promptAppliedToken} agentReferences={agentReferences} setAgentReferences={setAgentReferences} jobs={jobs} showCurrentJob={Boolean(selected) || (!mediaGenerations && !selectedJobInGallery)} mode={mode} onMode={next => { if (next !== mode) tracking.reportAssetsClick('asset_create', 'mode_switch', { task_mode: next }); setMode(next); }} taskIds={taskIds} history={history} selectingTask={selectingTask}
+  const inDock = (isImageDockStudio || homeMedia) && !selected;
+  const composer = homeMedia && soundWorkbench && studioForm ? (
+    <HomeSoundComposer studio={studioForm} active={active} draft={draft} setDraft={setDraft}
+      onCreated={registerGeneratedJob} onError={onError} onPickReference={openReferencePicker}
+      onUploadReference={!uploading ? () => {
+        if (hostedGuest) return openEntitlementModal({ mode: 'guest', hookId: 'studio_generate' });
+        soundReferenceUpload.current?.click();
+      } : undefined} />
+  ) : <AssetComposer
+    studio={studioForm} dockCardRef={inDock ? dockCardRef : undefined} composerLayout={inDock ? 'dock' : 'sidebar'} dockHeader={inDock ? studio?.dockSceneSwitcher : undefined} dockCollapsed={canCollapseDock && dockCollapsed} canCollapseDock={canCollapseDock} onDockCollapsedChange={setDockCollapsedState} key={taskEpoch} active={active} draft={draft} setDraft={setDraft} promptAppliedToken={promptAppliedToken} agentReferences={agentReferences} setAgentReferences={setAgentReferences} jobs={jobs} showCurrentJob={Boolean(selected) || (!mediaGenerations && !selectedJobInGallery)} mode={mode} onMode={next => { if (next !== mode) tracking.reportAssetsClick('asset_create', 'mode_switch', { task_mode: next }); setMode(next); }} taskIds={taskIds} history={history} selectingTask={selectingTask}
     onNew={() => {
       if (!studio) { clearGuestStudioAutoSubmit('assets/create'); clearPersistedStudioDraft('assets/create'); }
       startDraft(mode === 'agent' ? draft : { modality: draft.modality, prompt: '', references: [] }, mode);
     }} onChatChanged={chatChanged}
     onChatStarted={id => setTaskIds(current => ({ ...current, agent: id }))}
-    onCancel={cancelJob} onRetrySave={retrySave} onResume={resumeJob} onRetryJob={retryFailedJob} onView={viewJob} uploadingReferences={uploadingReferences} onUploadReference={studioForm ? () => { if (hostedGuest) openEntitlementModal({ mode: 'guest', hookId: 'studio_generate' }); else referenceUpload.current?.click(); } : undefined} onUploadFiles={studioForm ? (files, source, framesTarget) => { void uploadReferenceFiles(files, source === 'paste' ? 'other' : 'library_drop', undefined, framesTarget); } : undefined} onReference={openReferencePicker} onCreated={job => {
+    onCancel={cancelJob} onRetrySave={retrySave} onResume={resumeJob} onRetryJob={retryFailedJob} onView={viewJob} uploadingReferences={uploadingReferences} onUploadReference={studioForm ? role => {
+      if (hostedGuest) return openEntitlementModal({ mode: 'guest', hookId: 'studio_generate' });
+      const input = referenceUpload.current;
+      if (input) {
+        referenceUploadRole.current = role;
+        input.multiple = !role && studioAttachableReferences > 1;
+        input.click();
+      }
+    } : undefined} onUploadFiles={studioForm ? (files, source, framesTarget) => { void uploadReferenceFiles(files, source === 'paste' ? 'other' : 'library_drop', undefined, framesTarget); } : undefined} onReference={openReferencePicker} onCreated={job => {
       if (!studio) clearPersistedStudioDraft('assets/create');
       registerGeneratedJob(job);
     }} onError={onError} onInfo={onInfo} onClose={() => {
@@ -1168,11 +1187,21 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       <GenerationWaitUpsellBar jobs={jobs} job={detailActivityJob} pageName={studio ? 'creative_studio' : 'assets'} studioId={studio?.destination.studio.id ?? 'assets'} />
     </div>
   ) : undefined;
-  return <div ref={pageRef} className="om-assets-page" data-odui-surface="assets" data-community={communityView || undefined} data-scene={studio?.destination.scene.id} data-scene-layout={layout} data-image-dock={inImageDock && creating ? 'true' : undefined} data-dock-collapsed={canCollapseDock && dockCollapsed ? 'true' : undefined}
+  return <div ref={pageRef} className={homeMedia ? "om-home-media" : "om-assets-page"} data-odui-surface="assets" data-community={communityView || undefined} data-scene={studio?.destination.scene.id} data-scene-layout={layout} data-image-dock={inDock && creating ? 'true' : undefined} data-dock-collapsed={canCollapseDock && dockCollapsed ? 'true' : undefined}
     data-studio-tab={studio && (communityView ? 'community' : guide ? 'guide' : 'library')}
     data-create-video-layout={(studio && usesCreateVideoLayout(studio.destination)) || undefined}
     data-video-panels={videoPanels || undefined} data-video-studio={isVideoStudio ? 'true' : undefined} data-creating={creating} data-previewing={Boolean(selected)} data-mobile-view={mobileView}>
-    {selected ? <AssetDetailWorkspace asset={selected} versionId={versionId} active={active} uploading={uploading} saving={updatingAssets.has(selected.id)} editor={creating ? composer : undefined} activity={!creating ? detailActivity : undefined} taskControls={soundWorkbench ? undefined : taskMenu}
+    {homeMedia ? <>
+      {composer}
+      {jobs.filter(job => sessionJobIds.includes(job.id)).map(job => (
+        <AssetGenerationCard key={job.id} job={job} studioId={studio?.destination.studio.id} pageName="creative_studio"
+          onCancel={cancelJob} onRetrySave={retrySave} onResume={resumeJob} onRetryJob={retryFailedJob}
+          onView={item => {
+            const result = item.libraryAssets?.[0];
+            if (result) window.open(assetMediaUrl(result.assetId, result.versionId), '_blank', 'noopener');
+          }} />
+      ))}
+    </> : selected ? <AssetDetailWorkspace asset={selected} versionId={versionId} active={active} uploading={uploading} saving={updatingAssets.has(selected.id)} editor={creating ? composer : undefined} activity={!creating ? detailActivity : undefined} taskControls={soundWorkbench ? undefined : taskMenu}
       backLabel={soundWorkbench ? t('Audio') : backLabel}
       modelDisplayName={detailModelLabel}
       voiceName={detailVoiceName}
@@ -1311,7 +1340,8 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     <input ref={upload} type="file" multiple accept={studio ? studio.destination.scene.modality + '/*' : 'image/*,video/*,audio/*'} hidden onChange={e => { void importFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
     <input ref={referenceUpload} data-reference-upload="true" type="file" multiple={studioAttachableReferences > 1} accept="image/*" hidden onChange={event => {
       const picked = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = '';
-      void uploadReferenceFiles(picked, 'library_button');
+      void uploadReferenceFiles(picked, 'library_button', referenceUploadRole.current);
+      referenceUploadRole.current = undefined;
     }} />
     <input ref={soundReferenceUpload} type="file" accept="audio/*,video/*" hidden onChange={event => {
       const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
@@ -1339,8 +1369,8 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       const multiPickReferences = Boolean(!isFrameSlot && pickerMulti && studioForm && mode === 'direct');
       return <AssetPicker
         key={pickerRole}
-        sidebarAnchor={isVideoStudio ? videoPickerAnchor : undefined}
-        dockAnchor={isImageDockStudio && creating ? dockCardRef : undefined}
+        sidebarAnchor={isVideoStudio && !homeMedia ? videoPickerAnchor : undefined}
+        dockAnchor={inDock && creating ? dockCardRef : undefined}
         imageOnly={!soundWorkbench && (mode === 'direct' || Boolean(studioForm))}
         multiple={multiPickReferences}
         maxSelect={multiPickReferences ? remainingSlots : undefined}

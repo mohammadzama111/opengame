@@ -22,7 +22,8 @@ function modelShortDescription(model: Model, t: (text: string) => string): strin
 }
 
 export interface ImageSettings {
-  summary: string;
+  compact?: boolean;
+  summary: readonly string[];
   panel: ReactNode;
   advancedCount?: number;
 }
@@ -69,8 +70,9 @@ export function MediaModelPopover({
   const modelLabel = (model: Model) => dock?.label(model) ?? model.label;
   const label = displayModel ? modelLabel(displayModel) : fallbackLabel;
   const settingsTitle = imageSettings ? t('Parameter settings') : undefined;
-  const summary = imageSettings?.summary || (!dock && settingsTitle);
-  const triggerLabel = summary ? `${label} · ${summary}` : label;
+  const summary = imageSettings?.summary.join(' · ');
+  const triggerLabel = [label, summary || (!dock && settingsTitle)].filter(Boolean).join(' · ');
+  const compactParams = imageSettings?.compact && imageSettings.summary.length ? imageSettings.summary : undefined;
   const autoSelected = modelsActive && !selectedModel;
 
   return (
@@ -81,7 +83,7 @@ export function MediaModelPopover({
           type="button"
           className={cn('om-sa-composer-top-pill', dock && 'om-image-settings-trigger')}
           aria-description={dock ? [triggerLabel, dock.description].filter(Boolean).join(' · ') : undefined}
-          aria-label={dock ? t('Generation model') : imageSettings ? [settingsTitle, label, imageSettings.summary].filter(Boolean).join(' · ') : undefined}
+          aria-label={dock ? t('Generation model') : imageSettings ? [settingsTitle, label, summary].filter(Boolean).join(' · ') : undefined}
           data-active={!imageSettings || undefined}
           data-open={open || undefined}
           disabled={disabled}
@@ -102,7 +104,12 @@ export function MediaModelPopover({
           ) : (
             <RiAddLine size={13} />
           )}
-          <span className="om-sa-composer-top-pill-label">{triggerLabel}</span>
+          <span className="om-sa-composer-top-pill-label">{compactParams ? label : triggerLabel}</span>
+          {compactParams && (
+            <span className="om-home-media-params">
+              {compactParams.map((param, index) => <span key={index}>{param}</span>)}
+            </span>
+          )}
           {dock?.badge}
           {imageSettings && advancedCount > 0 && (
             <span className="om-sa-param-badge">+{advancedCount}</span>
@@ -110,13 +117,13 @@ export function MediaModelPopover({
           <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
         </Button>
       } />} /><TooltipContent positionerClassName="z-200">{settingsTitle}</TooltipContent></Tooltip>
-      <PopoverContent data-odui-surface="studio" positionerClassName="z-200" side="top" align="start" initialFocus={false} aria-label={settingsTitle ?? title} className={imageSettings
-        ? 'om-sa-mode-popover om-asset-parameters om-sa-creation-settings'
+      <PopoverContent data-odui-surface="studio" positionerClassName="z-200" side={imageSettings?.compact ? 'bottom' : 'top'} align="start" initialFocus={false} aria-label={settingsTitle ?? title} className={imageSettings
+        ? cn('om-sa-mode-popover om-asset-parameters om-sa-creation-settings', imageSettings.compact && 'om-home-media-settings')
         : cn('om-sa-mode-popover om-sa-mode-model-popover', parameterStyle && 'om-asset-parameters')}>
       <div className="om-sa-mode-menu">
         <div className="om-sa-mode-menu-head">
-          <span className="om-sa-popover-label">{title}</span>
-          <span className="om-sa-mode-menu-count">{dock?.total ?? list.length}</span>
+          <span className="om-sa-popover-label">{imageSettings?.compact && modality === 'image' ? t('Image model', undefined, 'home composer') : title}</span>
+          {!imageSettings?.compact && <span className="om-sa-mode-menu-count">{dock?.total ?? list.length}</span>}
         </div>
         {dock?.search}
         <div className="om-sa-mode-model-list" role="listbox" aria-label={title}>
@@ -137,7 +144,7 @@ export function MediaModelPopover({
             </span>
             <span className="om-sa-mode-model-copy">
               <strong>{t('Auto (Recommended)')}</strong>
-              <span>{defaultRouteModel ? t('Uses {model}', { model: modelLabel(defaultRouteModel) }) : t('Pick best configured model automatically')}</span>
+              {!imageSettings?.compact && <span>{defaultRouteModel ? t('Uses {model}', { model: modelLabel(defaultRouteModel) }) : t('Pick best configured model automatically')}</span>}
             </span>
             {autoSelected && <RiCheckLine size={15} />}
           </Button>}
@@ -165,11 +172,13 @@ export function MediaModelPopover({
                   <ModelAvatar name={model.label} modelId={model.modelId} provider={{ id: model.provider, custom: model.source === 'custom' }} />
                 </span>
                 <span className="om-sa-mode-model-copy">
+                  {imageSettings?.compact ? <strong>{modelLabel(model)}</strong> : <>
                   <span className="om-sa-mode-model-title-line">
                     <strong>{modelLabel(model)}</strong>
                     <span className="om-sa-model-group-dot" data-ready={ready || undefined} aria-hidden="true" />
                   </span>
                   <span>{modelShortDescription(model, t)}</span>
+                  </>}
                 </span>
                 {tier?.badge}
                 {isSelected && <RiCheckLine size={15} />}

@@ -20,6 +20,8 @@ import { CreativeWorkspace, type StudioCreation } from './CreativeWorkspace';
 import { account, completeRedirect, loginRedirect, prepareRedirect } from '../../tests/guestLoginTestHarness';
 import { clearGuestStudioAutoSubmit, clearPersistedStudioDraft, hasPendingGuestStudioAutoSubmit, readPersistedStudioDrafts } from './authRecoveryStore';
 import { useMediaCatalog } from './useMediaCatalog';
+import { HomeSoundComposer } from './SoundComposer';
+import { guestMediaCatalog } from './guestMediaCatalog';
 import { SoundSceneTabs } from './SoundSceneTabs';
 import { SoundStudioWorkspace } from './SoundStudioWorkspace';
 import {
@@ -28,6 +30,7 @@ import {
   parseVoiceChoice,
   resolveSavedVoiceName,
   togglePromptTag,
+  voiceCharacterDetail,
 } from './soundPresets';
 import { resolveVoicePreview } from './voicePreviews';
 import { SOUND_TABS, classifyAudioTrackTab, isSfxModel, type SoundTabId } from './soundTabs';
@@ -351,6 +354,39 @@ describe('SoundStudioWorkspace', () => {
     playSpy.mockRestore();
     pauseSpy.mockRestore();
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['music', accountMusic, 'music', '30s', { duration: 30 }],
+    ['sfx', falSfx, 'sound-effects', '5s', { duration_seconds: 5 }],
+    ['speech', elevenSpeech, 'speech', 'George', { voice: 'JBFqnCBsd6RMkjVDRZzb' }],
+  ] as const)('sends the selected %s parameters through the home audio composer', async (tab, model, capabilityId, option, expected) => {
+    const studio = makeStudio(tab, model.id);
+    studio.homeMediaControls = { mode: 'Audio generation', feature: tab, scrollRef: { current: null } };
+    const onCreated = vi.fn();
+    const onError = vi.fn();
+    function Harness() {
+      const [draft, setDraft] = useState<AssetDraft>({ prompt: 'Test prompt', modality: 'audio', references: [] });
+      return <HomeSoundComposer studio={studio} active draft={draft} setDraft={setDraft}
+        onCreated={onCreated} onError={onError} />;
+    }
+    await act(async () => root.render(<I18nProvider initialLocale="en"><Harness /></I18nProvider>));
+    const trigger = host.querySelector<HTMLButtonElement>('.om-image-settings-trigger')!;
+    await act(async () => trigger.click());
+    const panel = document.querySelector('.om-home-sound-settings')!;
+    expect(panel.querySelector('.om-sound-prompt-tools')).toBeNull();
+    const choice = [...panel.querySelectorAll<HTMLButtonElement>('.om-sound-pill, .om-sound-voice-select')]
+      .find(button => button.textContent?.startsWith(option));
+    await act(async () => choice!.click());
+    expect(trigger.textContent).toContain(option);
+    await act(async () => trigger.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('.om-dock-actions button')!.click());
+    expect(onError).not.toHaveBeenCalled();
+    expect(assetRequestMock).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'generate', modality: 'audio', capabilityId, model: model.id, mode: model.mode,
+      prompt: 'Test prompt', parameters: expect.objectContaining(expected),
+    }));
+    expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ id: 'job-sound-1' }));
   });
 
   async function renderSound(
@@ -1154,6 +1190,30 @@ describe('SoundStudioWorkspace', () => {
     }));
   });
 
+  it('localizes the built-in audio parameters and voice descriptions in Chinese', () => {
+    const models = [...guestMediaCatalog.models.filter(model => model.modality === 'audio'), sunoMusic, falSfx, kokoroSpeech];
+    const labels = new Set<string>();
+    for (const model of models) {
+      for (const field of model.generationOptions?.fields ?? []) {
+        labels.add(field.label);
+        for (const choice of field.choices ?? []) {
+          if (field.key === 'voice') {
+            const { value, detail } = parseVoiceChoice(choice);
+            labels.add(detail);
+            labels.add(voiceCharacterDetail(value, detail));
+          } else {
+            labels.add(choice.label);
+          }
+        }
+      }
+    }
+    expect(labels).toContain('Prompt influence');
+    expect(labels).toContain('English female');
+    for (const label of labels) {
+      if (label) expect(translate('zh-CN', label), label).toMatch(/[一-鿿]/);
+    }
+  });
+
   it('keeps Sound Studio translations complete across all supported locales without invalid terminology', () => {
     const baseKeys = Object.keys(soundStudioUi['zh-CN']).sort();
     for (const { locale } of languages) {
@@ -1948,6 +2008,9 @@ describe('SoundStudioWorkspace', () => {
     expect(host.querySelector('.om-sound-custom-voice-toggle')).toBeNull();
     expect(host.querySelector('.om-sound-custom-voice-box')).toBeNull();
     expect(host.textContent).toContain('Vivi');
+    expect(host.textContent).toContain('中文男声');
+    expect(host.textContent).toContain('英文男声');
+    expect(host.textContent).not.toMatch(/(?:Chinese|English) (?:fe)?male/);
 
     // 4. Re-enabling the Cloud feature flag restores the inline Custom voice ID entry.
     setCloudFeatureOverridesForTest({ customVoiceId: true });

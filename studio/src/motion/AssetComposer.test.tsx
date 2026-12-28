@@ -27,7 +27,7 @@ vi.mock('./tracking', async importOriginal => ({ ...await importOriginal<typeof 
 vi.mock('./assetClient', () => ({ assetRequest: generate }));
 vi.mock('./gatewayClient', () => ({ loadGateway, gatewayRequest, invalidateGatewayCache: vi.fn() }));
 vi.mock('./AssetConversation', () => ({ AssetConversation: () => null }));
-vi.mock('../i18n/I18n', () => ({ useI18n: () => ({ t: translate }) }));
+vi.mock('../i18n/I18n', () => ({ useI18n: () => ({ t: translate, locale: 'en' }) }));
 vi.mock('./WorkspaceFrame', () => ({ useWorkspaceChrome: () => chrome }));
 const model: Model = { id: 'codex:image', provider: 'codex', modelId: 'image', label: 'Codex Image', modality: 'image', source: 'builtin', mode: 'text-to-image' };
 let root: Root, container: HTMLDivElement;
@@ -1610,6 +1610,141 @@ it('shares one form layout across every Design Studio image scene without a scen
     await act(async () => root.unmount()); root = createRoot(container);
   }
 });
+
+it('separates the home image model and its active parameters within one trigger', async () => {
+  const { mediaEditorDestination } = await import('./creativeStudios');
+  const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
+  const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
+  const image: Model = { ...preview, source: 'live' };
+  await act(async () => root.render(<AssetComposer {...props} composerLayout="dock"
+    draft={{ modality: 'image', prompt: '', references: [], parameters: { aspect_ratio: '3:2', resolution: '1K' } }}
+    studio={{
+      destination: mediaEditorDestination('text-to-image', image.id),
+      catalog: { catalog: cloudState([image]), failed: false, retry: vi.fn() },
+      chooseModel: vi.fn(), remember: vi.fn(),
+      homeMediaControls: { mode: 'Image generation', feature: 'All-in-one', scrollRef: { current: null } },
+    }} />));
+  const trigger = container.querySelector<HTMLButtonElement>('.om-image-settings-trigger')!;
+  expect(trigger.querySelector('.om-sa-composer-top-pill-label')?.textContent).toBe('Nano Banana 3 Lite');
+  expect(trigger.textContent).not.toContain('·');
+  expect([...trigger.querySelectorAll('.om-home-media-params > span')].map(part => part.textContent)).toEqual(['3:2', '1K']);
+});
+
+async function renderHomeVideo(scene: 'text-to-video' | 'image-to-video' | 'video-camera-control' | 'video-multi-shot', references: AssetDraft['references'] = []) {
+  const { mediaEditorDestination } = await import('./creativeStudios');
+  const { generationOptions } = await import('../../../shared/generation-options');
+  const video: Model = {
+    ...cloudVideo('doubao-seedance-2-5-260628'), maxInputImages: 2, label: 'Seedance 2.5',
+    nativeOptions: { durations: [5, 10], resolutions: ['480p', '720p'], ratios: ['16:9', '9:16'], audio: { values: ['on', 'off'], default: 'on' } },
+  };
+  video.generationOptions = generationOptions(video);
+  const studio = {
+    destination: mediaEditorDestination(scene, video.id),
+    catalog: { catalog: cloudState([video]), failed: false, retry: vi.fn() },
+    chooseModel: vi.fn(), remember: vi.fn(),
+    homeMediaControls: { mode: 'Video generation', feature: scene, scrollRef: { current: null } },
+  };
+  function Harness() {
+    const [draft, setDraft] = useState<AssetDraft>({ modality: 'video', prompt: 'A mountain sunrise', references });
+    return <AssetComposer {...props} composerLayout="dock" studio={studio} draft={draft} setDraft={setDraft} onUploadReference={vi.fn()} />;
+  }
+  generate.mockResolvedValue({ job: { id: 'home-video-job' } });
+  await act(async () => root.render(<Harness />));
+  return container.querySelector<HTMLButtonElement>('.om-dock-actions button')!;
+}
+
+it('submits home video parameters and audio settings through the asset generator', async () => {
+  const send = await renderHomeVideo('text-to-video');
+  const trigger = container.querySelector<HTMLButtonElement>('.om-image-settings-trigger')!;
+  const params = () => [...trigger.querySelectorAll('.om-home-media-params > span')].map(part => part.textContent);
+  expect(trigger.querySelector('.om-sa-composer-top-pill-label')?.textContent).toContain('Seedance 2.5');
+  expect(trigger.textContent).not.toContain('·');
+  expect(params()).toEqual(['16:9', '480p', '5s']);
+  await openImageSettings();
+  expect(document.querySelector('.om-home-media-settings')?.textContent).toContain('Video model');
+  await act(async () => imageOptions('Generate audio').find(option => option.textContent === 'Off')!.click());
+  await act(async () => imageOptions('Resolution').find(option => option.textContent === '720p')!.click());
+  expect(params()).toEqual(['16:9', '720p', '5s']);
+  await act(async () => send.click());
+  expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    action: 'generate', modality: 'video', capabilityId: 'text-to-video', prompt: 'A mountain sunrise',
+    parameters: expect.objectContaining({ resolution: '720p', generate_audio: false }),
+  }));
+  expect(created).toHaveBeenCalledWith({ id: 'home-video-job' });
+});
+
+it('prefers a frame-pair model on home without replacing explicit picks or forcing an unavailable model', async () => {
+  const { mediaEditorDestination } = await import('./creativeStudios');
+  const firstOnly = cloudVideo('doubao-seedance-2-5-260628');
+  const both = { ...cloudVideo('doubao-seedance-2-6-261215'), maxInputImages: 2 };
+  const placeholder = () => container.querySelector<HTMLTextAreaElement>('.om-media-prompt')!.placeholder;
+  const render = async (models: Model[], model: string | null = null, references: AssetDraft['references'] = []) => {
+    await act(async () => root.render(<AssetComposer {...props} composerLayout="dock"
+      draft={{ modality: 'video', prompt: '', references }} onUploadReference={vi.fn()}
+      studio={{
+        destination: mediaEditorDestination('image-to-video', model),
+        catalog: { catalog: cloudState(models), failed: false, retry: vi.fn() },
+        chooseModel: vi.fn(), remember: vi.fn(),
+        homeMediaControls: { mode: 'Video generation', feature: 'First & end frames', scrollRef: { current: null } },
+      }} />));
+    return [...container.querySelectorAll('.om-home-video-frames .om-sa-motion-media-add')].map(item => item.textContent);
+  };
+  const send = () => container.querySelector<HTMLButtonElement>('.om-dock-actions button')!;
+  expect(await render([firstOnly, both])).toEqual(['First frame', 'End frame']);
+  expect(send().disabled).toBe(true);
+  expect(placeholder()).toBe('Add a first frame and an optional end frame, then describe how the scene changes.');
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="Swap first and end frames"]')?.disabled).toBe(true);
+  const first = { name: 'Start', reference: { assetId: 'a', versionId: 'v1', role: 'first_frame' as const } };
+  const end = { name: 'End', reference: { assetId: 'b', versionId: 'v1', role: 'last_frame' as const } };
+  await render([firstOnly, both], both.id, [end]);
+  expect(container.textContent).not.toContain('Add a first frame to pair with the end frame.');
+  expect(send().disabled).toBe(true);
+  expect(send().getAttribute('aria-description')).toBe('Please upload the first frame');
+  await render([firstOnly, both], both.id, [first]);
+  expect(send().hasAttribute('aria-description')).toBe(false);
+  expect(placeholder()).toBe('Describe how the camera or subject moves.');
+  await render([firstOnly, both], both.id, [first, end]);
+  expect(placeholder()).toBe('Describe the transition from the first frame to the end frame.');
+  expect(await render([firstOnly, both], firstOnly.id)).toEqual(['First frame']);
+  expect(placeholder()).toBe('Choose a first frame and describe the motion.');
+  expect(await render([firstOnly])).toEqual(['First frame']);
+});
+
+it.each([
+  ['video-camera-control', 'Camera settings'],
+  ['video-multi-shot', 'Shot settings'],
+] as const)('labels the %s settings trigger and popover consistently', async (scene, label) => {
+  await renderHomeVideo(scene);
+  const button = container.querySelector<HTMLButtonElement>('.om-relight-trigger')!;
+  expect(button.textContent).toBe(label);
+  await act(async () => button.click());
+  expect(document.querySelector('.om-home-lighting')?.getAttribute('aria-label')).toBe(label);
+});
+
+it('preserves frame roles when swapping the two uploaded home video frames', async () => {
+  const send = await renderHomeVideo('image-to-video', [
+    { name: 'Sunrise', reference: { assetId: 'a', versionId: 'v1', role: 'first_frame' } },
+    { name: 'Summit', reference: { assetId: 'b', versionId: 'v2', role: 'last_frame' } },
+  ]);
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Swap first and end frames"]')!.click());
+  await act(async () => send.click());
+  expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    capabilityId: 'image-to-video',
+    references: [{ assetId: 'b', versionId: 'v2', role: 'first_frame' }, { assetId: 'a', versionId: 'v1', role: 'last_frame' }],
+  }));
+});
+
+it('applies the home multi-shot selection to the generated video request', async () => {
+  const send = await renderHomeVideo('video-multi-shot');
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-relight-trigger')!.click());
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Shot count"] button')]
+    .find(button => button.textContent === '4 shots')!.click());
+  await act(async () => send.click());
+  expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    capabilityId: 'multi-shot', prompt: expect.stringContaining('4-shot'), parameters: expect.objectContaining({ duration: 10 }),
+  }));
+});
+
 it('seeds 10s duration and composes camera/multi-shot prompts on video feature scenes', async () => {
   const { sceneDestination, studioScenes } = await import('./creativeStudios');
   const { generationOptions } = await import('../../../shared/generation-options');

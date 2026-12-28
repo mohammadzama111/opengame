@@ -30,7 +30,7 @@ import {
   worldSettingLabels,
 } from '../motion/game/gameCatalogRuntime';
 import { providerRank, providerReady } from '../motion/imageMenuModels';
-import { MediaModelPopover } from '../motion/MediaModelPopover';
+import { MediaModelPopover, type ImageSettings } from '../motion/MediaModelPopover';
 import { findPreferredTemplateModel } from '../motion/creationModels';
 import { useMediaCatalog } from '../motion/useMediaCatalog';
 import { Toggle } from '../ui';
@@ -1416,7 +1416,7 @@ export function ModeComposerTopBar({
     preferredFilter?: ModelFilter | readonly ModelFilter[];
     fallbackLabel: string;
     title: string;
-    imageSettings?: { summary: string; panel: ReactElement };
+    imageSettings?: ImageSettings;
     onSelect: (id: string, nextModel?: Model) => void;
   }) => {
     const list = getModelsFor(modality, preferredFilter);
@@ -1965,7 +1965,7 @@ export function ModeComposerTopBar({
             return [t(displayValue)];
           }
           return [];
-        }).join(' · ');
+        });
         return (
           <div className="om-sa-design-footer-controls" role="group" aria-label={t('Design options')}>
             {imageSceneMenu}
