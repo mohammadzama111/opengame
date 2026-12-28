@@ -11,6 +11,7 @@ import type { LoadedGateway } from '../motion/gatewayCache';
 import * as assets from '../motion/assetClient';
 import * as media from '../motion/useMediaCatalog';
 import * as gateway from '../motion/gatewayClient';
+import { clearPrivateSwrCache, setPrivateSwrIdentity } from '../motion/swrCache';
 import { WorkflowAppPage } from './WorkflowAppPage';
 import {
   analyzeDraft, analyzeDraftsForVideoModel, draftRunItem, dramaVideoWarning, getRunStepLabel,
@@ -268,6 +269,31 @@ it('polls pending scenes using the original receipt and stops as soon as the ima
   ]);
   expect(scenePreview()?.src).toContain('/counter/versions/still-v1/file');
   expect(submitted).toHaveLength(0);
+});
+
+it('releases pending scene work when leaving the account and requires fresh consent after returning', async () => {
+  setPrivateSwrIdentity(actor);
+  try {
+    const scene = vi.fn((_url: string, _init: RequestInit) => Response.json({ state: 'pending', jobId: 'job_1' }));
+    const submitted = await start([image, dual], [], scene);
+    await typeScript();
+    const first = await openScene();
+    await act(async () => button('Confirm and generate', first).click());
+    expect(container.textContent).toContain('Generating scene image...');
+    const signal = scene.mock.calls[0][1].signal;
+    await act(async () => clearPrivateSwrCache());
+    expect(container.textContent).toContain('Replace or remove the flagged scene image.');
+    await act(async () => { setPrivateSwrIdentity(actor); });
+    const second = await openScene();
+    expect(scene).toHaveBeenCalledTimes(1);
+    await act(async () => button('Confirm and generate', second).click());
+    expect(scene).toHaveBeenCalledTimes(2);
+    expect(signal?.aborted).toBe(true);
+    expect(scene.mock.calls[1][1].signal?.aborted).toBe(false);
+    expect(submitted).toHaveLength(0);
+  } finally {
+    await act(async () => clearPrivateSwrCache());
+  }
 });
 
 it('pauses hidden scene polling and restores the original draft when the tab returns', async () => {

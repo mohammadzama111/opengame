@@ -4,6 +4,7 @@ import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import type { DramaSceneResult } from '../../../shared/workflow-apps';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { useI18n } from '../i18n/I18n';
+import { subscribePrivateStorageInvalidation } from '../motion/swrCache';
 import { dramaVideoWarning, type DraftScriptItem, type PlannedDraft } from './dramaAdHelpers';
 import type { useDramaAdModels } from './useDramaAdModels';
 import {
@@ -36,7 +37,17 @@ export function useDramaScene(options: SceneOptions) {
   const active = useRef(new Map<string, ActiveScene>());
   useEffect(() => {
     const requests = active.current;
-    return () => { for (const request of requests.values()) request.controller.abort(); };
+    const abortAll = () => {
+      for (const request of requests.values()) request.controller.abort();
+    };
+    // An authored draft keeps its pinned owner even after its private photos and receipts are cleared.
+    const unsubscribe = subscribePrivateStorageInvalidation(leavingAccount => {
+      if (leavingAccount) abortAll();
+    });
+    return () => {
+      unsubscribe();
+      abortAll();
+    };
   }, [owner?.userId, owner?.workspaceId]);
 
   useVisibilityPolling(async () => {
