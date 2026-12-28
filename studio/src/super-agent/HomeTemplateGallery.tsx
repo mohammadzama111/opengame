@@ -1,5 +1,4 @@
 import { CategoryStrip } from '../motion/CategoryStrip';
-import { stageFilterBar } from '../utils/stageFilterBar';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
 import { Tab, TabPanel, Tabs, TabsList } from 'open-design-ui/tabs';
@@ -557,9 +556,6 @@ export function HomeTemplateGallery(props: GalleryProps) {
   const { t } = useI18n();
   const titleId = useId();
   const [section, setSection] = useState<HTMLElement | null>(null);
-  const [heading, setHeading] = useState<HTMLDivElement | null>(null);
-  // scrollIntoView rounds fractional offsets. A sliver of the heading must not unpin the next tab.
-  const headingVisible = useNearViewport(heading, active, { rootSelector: '.om-sa-messages', rootMargin: '-1px 0px 0px' });
   const [filter, setFilter] = useState<Filter>('recommended');
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(batch);
@@ -582,8 +578,7 @@ export function HomeTemplateGallery(props: GalleryProps) {
   const choose = (next: Filter) => {
     setLimit(batch);
     setFilter(next);
-    // While pinned, reset the results without scrolling the heading back above the tabs.
-    (headingVisible ? section : tabs.current)?.scrollIntoView?.({ block: 'start' });
+    section?.scrollIntoView?.({ block: 'start' });
     requestAnimationFrame(() => {
       tabs.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     });
@@ -632,12 +627,6 @@ export function HomeTemplateGallery(props: GalleryProps) {
 
   return (
     <section ref={setSection} className="om-sa-home-templates" aria-labelledby={titleId}>
-      <div className="om-home-template-heading" ref={setHeading}>
-        <h3 id={titleId}>{t('Discover templates')}</h3>
-        <SearchInput className="om-home-template-search" aria-label={t('Search templates')} placeholder={t('Search templates')}
-          value={search} onChange={event => { searchStartedAtRef.current = Date.now(); setSearch(event.target.value); setLimit(batch); }}
-          onKeyDown={event => { if (event.key === 'Escape') setSearch(''); }} />
-      </div>
       <Tabs ref={tabs} variant="rounded" className="gap-0" value={selected} onValueChange={next => {
         const nextFilter = next as Filter;
         if (nextFilter !== selected) {
@@ -653,7 +642,13 @@ export function HomeTemplateGallery(props: GalleryProps) {
         }
         choose(nextFilter);
       }}>
-        <div ref={stageFilterBar} className="om-home-template-toolbar" data-stuck={!headingVisible || undefined}>
+        <div className="om-home-template-toolbar">
+          <div className="om-home-template-heading">
+            <h3 id={titleId}>{t('Discover templates')}</h3>
+            <SearchInput className="om-home-template-search" aria-label={t('Search templates')} placeholder={t('Search templates')}
+              value={search} onChange={event => { searchStartedAtRef.current = Date.now(); setSearch(event.target.value); setLimit(batch); }}
+              onKeyDown={event => { if (event.key === 'Escape') setSearch(''); }} />
+          </div>
           <CategoryStrip label="Template filters" selection={selected} plainArrows>
             <TabsList className="om-home-template-tabs" aria-labelledby={titleId} activateOnFocus>
               <Tab value="recommended" data-tab-id="recommended">{t('Recommended')}</Tab>
