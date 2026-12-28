@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { CARRY_GUEST_SEND_DRAFT_KEY } from '../../../shared/draft-carry';
 import type { GameCard } from '../../../shared/game-contract';
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { sanitizeV2EntityId, sanitizeV2Uuid } from '../../../tracking/v2/contract.ts';
 import type { V2Page, V2PageScene, V2Studio } from '../../../tracking/v2/enums.ts';
+import { canAccessGuestDraft, useGuestSendPermission } from '../gameHostBoundary/guestSend';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import { currentReturnToPath, matchesAuthReturnPath } from '../motion/authRecoveryStore';
 import { trackV2ElementViewed } from '../motion/trackingV2';
@@ -15,8 +16,6 @@ import type { MotionSelection } from './motionComposerTracking';
 // round trip started from the send button (OPEND-6277 / OPEND-6439 / OPEND-6463 / OPEND-9112).
 const GUEST_SEND_DRAFT_KEY = CARRY_GUEST_SEND_DRAFT_KEY;
 const GUEST_SEND_DRAFT_TTL_MS = 30 * 60_000;
-// Process-wide set of guest send idempotency keys that have already auto-submitted once.
-const consumedGuestAutoSendIds = new Set<string>();
 
 export type GuestSendDraft = {
   text: string;
@@ -87,7 +86,7 @@ export function buildGuestSendDraftSnapshot(input: GuestSendDraftBuildInput) {
 export function saveGuestSendDraft(hasSavedDraft: boolean, serializedDraft: string): void {
   if (!hasSavedDraft) return;
   try {
-    writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft);
+    if (canAccessGuestDraft()) writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft);
   } catch {
     // fail-open: storage unavailable; continue sign-in without keeping the draft.
   }
@@ -105,6 +104,7 @@ export function clearMatchingGuestSendDraft(serializedDraft: string): void {
 
 export function consumeGuestSendDraft(): GuestSendDraft | null {
   try {
+    if (!canAccessGuestDraft()) return null;
     const raw = readStorage('session', GUEST_SEND_DRAFT_KEY);
     if (raw === null) return null;
     const saved = JSON.parse(raw) as GuestSendDraft | null;
@@ -123,7 +123,7 @@ function resolveRestoredGuestAutoSendId(saved: GuestSendDraft, cloudGuest: boole
     && new URLSearchParams(window.location.search).get('auth_cancelled') === '1';
   const isFresh = typeof saved.savedAt === 'number' && Date.now() - saved.savedAt <= GUEST_SEND_DRAFT_TTL_MS;
   if (!isFresh || authCancelled) return null;
-  return saved.idempotencyKey ?? `sa-auto:${saved.savedAt}:${saved.returnTo ?? ''}:${saved.text}`;
+  return saved.idempotencyKey ?? null;
 }
 
 export function useGuestSendDraftLifecycle(params: {
@@ -131,6 +131,7 @@ export function useGuestSendDraftLifecycle(params: {
   cloudGuest: boolean;
   awaitingCloudIdentity: boolean;
   hasMessages: boolean;
+  identity: string;
   canSubmit: boolean;
   submittingRef: MutableRefObject<boolean>;
   activeModeId: SuperAgentCreationModeId | null | undefined;
@@ -144,6 +145,7 @@ export function useGuestSendDraftLifecycle(params: {
     cloudGuest,
     awaitingCloudIdentity,
     hasMessages,
+    identity,
     canSubmit,
     submittingRef,
     activeModeId,
@@ -152,20 +154,26 @@ export function useGuestSendDraftLifecycle(params: {
     getPageHideSnapshot,
     onAutoSubmit,
   } = params;
-  const [pendingAutoSendKey, setPendingAutoSendKey] = useState<string | null>(null);
+  const permission = useGuestSendPermission();
+  const [pending, setPending] = useState<string | null>(null);
+  const expected = useRef<string | null>(null);
   const getPageHideSnapshotRef = useRef(getPageHideSnapshot);
   getPageHideSnapshotRef.current = getPageHideSnapshot;
   const onAutoSubmitRef = useRef(onAutoSubmit);
   onAutoSubmitRef.current = onAutoSubmit;
 
-  const armPendingAutoSend = useCallback((key: string) => {
-    if (!key || consumedGuestAutoSendIds.has(key)) return;
-    setPendingAutoSendKey(current => (current === key ? current : key));
-  }, []);
+  const startAutoSend = (key: string) => {
+    if (!permission) return null;
+    expected.current = identity;
+    setPending(key);
+    return permission.begin(key, key);
+  };
 
-  const clearPendingAutoSend = useCallback((key: string) => {
-    setPendingAutoSendKey(current => (current === key ? null : current));
-  }, []);
+  const clearPendingAutoSend = (key = pending) => {
+    if (!key) return;
+    permission?.revoke(key);
+    setPending(current => current === key ? null : current);
+  };
 
   // Persist unsent guest drafts on pagehide/reload (autoSend: false) so refreshing before Send or
   // clicking Header Sign In never loses typed input (OPEND-9112).
@@ -179,7 +187,7 @@ export function useGuestSendDraftLifecycle(params: {
           if (existing?.autoSend === true) return;
         }
         const { hasSavedDraft, serializedDraft } = getPageHideSnapshotRef.current();
-        if (hasSavedDraft) writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft);
+        saveGuestSendDraft(hasSavedDraft, serializedDraft);
       } catch {
         // fail-open: storage unavailable during pagehide.
       }
@@ -190,15 +198,17 @@ export function useGuestSendDraftLifecycle(params: {
 
   // One-shot idempotent auto-send after a guest signs in from an explicit Send click.
   useEffect(() => {
-    if (!pendingAutoSendKey) return;
-    if (hasMessages || consumedGuestAutoSendIds.has(pendingAutoSendKey)) {
-      setPendingAutoSendKey(null);
+    if (!pending) return;
+    expected.current ??= identity;
+    if (!active || hasMessages || expected.current !== identity) {
+      permission?.revoke(pending);
+      setPending(null);
       return;
     }
-    if (!active || cloudGuest || awaitingCloudIdentity || !canSubmit || submittingRef.current) return;
-    const claimedKey = pendingAutoSendKey;
-    consumedGuestAutoSendIds.add(claimedKey);
-    setPendingAutoSendKey(null);
+    if (permission?.approved !== pending || cloudGuest || awaitingCloudIdentity || !canSubmit || submittingRef.current) return;
+    const claimedKey = pending;
+    setPending(null);
+    if (!permission.claim(claimedKey)) return;
     if (!routeCtx.suppressed) {
       const autoWorkId = gameTemplateId ? sanitizeV2EntityId(gameTemplateId) : undefined;
       const autoEntryId = sanitizeV2Uuid(claimedKey);
@@ -214,11 +224,12 @@ export function useGuestSendDraftLifecycle(params: {
     }
     void onAutoSubmitRef.current();
   }, [
-    pendingAutoSendKey,
+    pending, permission,
     active,
     cloudGuest,
     awaitingCloudIdentity,
     hasMessages,
+    identity,
     canSubmit,
     submittingRef,
     activeModeId,
@@ -231,7 +242,10 @@ export function useGuestSendDraftLifecycle(params: {
 
   function onGuestDraftRestored(saved: GuestSendDraft) {
     const autoSendId = resolveRestoredGuestAutoSendId(saved, cloudGuest);
-    if (autoSendId) armPendingAutoSend(autoSendId);
+    if (autoSendId && permission?.approved === autoSendId) {
+      expected.current = null;
+      setPending(autoSendId);
+    }
     if (routeCtx.suppressed) return;
     const picked = saved.gameTemplate && !saved.gameTemplate.multiplayer ? saved.gameTemplate : null;
     const restoredWorkId = picked ? sanitizeV2EntityId(picked.id) : undefined;
@@ -247,5 +261,5 @@ export function useGuestSendDraftLifecycle(params: {
     }, { viewKey: `guest_draft_resumed:${restoredEntryId ?? restoredWorkId ?? saved.modeId ?? 'default'}`, studio: picked ? 'game' : routeCtx.studio });
   }
 
-  return { armPendingAutoSend, clearPendingAutoSend, onGuestDraftRestored };
+  return { startAutoSend, clearPendingAutoSend, onGuestDraftRestored };
 }
