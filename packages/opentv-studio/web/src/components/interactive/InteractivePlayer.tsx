@@ -188,12 +188,12 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
         if (previous) preferences.set(`homeDraft.interactive.backup.${story.id}`, previous);
         preservePrevious.current = false;
       }
-      preferences.set(`homeDraft.interactive.${story.id}`, JSON.stringify(serializeSave(state)));
+      preferences.set(`homeDraft.interactive.${story.id}`, JSON.stringify(serializeSave(state, story)));
       setSaveError(false);
     } catch {
       setSaveError(true);
     }
-  }, [mode, preferences, story.id]);
+  }, [mode, preferences, story]);
 
   function commit(next: PlaySessionState) {
     const previous = current.current;
@@ -531,7 +531,7 @@ const PlayerSession = forwardRef<InteractivePlayerHandle, InteractivePlayerProps
           <span className="otv-ig-badge">{endingTypes[ending?.kind ?? 'neutral']}</span>
           <h2>{ending?.title ?? node.title}</h2>
           <p>{ending?.summary ?? node.summary}</p>
-          <small>{copy.explored(session.currentPath.length, percent)}</small>
+          <small>{copy.explored((session.pathOffset ?? 0) + session.currentPath.length, percent)}</small>
           <div className="otv-ig-ending-actions" style={{ ...row, justifyContent: 'center' }}>
             {onShare && (
               <Button size="sm" variant="primary" icon={<RiShareForwardLine />} data-testid="player-ending-share" onClick={onShare}>

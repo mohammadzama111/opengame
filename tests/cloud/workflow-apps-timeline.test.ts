@@ -293,4 +293,18 @@ describe('Drama ad dialogue timeline', () => {
       assert.deepEqual(planDramaScript(script).shots, []);
     }
   });
+
+  it('respects a shorter model duration cap (e.g. 5s tier cap) in smart scheduling', () => {
+    const script = [
+      '短发妹妹说：春晚播完了，咱们看会儿短剧啊，最近仙侠剧特别火！',
+      '长发姐姐说：别提了，我入坑了好几部短剧都断更了，等更新太煎熬。',
+      '男生说：是啊，看不到大结局可太难受了！',
+      '短发妹妹说：那你们用番茄免费小说，好多热门短剧都是从这里改编的，想看大结局直接找原著就行！',
+    ].join('\n');
+    const capped = planDramaScript(script, 6, 'smart', 5);
+    assert.deepEqual(capped.roles, ['短发妹妹', '长发姐姐', '男生']);
+    assert.ok(capped.shots.length >= 4 && capped.shots.length <= 12);
+    assert.ok(capped.shots.every(s => s.durationSec >= 4 && s.durationSec <= 5));
+    assert.ok(dialogue(capped).includes('番茄免费小说'));
+  });
 });

@@ -2247,10 +2247,14 @@ function GameProjectArtifactView({
                 doc.removeEventListener('pointerdown', markUserInteracted);
                 doc.removeEventListener('keydown', markUserInteracted);
                 doc.removeEventListener('touchstart', markUserInteracted);
-              } catch { /* ignore detached iframe document */ }
+              } catch {
+                // fail-open: a detached document can no longer send interaction events.
+              }
             };
           }
-        } catch { /* cross-origin iframe relies on stage pointer/blur tracking */ }
+        } catch {
+          // fail-open: cross-origin frames still have stage pointer and blur tracking.
+        }
         if (resolvedFeedGame) handleReportedPlayOutcome(resolvedFeedGame, 'success');
         if (canUsePreviewBridge) bridge.syncPickMode();
         if (!isExternalGame) {
@@ -5921,15 +5925,14 @@ export function ArtifactBrowserPane({
           </GameRemixHost>
         ) : activeArtifact.kind === 'web' && activeArtifact.url && isTvCanvas ? (
           <TvCanvasArtifactView
+            active={active}
             url={activeArtifact.url}
             title={activeArtifact.title}
             reloadKey={reloadKey}
             artifact={activeArtifact}
-            onAttachTvContext={
-              onAttachBrowserAnnotation
-                ? attachment => onAttachBrowserAnnotation(attachment, false, chatId)
-                : undefined
-            }
+            onAttachTvContext={onAttachBrowserAnnotation
+              ? attachment => onAttachBrowserAnnotation(attachment, false, chatId)
+              : undefined}
             onFocusComposer={onFocusComposer}
             pendingFocus={pendingTvFocus}
             onConsumePendingFocus={onConsumePendingTvFocus}

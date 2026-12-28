@@ -1,4 +1,5 @@
 import { incompatibleDramaClip, supportsDramaProductReference } from '../../shared/drama-ad-video.ts';
+import { planDramaScript } from '../../shared/drama-ad-timeline.ts';
 import { commerceSchedule } from '../../shared/drama-ad-template.ts';
 import {
   DRAMA_AD_MODEL_PRESETS,
@@ -32,6 +33,7 @@ import {
 } from './workflow-app-runner-helpers.ts';
 import {
   resolveDramaAdVideoTarget,
+  resolveDramaPlanSchedule,
   verifyDramaSourceTimeline,
 } from './workflow-app-drama-director.ts';
 import { advanceDramaShots, cancelOrphanJob } from './workflow-app-drama-media.ts';
@@ -186,15 +188,17 @@ export async function advanceDramaAdRun(
       return;
     }
     const script = run.input.script || run.title;
-    const schedule = ctx.llm.commerceDirector
-      ? commerceSchedule(script, cfg.shotCount, run.input.timingMode, run.input.adaptationNote)
-      : undefined;
     const models = product ? await preflightDramaProducts(ctx, actor, app, [run.input]) : undefined;
     const authored = await authoredDramaPlan(script, run.input.adaptationNote);
-    if (schedule && !authored) {
-      const live = models ?? await loadLiveModels(ctx, actor);
-      checkTemplateModel(live, cfg, schedule.timeline.shots);
-    }
+    const hasCommerce = Boolean(ctx.llm.commerceDirector && commerceSchedule(script, cfg.shotCount, run.input.timingMode, run.input.adaptationNote));
+    const isOriginal = run.input.timingMode === 'original' || (!authored && !hasCommerce && planDramaScript(script, cfg.shotCount, run.input.timingMode).timingMode === 'original');
+    const liveModels = models ?? (!authored && (hasCommerce || !isOriginal) ? await loadLiveModels(ctx, actor) : []);
+    const { schedule, maxClipSec } = resolveDramaPlanSchedule({
+      script, shotCount: cfg.shotCount, timingMode: run.input.timingMode, adaptationNote: run.input.adaptationNote,
+      commerceDirector: Boolean(ctx.llm.commerceDirector), authored: Boolean(authored), liveModels,
+      preferredModelId: cfg.videoModel, fallbackModelIds: preset.fallbackModelIds, aspectRatio: cfg.aspectRatio,
+    });
+    if (schedule && !authored) checkTemplateModel(liveModels, cfg, schedule.timeline.shots);
     const requestId = `${run.runId}_llm_plan`;
     let plan: WorkflowAppDramaPlan;
     try {
@@ -203,6 +207,7 @@ export async function advanceDramaAdRun(
         script,
         commerce: schedule,
         timingMode: run.input.timingMode,
+        ...(maxClipSec ? { maxClipSec } : {}),
         hasProductReference,
         adaptationNote: run.input.adaptationNote,
         config: cfg,
@@ -224,7 +229,14 @@ export async function advanceDramaAdRun(
       throw new Error('The storyboard did not preserve the requested original timing.');
     }
     if (plan.sourceTimeline) {
-      verifyDramaSourceTimeline(run.input.script || run.title, cfg.shotCount, plan.beats, savedTimelineMode(plan), plan.templateId);
+      verifyDramaSourceTimeline(
+        run.input.script || run.title,
+        cfg.shotCount,
+        plan.beats,
+        savedTimelineMode(plan),
+        plan.templateId,
+        plan.maxClipSec,
+      );
     }
     const shots: WorkflowAppShotState[] = plan.beats.map((beat) => ({
       index: beat.index,
@@ -305,7 +317,12 @@ export async function advanceDramaAdRun(
   }
   if (state.plan.sourceTimeline && (needsImage || needsVideo)) {
     verifyDramaSourceTimeline(
-      run.input.script || run.title, cfg.shotCount, state.shots ?? [], savedTimelineMode(state.plan), state.plan.templateId,
+      run.input.script || run.title,
+      cfg.shotCount,
+      state.shots ?? [],
+      savedTimelineMode(state.plan),
+      state.plan.templateId,
+      state.plan.maxClipSec,
     );
   }
 
