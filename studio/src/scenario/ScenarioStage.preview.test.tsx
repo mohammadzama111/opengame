@@ -1,4 +1,8 @@
 // @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { DesktopPreviewFrame } from '../components/DesktopPreviewFrame';
+import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { designRoutes } from '../../../shared/design-project';
@@ -32,4 +36,23 @@ it.each([false, true])('uses the design preview route and sandbox for a versione
   expected.searchParams.set('version', 'v1');
   expect(new URL(frame.getAttribute('src')!, window.location.origin).href).toBe(expected.href);
   expect(frame.getAttribute('sandbox')).toBe(desktop ? 'allow-scripts' : 'allow-scripts allow-same-origin');
+});
+
+it('remounts a mounted preview when the desktop bridge becomes available', async () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<DesktopPreviewFrame title="Sample" srcDoc="<p>Example</p>" sandbox="allow-scripts allow-same-origin" />));
+    const frame = container.querySelector('iframe');
+    expect(frame?.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin');
+    vi.stubGlobal('odJobsV1', { report: vi.fn() });
+    await act(async () => { simulateBrowserEvent(window, new Event('od-jobs-v1-ready')); });
+    const isolated = container.querySelector('iframe');
+    expect(isolated).not.toBe(frame);
+    expect(isolated?.getAttribute('sandbox')).toBe('allow-scripts');
+    await act(async () => { simulateBrowserEvent(window, new Event('od-jobs-v1-ready')); });
+    expect(container.querySelector('iframe')).toBe(isolated);
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

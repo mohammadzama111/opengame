@@ -1,4 +1,4 @@
-import { previewSandbox } from '../utils/desktopJobs';
+import { DesktopPreviewFrame } from '../components/DesktopPreviewFrame';
 import { sameBrowserUrl } from './browserUrlComparison';
 import { StaticDesignTemplatePreviewFrame } from './StaticDesignTemplatePreviewFrame';
 import { SessionActions } from '../contexts/SessionActions';
@@ -839,7 +839,7 @@ function ProjectPreviewCodeView({
       : { width: preset.width, height: preset.height, maxWidth: '100%', maxHeight: '100%' }
     : undefined;
   const iframeElement = (
-    <iframe
+    <DesktopPreviewFrame
       ref={effectiveIframeRef}
       key={iframeKey}
       title={title}
@@ -2217,7 +2217,7 @@ function GameProjectArtifactView({
       previewUrl={awaitingTrialPreview ? '' : canUseTuningBridge ? (bridge.bridgedPreviewUrl || previewUrl) : previewUrl}
       sandbox={
         isExternalGame
-          ? previewSandbox(previewUrl, 'allow-scripts allow-same-origin allow-pointer-lock allow-popups')
+          ? 'allow-scripts allow-same-origin allow-pointer-lock allow-popups'
           : `allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals${isIsolatedGameFrame(previewUrl) ? ' allow-same-origin' : ''}`
       }
       allow="fullscreen; gamepad; autoplay; clipboard-write"

@@ -1,4 +1,4 @@
-import { previewSandbox } from '../../utils/desktopJobs';
+import { DesktopPreviewFrame } from '../DesktopPreviewFrame';
 import { isolatedPreviewOrigin } from "../../player/lib/previewLease";
 import { IsolatedHoverPlayer } from "../../player/components/IsolatedHoverPlayer";
 import { IconButton } from "open-design-ui/icon-button";
@@ -987,11 +987,11 @@ function CompCard({
           </div>
         )}
         {shouldMountIframeHover && !previewOrigin && (
-          <iframe
+          <DesktopPreviewFrame
             key={`${previewUrl}|${contentRevision}|${compCacheRev}`}
             ref={iframeRef}
             src={previewUrl}
-            sandbox={previewSandbox(previewUrl, 'allow-scripts allow-same-origin')}
+            sandbox={'allow-scripts allow-same-origin'}
             className="absolute border-none pointer-events-none"
             style={{
               transformOrigin: "0 0",

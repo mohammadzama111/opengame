@@ -132,6 +132,8 @@ it.each([
   resetPublicBaseCache();
   history.replaceState(null, '', path);
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  const navigation = new EventTarget();
+  vi.stubGlobal('navigation', navigation);
   const initial = { id: 'active', modality: 'image', state: 'running', updatedAt: 1 } as GenerationJob;
   const completed = { ...initial, state: 'failed' as const, updatedAt: 2 };
   const pending = Promise.withResolvers<{ ok: boolean }>();
@@ -155,9 +157,9 @@ it.each([
     session!.beginPoll()!([completed]);
     if (mode !== 'in flight') pending.resolve({ ok: false });
     await vi.advanceTimersByTimeAsync(0);
-    vi.stubGlobal('odJobsV1', undefined);
     if (mode === 'pushState') history.pushState(null, '', target);
     else history.replaceState(null, '', target);
+    if (mode === 'pushState' || mode === 'replaceState' || mode === 'in flight') navigation.dispatchEvent(new Event('currententrychange'));
     if (mode === 'workspace') simulateBrowserEvent(window, new Event(WORKSPACE_LOCATION_CHANGED));
     if (mode === 'render') await act(async () => root.render(<Page />));
     history.replaceState(null, '', path);

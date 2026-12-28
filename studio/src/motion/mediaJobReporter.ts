@@ -348,6 +348,7 @@ export function acquireMediaJobReporter() {
 
 function pageSession(scene: string, epoch: number, knownJobs: RefObject<GenerationJob[]>, updates?: PageUpdates) {
   const pending = new Map<string, Submission>();
+  const navigation = (window as Window & { navigation?: EventTarget }).navigation;
   let lease: ReturnType<typeof acquireMediaJobReporter>;
   let active = false;
   let unsubscribe: (() => void) | undefined;
@@ -374,6 +375,7 @@ function pageSession(scene: string, epoch: number, knownJobs: RefObject<Generati
     lease = undefined;
     unsubscribe?.();
     window.removeEventListener(WORKSPACE_LOCATION_CHANGED, checkRoute);
+    navigation?.removeEventListener('currententrychange', checkRoute);
     window.removeEventListener('popstate', checkRoute);
     window.removeEventListener('hashchange', checkRoute);
     navigator.serviceWorker?.removeEventListener('controllerchange', checkRoute);
@@ -388,6 +390,7 @@ function pageSession(scene: string, epoch: number, knownJobs: RefObject<Generati
       active = true;
       unsubscribe = subscribeDesktopJobs(window, 'ready', register);
       window.addEventListener(WORKSPACE_LOCATION_CHANGED, checkRoute);
+      navigation?.addEventListener('currententrychange', checkRoute);
       window.addEventListener('popstate', checkRoute);
       window.addEventListener('hashchange', checkRoute);
       navigator.serviceWorker?.addEventListener('controllerchange', checkRoute);

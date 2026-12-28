@@ -807,12 +807,33 @@ it.each([
     expect(card.getAttribute('data-state')).toBe(state);
     expect(card.getAttribute('data-modality')).toBe(modality);
     expect(document.activeElement).toBe(card.parentElement);
+    expect(page.querySelector('.om-gen-card-pending[data-state="failed"]')).toBeNull();
+    if (state === 'completed') expect(page.querySelector('.om-gen-open[aria-label="Selected picture"]')).toBeNull();
     expect(scroll.mock.instances).toContain(card.parentElement);
     expect(vi.mocked(assetRequest).mock.calls.some(([args]) => args.action === 'generate')).toBe(false);
     await act(async () => root.render(<AssetsPage active={false} />));
     expect(container.querySelector('[data-od-job-id]')).toBeNull();
   } finally {
     history.replaceState(null, '', original);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('clears task loading offline and retries without sending desktop status requests', async () => {
+  const report = vi.fn();
+  vi.stubGlobal('odJobsV1', { report });
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  try {
+    await renderJobPage();
+    expect(trigger().textContent).toContain('Task status unavailable');
+    expect(vi.mocked(assetRequest).mock.calls.some(([args]) => args.action === 'jobs')).toBe(false);
+    await click('View tasks');
+    online.mockReturnValue(true);
+    await click('Retry');
+    await flush();
+    expect(trigger().textContent).not.toContain('Task status unavailable');
+    expect(report).not.toHaveBeenCalled();
+  } finally {
     vi.unstubAllGlobals();
   }
 });

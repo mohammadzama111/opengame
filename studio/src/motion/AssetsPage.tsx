@@ -2,7 +2,7 @@ import { Badge } from 'open-design-ui-studio/badge';
 import { RiAddLine, RiDeleteBinLine, RiFolderOpenLine, RiLoginBoxLine, RiUpload2Line } from 'open-design-ui-studio/icons';
 import { useHubModelMatch } from './useHubModelMatch';
 import { useGenerationPlaceholders } from './useGenerationPlaceholders';
-import { useDesktopJobReturn } from './useDesktopJobReturn';
+import { generationBrowser, useDesktopJobReturn } from './useDesktopJobReturn';
 import { hasUnseenJobOutput } from './unseenJobOutput';
 import { communityDraftSource } from './seedanceTracking';
 import { CategoryStrip } from './CategoryStrip';
@@ -350,7 +350,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     });
     return () => { selectionRequest.current++; };
   }, [active, routeId, routeVersion, onAssetRoute, onError, clearPreview, selectVersion, missingVersion]);
-  const { mediaReporter, returnedJob, returnedCard, targets, dismissReturn } = useDesktopJobReturn(active && !hostedGuest, knownJobs, setJobs);
+  const { mediaReporter, returnedJob, returnedCard, targets, dismissReturn } = useDesktopJobReturn(active && !hostedGuest, knownJobs, setJobs, !selected && mode === 'direct' ? taskIds.direct : undefined);
   const knownConversations = useRef<AssetChatSummary[]>(initialHistory?.conversations ?? []);
   knownConversations.current = conversations;
   useEffect(() => subscribePrivateCacheInvalidation(() => {
@@ -372,10 +372,13 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   useVisibilityPolling(
     async signal => {
       const epoch = getPrivateCacheEpoch();
-      if (mediaReporter?.connected && !navigator.onLine) return;
       const reportPoll = mediaReporter?.beginPoll();
       const isCurrent = () => !signal.aborted && epoch === getPrivateCacheEpoch();
       try {
+        if (mediaReporter?.connected && !navigator.onLine) {
+          if (!jobsHydrated.current) firstJobsPollFailed.current = true;
+          setHistoryError('Could not load task history'); return;
+        }
         const [jobResult, chatResult] = await Promise.allSettled([assetRequest<{ jobs: ListedGenerationJob[] }>({ action: 'jobs' }), cloudWeb ? Promise.resolve({ conversations: [] as AssetChatSummary[] }) : gatewayRequest<{ conversations: AssetChatSummary[] }>('assets/conversations')]);
         if (!isCurrent()) return;
         let latestConversations = knownConversations.current;
@@ -1160,8 +1163,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     {targets(id => {
       if (selected) closePreview();
       selectStudioTab('library');
-      setMode('direct');
-      setTaskIds(current => ({ ...current, direct: id }));
+      setMode('direct'); setTaskIds(current => ({ ...current, direct: id }));
     })}
     {selected ? <AssetDetailWorkspace asset={selected} versionId={versionId} active={active} uploading={uploading} saving={updatingAssets.has(selected.id)} editor={creating ? composer : undefined} activity={!creating ? detailActivity : undefined} taskControls={soundWorkbench ? undefined : taskMenu}
       backLabel={soundWorkbench ? t('Audio') : backLabel}
@@ -1276,10 +1278,9 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       ) : guide ? studioGuide : studio && (studio.destination.scene.modality === 'image' || studio.destination.scene.modality === 'video') ? (
         <MediaGenerationHistory
           modality={studio.destination.scene.modality}
-          browser={browser}
-          active={active}
-          models={studio.catalog.catalog?.models}
-          placeholderJobs={placeholderJobs}
+          browser={generationBrowser(browser, returnedJob)}
+          active={active} models={studio.catalog.catalog?.models}
+          placeholderJobs={returnedJob ? placeholderJobs.filter(job => job.id !== returnedJob.id) : placeholderJobs}
           emptyContent={studioEmpty}
           blankCanvas={blankCanvas}
           alwaysShowHeader={isImageDockStudio}

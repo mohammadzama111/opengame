@@ -1,4 +1,4 @@
-import { previewSandbox } from '../utils/desktopJobs';
+import { DesktopPreviewFrame } from '../components/DesktopPreviewFrame';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -705,11 +705,11 @@ export function ScenarioStage({
           </div>
           <div className="om-scenario-stage-iframe-wrap" data-viewport={designViewport}>
             {previewUrl ? (
-              <iframe
+              <DesktopPreviewFrame
                 title={item.label}
                 src={previewUrl}
                 className="om-scenario-stage-iframe"
-                sandbox={previewSandbox(previewUrl, 'allow-scripts allow-same-origin')}
+                sandbox={'allow-scripts allow-same-origin'}
               />
             ) : (
               <CoverPlaceholder fill />
