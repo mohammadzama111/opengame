@@ -552,7 +552,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     const loginUrl = buildLoginUrl(returnTo, attribution);
     if (isDesktopApp()) void startDesktopBrowserLogin({ loginUrl, returnTo });
     else window.location.assign(loginUrl);
-  }, [cloudWeb]);
+  }, [cloudWeb, setOpening]);
   const resumePendingDraft = useCallback(async (draft: AuthPendingDraft): Promise<boolean> => {
     if (isHomeBriefDraftAction(draft.action)) return false;
     if (draft.action === 'game_reaction' || draft.action === 'game_favorite') {
