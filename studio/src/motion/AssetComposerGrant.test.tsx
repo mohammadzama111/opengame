@@ -131,6 +131,9 @@ it.each([
   const { resetAccountSummaryCacheForTest } = await import('./AccountSettings');
   const { setCachedCloudDisklessMode } = await import('../utils/cloudRuntime');
   const { generationOptions } = await import('../../../shared/generation-options');
+  const tracking = await import('./trackingV2');
+  const views = vi.spyOn(tracking, 'trackV2ElementViewedWithEntryId');
+  const clicks = vi.spyOn(tracking, 'trackV2ElementClicked');
   const base: Model = {
     id: 'opendesign:signup-image', provider: 'opendesign', modelId: 'signup-image',
     label: 'Configured image', source: 'live', modality: 'image', mode: 'text-to-image',
@@ -203,6 +206,8 @@ it.each([
       expect(generate.mock.calls[0][0]).not.toHaveProperty('requireSignupGrant');
       expect(open).not.toHaveBeenCalled();
     } else if (referenceGrant) {
+      expect(views.mock.calls.some(([event]) => event.element === 'free_generate')).toBe(false);
+      expect(clicks.mock.calls.some(([event]) => event.element === 'free_generate')).toBe(false);
       expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         model: base.id, requireSignupGrant: true, references: [{ assetId: 'input', versionId: 'v1' }],
         parameters: expect.objectContaining({ quality: 'medium', size: '1024x1024' }),
@@ -227,6 +232,8 @@ it.each([
       expect(container.textContent).toContain(status === 'expired' || expiresAt ? 'Your signup gift has expired.' : 'No active signup gift remains.');
     }
   } finally {
+    views.mockRestore();
+    clicks.mockRestore();
     resetAccountSummaryCacheForTest();
     setCachedCloudDisklessMode(null);
     open.mockRestore();
