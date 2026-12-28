@@ -249,5 +249,5 @@ export function resolveAgentPresence(args: {
   if (failed) return { mood: 'concerned', text: t('Failed'), dot: 'failed' };
   if (isWaiting) return { mood: 'waiting', text: t('Waiting'), dot: 'waiting' };
   if (isRunning) return { mood: 'working', text: t('Working…'), dot: 'running' };
-  return { mood: 'idle', text: t('Ready'), dot: 'idle' };
+  return { mood: 'idle', text: t('Ready'), dot: 'connected' };
 }

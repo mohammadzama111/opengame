@@ -84,9 +84,9 @@
   display: flex;
   max-width: 100%;
   min-width: 0;
-  flex-direction: column;
+  justify-content: center;
   align-items: center;
-  gap: var(--motion-space-2);
+  gap: var(--motion-space-8);
   padding: var(--motion-space-2) var(--motion-space-10);
   color: var(--motion-text);
 }
@@ -135,8 +135,9 @@
 
 .om-pa-identity-meta {
   display: inline-flex;
+  flex-shrink: 0;
+  max-width: 70%;
   align-items: center;
-  gap: var(--motion-space-6);
   white-space: nowrap;
 }
 
