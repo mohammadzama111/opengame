@@ -390,7 +390,7 @@ export function parseCreateBatchInput(raw: unknown): {
     const itemImageModel = normalizeRequestedModelId(item.imageModel) ?? imageModel;
     const itemVideoModel = normalizeRequestedModelId(item.videoModel) ?? videoModel;
     const adapted = item.adaptedDurationsSec;
-    if (adapted !== undefined && (!itemVideoModel || !rawScript || timingMode !== 'smart' ||
+    if (adapted !== undefined && (!itemVideoModel || !rawScript ||
         !Array.isArray(adapted) || adapted.length < 1 || adapted.length > 12 ||
         adapted.some(sec => !Number.isInteger(sec) || sec < 4 || sec > 10))) {
       throw new CloudError('INVALID_ARGUMENT', `items[${i}] requires an explicit model and a valid smart clip estimate`, { status: 400 });

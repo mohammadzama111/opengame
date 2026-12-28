@@ -3,11 +3,29 @@ import { isUuid } from '../../shared/project-validation.ts';
 import type { DramaSceneResult } from '../../shared/workflow-apps.ts';
 import { hasScope, type AuthContext } from '../contracts/auth.ts';
 import { CloudError } from '../contracts/errors.ts';
+import type { jobs } from '../db/schema/jobs.ts';
 import type { DramaAdRunnerContext } from './workflow-app-drama-ad.ts';
 import { parseMediaJobPayload, resolveLiveImageModel } from './workflow-app-runner-helpers.ts';
 import { validateReferenceImage } from './workflow-app-drama-references.ts';
 
 type SceneServices = Pick<DramaAdRunnerContext, 'mediaJobs' | 'listModels' | 'resolveProducts'>;
+const sceneRequestKey = (requestId: string) => 'drama_scene_' + requestId;
+
+export type SceneRequestLookup = (workspaceId: string, key: string) => Promise<
+  Pick<typeof jobs.$inferSelect, 'id' | 'inputPayload' | 'deletedAt' | 'projectId'> | undefined
+>;
+
+/** A lost POST response must never trigger a second submission, even before the original job commits. */
+export async function findDramaSceneJobId(
+  lookup: SceneRequestLookup | undefined, actor: AuthContext, requestId: string,
+): Promise<string | undefined> {
+  if (!isUuid(requestId)) throw new CloudError('INVALID_ARGUMENT', 'Expected a scene request UUID.', { status: 400 });
+  if (!lookup) throw new CloudError('SERVICE_UNAVAILABLE', 'Scene lookup unavailable.', { status: 503 });
+  const row = await lookup(actor.workspaceId, sceneRequestKey(requestId));
+  if (!row || row.deletedAt || row.projectId || row.inputPayload.ownerUserId !== actor.userId ||
+      row.inputPayload.modality !== 'image') return undefined;
+  return row.id;
+}
 
 /** A scene is an independent library image. Reading an existing receipt never submits a new order. */
 export async function dramaScene(
@@ -44,7 +62,7 @@ export async function dramaScene(
     }
     raw = await deps.mediaJobs.submitGeneration(actor, {
       modality: 'image', mode: 'text-to-image', model: model.modelId, prompt, parameters,
-      requestId: 'drama_scene_' + requestId, name: 'Drama ad location',
+      requestId: sceneRequestKey(requestId), name: 'Drama ad location',
     });
   }
 

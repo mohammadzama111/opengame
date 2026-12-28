@@ -112,8 +112,14 @@ export function generateDramaScene(
   });
 }
 
-export function readDramaScene(jobId: string, signal: AbortSignal) {
-  return requestJson<DramaSceneResult>('/drama-ad/scene/' + encodeURIComponent(jobId), { signal, cache: 'no-store' });
+export interface DramaSceneReceipt {
+  readonly requestId: string;
+  readonly jobId?: string;
+}
+
+export function readDramaScene({ jobId, requestId }: DramaSceneReceipt, signal: AbortSignal) {
+  const path = jobId ? encodeURIComponent(jobId) : 'requests/' + encodeURIComponent(requestId);
+  return requestJson<DramaSceneResult>('/drama-ad/scene/' + path, { signal, cache: 'no-store' });
 }
 
 export function stageDramaProductPhoto(file: File, mimeType: string, signal?: AbortSignal) {

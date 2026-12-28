@@ -41,7 +41,8 @@ export interface DraftScriptItem {
   readonly aspectRatio?: WorkflowAppRunInput['aspectRatio'];
   readonly productPhoto?: DraftProductPhoto;
   readonly scenePhoto?: DraftProductPhoto;
-  readonly sceneJob?: { status: 'generating'; controller: AbortController } | { status: 'unconfirmed'; jobId?: string };
+  readonly sceneJob?: { status: 'generating'; controller: AbortController }
+    | { status: 'unconfirmed'; requestId: string; jobId?: string };
 }
 
 export type DramaAdQueueFilter = 'all' | 'review' | 'running' | 'done' | 'error';

@@ -523,6 +523,23 @@ describe('Original commerce-dialogue template in the Studio runner', () => {
   const shortModel = { ...video, nativeOptions: { durations: [5, 4], ratios: ['9:16'] } };
   const adapted = { ...script, script: dialogue, timingMode: 'smart', adaptedDurationsSec: Array(9).fill(5) };
 
+  it('checks clip estimates against the resolved timing mode when clients omit it', async () => {
+    const { post, store, settings } = setup();
+    settings.models = [image, shortModel];
+    const untimed = { ...script, script: dialogue, adaptedDurationsSec: adapted.adaptedDurationsSec };
+    const timed = { ...script, adaptedDurationsSec: [4, 4] };
+    for (const invalid of [timed, { ...timed, timingMode: 'original' }, { ...untimed, timingMode: 'invalid' }]) {
+      assert.equal((await post('', { items: [untimed, invalid] })).status, 400);
+    }
+    assert.deepEqual(await store.listRuns(auth, 'drama-ad'), []);
+    const response = await post('', { items: [untimed, script] });
+    assert.equal(response.status, 201);
+    const { runs } = await response.json() as { runs: WorkflowAppRunRecord[] };
+    assert.deepEqual(runs.map(run => run.input.timingMode), ['smart', 'original']);
+    assert.deepEqual(runs[0].input.adaptedDurationsSec, untimed.adaptedDurationsSec);
+    assert.equal(runs[1].input.adaptedDurationsSec, undefined);
+  });
+
   it('replays the approved smart timing through the director, image review, video and stitching', async () => {
     const { post, runner, jobs, read, settings } = setup(false, {
       commerceDirector: true,

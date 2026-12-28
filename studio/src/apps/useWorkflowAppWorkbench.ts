@@ -520,6 +520,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
 
   const scene = useDramaScene({
     activeDraft, setDrafts, authRequired, submitting, owner: dramaDraftSessionOwner, models,
+    hasSceneJobs: draftInputs.some(d => d.sceneJob?.status === 'generating'),
     triggerSignIn, reportActionError, castUnitUsd,
   });
 

@@ -270,6 +270,75 @@ it('polls pending scenes using the original receipt and stops as soon as the ima
   expect(submitted).toHaveLength(0);
 });
 
+it('pauses hidden scene polling and restores the original draft when the tab returns', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let hidden = false;
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  const setHidden = (value: boolean) => {
+    hidden = value;
+    container.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+  };
+  const scene = vi.fn((_url: string, init: RequestInit) => Response.json(
+    init.method === 'POST' ? { state: 'pending', jobId: sceneResult.jobId } : sceneResult,
+  ));
+  await start([image, dual], [], scene);
+  await typeScript();
+  const dialog = await openScene();
+  await act(async () => button('Confirm and generate', dialog).click());
+  await act(async () => button('New script').click());
+  await act(async () => setHidden(true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(scene).toHaveBeenCalledTimes(1);
+  await act(async () => setHidden(false));
+  expect(scene.mock.calls.map(([url]) => url)).toEqual([scenePath, scenePath + '/job_1']);
+  expect(scenePreview()).toBeNull();
+  await act(async () => button('Script 1').click());
+  expect(scenePreview()?.src).toContain('/counter/versions/still-v1/file');
+});
+
+it('recovers a lost scene POST response by request ID even when the first lookup is inconclusive', async () => {
+  let lookups = 0;
+  const scene = vi.fn((_url: string, init: RequestInit) => {
+    if (init.method === 'POST') throw new TypeError('Connection lost after acceptance');
+    return Response.json(++lookups === 1 ? { state: 'unknown', jobId: '' } : sceneResult);
+  });
+  const submitted = await start([image, dual], [], scene);
+  await typeScript();
+  const dialog = await openScene();
+  await act(async () => button('Confirm and generate', dialog).click());
+  const { requestId } = JSON.parse(String(scene.mock.calls[0][1].body));
+  expect(requestId).toBeTruthy();
+  await act(async () => button('Check status').click());
+  expect(button('Generate turnarounds & queue').disabled).toBe(true);
+  await act(async () => button('Check status').click());
+  const lookup = scenePath + '/requests/' + requestId;
+  expect(scene.mock.calls.map(([url, init]) => [url, init.method ?? 'GET'])).toEqual([
+    [scenePath, 'POST'], [lookup, 'GET'], [lookup, 'GET'],
+  ]);
+  expect(scenePreview()?.src).toContain('/counter/versions/still-v1/file');
+  expect(submitted).toHaveLength(0);
+});
+
+it('bounds polling after a timeout and switches from request ID to job ID without paying again', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const scene = vi.fn((url: string, init: RequestInit) => {
+    if (init.method === 'POST') return new Response(null, { status: 408 });
+    return Response.json(url.includes('/requests/') ? { state: 'pending', jobId: sceneResult.jobId } : sceneResult);
+  });
+  await start([image, dual], [], scene);
+  await typeScript();
+  const dialog = await openScene();
+  await act(async () => button('Confirm and generate', dialog).click());
+  await act(async () => button('Check status').click());
+  vi.setSystemTime(Date.now() + 5 * 60_000);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(scene).toHaveBeenCalledTimes(2);
+  await act(async () => button('Check status').click());
+  expect(scene.mock.calls[2][0]).toBe(scenePath + '/job_1');
+  expect(scenePreview()?.src).toContain('/counter/versions/still-v1/file');
+  expect(scene.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+});
+
 it('uses only the existing receipt to recover an unconfirmed scene and infers the setting from the original text', async () => {
   const scene = vi.fn((_url: string, init: RequestInit) => Response.json(
     init.method === 'POST' ? { state: 'unknown', jobId: sceneResult.jobId } : sceneResult,

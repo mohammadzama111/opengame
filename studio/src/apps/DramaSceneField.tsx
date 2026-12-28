@@ -72,7 +72,7 @@ export function DramaSceneField({
       </div>
       {job?.status === 'unconfirmed' ? (
         <>
-          {job.jobId && <Button variant="ghost" size="sm" type="button" onClick={scene.check}>{t('Check status')}</Button>}
+          <Button variant="ghost" size="sm" type="button" onClick={scene.check}>{t('Check status')}</Button>
           <Button variant="ghost" type="button" size="sm" onClick={scene.dismiss}>{t('Dismiss')}</Button>
         </>
       ) : !busy && (

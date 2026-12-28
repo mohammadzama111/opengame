@@ -19,6 +19,8 @@ import type { StoragePort } from '../contracts/storage.ts';
 import type { Database } from '../db/client.ts';
 import type { Logger } from '../infra/logger.ts';
 import type { AssetLibraryService } from '../services/asset-library-service.ts';
+import { findWorkspaceMediaRequest } from '../services/media-job-lookup.ts';
+import { findDramaSceneJobId, type SceneRequestLookup } from '../services/workflow-app-drama-scene.ts';
 import type { MediaJobPort } from './models.ts';
 import {
   WorkflowAppRunner,
@@ -63,6 +65,7 @@ export { buildStoredZip, sanitizeZipFolderName };
 export interface WorkflowAppRoutesDeps {
   readonly store: WorkflowAppsStore;
   readonly runner: WorkflowAppRunner;
+  readonly findSceneRequest?: SceneRequestLookup;
   readonly assets?: Pick<AssetLibraryService, 'createUploadTicket' | 'abortUploadTicket'>;
   readonly storage?: WorkflowAppArtifactStorage & Partial<Pick<StoragePort, 'putObject'>>;
   readonly readAssetBytes?: WorkflowAppAssetByteReader;
@@ -149,6 +152,13 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
     }
     const order = body as Record<string, unknown>;
     return c.json(await deps.runner.sceneImage(auth, { order }), 202);
+  });
+
+  app.get('/drama-ad/scene/requests/:requestId', async c => {
+    const auth = authorize(c, readOnly);
+    const jobId = await findDramaSceneJobId(deps.findSceneRequest, auth, c.req.param('requestId'));
+    if (!jobId) return c.json({ state: 'unknown', jobId: '' });
+    return c.json(await deps.runner.sceneImage(auth, { jobId }));
   });
 
   app.get('/drama-ad/scene/:jobId', async c => {
@@ -240,6 +250,9 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
       }
       try {
         const { timingMode } = planDramaScript(item.script, found.config.dramaAd?.shotCount, item.timingMode);
+        if (item.adaptedDurationsSec && timingMode !== 'smart') {
+          throw new Error('Adapted clip estimates require smart timing.');
+        }
         return { ...item, timingMode };
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'Invalid section durations';
@@ -556,6 +569,7 @@ export function mountWorkflowAppRoutes(
     createWorkflowAppRoutes({
       store,
       runner,
+      findSceneRequest: (workspaceId, key) => findWorkspaceMediaRequest(deps.db, workspaceId, key),
       assets: deps.assets,
       storage: deps.storage,
       readAssetBytes: deps.readAssetBytes,
