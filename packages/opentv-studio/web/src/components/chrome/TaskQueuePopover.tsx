@@ -19,6 +19,7 @@ import { mediaLimitMessage } from '@shared/media-limit';
 import type { AgentTaskSummary, CanvasDocument, CanvasNode, ProjectMetadata, WorkflowJob } from '@shared/types';
 import { getTaskQueueCopy } from '@/i18n/task-queue';
 import { formatQueuedReason, pendingOrderNotice, queueCopy, videoOrders } from '@/i18n/video-orders';
+import { cloudVideoCheck } from '@/store/videoRecovery';
 import type { Locale } from '@/i18n/locale';
 import {
   buildQueueDisplayModel,
@@ -140,18 +141,18 @@ export const TaskQueuePopover: React.FC<TaskQueuePopoverProps> = ({
     () => new Set(activeJobs.filter((job) => isSettledTransferPendingJob(job)).map((job) => job.id)),
     [activeJobs],
   );
-  const recoverable = useMemo(
-    () =>
-      project.videoOrders?.filter(
-        (o) => {
-          if (o.canvasId !== activeCanvasId || (o.status !== 'pending' && o.status !== 'succeeded')) return false;
-          const matchedActive = activeJobs.find((job) => job.id === (o.jobId ?? o.id));
-          if (!matchedActive) return true;
-          return o.status === 'succeeded' || isSettledTransferPendingJob(matchedActive);
-        },
-      ) ?? [],
-    [project.videoOrders, activeCanvasId, activeJobs],
-  );
+  const recoverable = useMemo(() => {
+    const local = project.videoOrders?.filter(o => o.canvasId === activeCanvasId &&
+      (o.status === 'pending' || o.status === 'succeeded') &&
+      (o.status === 'succeeded' || settledTransferJobIds.has(o.jobId ?? o.id)
+        || !activeJobs.some(job => job.id === (o.jobId ?? o.id)))) ?? [];
+    const cloud = projectJobs.flatMap(job => {
+      const order = cloudVideoCheck(job);
+      return order && order.canvasId === activeCanvasId && activeCanvas?.nodes.some(n => n.id === order.nodeId && n.type === 'video')
+        && !local.some(o => (o.jobId ?? o.id) === order.id) ? [{ ...order, jobId: job.id }] : [];
+    });
+    return [...local, ...cloud];
+  }, [project.videoOrders, activeCanvasId, activeCanvas, activeJobs, projectJobs, settledTransferJobIds]);
   const recoverableJobIds = useMemo(
     () => new Set(recoverable.map((o) => o.jobId ?? o.id)),
     [recoverable],
@@ -422,8 +423,8 @@ export const TaskQueuePopover: React.FC<TaskQueuePopoverProps> = ({
               {order.workspaceId || videoCopy.original} · {order.taskId}
             </div>
             <div className="otv-muted otv-tq-row-sub">
-              {isSettledTransfer
-                ? videoCopy.settledTransferNotice
+              {order.status === 'failed' ? t.videoRecovery.check(order.taskId)
+                : isSettledTransfer ? videoCopy.settledTransferNotice
                 : order.status === 'pending'
                   ? pendingOrderNotice(videoCopy, order.waitTimedOut)
                   : videoCopy.ready}
@@ -440,13 +441,14 @@ export const TaskQueuePopover: React.FC<TaskQueuePopoverProps> = ({
               onClick={async () => {
                 setRecovering(order.id);
                 try {
-                  await recoverVideoOrder(order.id, order.canvasId);
+                  if (order.status === 'failed') await recoverVideoOrder(order.id);
+                  else await recoverVideoOrder(order.id, order.canvasId);
                 } finally {
                   setRecovering(undefined);
                 }
               }}
             >
-              {isSettledTransfer || order.status !== 'pending' ? videoCopy.recover : videoCopy.query}
+              {order.status === 'failed' ? videoCopy.checkOriginal : isSettledTransfer || order.status !== 'pending' ? videoCopy.recover : videoCopy.query}
             </Button>
           </div>
           );
