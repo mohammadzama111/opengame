@@ -52,6 +52,9 @@ test('routePreloadKeyForPath covers canonical and alias Explore, Design, and Gam
   // Unrelated routes
   assert.equal(routePreloadKeyForPath('/settings/account'), null);
   assert.equal(routePreloadKeyForPath('/editor'), null);
+  assert.equal(routePreloadKeyForPath('/pricing'), null);
+  assert.equal(routePreloadKeyForPath('/ja/pricing'), null);
+  assert.equal(routePreloadKeyForPath('/ja/studios/game'), 'game');
 });
 
 test('resolvePreloadLocale picks the highest-priority supported non-English locale and skips English', () => {
@@ -177,6 +180,11 @@ test('resolvePreloadLocaleNamespaces matches client resolveInitialI18nNamespaces
     ['/studios/ads', '', ['core', 'scenario']],
     ['/model-hub/seedance-2-5', '', ['core', 'model-hub', 'game']],
     ['/zh-CN/models/nano-banana-3', '', ['core', 'model-hub', 'game']],
+    ['/pricing', '', ['core']],
+    ['/ja/pricing', '', ['core']],
+    ['/ja/studios/game', '', ['core', 'super-agent', 'game', 'settings']],
+    ['/studios/tv', '', ['core']],
+    ['/zh/studios/tv', '', ['core']],
   ];
   for (const [pathname, search, expected] of cases) {
     assert.deepEqual(
