@@ -27,9 +27,36 @@ describe('resolveTrustedClientIp', () => {
     }
   });
 
-  it('uses the socket for missing, short or malformed trusted suffixes, ignoring single-IP headers', () => {
+  it('accepts one bare IP only when exactly one proxy hop is trusted', () => {
+    for (const ip of ['203.0.113.7', '2001:db8::7']) {
+      const c = context(ip);
+      assert.equal(resolveTrustedClientIp(c, 1), ip);
+      assert.equal(resolveTrustedClientIp(c, 0), peer);
+      assert.equal(resolveTrustedClientIp(c, 2), peer);
+    }
+    assert.equal(resolveTrustedClientIp(context('203.0.113.7, 192.0.2.1'), 3), peer);
+  });
+
+  it('rejects ports and bracketed addresses anywhere in the trusted suffix', () => {
+    for (const value of ['203.0.113.7:443', '[2001:db8::7]', '[2001:db8::7]:443']) {
+      assert.equal(resolveTrustedClientIp(context(value), 1), peer);
+      assert.equal(resolveTrustedClientIp(context(`${value}, 192.0.2.1`), 2), peer);
+      assert.equal(resolveTrustedClientIp(context(`203.0.113.7, ${value}`), 2), peer);
+    }
+  });
+
+  it('ignores spoofed alternative headers and untrusted XFF prefixes', () => {
+    const c = context();
+    c.req.raw.headers.set('forwarded', 'for=198.51.100.26');
+    assert.equal(resolveTrustedClientIp(c, 1), peer);
+    c.req.raw.headers.set('x-forwarded-for', '198.51.100.27, 203.0.113.7');
+    assert.equal(resolveTrustedClientIp(c, 1), '203.0.113.7');
+    assert.equal(resolveTrustedClientIp(c, 0), peer);
+  });
+
+  it('uses the socket for missing or malformed trusted suffixes', () => {
     for (const forwarded of [
-      undefined, '', '203.0.113.7', '203.0.113.7, , 192.0.2.1',
+      undefined, '', '203.0.113.7, , 192.0.2.1',
       '203.0.113.7, 192.0.2.1, ', 'invalid, 192.0.2.1', '203.0.113.7, invalid',
     ]) {
       assert.equal(resolveTrustedClientIp(context(forwarded), 2), peer);
