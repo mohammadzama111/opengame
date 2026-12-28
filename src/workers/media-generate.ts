@@ -459,6 +459,8 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     }
     let activeSubmitIdempotencyKey = spec.submitIdempotencyKey ?? jobId;
     const callCtx: GatewayCallContext = {
+      // Older queued jobs have no pin. A saved SDK receipt must still be recovered.
+      mediaSdkEnabled: claimedJob.inputPayload?.__velaRoute === 'sdk',
       workspaceId,
       externalWorkspaceId: spec.externalWorkspaceId,
       externalUserId: spec.externalUserId,

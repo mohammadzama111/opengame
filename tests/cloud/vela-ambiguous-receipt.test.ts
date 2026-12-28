@@ -59,7 +59,7 @@ for (const invalidJson of [true, false]) {
         } },
       }),
     });
-    await assert.rejects(gateway.submitTask(ctx, input), assertUnknown);
+    await assert.rejects(gateway.submitTask({ ...ctx, mediaSdkEnabled: true }, input), assertUnknown);
     assert.deepEqual(calls, ['submit', 'recover']);
   });
 }

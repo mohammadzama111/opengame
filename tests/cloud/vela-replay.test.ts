@@ -61,12 +61,12 @@ for (const [input, legacyBody] of samples) {
         }) : undefined,
       });
       for (const enabled of [sdkFirst, !sdkFirst, !sdkFirst, sdkFirst]) {
-        assert.deepEqual(await gateway(enabled).submitTask(ctx, structuredClone(input)), { remoteTaskId: 'original-task' });
+        assert.deepEqual(await gateway(enabled).submitTask({ ...ctx, mediaSdkEnabled: enabled }, structuredClone(input)), { remoteTaskId: 'original-task' });
       }
       assert.deepEqual(bodies, Array(4).fill(legacyBody));
       const changed = { ...input, parameters: { ...input.parameters, seed: 1 } };
       for (const enabled of [true, false]) {
-        await assert.rejects(gateway(enabled).submitTask(ctx, changed), { code: 'idempotency_key_reused', status: 409 });
+        await assert.rejects(gateway(enabled).submitTask({ ...ctx, mediaSdkEnabled: enabled }, changed), { code: 'idempotency_key_reused', status: 409 });
       }
       assert.deepEqual(bodies.slice(4), Array(2).fill(legacyBody.replace('"seed":0', '"seed":1')));
     });

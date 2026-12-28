@@ -187,17 +187,14 @@ RUN if [ -n "${APP_COMMIT}" ]; then \
 
 # Only API preflight and media submission need the private SDK.
 FROM prod-base AS media-gateway
-ARG OPENDESIGN_VELA_SDK_ENABLED=false
 RUN --mount=type=secret,id=npm_registry,env=OPENGAME_NPM_REGISTRY,required=true \
     --mount=type=cache,target=/root/.npm \
     --mount=type=bind,source=scripts/install-vela-sdk.sh,target=/install-vela-sdk.sh \
-    sh /install-vela-sdk.sh \
-    && { [ "$OPENDESIGN_VELA_SDK_ENABLED" = false ] || [ "$OPENDESIGN_VELA_SDK_ENABLED" = true ]; }
+    sh /install-vela-sdk.sh
 # Exercise the installed package with the same user as both runtime images.
 USER node
 RUN node --input-type=module -e "import { createMediaClient } from '@powerformer-internal/vela-sdk'; import { prepareNodeImage } from '@powerformer-internal/vela-sdk/node'; import sharp from 'sharp'; if ([createMediaClient, prepareNodeImage, sharp].some(fn => typeof fn !== 'function')) process.exit(1)"
 USER root
-ENV OPENDESIGN_VELA_SDK_ENABLED=${OPENDESIGN_VELA_SDK_ENABLED}
 
 # -----------------------------------------------------------------------------
 # Target 1: api — stateless, diskless HTTP/SSE/MCP server (NO Chromium/FFmpeg)

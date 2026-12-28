@@ -28,7 +28,7 @@ for (const { name, ctx, token, status, code } of [
       headers: (): Record<string, string> => token === undefined ? {} : { 'x-internal-token': token },
     }, () => assert.fail('unexpected SDK factory call'));
     const gateway = new OpenDesignModelGateway({ apiUrl, linkUrl: apiUrl, fetcher, velaClient });
-    await assert.rejects(gateway.submitTask(ctx, {
+    await assert.rejects(gateway.submitTask({ ...ctx, mediaSdkEnabled: true }, {
       jobId: 'private-job', modelId: 'image', modality: 'image', mode: 'text-to-image',
       inputs: [], prompt: 'private-prompt', parameters: {},
     }), (error: unknown) => {

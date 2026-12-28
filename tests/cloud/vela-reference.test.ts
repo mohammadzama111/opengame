@@ -42,10 +42,10 @@ test('only oversize SDK images with matching file signatures can enter the codec
   const sdk = fixture(bytes.length);
   await assert.rejects(legacy.gateway.uploadReference(ctx, { ...input, bytes }), { code: 'asset_too_large' });
   for (const mimeType of ['video/mp4', 'image/jpeg']) {
-    await assert.rejects(sdk.gateway.uploadReference(ctx, { ...input, bytes: Buffer.concat([bytes, bytes]), mimeType }), { code: 'asset_too_large' });
+    await assert.rejects(sdk.gateway.uploadReference({ ...ctx, mediaSdkEnabled: true }, { ...input, bytes: Buffer.concat([bytes, bytes]), mimeType }), { code: 'asset_too_large' });
   }
   assert.equal(legacy.calls.length + sdk.calls.length, 0);
-  await sdk.gateway.uploadReference(ctx, { ...input, bytes });
+  await sdk.gateway.uploadReference({ ...ctx, mediaSdkEnabled: true }, { ...input, bytes });
   assert.deepEqual(sdk.calls[1].body, new Uint8Array(bytes));
 });
 
@@ -66,9 +66,9 @@ test('private SDK fits transparent PNG before signing and keeps storage transfer
   const bytes = await sharp(randomBytes(256 * 256 * 4), { raw: { width: 256, height: 256, channels: 4 } }).png().toBuffer();
   const limit = Math.floor(bytes.length / 2);
   const { gateway, calls } = fixture(limit);
-  await assert.rejects(gateway.uploadReference(ctx, { ...input, bytes, preserveDimensions: true }), { code: 'asset_too_large' });
+  await assert.rejects(gateway.uploadReference({ ...ctx, mediaSdkEnabled: true }, { ...input, bytes, preserveDimensions: true }), { code: 'asset_too_large' });
   assert.equal(calls.length, 0);
-  await gateway.uploadReference(ctx, { ...input, bytes });
+  await gateway.uploadReference({ ...ctx, mediaSdkEnabled: true }, { ...input, bytes });
   assert.equal(calls.length, 3);
   const [sign, put, commit] = calls;
   assert.ok(put.body instanceof Uint8Array && put.body.length <= limit);

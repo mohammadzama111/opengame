@@ -16,6 +16,7 @@ const options = {
   fetcher: async (): Promise<Response> => assert.fail('Unexpected direct HTTP call'),
 };
 const ctx = {
+  mediaSdkEnabled: true,
   workspaceId: WID, externalWorkspaceId: 'team&billing=other',
   amrWorkspaceMemberId: 'member', amrWorkspaceRole: 'member', idempotencyKey: 'stable',
 } as const;
@@ -97,7 +98,7 @@ for (const [action, stage, code] of [
         },
       }),
     });
-    const row = makeJobRow({ inputPayload: { ...input, ...ctx, appUserId: 'actor', assetName: 'Image', caller: 'own_agent' } });
+    const row = makeJobRow({ inputPayload: { __velaRoute: 'sdk', ...input, ...ctx, appUserId: 'actor', assetName: 'Image', caller: 'own_agent' } });
     await assert.rejects(processMediaGenerateJob({
       db: createStatefulJobDb({ row }), storage: {} as never,
       library: new FakeLibraryFileStore(),

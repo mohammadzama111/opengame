@@ -110,7 +110,7 @@ describe('OpenDesignModelGateway single video submission', () => {
         return Response.json({ task_id: 'task-1' });
       },
     });
-    await gateway.submitTask({ ...ctx, signal }, input);
+    await gateway.submitTask({ ...ctx, mediaSdkEnabled: true, signal }, input);
     assert.deepEqual(calls, [[ctx.workspaceId, 'videos.tasks', expected, true], { ...expected, seed: 42 }]);
   });
 
@@ -137,7 +137,7 @@ describe('OpenDesignModelGateway single video submission', () => {
           return Response.json({ task_id: 'unexpected' });
         },
       });
-      await assert.rejects(gateway.submitTask(ctx, input), (err: unknown) => {
+      await assert.rejects(gateway.submitTask({ ...ctx, mediaSdkEnabled: true }, input), (err: unknown) => {
         assert.ok(err instanceof GatewayError);
         assert.equal(err.status, failure === 'rejected' ? 400 : 502);
         assert.doesNotMatch(err.message, /private/);
@@ -169,11 +169,11 @@ it('prepares image generation, edit and speech with the same operation and body 
   const image: GatewaySubmitInput = {
     ...input, modality: 'image', mode: 'text-to-image', modelId: 'picture', inputs: [], parameters: { size: '1792x1024' },
   };
-  await gateway.submitTask(ctx, image);
-  await gateway.submitTask({ ...ctx, idempotencyKey: 'idem-2' }, {
+  await gateway.submitTask({ ...ctx, mediaSdkEnabled: true }, image);
+  await gateway.submitTask({ ...ctx, mediaSdkEnabled: true, idempotencyKey: 'idem-2' }, {
     ...image, inputs: [{ remoteAssetId: 'ref' }], parameters: { aspect_ratio: '16:9' },
   });
-  await gateway.submitTask({ ...ctx, idempotencyKey: 'idem-3' }, {
+  await gateway.submitTask({ ...ctx, mediaSdkEnabled: true, idempotencyKey: 'idem-3' }, {
     ...input, modality: 'audio', mode: 'text-to-speech', modelId: 'elevenlabs-v3', inputs: [], parameters: { voice: 'custom' },
   });
   assert.deepEqual(submitted, [
@@ -210,7 +210,7 @@ describe('SDK paid submission', () => {
           return Response.json({ task_id: 'unexpected' });
         },
       });
-      const attempt = gateway.submitTask({ ...ctx, signal }, input);
+      const attempt = gateway.submitTask({ ...ctx, mediaSdkEnabled: true, signal }, input);
       if (outcome === 'accepted' || outcome === 'checkpoint_failed') {
         assert.deepEqual(await attempt, { remoteTaskId: 'task-1' });
       } else {
@@ -256,7 +256,7 @@ for (const sdk of [false, true]) {
           return Response.json({ error: code }, { status, headers: { 'Retry-After': '3' } });
         },
       });
-      await assert.rejects(gateway.submitTask(ctx, input), (error: unknown) => {
+      await assert.rejects(gateway.submitTask({ ...ctx, mediaSdkEnabled: sdk }, input), (error: unknown) => {
         assert.ok(error instanceof GatewayError);
         assert.equal(error.outcomeUnknown, unknown);
         assert.equal(error.status, status);
@@ -312,7 +312,7 @@ for (const requireSignupGrant of [true, false]) {
         },
       }),
     });
-    await gateway.submitTask(ctx, {
+    await gateway.submitTask({ ...ctx, mediaSdkEnabled: true }, {
       jobId, requireSignupGrant, modality: 'image', mode: 'text-to-image', modelId: 'picture',
       prompt: 'Sunrise', inputs: [], parameters: {},
     });
@@ -350,7 +350,7 @@ it('keeps standalone resolution flat for AMR size matching and preserves explici
     [{ output: { resolution: '1K' } }, { output: { resolution: '1K' } }],
   ] as const;
   for (const [parameters, expectedParameters] of cases) {
-    await gateway.submitTask(ctx, {
+    await gateway.submitTask({ ...ctx, mediaSdkEnabled: true }, {
       jobId: 'image-1', modality: 'image', mode: 'text-to-image', modelId: 'picture',
       prompt: 'Sunrise', inputs: [], parameters,
     });

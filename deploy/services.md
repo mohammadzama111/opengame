@@ -19,14 +19,9 @@ Service images built from this repository default to `APP_PRODUCT=opengame`. The
 
 ### Private Vela SDK installation and runtime switch
 
-The standard Compose build always installs `@powerformer-internal/vela-sdk` in the `api` and `worker-media` images, even when `OPENDESIGN_VELA_SDK_ENABLED=false`. Their shared build stage uses the `npm_registry` secret supplied by `OPENGAME_NPM_REGISTRY`. Update the exact version and SHA-512 digest together in [the installer](../scripts/install-vela-sdk.sh) and rebuild both images. A missing package or mismatched digest fails the build. Render and catalog images do not inherit the SDK.
+The standard Compose build always installs `@powerformer-internal/vela-sdk` in the `api` and `worker-media` images. Their shared build stage uses the `npm_registry` secret supplied by `OPENGAME_NPM_REGISTRY`. Update the exact version and SHA-512 digest together in [the installer](../scripts/install-vela-sdk.sh) and rebuild both images. A missing package or mismatched digest fails the build. Render and catalog images do not inherit the SDK.
 
-The runtime switch defaults to `false`. Before enabling it, deploy the matching AMR prepare endpoint and both SDK-equipped images. Use `MODEL_GATEWAY_MODE=opendesign`. The OpenDesign gateway fails at startup if the switch is enabled and the package is missing.
-
-- For Compose, set `OPENDESIGN_VELA_SDK_ENABLED=true` in `deploy/.env.services` and recreate both services. To use prebuilt images, set `OPENMOTION_API_IMAGE` and `OPENMOTION_WORKER_MEDIA_IMAGE` and run `up -d --no-build` with all images available locally.
-- For Kubernetes, set `OPENDESIGN_VELA_SDK_ENABLED` to `"true"` in `openmotion-config` and restart both Deployments. Compose and Kubernetes runtime values override the image default.
-
-To roll back, set the switch to `false` and recreate both services. Keep existing remote task IDs.
+AMR Admin owns the rollout under Models → Multimodal. Deploy the AMR decision endpoint and both SDK-equipped images before enabling it. In OpenDesign mode the API resolves the authenticated AMR workspace once before admission and stores the choice on the job. Missing or unavailable decisions select the original path. Turning the master switch off affects new requests. Existing jobs retain their route and recover remote receipts without another submission.
 
 ## Local Docker Compose Quick Start (`AUTH_MODE=dev`)
 

@@ -10,6 +10,7 @@ const receipt = { status: 'queued', taskId: 'accepted-task' };
 
 function fixture(video = false) {
   const row = makeJobRow({ inputPayload: {
+    __velaRoute: 'sdk',
     modality: video ? 'video' : 'image', mode: video ? 'text-to-video' : 'text-to-image',
     modelId: video ? 'clip' : 'picture', prompt: 'Sunrise', parameters: {}, assetName: 'Sunrise',
     externalWorkspaceId: 'workspace', appUserId: 'actor', amrWorkspaceMemberId: 'member',

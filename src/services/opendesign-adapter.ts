@@ -78,7 +78,6 @@ export function modelCatalogCacheKey(
 }
 
 export interface OpenDesignGatewayOptions {
-  enableVelaPrepare?: boolean;
   consoleUrl?: string;
   velaClient?: (ctx: GatewayCallContext) => VelaPrepareClient;
   apiUrl: string;
@@ -183,7 +182,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
   readonly providerId = 'opendesign' as const;
   readonly mode = 'opendesign' as const;
 
-  private readonly velaClient?: OpenDesignGatewayOptions['velaClient'];
+  private readonly velaClient: NonNullable<OpenDesignGatewayOptions['velaClient']>;
   private readonly apiUrl: string;
   private readonly linkUrl: string;
   private readonly internalToken: string;
@@ -229,15 +228,35 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     this.retryBaseDelayMs = options.retryBaseDelayMs;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
     this.clientSource = options.clientSource ?? currentProductId();
-    this.velaClient = options.velaClient ?? (options.enableVelaPrepare
-      ? createVelaCloudClient({
-          consoleUrl: options.consoleUrl,
-          apiUrl: this.apiUrl,
-          fetcher: this.fetcher,
-          timeoutMs: this.requestTimeoutMs,
-          headers: ctx => this.buildHeaders(ctx),
-        })
-      : undefined);
+    let factory: OpenDesignGatewayOptions['velaClient'];
+    this.velaClient = options.velaClient ?? (ctx => {
+      factory ??= createVelaCloudClient({
+        consoleUrl: options.consoleUrl,
+        apiUrl: this.apiUrl,
+        fetcher: this.fetcher,
+        timeoutMs: this.requestTimeoutMs,
+        headers: ctx => this.buildHeaders(ctx),
+      });
+      return factory(ctx);
+    });
+  }
+
+  async resolveMediaSdk(ctx: GatewayCallContext): Promise<boolean> {
+    if (!ctx.externalWorkspaceId || !ctx.amrWorkspaceMemberId || !ctx.amrWorkspaceRole) return false;
+    try {
+      const decision = await this.requestJson(`${this.apiUrl}/api/v1/media/sdk-rollout`, {
+        method: 'GET', headers: this.buildHeaders(ctx), signal: ctx.signal, redirect: 'error',
+      }, Math.min(2_000, this.requestTimeoutMs));
+      return decision.enabled === true;
+    } catch (error) {
+      ctx.signal?.throwIfAborted();
+      console.warn('Media SDK rollout unavailable, using legacy admission', error instanceof Error ? error.name : 'unknown');
+      return false;
+    }
+  }
+
+  private usesSdk(ctx: GatewayCallContext): boolean {
+    return ctx.mediaSdkEnabled === true;
   }
 
   /**
@@ -479,7 +498,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     ctx: GatewayCallContext,
     input: ReferenceUpload,
   ): Promise<{ remoteAssetId: string }> {
-    const bytes = this.velaClient && input.bytes.length > this.maxRefImageBytes
+    const bytes = this.usesSdk(ctx) && input.bytes.length > this.maxRefImageBytes
       ? await fitVelaReference(input, this.maxRefImageBytes)
       : input.bytes;
     if (bytes.byteLength === 0 || bytes.byteLength > this.maxRefImageBytes) {
@@ -663,7 +682,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
   }
 
   async recoverTask(ctx: GatewayCallContext, input: GatewayRecoveryInput, key: GatewaySubmissionKey) {
-    if (!this.velaClient || ctx.signal?.aborted || key.idempotencyKey !== ctx.idempotencyKey
+    if (ctx.signal?.aborted || key.idempotencyKey !== ctx.idempotencyKey
       || !/^[a-f0-9]{64}$/.test(key.fingerprint) || key.binding !== this.submissionBinding(ctx, input, key)) return;
     const { operation, idempotencyKey, fingerprint } = key;
     return recoverPreparedTask(this.velaClient(ctx), operation, { idempotencyKey, fingerprint }, {
@@ -680,13 +699,14 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     input: GatewaySubmitInput,
     save?: (key: GatewaySubmissionKey) => Promise<void>,
   ): Promise<{ remoteTaskId: string }> {
+    const useSdk = this.usesSdk(ctx);
     const inferredAudioKind =
       input.modality === 'audio' ? classifyAudioKind(input.modelId, input.mode) : undefined;
     const effectiveMode =
       input.modality === 'audio' && inferredAudioKind === 'speech' ? 'text-to-speech' : input.mode;
     const modelForValidation: Model =
       input.model ??
-      (input.modality === 'image' && !this.velaClient
+      (input.modality === 'image' && !useSdk
         ? await this.hydrateImageModel(ctx, input.modelId)
         : (input.modality === 'audio' && input.mode === 'text-to-audio'
             ? await this.hydrateAudioModel(ctx, input.modelId, input.mode)
@@ -709,7 +729,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
       if (hasInputs && input.parameters.images !== undefined) {
         throw new Error('Cannot combine uploaded images with parameters.images.');
       }
-      if (this.velaClient) {
+      if (useSdk) {
         resolved = input.parameters;
       } else {
         resolved = resolveGenerationParameters(
@@ -740,13 +760,13 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
         resolvedParameters: resolved,
       }));
     } else if (input.modality === 'image') {
-      ({ endpoint, payload } = buildImageSubmitRequest(input, resolved, Boolean(this.velaClient)));
+      ({ endpoint, payload } = buildImageSubmitRequest(input, resolved, useSdk));
     } else {
       endpoint = '/videos/tasks';
       payload = buildAmrVideoSubmitPayload(input, resolved);
     }
 
-    const client = this.velaClient?.(ctx);
+    const client = useSdk ? this.velaClient(ctx) : undefined;
     const idempotencyKey = ctx.idempotencyKey ?? input.jobId;
     const headers = this.submissionHeaders(input);
     const prepared = client && await prepareVelaRequest(client, endpoint, payload, { signal: ctx.signal, headers });

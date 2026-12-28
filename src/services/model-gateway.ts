@@ -13,6 +13,8 @@ import { MockModelGateway, type MockModelGatewayOptions } from './mock-model-ada
 import { OpenDesignModelGateway, type OpenDesignGatewayOptions } from './opendesign-adapter.ts';
 
 export interface GatewayCallContext {
+  /** Server-side job snapshot. Never derived from model parameters. */
+  readonly mediaSdkEnabled?: boolean;
   readonly workspaceId: string;
   readonly externalWorkspaceId?: string | null;
   readonly externalUserId?: string | null;
@@ -133,6 +135,7 @@ export interface TranscriptSegment {
 export interface PlatformModelGateway {
   readonly providerId: 'opendesign';
   readonly mode: 'opendesign' | 'mock';
+  resolveMediaSdk?(ctx: GatewayCallContext): Promise<boolean>;
   listMediaModels(ctx: GatewayCallContext, options?: { refresh?: boolean }): Promise<Model[]>;
   listLinkModels?(ctx: GatewayCallContext): Promise<LinkModelEntry[]>;
   uploadReference(
@@ -371,7 +374,7 @@ export function createPlatformModelGateway(
     | 'OPENDESIGN_ASR_URL'
     | 'OPENDESIGN_BILLING_SYNC_ENABLED'
   > &
-    Partial<Pick<AppConfig, 'OPENDESIGN_INTERNAL_API_TOKEN' | 'OPENDESIGN_VELA_SDK_ENABLED' | 'OPENDESIGN_CONSOLE_URL'>>,
+    Partial<Pick<AppConfig, 'OPENDESIGN_INTERNAL_API_TOKEN' | 'OPENDESIGN_CONSOLE_URL'>>,
   options: CreateGatewayOptions = {},
 ): PlatformModelGateway {
   if (config.MODEL_GATEWAY_MODE === 'mock') {
@@ -392,7 +395,6 @@ export function createPlatformModelGateway(
     s2sApiKey: internalToken,
     asrUrl: config.OPENDESIGN_ASR_URL,
     billingSyncEnabled: config.OPENDESIGN_BILLING_SYNC_ENABLED,
-    enableVelaPrepare: config.OPENDESIGN_VELA_SDK_ENABLED,
     consoleUrl: config.OPENDESIGN_CONSOLE_URL,
     ...options.opendesign,
   });

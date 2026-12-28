@@ -6,7 +6,7 @@ import type { VelaPrepareClient } from '../../src/services/vela-prepare.ts';
 
 const jobId = '12345678-1234-1234-1234-123456789012';
 const key = { idempotencyKey: 'attempt-3', fingerprint: 'a'.repeat(64) };
-const ctx = { workspaceId: 'workspace', idempotencyKey: key.idempotencyKey };
+const ctx = { mediaSdkEnabled: true, workspaceId: 'workspace', idempotencyKey: key.idempotencyKey };
 const image: GatewaySubmitInput = {
   jobId, modelId: 'picture', modality: 'image', mode: 'text-to-image',
   prompt: 'Sunrise', parameters: {}, inputs: [], requireSignupGrant: true,

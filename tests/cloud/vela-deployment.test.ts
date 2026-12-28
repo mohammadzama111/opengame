@@ -15,33 +15,28 @@ test('API preflight and media submission share the digest-pinned SDK layer', () 
   const dockerfile = manifest('Dockerfile.services');
   const layer = dockerfile.split(/^FROM prod-base AS media-gateway$/m)[1]?.split(/^FROM /m)[0];
   assert.ok(layer);
+  assert.doesNotMatch(layer, /OPENDESIGN_VELA_SDK_ENABLED/);
   assert.match(layer, /--mount=type=secret,id=npm_registry,env=OPENGAME_NPM_REGISTRY,required=true/);
   assert.match(layer, /sh \/install-vela-sdk\.sh/);
   assert.match(layer, /USER node\nRUN node --input-type=module .*@powerformer-internal\/vela-sdk.*\nUSER root/);
   assert.doesNotMatch(layer, /id=vela_sdk|ARG VELA_SDK_INTEGRITY/);
-  assert.match(layer, /^ARG OPENDESIGN_VELA_SDK_ENABLED=false$/m);
-  assert.match(layer, /^ENV OPENDESIGN_VELA_SDK_ENABLED=\$\{OPENDESIGN_VELA_SDK_ENABLED\}$/m);
   assert.deepEqual([...dockerfile.matchAll(/^FROM media-gateway AS (\S+)$/gm)].map(m => m[1]).sort(), ['api', 'worker-media']);
   assert.match(dockerfile, /^FROM prod-base AS worker-render$/m);
   assert.match(dockerfile, /^FROM prod-base AS catalog-sync$/m);
 });
 
-test('Compose and Kubernetes keep API and media worker on the same opt-in flag and console URL', () => {
+test('Compose and Kubernetes keep API and media worker on the same console URL without local rollout overrides', () => {
   const compose = manifest('docker-compose.services.yml');
-  assert.match(manifest('services.env.example'), /^OPENDESIGN_VELA_SDK_ENABLED=false$/m);
-  assert.match(manifest('k8s/configmap.yaml'), /^  OPENDESIGN_VELA_SDK_ENABLED: "false"$/m);
+  assert.doesNotMatch(compose + manifest('k8s/configmap.yaml') + manifest('services.env.example'), /OPENDESIGN_VELA_SDK_ENABLED/);
   for (const role of ['api', 'worker-media']) {
     const service = compose.split(`\n  ${role}:\n`)[1]?.split(/^  \S/m)[0];
     assert.ok(service);
     assert.ok(service.includes(`target: ${role}\n`));
-    assert.match(service, /^      OPENDESIGN_VELA_SDK_ENABLED: \$\{OPENDESIGN_VELA_SDK_ENABLED:-false\}$/m);
     assert.ok(service.includes('      OPENDESIGN_CONSOLE_URL: ${OPENDESIGN_CONSOLE_URL:-https://open-design.ai/cloud}\n'));
     assert.match(manifest(`k8s/${role}-deployment.yaml`),
       /- name: OPENDESIGN_CONSOLE_URL\s+valueFrom:\s+configMapKeyRef:\s+name: openmotion-config\s+key: OPENDESIGN_CONSOLE_URL\b/);
-    assert.match(manifest(`k8s/${role}-deployment.yaml`),
-      /- name: OPENDESIGN_VELA_SDK_ENABLED\s+valueFrom:\s+configMapKeyRef:\s+name: openmotion-config\s+key: OPENDESIGN_VELA_SDK_ENABLED\b/);
+    assert.doesNotMatch(manifest(`k8s/${role}-deployment.yaml`), /OPENDESIGN_VELA_SDK_ENABLED/);
   }
-  assert.equal(compose.match(/^      OPENDESIGN_VELA_SDK_ENABLED:/gm)?.length, 2);
   assert.doesNotMatch(manifest('k8s/worker-render-deployment.yaml'), /OPENDESIGN_VELA_SDK_ENABLED/);
 });
 
