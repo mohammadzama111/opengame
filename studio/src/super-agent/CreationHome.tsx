@@ -20,6 +20,8 @@ import remakeArt from './art/home-recreate.webp';
 import { ensureActiveLocaleNamespaces } from '../i18n/messages';
 import { preloadableLazyWithChunkReload } from '../utils/chunkReload';
 import type { CreationType } from './CreationTypeMenu';
+import { useGuestAction } from '../motion/useStudioDraftBoundary';
+import { hasPendingGuestStudioAutoSubmit, readPersistedStudioDrafts } from '../motion/authRecoveryStore';
 import './creationHome.css';
 
 // Only the creation home uses asset studios. The standalone Game host supplies its own home.
@@ -27,7 +29,6 @@ const HomeMediaComposer = preloadableLazyWithChunkReload(async () => {
   const [module] = await Promise.all([import('./HomeMediaComposer'), ensureActiveLocaleNamespaces(['assets'])]);
   return module;
 });
-
 
 type Starter = {
   key: string;
@@ -64,6 +65,7 @@ export function CreationHome({ active, composer, media, examples, templates, his
   composer: ReactNode;
   media?: {
     visited: Exclude<CreationType, 'agent'>[];
+    owner?: string;
     type: CreationType;
     scrollRef: RefObject<HTMLDivElement | null>;
     guest: boolean;
@@ -77,6 +79,16 @@ export function CreationHome({ active, composer, media, examples, templates, his
   onEnterMode: (mode: SuperAgentCreationModeId, designModule?: SuperAgentDesignModuleId, patch?: Partial<ModeComposerOptions>) => void;
 }) {
   const { t } = useI18n();
+  const approved = useGuestAction();
+  // A full-page login starts with an empty visit list. Reopen the approved tool
+  // and leave the one-shot claim and model checks to the existing studio form.
+  useEffect(() => {
+    if (!active || !media || media.guest || media.visited.length || !approved) return;
+    const kind = (['image', 'video', 'music'] as const).find(type => approved.startsWith(`home-${type}/`));
+    if (kind && hasPendingGuestStudioAutoSubmit(approved) && readPersistedStudioDrafts()[approved]) {
+      media.onChange(kind);
+    }
+  }, [active, approved, media]);
   const [gameTitleStart, gameTitleAccent, gameTitleEnd] = t('One sentence.\n{highlightStart}One mini-game.{highlightEnd}')
     .split(/\{highlightStart\}|\{highlightEnd\}/);
   useEffect(() => {
@@ -111,9 +123,9 @@ export function CreationHome({ active, composer, media, examples, templates, his
       <Suspense fallback={composer}>
         {(!media || media.type === 'agent') && composer}
         {media?.visited.map(kind => (
-          <Activity key={kind} mode={media.type === kind ? 'visible' : 'hidden'}>
+          <Activity key={`${media.owner}:${kind}`} mode={media.type === kind ? 'visible' : 'hidden'}>
             <HomeMediaComposer kind={kind} scrollRef={media.scrollRef} active={active && media.type === kind}
-              guest={media.guest} onChange={media.onChange} />
+              guest={media.guest} returnKey={approved} onChange={media.onChange} />
           </Activity>
         ))}
       </Suspense>

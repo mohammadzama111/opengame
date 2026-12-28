@@ -3306,7 +3306,7 @@ export function ConversationStream({
                 applyHomeExample(prompt);
               }}
               composer={landingComposer}
-              media={{ visited: visitedMedia, type: mediaMode ? creationType : 'agent', scrollRef: listRef,
+              media={{ owner: draftOwner, visited: visitedMedia, type: mediaMode ? creationType : 'agent', scrollRef: listRef,
                 guest: cloudGuest, onChange: changeCreationType }}
               examples={isHomeComposer && showPromptStarters && (
                 <div className="om-sa-prompt-starters" role="group" aria-label={t('Quick start prompts')} data-composer-source>

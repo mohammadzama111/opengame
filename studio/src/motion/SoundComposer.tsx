@@ -305,7 +305,7 @@ export function SoundComposer({
       return;
     }
     if (signInInFlightRef.current || busy) return;
-    savePersistedStudioDraft(soundDraftKey, draft);
+    savePersistedStudioDraft(soundDraftKey, home && modelId ? { ...draft, model: modelId } : draft);
     const hookId = 'studio_generate';
     const entryId = tracking.newTrackingId();
     const modality = 'audio';
