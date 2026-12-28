@@ -155,6 +155,11 @@ describe('Studio UI layout regressions', () => {
     expect(narrowDockBlock?.[1]).toContain('width: 100%;');
   });
 
+  it('places the Skills action below the faded card row (OPEND-9720)', () => {
+    const css = readStudioCss('./sceneDiscovery.css');
+    expect(css).toMatch(/\.om-explore-skills-preview \.om-explore-grid-teaser \+ \.om-explore-grid-action\s*\{[^}]*grid-row: 2;/);
+  });
+
   it('compensates the Explore arcade hero height when the campaign banner is mounted inside .om-app-shell (#986)', () => {
     const heroCss = readStudioCss('./ExploreYearEndArcadeHero.module.css');
     expect(heroCss).toContain(':global(.om-app-shell:has(> [data-bf-top-banner="true"])) .hero');
