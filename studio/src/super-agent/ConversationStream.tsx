@@ -168,6 +168,7 @@ import { CreationHome } from './CreationHome';
 import { getCachedCloudDisklessMode, useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { saveGuestSendDraft, takeGuestSendDraft } from '../utils/guestSendDraftSession';
 import { guestAttachments, hasGuestDraft, useGuestDraftOnPageHide, type GuestSendDraft } from './guestSendDraft';
+import { useAccountSummary } from '../motion/AccountSettings';
 import { getPrivateSwrIdentity } from '../motion/swrCache';
 import { startAccountLogin } from '../motion/accountLogin';
 import { currentReturnToPath } from '../motion/authRecoveryStore';
@@ -1345,7 +1346,7 @@ export function ConversationStream({
     ...(activeMode || gameTemplate ? { modeOptions } : {}),
     ...(appliedMoneyDefaultPortraitRef.current ? { appliedMoneyDefaultPortrait: true } : {}),
   });
-  useGuestDraftOnPageHide(active && cloudGuest && !chat, getGuestDraft, cloneUrl);
+  useGuestDraftOnPageHide(active && cloudGuest && !chat, getGuestDraft, cloneUrl, draftOwner);
   const guestDraftIdentity = JSON.stringify([effectiveScopeKey, text, activeMode?.id, guestResources.map(resourceKey), modeOptions.gameTemplate?.id, starterTemplate?.id, cloneUrl]);
   const guestDraftIdentityRef = useRef(guestDraftIdentity);
   guestDraftIdentityRef.current = guestDraftIdentity;
@@ -1641,10 +1642,14 @@ export function ConversationStream({
   // Authentication only restores the draft. The next Send must be an explicit user action.
   // A hosted redirect can mount before the account summary arrives. Wait for the owner
   // reset before consuming the draft. A confirmed guest can also return after cancellation.
+  const { account: liveAccount } = useAccountSummary({ eager: false, enabled: false });
+  const liveScope = !liveAccount && !cloudGuest ? null
+    : liveAccount?.state === 'signed-in' && liveAccount.userId && liveAccount.activeWorkspace?.id
+      ? `${liveAccount.userId}:${liveAccount.activeWorkspace.id}` : '';
   const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
   useEffect(() => {
     if (!active || awaitingCloudIdentity || isInstantPreviewMode) return;
-    const saved = takeGuestSendDraft();
+    const saved = takeGuestSendDraft(liveScope);
     if (!saved) return;
     // A prompt or template handed to this composer now is newer than the one saved before signing in.
     // On in-place sign-in, preserve the live editor (including inline mentions and undo history) rather than
@@ -1652,6 +1657,7 @@ export function ConversationStream({
     const liveSnap = composerRef.current?.getSnapshot();
     const hasLiveDraft = Boolean(
       text.trim() || liveSnap?.text.trim() || liveSnap?.mentions.length || attachmentsRef.current.length || modeOptionsRef.current.gameTemplate
+      || editedOptionKeys.current.size
       || selectedStarterId || (activeMode?.id === 'design' && designReferenceUrl(modeOptionsRef.current)),
     );
     if (chat?.messages.length || draftSeed || gameTemplateSeed || (saved.instantHandoffRestore !== true && (hasLiveDraft || (gameDraftReady && hasDraft)))) return;
@@ -1665,7 +1671,7 @@ export function ConversationStream({
       }, { viewKey: `guest_draft_resumed:${restoredWorkId ?? saved.modeId ?? 'default'}`, studio: picked ? 'game' : routeCtx.studio });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- embedded sign-in changes guest state without remounting
-  }, [active, cloudGuest, awaitingCloudIdentity, gameDraftReady, isInstantPreviewMode]);
+  }, [active, cloudGuest, awaitingCloudIdentity, gameDraftReady, isInstantPreviewMode, liveScope, effectiveScopeKey]);
 
   const isExplicitProjectTemplate = (item: SuperAgentResourceAttachment) =>
     item.kind === 'design-template' || item.kind === 'motion-template';

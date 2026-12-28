@@ -1,3 +1,4 @@
+import { PENDING_DRAFT_TTL_MS } from '../../../shared/draft-carry';
 import { GUEST_STUDIO_AUTOSUBMIT_KEY, STUDIO_DRAFTS_STORAGE_KEY, revokeStudioIntent, studioSessionStorage } from './studioDraftSession';
 import { localizedModelHubRedirect, parseLocalizedModelHubPath } from '../../../shared/localized-model-hub';
 import { studioPathname, studioHref } from '../utils/publicBase';
@@ -8,7 +9,7 @@ export { STUDIO_DRAFTS_STORAGE_KEY };
 export const HAD_AUTH_SESSION_KEY = 'openmotion.auth.had-session.v1';
 export const AUTH_RECOVERY_EVENT = 'motion:auth-recovery';
 export const AUTH_PENDING_DRAFT_CHANGED_EVENT = 'motion:auth-pending-draft-changed';
-export const PENDING_DRAFT_TTL_MS = 30 * 60_000;
+export { PENDING_DRAFT_TTL_MS };
 
 function notifyAuthPendingDraftChanged(): void {
   if (typeof window === 'undefined') return;

@@ -20,6 +20,8 @@ const DRAFT_CARRY_VERSION = 1;
 /** Upper bound for the encoded fragment value (base64url characters). */
 export const DRAFT_CARRY_MAX_BYTES = 32 * 1024;
 
+// Match the OIDC restart window (OIDC_RESTART_TTL_SEC), including a retry after the initial transaction expires.
+export const PENDING_DRAFT_TTL_MS = 30 * 60_000;
 export const CARRY_PENDING_DRAFT_KEY = 'openmotion.auth.pending-draft.v1';
 export const CARRY_GUEST_SEND_DRAFT_KEY = 'om:sa-guest-send-draft';
 export const STUDIO_DRAFT_OWNER_KEY = 'om:studio-draft-owner';
@@ -168,7 +170,10 @@ export const DRAFT_CARRY_COLLECTOR_SOURCE = `function collectOgCarry(win, option
     try {
       win.sessionStorage.removeItem(guestKey);
       var draft = JSON.parse(guest);
-      if (matchesAccount && (draft.logoutRevision || null) === revision) {
+      // A first visit can lack a cached scope. Only the verified handoff can supply it in that case.
+      var guestScope = opts.expectedScope || scope;
+      if (matchesAccount && guestScope && (draft.logoutRevision || null) === revision) {
+        if (!scope) draft.sourceScope = guestScope;
         delete draft.logoutRevision;
         add(guestKey, JSON.stringify(draft));
       }

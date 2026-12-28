@@ -1,6 +1,6 @@
-import { useEffect, useEffectEvent } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { getPrivateAccountLeaveEpoch } from '../motion/swrCache';
-import { guestLogoutRevision, saveGuestSendDraft } from '../utils/guestSendDraftSession';
+import { discardGuestSendDraft, guestLogoutRevision, saveGuestSendDraft } from '../utils/guestSendDraftSession';
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { motionSkills } from '../motion/skillCatalog';
 import type { GuestDraftRestorePayload } from './instantStarterComposer';
@@ -14,12 +14,41 @@ export type GuestSendDraft = GuestDraftRestorePayload<MotionGallerySelection> & 
 
 export function hasGuestDraft(draft: GuestSendDraft, cloneUrl: string) {
   return Boolean(draft.text.trim() || draft.attachments?.length || draft.gameTemplate || draft.templateAttachment
-    || draft.projectStarterId || draft.motionGallery || cloneUrl);
+    || draft.projectStarterId || draft.motionGallery || cloneUrl
+    || draft.modeOptions?.explicitOptionKeys?.some(key => key !== 'mode' && key !== 'codingWorkdir'));
+}
+
+// A suspended tab can miss both the initial sign-in and the subsequent logout. Reuse the
+// workspace's owner reset for the live editor and all parked drafts, even if only B is observed.
+export function useComposerDraftOwner(cloud: boolean) {
+  const leaveEpoch = getPrivateAccountLeaveEpoch();
+  const [epoch, setEpoch] = useState(0);
+  useEffect(() => {
+    if (!cloud) return;
+    let revision = guestLogoutRevision();
+    const reconcile = () => {
+      const next = guestLogoutRevision();
+      if (next === revision) return;
+      revision = next;
+      discardGuestSendDraft();
+      setEpoch(value => value + 1);
+    };
+    window.addEventListener('pageshow', reconcile);
+    window.addEventListener('storage', reconcile);
+    document.addEventListener('visibilitychange', reconcile);
+    return () => {
+      window.removeEventListener('pageshow', reconcile);
+      window.removeEventListener('storage', reconcile);
+      document.removeEventListener('visibilitychange', reconcile);
+    };
+  }, [cloud, leaveEpoch]);
+  // Hydration and balance refreshes preserve the editor. Leaving a verified account retires it.
+  return cloud ? `cloud:${leaveEpoch}:${epoch}` : 'local';
 }
 
 // Sidebar sign-in and full-page fallbacks can leave without invoking the composer's Send handler.
 // In-place sign-in keeps the live editor. A redirect started by Send already has a richer backup.
-export function useGuestDraftOnPageHide(enabled: boolean, getDraft: () => GuestSendDraft, cloneUrl: string) {
+export function useGuestDraftOnPageHide(enabled: boolean, getDraft: () => GuestSendDraft, cloneUrl: string, draftOwner?: string) {
   const leaveEpoch = getPrivateAccountLeaveEpoch();
   const save = useEffectEvent(() => {
     if (!enabled || leaveEpoch !== getPrivateAccountLeaveEpoch()) return;
@@ -40,7 +69,7 @@ export function useGuestDraftOnPageHide(enabled: boolean, getDraft: () => GuestS
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', show);
     };
-  }, [enabled, leaveEpoch]);
+  }, [enabled, leaveEpoch, draftOwner]);
 }
 
 // Carry public catalog chips only. Private assets, files and project references stay on their original host.

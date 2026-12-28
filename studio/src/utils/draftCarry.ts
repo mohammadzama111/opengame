@@ -7,6 +7,7 @@ import {
   CARRY_PRIVATE_SCOPE_KEY,
   CARRY_STUDIO_DRAFTS_KEY,
   STUDIO_LOGOUT_REVISION,
+  PENDING_DRAFT_TTL_MS,
   DRAFT_CARRY_EXPECTED_KEY,
   DRAFT_CARRY_EXPECTED_TTL_MS,
   decodeDraftCarry,
@@ -15,7 +16,6 @@ import {
   type DraftCarryArea,
 } from '../../../shared/draft-carry';
 import { bindStudioStorage } from '../motion/studioDraftSession';
-import { PENDING_DRAFT_TTL_MS } from '../motion/authRecoveryStore';
 import { safeLocalStorage, safeSessionStorage } from './safeStorage';
 
 /**
@@ -146,6 +146,7 @@ interface MergeContext {
   readonly now: number;
   readonly existing: string | null;
   readonly localStorage: Storage | null;
+  readonly sourceScope?: string;
 }
 
 /** The value to store for a carried key, or null to leave this host's value alone. */
@@ -158,9 +159,16 @@ function mergeValue(key: string, carried: string, context: MergeContext): string
       const carriedAt = savedAt(draft);
       if (typeof draft.idempotencyKey !== 'string' || carriedAt === null || now - carriedAt > PENDING_DRAFT_TTL_MS) return null;
     } else {
-      if (typeof draft.text !== 'string') return null;
-      // Logout revisions are origin-local. Bind the imported backup at write time.
-      draft.logoutRevision = context.localStorage?.getItem(STUDIO_LOGOUT_REVISION) ?? null;
+      if (typeof draft.text !== 'string' || !context.localStorage) return null;
+      const source = context.sourceScope ?? draft.sourceScope;
+      if (typeof source !== 'string' || !/^[^:\s]+:[^:\s]+$/.test(source)) return null;
+      if (draft.sourceScope !== undefined && draft.sourceScope !== source) return null;
+      // The destination may have switched users while the fragment was in transit. A cold
+      // destination must still confirm the source against its live account before display.
+      const currentScope = context.localStorage.getItem(CARRY_PRIVATE_SCOPE_KEY);
+      if (currentScope !== null && currentScope !== source) return null;
+      draft.sourceScope = source;
+      draft.logoutRevision = context.localStorage.getItem(STUDIO_LOGOUT_REVISION);
     }
     const current = parseRecord(existing);
     if (current) {
@@ -269,7 +277,10 @@ export function applyDraftCarry(options: ApplyDraftCarryOptions = {}): DraftCarr
           }
           bindStudioStorage(storage, areas.localStorage, owner);
         }
-        const next = storage ? mergeValue(key, carried, { base, now, existing: storage.getItem(key), localStorage: areas.localStorage }) : null;
+        const next = storage ? mergeValue(key, carried, {
+          base, now, existing: storage.getItem(key), localStorage: areas.localStorage,
+          sourceScope: payload.drafts[CARRY_PRIVATE_SCOPE_KEY],
+        }) : null;
         if (storage && next !== null) {
           storage.setItem(key, next);
           written.push(key);

@@ -348,7 +348,7 @@ it('recovers and displays templates when cold-start account summary hydrates cac
 });
 
 it.each(['', '/studio'].flatMap(prefix =>
-  (['send', 'interrupted', 'sidebar', 'popup', 'redirect'] as const).map(flow => ({ prefix, flow })),
+  (['send', 'interrupted', 'sidebar', 'popup', 'redirect', 'frozen'] as const).map(flow => ({ prefix, flow })),
 ))('preserves the guest template and text through $flow sign-in on $prefix/design', async ({ prefix, flow }) => {
   const text = 'Keep my logo.';
   const interrupted = flow === 'interrupted';
@@ -420,6 +420,35 @@ it.each(['', '/studio'].flatMap(prefix =>
     expect(chip()).toBe('Soft');
     const before = text;
     expect(editor().textContent).toBe(before);
+    if (flow === 'frozen') {
+      document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true, persisted: true }));
+      expect(readStorage('session', 'om:sa-guest-send-draft')).toContain(text);
+      // The frozen tab misses A signing in, signing out and B signing in.
+      const revision = 'om:studio-logout-revision';
+      const previous = readStorage('local', revision);
+      try {
+        writeStorage('local', revision, 'logout-while-frozen');
+        writeStorage('local', 'om:swr:v1:private-scope', 'second:workspace');
+        await act(async () => {
+          document.body.dispatchEvent(new PageTransitionEvent('pageshow', { bubbles: true, persisted: true }));
+        });
+        expect.soft(editor().textContent).toBe('');
+        expect.soft(chip()).toBeUndefined();
+        expect(readStorage('session', 'om:sa-guest-send-draft')).toBeNull();
+        await act(async () => {
+          userId = 'second';
+          setCloudAuthHint('authenticated');
+          setPrivateSwrIdentity({ userId, workspaceId: 'workspace' });
+        });
+        await render();
+        expect(editor().textContent).toBe('');
+        expect(chip()).toBeUndefined();
+        expect(submissions).toEqual([]);
+      } finally {
+        writeStorage('local', revision, previous);
+      }
+      return;
+    }
     if (flow === 'send' || interrupted) {
       await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.click());
       modal.mock.calls[0][0].onBeforeAuthRedirect();

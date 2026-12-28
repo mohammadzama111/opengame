@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { takeGuestSendDraft } from './guestSendDraftSession';
+import { installPublicBaseRouting } from './publicBase';
+import { claimGuestSendDraft, discardGuestSendDraft, takeGuestSendDraft } from './guestSendDraftSession';
 import entrySource from '../startStudio.ts?raw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createPublicBase, renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
@@ -119,6 +120,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  discardGuestSendDraft();
   document.head.querySelectorAll('meta[name="od-public-base"], meta[name="od-disable-draft-carry"]').forEach(node => node.remove());
   resetPublicBaseCache();
   window.history.replaceState(null, '', originalUrl);
@@ -159,7 +161,7 @@ describe('draft carry collector', () => {
       },
     }));
     host.sessionStorage.setItem(GUEST, JSON.stringify(guestDraft({ modeOptions: { webReferenceUrl: 'blob:https://apps.example/123' } })));
-    const payload = decodeDraftCarry(collectDraftCarry(host).value)!;
+    const payload = decodeDraftCarry(collectDraftCarry(host, { expectedScope: ACCOUNT }).value)!;
     const studio = JSON.parse(payload.drafts[STUDIO]!);
     expect(studio['image:default'].references).toEqual([{ reference: { assetId: 'asset-1', versionId: 'version-1' }, name: 'koi.png' }]);
     expect(studio['image:default']).not.toHaveProperty('preview');
@@ -239,7 +241,7 @@ describe('draft carry write-back on the merged host', () => {
     expect(local().getItem(CONVERSATION_B)).toBe('Add captions');
     expect(local().getItem('unrelated.preference')).toBeNull();
     expect(readPersistedStudioDrafts()).toEqual(studioDrafts());
-    expect(JSON.parse(session().getItem(GUEST)!)).toEqual(guestDraft({ logoutRevision: null }));
+    expect(JSON.parse(session().getItem(GUEST)!)).toEqual(guestDraft({ logoutRevision: null, sourceScope: ACCOUNT }));
 
     const pending = readAuthPendingDraft(NOW)!;
     expect(pending).toMatchObject({ returnTo: '/explore?tab=video', idempotencyKey: 'idem-old-host', homeDraftSnapshot: 'Snapshot of the home draft', savedAt: NOW - 5 * 60_000 });
@@ -380,6 +382,7 @@ describe('draft carry write-back on the merged host', () => {
 
     addMeta();
     const host = oldHost();
+    host.localStorage.setItem(SCOPE, ACCOUNT);
     host.sessionStorage.setItem(PENDING, JSON.stringify(pendingDraft({ returnTo: '//evil.example/x' })));
     host.sessionStorage.setItem(GUEST, JSON.stringify(guestDraft({ returnTo: 'https://apps.example.test/studios/game' })));
     land(`/studio/explore#og_carry=${collectDraftCarry(host).value}`);
@@ -468,6 +471,8 @@ it.each([
 ])('binds a guest return to the receiving origin once (source %s, destination %s)', (source, destination) => {
   addMeta();
   const host = oldHost();
+  host.localStorage.setItem(SCOPE, ACCOUNT);
+  local().setItem(SCOPE, ACCOUNT);
   const revision = 'om:studio-logout-revision';
   if (source) host.localStorage.setItem(revision, source);
   if (destination) local().setItem(revision, destination);
@@ -491,9 +496,74 @@ it('discards a guest draft when the source logged out during the redirect', () =
 it('rejects a guest draft if the destination logged out after the carry was written', () => {
   addMeta();
   const host = oldHost();
+  host.localStorage.setItem(SCOPE, ACCOUNT);
+  local().setItem(SCOPE, ACCOUNT);
   host.sessionStorage.setItem(GUEST, JSON.stringify(guestDraft({ savedAt: Date.now() })));
   land('/studio/studios/game' + draftCarryFragment(collectDraftCarry(host)));
   expect(applyDraftCarry({ now: NOW }).written).toContain(GUEST);
   local().setItem('om:studio-logout-revision', 'changed');
   expect(takeGuestSendDraft()).toBeNull();
+});
+
+const designDraft = () => guestDraft({
+  modeId: 'design', returnTo: '/design', text: 'Guest brief', savedAt: Date.now(),
+  attachments: [{ kind: 'design-template', id: 'soft', title: 'Soft' }],
+});
+
+it.each(['account', 'workspace', 'unknown source', 'missing storage', 'after claim'])(
+  'rejects a guest handoff when ownership changes or cannot be established (%s)', boundary => {
+    addMeta();
+    const host = oldHost();
+    if (boundary !== 'unknown source') host.localStorage.setItem(SCOPE, ACCOUNT);
+    host.sessionStorage.setItem(GUEST, JSON.stringify(designDraft()));
+    host.localStorage.setItem(HOME, 'Separate public draft');
+    local().setItem(SCOPE, ACCOUNT);
+    land('/studio/design' + draftCarryFragment(collectDraftCarry(host)));
+    if (boundary === 'account' || boundary === 'workspace') {
+      local().setItem('om:studio-logout-revision', 'new-revision');
+      local().setItem(SCOPE, boundary === 'account' ? 'user-2:workspace-1' : 'user-1:workspace-2');
+    }
+    const result = applyDraftCarry({ now: NOW, ...(boundary === 'missing storage' ? { localStorage: null } : {}) });
+    expect(result.status).toBe('applied');
+    if (boundary !== 'after claim') expect.soft(result.written).not.toContain(GUEST);
+    else expect(result.written).toContain(GUEST);
+    claimGuestSendDraft();
+    if (boundary === 'after claim') local().setItem(SCOPE, 'user-2:workspace-1');
+    expect(takeGuestSendDraft()).toBeNull();
+    expect(session().getItem(GUEST)).toBeNull();
+  },
+);
+
+it.each([true, false])('restores the same account after /studio/design is canonicalized (cached source %s)', cached => {
+  addMeta();
+  const host = oldHost();
+  if (cached) host.localStorage.setItem(SCOPE, ACCOUNT);
+  local().setItem(SCOPE, ACCOUNT);
+  const draft = designDraft();
+  host.sessionStorage.setItem(GUEST, JSON.stringify(draft));
+  land('/studio/design' + draftCarryFragment(collectDraftCarry(host, { expectedScope: ACCOUNT })));
+  const restore = installPublicBaseRouting();
+  try {
+    expect(applyDraftCarry({ now: NOW }).written).toContain(GUEST);
+    expect(location.pathname).toBe('/studio/design/');
+    expect(location.hash).toBe('');
+    claimGuestSendDraft();
+    expect(takeGuestSendDraft()).toMatchObject(draft);
+    expect(takeGuestSendDraft()).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+it.each([ACCOUNT, 'user-2:workspace-1'])('waits for the live account before exposing a carried draft to %s', liveScope => {
+  addMeta();
+  const host = oldHost();
+  host.sessionStorage.setItem(GUEST, JSON.stringify(designDraft()));
+  land('/studio/design' + draftCarryFragment(collectDraftCarry(host, { expectedScope: ACCOUNT })));
+  expect(applyDraftCarry({ now: NOW }).written).toContain(GUEST);
+  claimGuestSendDraft();
+  expect(takeGuestSendDraft(null)).toBeNull();
+  local().setItem(SCOPE, ACCOUNT);
+  expect(takeGuestSendDraft(liveScope)?.text).toBe(liveScope === ACCOUNT ? 'Guest brief' : undefined);
+  expect(takeGuestSendDraft(ACCOUNT)).toBeNull();
 });

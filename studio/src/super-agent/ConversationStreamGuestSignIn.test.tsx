@@ -4,6 +4,8 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { PENDING_DRAFT_TTL_MS } from '../../../shared/draft-carry';
+import { DEFAULT_MODE_COMPOSER_OPTIONS } from './ModeComposerControls';
 import { guestAttachments } from './guestSendDraft';
 import { claimGuestSendDraft, guestLogoutRevision, saveGuestSendDraft, takeGuestSendDraft } from '../utils/guestSendDraftSession';
 import { setPrivateSwrIdentity } from '../motion/swrCache';
@@ -213,6 +215,79 @@ it.each(['in place', 'full page'])('keeps explicit Motion settings and waits for
       expect.objectContaining({ optionKey: 'motionDuration', source: 'explicit', label: '30s' }),
     ]),
   }));
+});
+
+it('restores only explicitly selected Motion parameters when the prompt is empty', async () => {
+  const guest = render(undefined, undefined, { mode: 'motion', key: 1 });
+  await flush();
+  const leave = () => document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
+  leave();
+  expect(readStorage('session', DRAFT_KEY)).toBeNull();
+  const toggle = () => container!.querySelector<HTMLButtonElement>('.om-sa-mode-param-trigger')!.click();
+  act(toggle);
+  for (const label of ['9:16', '30s']) {
+    const option = [...document.querySelectorAll<HTMLButtonElement>('.om-sa-motion-settings .om-sa-popover-pill')]
+      .find(button => button.textContent === label)!;
+    act(() => option.click());
+  }
+  act(toggle);
+  leave();
+  expect(guest.onSend).not.toHaveBeenCalled();
+  expect(JSON.parse(readStorage('session', DRAFT_KEY)!)).toMatchObject({
+    text: '', modeOptions: { motionAspect: '9:16', motionDuration: '30s' },
+  });
+  cloudState.guest = false;
+  const signedIn = render(undefined, undefined, { ...signedInSelection, mode: 'motion', key: 2 });
+  await flush();
+  act(toggle);
+  const selected = document.querySelectorAll('.om-sa-motion-settings .om-sa-popover-pill[aria-pressed="true"]');
+  expect([...selected].map(option => option.textContent)).toEqual(['9:16', '30s', '30fps']);
+  expect(container!.querySelector('.om-sa-composer-editor')?.textContent).toBe('');
+  expect(signedIn.onSend).not.toHaveBeenCalled();
+});
+
+it.each([10, 20, 29.99])('restores a Send draft after a %s minute sign-in retry without submitting', async minutes => {
+  const prompt = 'Wait for my approval';
+  const guest = render(prompt, undefined, { mode: null });
+  await flush();
+  await act(async () => sendButton()!.click());
+  expect(guest.onSend).not.toHaveBeenCalled();
+  const saved = JSON.parse(readStorage('session', DRAFT_KEY)!);
+  expect(saved.text).toBe(prompt);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(saved.savedAt + minutes * 60_000);
+  try {
+    cloudState.guest = false;
+    const signedIn = render(undefined, undefined, { ...signedInSelection, mode: null });
+    await flush();
+    expect(container!.querySelector('.om-sa-composer-editor')?.textContent).toBe(prompt);
+    expect(signedIn.onSend).not.toHaveBeenCalled();
+    expect(takeGuestSendDraft()).toBeNull();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('keeps a valid backup for its original route through an unrelated composer mount', async () => {
+  const original = location.href;
+  try {
+    history.replaceState(null, '', '/design?view=one#draft');
+    saveGuestSendDraft({ text: 'My design' });
+    history.replaceState(null, '', '/motion?view=one#draft');
+    const other = render(undefined, undefined, { mode: 'motion' });
+    await flush();
+    expect(container!.textContent).not.toContain('My design');
+    expect(readStorage('session', DRAFT_KEY)).toContain('My design');
+    expect(other.onSend).not.toHaveBeenCalled();
+    history.replaceState(null, '', '/design/?view=two#draft');
+    expect(takeGuestSendDraft()).toBeNull();
+    history.replaceState(null, '', '/design/?view=one#other');
+    expect(takeGuestSendDraft()).toBeNull();
+    history.replaceState(null, '', '/design/?view=one#draft');
+    expect(takeGuestSendDraft()?.text).toBe('My design');
+    expect(takeGuestSendDraft()).toBeNull();
+  } finally {
+    history.replaceState(null, '', original);
+  }
 });
 
 it('preserves a newer edit when a valid pagehide backup arrives late', async () => {
@@ -589,19 +664,23 @@ it('discards an expired sign-in backup without restoring or sending it', async (
   expect(readStorage('session', DRAFT_KEY)).toBeNull();
 });
 
-it('discards a redirect draft on a different route', async () => {
+it('holds a valid redirect draft for its own route without exposing it elsewhere', async () => {
   sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
     text: 'Route-specific prompt', example: false, gameTemplate: null,
-    modeId: 'game', returnTo: '/studios/game', savedAt: Date.now(),
+    modeId: 'game', returnTo: '/studios/game', savedAt: Date.now(), logoutRevision: guestLogoutRevision(),
   }));
   history.replaceState(null, '', '/agent');
   try {
     cloudState.guest = false;
     const { onSend } = render();
     await flush();
-    expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(readStorage('session', DRAFT_KEY)).toContain('Route-specific prompt');
     expect(container!.textContent).not.toContain('Route-specific prompt');
     expect(onSend).not.toHaveBeenCalled();
+    history.replaceState(null, '', '/studios/game');
+    expect(takeGuestSendDraft()?.text).toBe('Route-specific prompt');
+    expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(takeGuestSendDraft()).toBeNull();
   } finally {
     history.replaceState(null, '', '/');
   }
@@ -664,7 +743,7 @@ it.each(['sign-out', 'switch', 'other route', 'expired', 'future', 'missing time
   boundary => {
     const original = location.href;
     const now = Date.now();
-    const savedAt = boundary === 'expired' ? now - 10 * 60_000
+    const savedAt = boundary === 'expired' ? now - PENDING_DRAFT_TTL_MS
       : boundary === 'future' ? now + 60_000 : boundary === 'missing time' ? undefined : now;
     try {
       setPrivateSwrIdentity(null);
@@ -673,8 +752,10 @@ it.each(['sign-out', 'switch', 'other route', 'expired', 'future', 'missing time
         text: 'My draft', returnTo: '/design', savedAt, logoutRevision: guestLogoutRevision(),
       }));
       claimGuestSendDraft();
-      expect(readStorage('session', DRAFT_KEY)).toBeNull();
+      if (boundary === 'other route') expect(readStorage('session', DRAFT_KEY)).toContain('My draft');
+      else expect(readStorage('session', DRAFT_KEY)).toBeNull();
       setPrivateSwrIdentity({ userId: 'first' });
+      expect(readStorage('session', DRAFT_KEY)).toBeNull();
       if (boundary === 'sign-out') dispatchCloudSignOutAccountChanged();
       if (boundary === 'switch') setPrivateSwrIdentity({ userId: 'second' });
       history.replaceState(null, '', '/design');
@@ -699,6 +780,12 @@ it('restores public catalog chips without private references and cancels only th
   expect(takeGuestSendDraft()).toMatchObject({ text: 'Landing prompt', attachments: [template, skill] });
   expect(attachments[0]).not.toHaveProperty('filePath');
   expect(takeGuestSendDraft()).toBeNull();
+});
+
+it('keeps private working directories out of a guest backup', () => {
+  saveGuestSendDraft({ text: 'Review the layout', modeOptions: { ...DEFAULT_MODE_COMPOSER_OPTIONS, codingWorkdir: '/private/project' } });
+  expect(readStorage('session', DRAFT_KEY)).not.toContain('/private/project');
+  expect(takeGuestSendDraft()?.text).toBe('Review the layout');
 });
 
 it('restores only public Motion skills using catalog metadata', () => {

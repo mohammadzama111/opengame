@@ -1,4 +1,6 @@
-import { CARRY_GUEST_SEND_DRAFT_KEY as GUEST_SEND_DRAFT_KEY, STUDIO_LOGOUT_REVISION } from '../../../shared/draft-carry';
+import {
+  CARRY_GUEST_SEND_DRAFT_KEY as GUEST_SEND_DRAFT_KEY, CARRY_PRIVATE_SCOPE_KEY, PENDING_DRAFT_TTL_MS, STUDIO_LOGOUT_REVISION,
+} from '../../../shared/draft-carry';
 import { readStorage, storageLifetime, writeStorage } from '../gameHostBoundary/storage';
 import { currentReturnToPath, matchesAuthReturnPath } from '../motion/authRecoveryStore';
 import type { GuestSendDraft } from '../super-agent/guestSendDraft';
@@ -9,9 +11,9 @@ export type GuestDraftReturn = Partial<GuestSendDraft> & {
   returnTo: string;
   savedAt: number;
   logoutRevision?: string | null;
+  sourceScope?: string;
 };
 
-const RETURN_TTL_MS = 10 * 60_000;
 let pendingReturn: GuestDraftReturn | null = null;
 
 export function guestLogoutRevision() {
@@ -24,9 +26,11 @@ export function guestLogoutRevision() {
 }
 
 // Call immediately before redirecting. The cancellation callback only removes this exact backup.
-export function saveGuestSendDraft<T extends { text: string }>(draft: T, options?: { onlyIfEmpty: boolean }) {
+export function saveGuestSendDraft(draft: Partial<GuestSendDraft> & { text: string }, options?: { onlyIfEmpty: boolean }) {
   const serialized = JSON.stringify({
-    ...draft, savedAt: Date.now(), returnTo: currentReturnToPath(), logoutRevision: guestLogoutRevision(),
+    ...draft,
+    ...(draft.modeOptions?.codingWorkdir ? { modeOptions: { ...draft.modeOptions, codingWorkdir: '' } } : {}),
+    savedAt: Date.now(), returnTo: currentReturnToPath(), logoutRevision: guestLogoutRevision(),
   });
   try {
     if (options?.onlyIfEmpty && readStorage('session', GUEST_SEND_DRAFT_KEY) !== null) return;
@@ -44,32 +48,70 @@ export function saveGuestSendDraft<T extends { text: string }>(draft: T, options
   };
 }
 
+function matchesGuestRoute(returnTo: string): boolean {
+  if (matchesAuthReturnPath(returnTo)) return true;
+  // Public routing can append a single trailing slash when removing the carry fragment.
+  const path = returnTo.split(/[?#]/, 1)[0];
+  if (path.length < 2 || path.startsWith('//')) return false;
+  const alternate = path.endsWith('/') ? path.slice(0, -1) : path + '/';
+  return matchesAuthReturnPath(alternate + returnTo.slice(path.length));
+}
+
 function validReturn(draft: GuestDraftReturn | null): draft is GuestDraftReturn {
   if (!draft || typeof draft.text !== 'string' || !Number.isFinite(draft.savedAt)) return false;
   const age = Date.now() - draft.savedAt;
-  return age >= 0 && age < RETURN_TTL_MS && typeof draft.returnTo === 'string'
-    && draft.returnTo.startsWith('/') && matchesAuthReturnPath(draft.returnTo)
+  return age >= 0 && age < PENDING_DRAFT_TTL_MS && typeof draft.returnTo === 'string'
+    && draft.returnTo.startsWith('/') && !draft.returnTo.startsWith('//')
     && (draft.logoutRevision ?? null) === guestLogoutRevision();
 }
 
-// Consume the session entry before validation, even on the wrong route or an invalid return.
-export function takeGuestSendDraft(): GuestDraftReturn | null {
-  const claimed = pendingReturn;
-  pendingReturn = null;
+// Claim once before lazy routes mount. An unrelated composer cannot consume another page's draft.
+export function claimGuestSendDraft(signingIn = false) {
   try {
     const raw = readStorage('session', GUEST_SEND_DRAFT_KEY);
+    if (raw !== null) pendingReturn = null;
+    const draft = raw === null ? pendingReturn : JSON.parse(raw) as GuestDraftReturn;
+    if (!validReturn(draft)) {
+      if (raw !== null) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
+      pendingReturn = null;
+      return;
+    }
+    if (!matchesGuestRoute(draft.returnTo)) {
+      // Keep a different page's backup across reloads. A login elsewhere cannot establish
+      // ownership of an anonymous draft from an interrupted sign-in.
+      if (signingIn && !draft.sourceScope) discardGuestSendDraft();
+      return;
+    }
     if (raw !== null) writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
-    const draft = raw === null ? claimed : JSON.parse(raw) as GuestDraftReturn;
-    return validReturn(draft) ? draft : null;
+    pendingReturn = draft;
   } catch {
-    // fail-open: discard unreadable backups and continue with an empty composer.
-    return null;
+    // fail-open: ignore an unreadable backup without interrupting account setup.
+    discardGuestSendDraft();
   }
 }
 
-// The first document must claim the return before any lazy studio route mounts.
-export function claimGuestSendDraft() {
-  pendingReturn = takeGuestSendDraft();
+export function takeGuestSendDraft(liveScope?: string | null): GuestDraftReturn | null {
+  claimGuestSendDraft();
+  const draft = pendingReturn;
+  if (!draft) return null;
+  if (draft.sourceScope !== undefined) {
+    try {
+      const current = readStorage('local', CARRY_PRIVATE_SCOPE_KEY);
+      // A cold shell may still be fetching the account. A mismatched owner is never pending.
+      if (liveScope === null && (!current || current === draft.sourceScope)) return null;
+      if (!current || current !== draft.sourceScope || (liveScope !== undefined && liveScope !== current)) {
+        pendingReturn = null;
+        return null;
+      }
+    } catch {
+      // fail-open: the editor remains empty if the destination account cannot be verified.
+      pendingReturn = null;
+      return null;
+    }
+  }
+  if (!matchesGuestRoute(draft.returnTo)) return null;
+  pendingReturn = null;
+  return draft;
 }
 
 export function discardGuestSendDraft() {
@@ -81,5 +123,5 @@ export function discardGuestSendDraft() {
 
 subscribePrivateStorageInvalidation(leavingAccount => {
   if (leavingAccount) discardGuestSendDraft();
-  else claimGuestSendDraft();
+  else claimGuestSendDraft(true);
 });
