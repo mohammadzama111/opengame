@@ -121,6 +121,7 @@ export function resolvePreloadLocaleNamespaces(
     if (page === 'agent') return ROUTE_LOCALE_NAMESPACES.agent;
     if (page === 'short-drama') return ['core'];
     if (page === 'motion') return ['core', 'assets', 'skills'];
+    if (page === 'apps') return ['core', 'assets'];
     if (page === 'assets') return CREATIVE_STUDIO_NAMESPACES;
     if (page === 'skills') return ['core', 'skills', 'assets'];
     if (page === 'plugins') return ['core', 'mcp', 'skills', 'settings', 'assets'];
