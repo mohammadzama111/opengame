@@ -139,9 +139,12 @@ for (const [routePath, theme, otherLogin] of [
   ['/agent', 'dark', 'revisit'], ['/agent', 'light', 'back'],
   ['/studios/game', 'dark', 'back'],
   ['/agent', 'dark', 'missed logout'], ['/agent', 'light', 'different owner'],
+  ['/agent', 'light', 'original login'], ['/studios/game', 'dark', 'original login'],
+  ['/agent', 'light', 'second send'], ['/studios/game', 'dark', 'wrong account after second send'],
   ['/agent', 'dark'], ['/studios/game', 'light'],
 ]) {
-  const differentOwner = otherLogin === 'missed logout' || otherLogin === 'different owner';
+  const secondSend = otherLogin?.endsWith('second send');
+  const differentOwner = otherLogin === 'missed logout' || otherLogin === 'different owner' || otherLogin === 'wrong account after second send';
   const scenario = differentOwner ? 'hides the previous draft and does not send (' + otherLogin + ')' : otherLogin
     ? 'restores text without submitting after login in another tab (' + otherLogin + ')'
     : 'submits once on login return and does not repeat on refresh';
@@ -214,6 +217,7 @@ for (const [routePath, theme, otherLogin] of [
           }
           if (pathname === '/auth/callback') {
             signedIn = true;
+            if (otherLogin === 'original login' || otherLogin === 'second send') userId = 'test-user';
             return redirect(origin + returnTo, 'test-user:test-workspace');
           }
           if (pathname === '/auth/logout' && req.method === 'POST') {
@@ -296,9 +300,35 @@ for (const [routePath, theme, otherLogin] of [
             await page.getByRole('link', { name: 'Complete test login' }).click({ noWaitAfter: true });
             await returning.promise;
           }
-          await second.goto(idp + '/login');
+          if (secondSend) {
+            await second.goto(origin + returnTo);
+            await second.locator('.om-sa-composer-editor').fill('Second tab draft');
+            await second.getByRole('button', { name: 'Sign in to send', exact: true }).first().click();
+            await second.waitForURL(idp + '/login');
+          } else await second.goto(idp + '/login');
           await second.getByRole('link', { name: 'Sign in as B' }).click();
           await second.waitForURL(origin + '/other-login');
+          if (otherLogin === 'original login' || secondSend) {
+            returnAssets.resolve();
+            const summary = tab => tab.waitForResponse(result => new URL(result.url()).pathname.endsWith('/account/summary'));
+            const [other] = await Promise.all([summary(second), second.goto(origin + returnTo)]);
+            assert.equal((await other.json()).user.id, 'account-B');
+            const otherInput = second.locator('.om-sa-composer-editor');
+            await otherInput.waitFor({ state: 'visible' });
+            assert.equal(await otherInput.textContent(), secondSend ? 'Second tab draft' : '');
+            const [original] = await Promise.all([summary(page), page.getByRole('link', { name: 'Complete test login' }).click()]);
+            assert.equal((await original.json()).user.id, differentOwner ? 'account-B' : 'test-user');
+            await page.waitForURL(origin + returnTo);
+            await input.waitFor({ state: 'visible' });
+            await page.waitForTimeout(500);
+            assert.equal(await input.textContent(), differentOwner ? '' : prompt);
+            assert.deepEqual(writes, [], 'the intervening account change disarms automatic submission');
+            await page.reload();
+            await input.waitFor({ state: 'visible' });
+            assert.equal(await input.textContent(), '');
+            assert.deepEqual(writes, []);
+            return;
+          }
           const returnAsB = async () => {
             returnAssets.resolve();
             if (otherLogin === 'different owner') return;

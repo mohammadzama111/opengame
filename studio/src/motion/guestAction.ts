@@ -1,7 +1,7 @@
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import { PRIVATE_SCOPE_STORAGE_KEY, STUDIO_LOGOUT_REVISION } from './privateAccountStorage';
 import { getPrivateStorageEpoch, getPrivateSwrIdentity } from './swrCache';
-import { retireStudioDrafts } from './studioDraftSession';
+import { holdGuestSendDraft, retireStudioDrafts } from './studioDraftSession';
 
 const actionKey = 'om:guest-action';
 const receiptKey = 'om:studio-login-success';
@@ -13,17 +13,20 @@ type Permission = Action & { scope: string; epoch: number };
 const listeners = new Set<() => void>();
 let starting: { action: Action; entryId: string } | null = null;
 let permission: Permission | null = null;
-let checking: { action: Action; receipt: Receipt } | null = null;
+let checking: { action: Action; receipt: Receipt; ownsAction: boolean; draft: ReturnType<typeof holdGuestSendDraft> } | null = null;
 
 function path() {
   return location.pathname + location.search + location.hash;
 }
 
-function current(action: Action) {
+function onReturnPage(action: Action) {
   const age = Date.now() - action.at;
   return age >= 0 && age <= ttl && action.path === path()
-    && !new URLSearchParams(location.search).has('auth_cancelled')
-    && action.revision === readStorage('local', STUDIO_LOGOUT_REVISION);
+    && !new URLSearchParams(location.search).has('auth_cancelled');
+}
+
+function current(action: Action) {
+  return onReturnPage(action) && action.revision === readStorage('local', STUDIO_LOGOUT_REVISION);
 }
 
 function publish(next: Permission | null) {
@@ -100,13 +103,16 @@ export function takeGuestLoginReturn() {
     if (!raw) return;
     forgetAction();
     const action: Action = JSON.parse(raw);
-    if (!action.id || readStorage('local', actionKey) !== action.id) return;
-    writeStorage('local', actionKey, null);
+    if (!action.id) return;
+    const ownsAction = readStorage('local', actionKey) === action.id;
+    if (ownsAction) writeStorage('local', actionKey, null);
     const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
     if (!success || !current(action) || navigation?.type !== 'navigate') return;
     const receipt: Receipt = JSON.parse(success);
     if (receipt.id !== action.id || !/^[0-9a-f]{64}$/.test(receipt.transaction)) return;
-    if (/^[0-9a-f]{64}$/.test(receipt.owner)) checking = { action, receipt };
+    if (!/^[0-9a-f]{64}$/.test(receipt.owner)) return;
+    // A second Send can replace the shared marker before either tab has cached an account.
+    checking = { action, receipt, ownsAction, draft: holdGuestSendDraft(action.key, action.revision) };
   } catch {
     revokeGuestAction();
   }
@@ -123,6 +129,7 @@ export async function verifyGuestLoginReturn(account: {
     const scope = account.userId + ':' + account.activeWorkspace.id;
     const { action, receipt } = pending;
     const epoch = getPrivateStorageEpoch();
+    const revision = readStorage('local', STUDIO_LOGOUT_REVISION);
     const bytes = new TextEncoder().encode(receipt.transaction + ':' + scope);
     const hash = await crypto.subtle.digest('SHA-256', bytes);
     if (checking !== pending) return;
@@ -131,7 +138,11 @@ export async function verifyGuestLoginReturn(account: {
       retireStudioDrafts();
       return;
     }
-    if (!current(action) || epoch !== getPrivateStorageEpoch() || scope !== getPrivateSwrIdentity()) return;
+    if (!onReturnPage(action) || epoch !== getPrivateStorageEpoch() || scope !== getPrivateSwrIdentity()
+      || scope !== readStorage('local', PRIVATE_SCOPE_STORAGE_KEY) || revision !== readStorage('local', STUDIO_LOGOUT_REVISION)) return;
+    const approve = pending.ownsAction && current(action) && (!pending.draft || pending.draft.previous === scope);
+    pending.draft?.restore(scope, approve);
+    if (!approve) return;
     checking = null;
     publish({ ...action, scope, epoch });
   } catch {

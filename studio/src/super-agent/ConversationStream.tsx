@@ -1338,7 +1338,7 @@ export function ConversationStream({
   const [startingSignIn, setStartingSignIn] = useState(false);
   const cloudGuestRef = useRef(cloudGuest); cloudGuestRef.current = cloudGuest;
   const guestSignInIntentRef = useRef<string | null>(null);
-  const guestDraftIdentity = chat?.messages.length ? '' : JSON.stringify([
+  const guestDraftIdentity = chat?.messages.length && !isInstantPreviewMode ? '' : JSON.stringify([
     effectiveScopeKey, text, activeMode?.id, modeOptions, selectedStarter, starterTemplate?.id, cloneUrl, permissionMode,
     attachments, inlineMentions, localMotionFiles.map(file => [file.name, file.size, file.lastModified]),
   ]);
@@ -1346,7 +1346,7 @@ export function ConversationStream({
   guestDraftIdentityRef.current = guestDraftIdentity;
   const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
   const buildGuestDraftSnapshot = (options?: { autoSend?: boolean; idempotencyKey?: string }) => buildGuestSendDraftSnapshot({
-    text, exampleText: exampleDraftRef.current?.text, gameTemplate, projectStarterId: projectStarter?.id,
+    text, attachments, exampleText: exampleDraftRef.current?.text, gameTemplate, projectStarterId: projectStarter?.id,
     motionGallery, modeId: activeMode?.id ?? null, modeOptions,
     appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current, cloneUrl, ...options,
   });
@@ -1393,7 +1393,7 @@ export function ConversationStream({
     const shouldAutoSend = !pickerEntryId && !resolvedInstantHandoff && hasDraft;
     const { draft, hasSavedDraft, serializedDraft } = resolvedInstantHandoff
       ? buildGuestSendDraftSnapshot({
-          text: effectiveDraftText,
+          text: effectiveDraftText, attachments,
           example: false,
           gameTemplate: effectiveGameTemplate,
           templateAttachment: instantTemplateAttachment ?? undefined,
@@ -1422,7 +1422,7 @@ export function ConversationStream({
         onBeforeAuthRedirect: () => { if (isCurrentDraft()) saveRedirectDraft(); },
         ...(resolvedInstantHandoff ? {
           onAuthSuccess: () => {
-            if (!mountedRef.current || !activeRef.current || guestSignInIntentRef.current !== entryId) return;
+            if (!isCurrentDraft()) return;
             guestSignInIntentRef.current = null;
             if (cloudGuestRef.current) { saveRedirectDraft(); return; }
             clearMatchingGuestSendDraft(serializedDraft);
@@ -1664,9 +1664,9 @@ export function ConversationStream({
     const liveSnap = composerRef.current?.getSnapshot();
     const hasLiveDraft = Boolean(
       liveSnap?.text.trim() || liveSnap?.mentions.length || attachmentsRef.current.length || modeOptionsRef.current.gameTemplate
-      || selectedStarterId || (activeMode?.id === 'design' && designReferenceUrl(modeOptionsRef.current)),
+      || editedOptionKeys.current.size || selectedStarterId || (activeMode?.id === 'design' && designReferenceUrl(modeOptionsRef.current)),
     );
-    if (chat?.messages.length || draftSeed || gameTemplateSeed || (saved.instantHandoffRestore !== true && (hasLiveDraft || (gameDraftReady && hasDraft)))) return;
+    if (chat?.messages.length || draftSeed || gameTemplateSeed || hasLiveDraft || (gameDraftReady && hasDraft)) return;
     applyRestoredGuestDraft(saved);
     onGuestDraftRestored(saved);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- embedded sign-in changes guest state without remounting

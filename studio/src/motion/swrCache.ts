@@ -1,4 +1,4 @@
-import { clearPrivateAccountStorage, PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
+import { clearPrivateAccountStorage, PRIVATE_SCOPE_STORAGE_KEY, STUDIO_LOGOUT_REVISION } from './privateAccountStorage';
 
 export type SwrCacheScope = 'public' | 'private';
 
@@ -25,6 +25,7 @@ const privateCacheListeners = new Set<() => void>();
 const privateStorageListeners = new Set<(leavingAccount: boolean) => void>();
 let privateStorageEpoch = 0;
 let privateAccountLeaveEpoch = 0;
+let observedLogout = logoutRevision();
 let scopeVerifiedInTab = false;
 type RemoteAccountChange = 'account-changed' | 'signed-out' | 'scope-cleared' | 'scope-changed';
 const remoteAccountListeners = new Set<(change: RemoteAccountChange) => void>();
@@ -87,16 +88,19 @@ function invalidatePrivateAccountCaches(
     clearSwrScope('private');
   }
   if (storageBoundary) {
+    const revision = logoutRevision();
+    const missedLogout = revision !== null && observedLogout !== revision;
     if (!remote) {
       try {
         const storage = getStorage();
         if (storage) clearPrivateAccountStorage(storage, leavingAccount);
       } catch { /* Storage may be unavailable; retire in-memory state regardless. */ }
     }
+    observedLogout = logoutRevision();
     privateStorageEpoch++;
-    if (leavingVerifiedAccount) privateAccountLeaveEpoch++;
+    if (leavingVerifiedAccount || missedLogout) privateAccountLeaveEpoch++;
     for (const listener of [...privateStorageListeners]) {
-      try { listener(leavingAccount); } catch { /* Keep invalidation independent of individual subscribers. */ }
+      try { listener(leavingAccount || missedLogout); } catch { /* Keep invalidation independent of individual subscribers. */ }
     }
   }
   privateCacheEpoch++;
@@ -164,6 +168,15 @@ function getStorage(): Storage | null {
   try {
     return typeof localStorage !== 'undefined' ? localStorage : null;
   } catch {
+    return null;
+  }
+}
+
+function logoutRevision() {
+  try {
+    return getStorage()?.getItem(STUDIO_LOGOUT_REVISION) ?? null;
+  } catch {
+    console.warn('[swrCache] Could not check for a missed sign-out');
     return null;
   }
 }
@@ -356,6 +369,12 @@ function notifyRemoteAccountChange(change: RemoteAccountChange): void {
 }
 
 if (typeof window !== 'undefined') {
+  // A frozen guest can miss both the first account and its logout before seeing the next account.
+  const checkLogout = () => {
+    if (observedLogout !== logoutRevision()) invalidatePrivateAccountCaches(true, true, true, true);
+  };
+  window.addEventListener('pageshow', checkLogout);
+  document.addEventListener('visibilitychange', checkLogout);
   let lastAccountChange: string | null = null;
   try { lastAccountChange = getStorage()?.getItem(ACCOUNT_CHANGE_STORAGE_KEY) ?? null; } catch {}
 

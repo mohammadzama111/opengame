@@ -272,7 +272,10 @@ export function matchesAuthReturnPath(returnTo: string): boolean {
     const expected = new URL(returnTo, origin);
     const actual = new URL(studioHref());
     if (expected.origin !== origin) return false;
-    for (const url of [expected, actual]) url.searchParams.delete('auth_cancelled');
+    for (const url of [expected, actual]) {
+      url.searchParams.delete('auth_cancelled');
+      if (/^\/(?:studio\/)?design\/?$/.test(url.pathname)) url.pathname = studioPathname(url.pathname).replace(/\/$/, '');
+    }
     const localized = parseLocalizedModelHubPath(actual.pathname);
     // Old NB3 sign-in returns keep the exact intent after the pathname-only redirect.
     const samePath = expected.pathname === actual.pathname || (localized !== null
