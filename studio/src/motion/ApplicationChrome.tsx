@@ -65,6 +65,7 @@ if (typeof window !== 'undefined') {
 import { preloadWorkspacePage } from '../router/lazyPages';
 import { canInviteWorkspaceMembers } from './workspaceInvite';
 import { navigateWorkspaceHistory } from '../utils/workspaceHistory';
+import { studioPathname } from '../utils/publicBase';
 import { RiAddLine, RiArrowRightSLine, RiCodeSSlashLine, RiComputerLine, RiDownload2Line, RiExternalLinkLine, RiGlobalLine, RiGroupLine, RiHistoryLine, RiLoginBoxLine, RiMore2Line, RiPaletteLine, RiPlugLine, RiQuestionLine, RiRefreshLine, RiSettings3Line, RiSparklingLine, RiStackLine, RiSunLine, RiUser3Line, RiUserAddLine } from 'open-design-ui/icons';
 
 /**
@@ -76,7 +77,7 @@ import { RiAddLine, RiArrowRightSLine, RiCodeSSlashLine, RiComputerLine, RiDownl
 export function workspaceSwitchExitHref(href: string): string | null {
   try {
     const url = new URL(href, 'http://localhost');
-    const path = url.pathname.replace(/\/+$/, '') || '/';
+    const path = studioPathname(url.pathname).replace(/\/+$/, '') || '/';
     if (/^\/agent\/.+/.test(path)) return '/agent';
     if (/^\/(?:studios\/)?design\/projects\/.+/.test(path)) return '/studios/design';
     if (/^\/editor\/.+/.test(path)) return '/studios/motion';

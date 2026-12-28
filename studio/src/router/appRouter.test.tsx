@@ -353,9 +353,10 @@ describe('createAppRouter semantic route handles', () => {
       return null;
     }
 
-    // opentvCloud disabled in cloud mode: stay on /short-drama
+    // opentvCloud disabled in cloud mode: stay on /short-drama and resolve legacy ?page=short-drama to /short-drama
     setCachedCloudDisklessMode(true);
     setCloudFeatureOverridesForTest({ opentvCloud: false });
+    expect(resolveLegacyQueryRedirect('/', '?page=short-drama&from=legacy#h')).toBe('/short-drama?from=legacy#h');
     await act(async () =>
       root.render(
         <StudioRouterProvider memory initialEntries={['/short-drama?from=nav#s1']}>
@@ -365,12 +366,21 @@ describe('createAppRouter semantic route handles', () => {
     );
     expect(observedHref).toBe('/short-drama?from=nav#s1');
 
-    // opentvCloud enabled: replace-navigate to /studios/tv preserving search, hash, and state
+    // opentvCloud enabled: replace-navigate to /studios/tv preserving search, hash, and state without mounting shell on /short-drama
     setCloudFeatureOverridesForTest({ opentvCloud: true });
+    expect(resolveLegacyQueryRedirect('/', '?page=short-drama&from=legacy#h')).toBe('/studios/tv?from=legacy#h');
+    const seenShellPaths: string[] = [];
+    function ShellProbe() {
+      const loc = useLocation();
+      seenShellPaths.push(loc.pathname);
+      observedHref = `${loc.pathname}${loc.search}${loc.hash}`;
+      observedState = loc.state;
+      return null;
+    }
     await act(async () =>
       root.render(
         <StudioRouterProvider key="enabled" memory initialEntries={['/explore']}>
-          <Probe />
+          <ShellProbe />
         </StudioRouterProvider>,
       ),
     );
@@ -381,6 +391,7 @@ describe('createAppRouter semantic route handles', () => {
       });
     });
     expect(observedHref).toBe('/studios/tv?from=nav&x=1#s1');
+    expect(seenShellPaths).not.toContain('/short-drama');
     expect(workspaceHistoryIndex()).toBe(1);
     expect(readLocationWorkspaceSource(observedState)?.href).toBe(`${location.origin}/explore`);
 
@@ -863,7 +874,7 @@ describe('LegacyQueryRedirect', () => {
     expect(resolveLegacyQueryRedirect('/', '?page=cinema&scene=text-to-video&model=cloud%3Afilm%2Fv2')).toBe(
       '/create/text-to-video?model=cloud%3Afilm%2Fv2',
     );
-    expect(resolveLegacyQueryRedirect('/', '?page=sound&home=1')).toBe('/audio');
+    expect(resolveLegacyQueryRedirect('/', '?page=sound&home=1')).toBe('/audio?home=1');
     expect(resolveLegacyQueryRedirect('/', '?page=sound&scene=sfx')).toBe('/audio/sfx');
     expect(resolveLegacyQueryRedirect('/', '?page=audio&scene=music&model=fal%3Asuno')).toBe(
       '/audio/music?model=fal%3Asuno',
@@ -1039,7 +1050,8 @@ describe('LegacyQueryRedirect', () => {
     ['/cinema/image-to-video?cinemaTemplate=t1', '/create/image-to-video?cinemaTemplate=t1'],
     ['/studios/cinema/unknown', '/create/text-to-video'],
     ['/scenarios?category=campaign', '/studios/ads?category=campaign'],
-    ['/sound?home=1&model=suno', '/audio?model=suno'],
+    ['/sound', '/audio'],
+    ['/sound?home=1&model=suno', '/audio?home=1&model=suno'],
     ['/sound/sfx?utm=1', '/audio/sfx?utm=1'],
     ['/studios/sound/unknown', '/audio'],
     ['/models/hub/happywan?utm=1', '/model-hub/happywan?utm=1'],

@@ -166,7 +166,8 @@ it('round-trips studio scenes and provider-qualified models while preserving the
   expect(workspacePageHref('http://localhost/?page=explore', { studio: audioMusic.studio })).toBe('/audio/music');
   const soundHome = readWorkspacePage('?page=sound&home=1');
   expect(soundHome.studio).toMatchObject({ studio: { id: 'sound' }, scene: { id: 'music' }, home: true });
-  expect(workspacePageHref('http://localhost/?page=explore', { studio: soundHome.studio })).toBe('/audio');
+  expect(workspacePageHref('http://localhost/?page=explore', { studio: soundHome.studio })).toBe('/audio?home=1');
+  expect(readWorkspacePage('?home=1', '', '/audio').studio).toMatchObject({ studio: { id: 'sound' }, scene: { id: 'music' }, home: true });
   expect(readWorkspacePage('', '', '/sound').studio).toMatchObject({ studio: { id: 'sound' }, scene: { id: 'music' }, home: true });
 });
 

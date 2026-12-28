@@ -34,6 +34,7 @@ const MIGRATED_LEGACY_QUERY_PAGES = new Set([
   'scenarios',
   'scenario',
   'apps',
+  'short-drama',
   'sound',
   'shorts',
   'ads',

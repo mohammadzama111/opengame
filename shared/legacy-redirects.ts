@@ -291,10 +291,9 @@ export function resolveLegacyRedirect(
 
   // `/sound`, `/studios/sound`, `/sound/:tab`, `/studios/sound/:tab` -> `/audio` or `/audio/:tab`
   if (head === 'sound' && parts.length <= 2) {
-    const nextSearch = rebuildSearch(search, { deleteKeys: new Set(['home']) });
-    const targetPath = parts.length === 2 && SOUND_TAB_SET.has(second)
-      ? `/audio/${encodeURIComponent(second)}`
-      : '/audio';
+    const hasValidTab = parts.length === 2 && SOUND_TAB_SET.has(second);
+    const nextSearch = hasValidTab ? rebuildSearch(search, { deleteKeys: new Set(['home']) }) : search;
+    const targetPath = hasValidTab ? `/audio/${encodeURIComponent(second)}` : '/audio';
     return {
       target: `${targetPath}${nextSearch}${hash}`,
       tier: 'permanent',
@@ -302,10 +301,9 @@ export function resolveLegacyRedirect(
     };
   }
   if (head === 'studios' && second === 'sound' && parts.length <= 3) {
-    const nextSearch = rebuildSearch(search, { deleteKeys: new Set(['home']) });
-    const targetPath = parts.length === 3 && SOUND_TAB_SET.has(third)
-      ? `/audio/${encodeURIComponent(third)}`
-      : '/audio';
+    const hasValidTab = parts.length === 3 && SOUND_TAB_SET.has(third);
+    const nextSearch = hasValidTab ? rebuildSearch(search, { deleteKeys: new Set(['home']) }) : search;
+    const targetPath = hasValidTab ? `/audio/${encodeURIComponent(third)}` : '/audio';
     return {
       target: `${targetPath}${nextSearch}${hash}`,
       tier: 'permanent',
@@ -370,6 +368,16 @@ export function resolveLegacyRedirect(
   // ---------------------------------------------------------------------------
   // Tier B — Flag / Rollout / Auth / Param-Guarded Redirects (ALWAYS 302 no-store)
   // ---------------------------------------------------------------------------
+
+  // `/short-drama` -> `/studios/tv` when OpenTV Cloud is enabled (flag-guarded, ALWAYS 302 no-store)
+  if (parts.length === 1 && head === 'short-drama') {
+    if (!flags.opentvCloudEnabled) return null;
+    return {
+      target: `/studios/tv${search}${hash}`,
+      tier: 'temporary',
+      rule: 'short-drama',
+    };
+  }
 
   // `/design`, `/design/prototype`, `/design/:htmlScenario` -> `/studios/design` (or `/studios/design?scene=:normalized`)
   // EXEMPT: `/design/projects/:projectId` (parts.length === 3), `/design/projects` (Tier A above), `/design/<imageScene>` (Tier A above).
