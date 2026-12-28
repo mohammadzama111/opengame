@@ -19,6 +19,7 @@ const root = createRoot(document.getElementById('root')!, createReactRootErrorHa
 let failure = '';
 
 function BrokenPage() {
+  if (failure === 'vendor') (window as Window & { vendorThrow?: () => never }).vendorThrow?.();
   if (failure === 'chunk') throw new Error('Failed to fetch dynamically imported module: /files/draft/' + marker);
   if (failure === 'second') throw new Error(marker + ' second');
   if (failure === 'dynamic') {

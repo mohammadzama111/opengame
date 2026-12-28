@@ -24,14 +24,14 @@ const server = createServer(async (request, response) => {
     response.writeHead(failDelivery && request.url.startsWith('/api/42/envelope/') ? 503 : 200).end('{}');
     return;
   }
-  const asset = output.find(file => '/' + file.fileName === request.url);
+  const asset = output.find(file => '/' + file.fileName === request.url?.replace(/^\/studio\//, '/'));
   if (asset) {
     response.setHeader('Content-Type', asset.type === 'chunk' ? 'application/javascript' : 'text/css');
     response.end(asset.code ?? asset.source);
     return;
   }
   response.setHeader('Content-Type', 'text/html');
-  response.end(`<div id="root"></div><script type="module" src="/${entry}"></script>`);
+  response.end(`<div id="root"></div><script type="module" src="/studio/${entry}"></script>`);
 });
 const browser = await chromium.launch({ executablePath: resolveChromeExecutable() });
 try {
@@ -109,16 +109,20 @@ try {
       assert.equal(event.level, 'error');
       assert.equal(event.exception.values[0].type, 'StudioRenderError');
       assert.equal(event.tags.error_boundary, settings ? 'SettingsSurfaceBoundary' : 'RouteErrorBoundary');
+      assert.equal(event.tags.route_template, '/agent');
+      assert.equal(event.tags.error_name, site === 'vendor' ? 'TypeError' : 'Error');
+      assert.equal(event.tags.error_category, site === 'chunk' ? 'chunk_load' : 'render');
       if (cached || site === 'dynamic') {
         assert.ok(!event.exception.values[0].stacktrace);
         assert.deepEqual(event.fingerprint, ['StudioRenderError', event.tags.error_boundary, 'unknown']);
       } else {
         const [frame] = event.exception.values[0].stacktrace.frames;
         const hash = /-([\w-]{8})\.js$/.exec(entry)[1];
-        assert.equal(frame.filename, 'studio-' + hash + '.js');
+        assert.equal(event.exception.values[0].stacktrace.frames.length, 1);
+        assert.equal(frame.filename, entry.split('/').at(-1));
         assert.ok(frame.lineno > 0 && frame.colno > 0);
         assert.deepEqual(event.fingerprint, ['StudioRenderError', event.tags.error_boundary,
-          [frame.filename, frame.lineno, frame.colno].join(':')]);
+          ['studio-' + hash + '.js', frame.lineno, frame.colno].join(':')]);
       }
       return event;
     }
@@ -136,6 +140,11 @@ try {
     });
     await page.waitForFunction(() => performance.getEntriesByName(
       location.origin + '/editor-assets/fixturePRIVATE-abcdefgh.js', 'resource').length > 0);
+    // Only the first verified application caller should survive a vendor throw.
+    await page.route('**/studio/editor-assets/vendor-test-abcdefgh.js', route =>
+      route.fulfill({ contentType: 'application/javascript', body: 'window.vendorThrow = () => { throw new TypeError("fixturePRIVATE"); };' }));
+    await page.evaluate(() => import('/studio/editor-assets/vendor-test-abcdefgh.js'));
+    await render(false, 'vendor');
     for (const settings of [false, true]) {
       const first = await render(settings, 'first');
       const repeated = await render(settings, 'repeat');

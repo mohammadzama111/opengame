@@ -1,5 +1,4 @@
-const CHUNK_ERROR_PATTERN =
-  /unable to preload css for |dynamically imported module|loading (?:css )?chunk|importing a module script|chunkloaderror/i;
+import { chunkFailureCategory } from '../../../packages/observability/chunk-failure.ts';
 
 const RELOAD_STORAGE_KEY = 'openmotion.chunk-reload';
 const RELOAD_COOLDOWN_MS = 15_000;
@@ -40,7 +39,7 @@ export function isChunkLoadError(error: unknown): boolean {
   while (current !== undefined && current !== null && !seen.has(current)) {
     seen.add(current);
     const message = current instanceof Error ? current.message : String(current);
-    if (CHUNK_ERROR_PATTERN.test(message)) return true;
+    if (chunkFailureCategory(message)) return true;
     current = current instanceof Error ? (current as Error & { cause?: unknown }).cause : undefined;
   }
   return false;

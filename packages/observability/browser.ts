@@ -2,6 +2,7 @@ import type * as SentryTypes from '@sentry/react';
 import { AUTH_REQUEST, authSurfaceMounted, canShowAuthForm, protectAuthFetch } from './auth-privacy.ts';
 import { cleanBrowserEnvelope, cleanRequestUrls, excludedSpan } from './browser-urls.ts';
 import { createPageBundleFilter, PAGE_BUNDLE } from './page-bundles.ts';
+import { renderCrashTags } from './render-crash.ts';
 import type { ErrorInfo } from 'react';
 import { sentryPlugin, type SentryBrowserSdkLike as LensSentrySdkLike } from '@powerformer/lens/plugins/sentry';
 import {
@@ -505,14 +506,14 @@ function isStudioModule(url: string): boolean {
 
 // A formatted stack can contain a previous, longer message. Even a matching
 // header cannot distinguish that text from frames. Only use native call sites.
-function nativeCrashSite(error: Error): NodeJS.CallSite | undefined {
+function nativeCrashSites(error: Error): NodeJS.CallSite[] | undefined {
   const readStack = Object.getOwnPropertyDescriptor(new Error(), 'stack')?.get;
   if (!readStack || Object.getOwnPropertyDescriptor(error, 'stack')?.get !== readStack) return;
   const previous = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace');
   if (previous && (!previous.configurable || !('value' in previous))) return;
   if (Error.prepareStackTrace !== undefined) return;
 
-  let site: NodeJS.CallSite | undefined;
+  let sites: NodeJS.CallSite[] | undefined;
   function restore() {
     if (previous) Object.defineProperty(Error, 'prepareStackTrace', previous);
     else Reflect.deleteProperty(Error, 'prepareStackTrace');
@@ -521,7 +522,7 @@ function nativeCrashSite(error: Error): NodeJS.CallSite | undefined {
   // Restore it before delegating to V8's built-in string formatting.
   const collect = (value: Error, frames: NodeJS.CallSite[]) => {
     restore();
-    if (value === error) site = frames[0];
+    if (value === error) sites = frames.slice(0, 10);
     return readStack.call(value);
   };
   Object.defineProperty(Error, 'prepareStackTrace', { configurable: true, value: collect });
@@ -530,7 +531,7 @@ function nativeCrashSite(error: Error): NodeJS.CallSite | undefined {
   } finally {
     if (Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace')?.value === collect) restore();
   }
-  return site;
+  return sites;
 }
 
 const studioCrashFrames = new WeakMap<object, {
@@ -541,15 +542,17 @@ const studioCrashFrames = new WeakMap<object, {
 export function rememberStudioCrashFrame(error: unknown): void {
   try {
     if (!(error instanceof Error) || studioCrashFrames.has(error)) return;
-    const site = nativeCrashSite(error);
-    if (!site || site.isEval() || site.isNative()) return;
-    const url = site.getFileName();
-    const lineno = site.getLineNumber();
-    const colno = site.getColumnNumber();
-    if (!url || !lineno || !colno || !url.startsWith(location.origin + '/')) return;
-    const match = /^\/editor-assets\/[\w.-]+-([\w-]{8})\.js$/.exec(url.slice(location.origin.length));
-    if (!match || !isStudioModule(url)) return;
-    studioCrashFrames.set(error, { filename: 'studio-' + match[1] + '.js', lineno, colno, in_app: true });
+    for (const site of nativeCrashSites(error) ?? []) {
+      if (site.isEval() || site.isNative()) continue;
+      const url = site.getFileName();
+      const lineno = site.getLineNumber();
+      const colno = site.getColumnNumber();
+      if (!url || !lineno || !colno || !url.startsWith(location.origin + '/')) continue;
+      const match = /^\/(?:studio\/)?editor-assets\/((?!vendor-)[\w.-]+-[\w-]{8}\.js)$/.exec(url.slice(location.origin.length));
+      if (!match || !isStudioModule(url)) continue;
+      studioCrashFrames.set(error, { filename: match[1], lineno, colno, in_app: true });
+      break;
+    }
   } catch {
     // Unsupported engines, inaccessible stacks and unverified sites stay unknown.
   }
@@ -575,7 +578,8 @@ export function captureStudioRenderCrash(
   boundary: 'RouteErrorBoundary' | 'SettingsSurfaceBoundary' | 'SectionErrorBoundary',
 ): string {
   const frame = error && typeof error === 'object' ? studioCrashFrames.get(error) : undefined;
-  const site = frame ? [frame.filename, frame.lineno, frame.colno].join(':') : 'unknown';
+  // Preserve the existing hash-only local diagnostic and grouping key.
+  const site = frame ? ['studio-' + frame.filename.slice(-11), frame.lineno, frame.colno].join(':') : 'unknown';
   if (!enabled || !activeConfig) return site;
   try {
     const event: SentryTypes.ErrorEvent = {
@@ -586,7 +590,7 @@ export function captureStudioRenderCrash(
       level: 'error',
       environment: activeConfig.environment,
       release: activeConfig.release,
-      tags: { app: resolveBrowserAppName(), app_surface: 'studio-web', error_boundary: boundary },
+      tags: { app: resolveBrowserAppName(), app_surface: 'studio-web', error_boundary: boundary, ...renderCrashTags(error) },
       fingerprint: ['StudioRenderError', boundary, site],
       exception: { values: [{
         type: 'StudioRenderError',
