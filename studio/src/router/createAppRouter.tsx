@@ -290,6 +290,7 @@ const ShellSlotContext = createContext<ReactNode>(null);
 function ShellSlot() {
   const children = useContext(ShellSlotContext);
   const route = useLocation();
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
   const target = motionLaneEnabled()
     ? motionLaneTarget(new URL(route.pathname + route.search + route.hash, location.origin), new URL(studioHref()))
     : null;
@@ -298,7 +299,11 @@ function ShellSlot() {
     if (target && target !== studioPathname() + location.search + location.hash) location.replace(publicUrl(target));
   }, [target]);
   if (target) return null;
-  if (isPricingRedirectPath(route.pathname) || isLocalizedStudioRedirectPath(route.pathname)) {
+  if (
+    isPricingRedirectPath(route.pathname)
+    || isLocalizedStudioRedirectPath(route.pathname)
+    || (opentvCloudEnabled && /^\/short-drama\/?$/.test(route.pathname))
+  ) {
     return <Outlet />;
   }
   return (
