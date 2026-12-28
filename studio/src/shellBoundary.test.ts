@@ -609,6 +609,8 @@ describe("workspace route registry", () => {
       ["/scenarios/product-launch", ""],
       ["/scenarios/nonexistent", ""],
       ["/assets", ""],
+      ["/apps", ""],
+      ["/apps/drama-ad", ""],
       ["/skills", ""],
       ["/plugins", ""],
       ["/brand-kit", ""],

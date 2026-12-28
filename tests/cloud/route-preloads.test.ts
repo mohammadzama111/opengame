@@ -168,6 +168,8 @@ test('resolvePreloadLocaleNamespaces matches client resolveInitialI18nNamespaces
     ['/studios/explainer', '', ['core', 'skills', 'assets']],
     ['/studios/3d', '', ['core', 'skills', 'assets']],
     ['/assets', '', ['core', 'assets', 'game', 'super-agent']],
+    ['/apps', '', ['core', 'assets']],
+    ['/apps/drama-ad', '', ['core', 'assets']],
     ['/skills', '', ['core', 'skills', 'assets']],
     ['/plugins', '', ['core', 'mcp', 'skills', 'settings', 'assets']],
     ['/settings/general', '', ['core', 'settings', 'super-agent']],
