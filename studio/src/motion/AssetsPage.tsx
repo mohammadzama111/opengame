@@ -15,6 +15,7 @@ import { ensureActiveLocaleNamespaces } from '../i18n/messages';
 import { assetMediaUrl, assetVersion, type AssetReferenceRole, type LibraryAsset } from '../../../shared/asset-library';
 import { findCapability } from '../../../shared/capability-registry';
 import { resumableJob, type GenerationJob } from '../../../shared/gateway';
+import { useReportKeepAliveState } from '../hooks/useReportKeepAliveState';
 import { useI18n } from '../i18n/I18n';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { useToast } from '../hooks/useToast';
@@ -50,12 +51,7 @@ import {
   type AssetVisibilityFilter,
   type StudioProjectView,
 } from './AssetsProjectsBridge';
-import {
-  useAssetDetailQuickActions,
-  useAssetsLibrarySummary,
-  useProjectShelfSelections,
-  useTrashedProjectBatchActions,
-} from './useAssetsPageUpgrades';
+import { useAssetDetailQuickActions, useAssetsLibrarySummary, useProjectShelfSelections, useTrashedProjectBatchActions } from './useAssetsPageUpgrades';
 import { mediaEditorDestination, type StudioDestination } from './studioDestinations';
 import { readValidTvWorkspaceId } from '../../../shared/tv-studio-host';
 import { AssetTaskMenu } from './AssetTaskHistory';
@@ -116,7 +112,7 @@ const LazyStudioCommunityShowcase = lazy(() => Promise.all([
 ]).then(([mod]) => ({ default: mod.StudioCommunityShowcase })));
 export type LibraryAssetTab = AssetKind | 'games' | 'tv';
 
-export function AssetsPage({ active, hasProject = false, studio, routeId, routeVersion, onAssetRoute, onOpenStudio, backLabel, onBackToSource, requestedTab, onOpenBrandKit }: { routeId?: string | null; routeVersion?: string | null; onAssetRoute?: (id: string | null, version: string | null) => void; onOpenStudio?: (studio: StudioDestination, seed?: string | AssetDraft) => void; backLabel?: string; onBackToSource?: () => void; active: boolean; hasProject?: boolean; studio?: StudioCreation; requestedTab?: { kind: LibraryAssetTab; epoch: number } | null; onOpenBrandKit?: (kitId?: string | null) => void }) {
+export function AssetsPage({ active, onKeepAliveStateChange, hasProject = false, studio, routeId, routeVersion, onAssetRoute, onOpenStudio, backLabel, onBackToSource, requestedTab, onOpenBrandKit }: { routeId?: string | null; routeVersion?: string | null; onAssetRoute?: (id: string | null, version: string | null) => void; onOpenStudio?: (studio: StudioDestination, seed?: string | AssetDraft) => void; backLabel?: string; onBackToSource?: () => void; active: boolean; onKeepAliveStateChange?: (retained: boolean) => void; hasProject?: boolean; studio?: StudioCreation; requestedTab?: { kind: LibraryAssetTab; epoch: number } | null; onOpenBrandKit?: (kitId?: string | null) => void }) {
   const { t, locale } = useI18n(), toast = useToast();
   const cloudWeb = useCloudWebMode();
   const knownCloudGuest = useIsKnownCloudGuest();
@@ -718,10 +714,8 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       ? hostedGuest || Boolean(studio?.destination.landing) || (browser.data?.total === 0 && !placeholderJobs.length && !browser.query && !browser.stale && !browser.error)
       : studio?.destination.landing || Boolean(draft.guideExample) || browser.data?.total === 0;
   const guide = hasGuide && (studioTab ? studioTab === 'guide' : Boolean(defaultGuide));
-  const activePlaceholderCount = useMemo(
-    () => placeholderJobs.filter(job => job.state === 'queued' || job.state === 'running').length,
-    [placeholderJobs],
-  );
+  const activePlaceholderCount = useMemo(() => placeholderJobs.filter(job => job.state === 'queued' || job.state === 'running').length, [placeholderJobs]);
+  const hasActiveGenerationJob = useMemo(() => jobs.some(job => job.state === 'queued' || job.state === 'running' || Boolean(job.savePending)), [jobs]);
   const dismissJob = useCallback((jobId: string) => setDismissedJobIds(prev => new Set(prev).add(jobId)), []);
   const hasVisiblePendingJob = placeholderJobs.some(job => !hasSavedGeneration(job));
   const showLibraryPlaceholders = hasVisiblePendingJob && (!studio || !guide);
@@ -1195,6 +1189,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   });
   const totalTrashCount = libraryActions.trashAssets.length + trashedProjectCount;
   const { bulkSelectedIdSet, toggleBulkSelectId, quickToggleSelectId } = libraryActions;
+  useReportKeepAliveState(!studio && Boolean(uploading || hasActiveGenerationJob || extendingVideoId || updatingAssets.size > 0 || libraryActions.importUrlBusy || libraryActions.bulkDeleting || libraryActions.bulkActionBusy || libraryActions.deletingBusy || libraryActions.trashingBusy || draft.prompt.trim() || draft.references.length > 0 || agentReferences.length > 0), onKeepAliveStateChange);
   const shelfSelecting = !studio && !workspaceReadOnly && libraryActions.bulkSelecting;
   const shelfSelections = useProjectShelfSelections(shelfSelecting, bulkSelectedIdSet, toggleBulkSelectId, !studio && !workspaceReadOnly ? quickToggleSelectId : undefined);
   const inProjectTab = !studio && (designView || motionView || gamesView || tvView);
