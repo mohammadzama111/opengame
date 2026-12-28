@@ -12,7 +12,6 @@ import { buildGameTemplateBundles, checkGameDownloadIndex, gameDeliveryManifest,
 import { checkRepositoryStorage } from './check-repository-storage.ts';
 import { checkTemplateLibrary } from './check-template-library.ts';
 import { publishTemplateCatalog } from '../.github/scripts/publish-template-catalog.mjs';
-import { mergeCleanupPullRequest } from './merge-published-cleanup.ts';
 import { publishStudioPreviews } from './publish-studio-previews.ts';
 
 const execute = promisify(execFile);
@@ -52,11 +51,10 @@ export async function gameCleanupChanges(root: string, files: TreeFile[], games:
     hosted[id] = games[id];
     indexChanged = true;
   }
+  const editDescriptors = new Set(files.filter(file => file.path.startsWith('templates/game-edits/')).map(file => file.path));
   for (const id of hostedIds) {
-    // Hosted single-file HTML templates read game.json and covers from the repo card,
-    // while buildGameTemplateBundles repacks them into ZIPs for Prism delivery; keep
-    // their html pin in templates/game-downloads.json intact.
-    if (hosted[id].format === 'html') continue;
+    // Delivery ZIPs may include newer cards. Keep the original HTML or reproducible edit pin in Git.
+    if (hosted[id].format === 'html' || editDescriptors.has(`templates/game-edits/${id}/edits.json`)) continue;
     const next = games[id];
     if (!next || sameGameBundle(hosted[id], next)) continue;
     hosted[id] = next;
@@ -137,7 +135,7 @@ export async function openCleanupPullRequest(sourceSHA: string, commit: string, 
   assert(!pulls[0] || pulls[0].state === 'open', 'Cleanup PR was closed; inspect it before retrying');
   const pull = pulls[0] ?? await api('pulls', {
     title: 'chore: clean verified R2 source assets', head: branch, base: 'main',
-    body: `Assets from ${sourceSHA} are uploaded to R2 and publicly hash-verified. This automated cleanup replaces source payloads with pinned download records and retains card metadata, covers and licenses.\n\nRepository, template and game-index checks pass before this PR is opened. It merges automatically only after CI and branch requirements pass.`,
+    body: `Assets from ${sourceSHA} are uploaded to R2 and publicly hash-verified. This automated cleanup replaces source payloads with pinned download records and retains card metadata, covers and licenses.\n\nRepository, template and game-index checks pass before this PR is opened. QA must review and merge this PR manually after checks pass.`,
   }) as { number: number; html_url: string };
   console.log(`Cleanup PR: ${pull.html_url}`);
   return { ...pull, commit };
@@ -161,7 +159,7 @@ export async function publishRepositoryAssets(root: string, gameManifestPath?: s
   const media = await prepareMediaCleanup({ head: files, base: [], sourceSHA }, read);
   const storage = { endpoint: process.env.MOTION_R2_ENDPOINT ?? '', bucket: process.env.MOTION_R2_BUCKET ?? '' };
   let games: Record<string, GameBundle> = {};
-  let publishedSHA = sourceSHA;
+  let cleanupUrl: string | undefined;
   let catalog: Awaited<ReturnType<typeof publishTemplateCatalog>>;
   await publishBeforeCleanup({
     sourceSHA, currentHead,
@@ -184,21 +182,16 @@ export async function publishRepositoryAssets(root: string, gameManifestPath?: s
     },
     cleanup: async () => {
       const gameChanges = await gameCleanupChanges(root, files, games);
-      publishedSHA = await commitPublishedCleanup(root, sourceSHA, [...media.changes, ...gameChanges], git);
-      if (publishedSHA !== sourceSHA) {
-        const pull = await openCleanupPullRequest(sourceSHA, publishedSHA, git, token);
-        await mergeCleanupPullRequest(pull.number, pull.commit, sourceSHA, { token });
-        await git(['fetch', 'origin', 'main']);
-        await git(['checkout', '--detach', 'origin/main']);
-        publishedSHA = await git(['rev-parse', 'HEAD']);
-        await git(['lfs', 'pull', '--include=library/templates/catalog/**,library/skills/**', '--exclude=']);
+      const commit = await commitPublishedCleanup(root, sourceSHA, [...media.changes, ...gameChanges], git);
+      if (commit !== sourceSHA) {
+        const pull = await openCleanupPullRequest(sourceSHA, commit, git, token);
+        cleanupUrl = pull.html_url;
       }
     },
   });
-  if (publishedSHA !== sourceSHA) catalog = await publishTemplateCatalog(root, { ...storage, commit: publishedSHA });
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-    `Published and verified ${media.media.length} media files and ${Object.keys(games).length} game bundles.\n\nSource: ${sourceSHA}\nCleanup: ${publishedSHA}\nCatalog: ${catalog.pointerUrl}\n`);
-  return { sourceSHA, publishedSHA, media: media.media.length, games: Object.keys(games).length, catalog };
+    `Published and verified ${media.media.length} media files and ${Object.keys(games).length} game bundles.\n\nSource: ${sourceSHA}\nCleanup PR: ${cleanupUrl ?? 'None required'}\nCatalog: ${catalog.pointerUrl}\n`);
+  return { sourceSHA, cleanupUrl, media: media.media.length, games: Object.keys(games).length, catalog };
 }
 
 if (isMain(import.meta.url)) {

@@ -11,7 +11,6 @@ import { gameBundleUrl, hostedHtmlOrigin } from '../shared/hosted-game-templates
 import { buildGameTemplateBundles } from '../scripts/game-template-publication.ts';
 import { prepareMediaCleanup } from '../scripts/repository-media-publication.ts';
 import { applyCleanup, assertPublicationContext, commitPublishedCleanup, gameCleanupChanges, openCleanupPullRequest, repositoryTree } from '../scripts/publish-repository-assets.ts';
-import { cleanupMergeStatus, mergeCleanupPullRequest } from '../scripts/merge-published-cleanup.ts';
 import { publishTemplateCatalog } from '../.github/scripts/publish-template-catalog.mjs';
 
 test('only merged main pushes can publish and cleanup; contributor and manual entries cannot', () => {
@@ -34,6 +33,8 @@ test('the automatic workflow combines publications and keeps cleanup inside bran
   assert.match(workflow, /MOTION_R2_BUCKET: \$\{\{ vars\.OPENGAME_R2_BUCKET \}\}/);
   assert.match(workflow, /lfs: false/);
   const publisher = await readFile(new URL('../scripts/publish-repository-assets.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(publisher, /mergeCleanupPullRequest|\/merge\b|enablePullRequestAutoMerge/);
+  assert.equal(publisher.match(/await publishTemplateCatalog\(/g)?.length, 1);
   assert.match(publisher, /upload: async \(\) => \{\s*const previews = await publishStudioPreviews\(root, storage, \{ hydrateMissingLfs: true \}\)/);
   assert.match(workflow, /if: steps\.publication\.outputs\.source_sha == github\.sha/);
   assert.match(workflow, /name: game-templates-\$\{\{ steps\.publication\.outputs\.source_sha \}\}/);
@@ -209,7 +210,11 @@ test('hosted card-only cover edit reconciles zip bundle and preserves unedited h
   }, { reconcileHostedCards: true, includeOffline: true });
   assert.notEqual(reconciled.arcade.sha256, oldLock.sha256);
   assert.equal(reconciled['single-file-html'].format, undefined, 'reconcileHostedCards still packs a ZIP for Prism delivery');
-  const coverChanges = await gameCleanupChanges(state.root, await repositoryTree(state.root), reconciled);
+  const tree = await repositoryTree(state.root);
+  const descriptor = { ...tree[0], path: 'templates/game-edits/arcade/edits.json' };
+  assert.deepEqual(await gameCleanupChanges(state.root, [...tree, descriptor], reconciled), [],
+    'a delivery-only cover change must not replace the pin verified by --check-edits');
+  const coverChanges = await gameCleanupChanges(state.root, tree, reconciled);
   assert.deepEqual(coverChanges.map(change => change.path), ['templates/game-downloads.json']);
   const nextIndex = JSON.parse(Buffer.from(coverChanges[0].content!, 'base64').toString('utf8'));
   assert.deepEqual(nextIndex.games.arcade, reconciled.arcade);
@@ -234,28 +239,17 @@ test('cleanup PR retries reuse verified branch content without forcing or bypass
   await assert.rejects(openCleanupPullRequest(source, commit, git, 'test-token', async () => Response.json([{ number: 42, state: 'closed' }])), /was closed/);
 });
 
-test('automatic cleanup waits for CI and does not merge changed or disputed commits', async () => {
-  const source = 'a'.repeat(40), pageInfo = { hasNextPage: false };
-  const state = { state: 'OPEN', headRefOid: source, isDraft: false, baseRefName: 'main', baseRefOid: source, mergeable: 'MERGEABLE', reviewDecision: 'APPROVED',
-    labels: { nodes: [], pageInfo }, latestReviews: { nodes: [], pageInfo }, reviewThreads: { nodes: [], pageInfo },
-    commits: { nodes: [{ commit: { oid: source, statusCheckRollup: { contexts: { nodes: [{ name: 'standalone', status: 'COMPLETED', conclusion: 'SUCCESS' }], pageInfo } } } }] } };
-  assert.equal(cleanupMergeStatus(state, source, source), 'ready');
-  assert.equal(cleanupMergeStatus({ ...state, reviewDecision: 'REVIEW_REQUIRED' }, source, source), 'waiting');
-  assert.throws(() => cleanupMergeStatus({ ...state, headRefOid: 'b'.repeat(40) }, source, source), /changed/);
-  assert.throws(() => cleanupMergeStatus({ ...state, baseRefOid: 'b'.repeat(40) }, source, source), /main advanced/);
-  assert.throws(() => cleanupMergeStatus({ ...state, reviewDecision: 'CHANGES_REQUESTED' }, source, source), /requested changes/);
-  let queries = 0, merges = 0, waits = 0;
-  await mergeCleanupPullRequest(42, source, source, { token: 'test-token', wait: async () => { waits++; }, request: async (url, options) => {
-    if (String(url).endsWith('/graphql')) {
-      queries++;
-      return Response.json({ data: { repository: { pullRequest: queries === 1 ? { ...state, mergeable: 'UNKNOWN' } : state } } });
-    }
-    assert.equal(String(url), 'https://api.github.com/repos/nexu-io/opengame/pulls/42/merge');
-    assert.equal(options?.method, 'PUT');
-    assert.deepEqual(JSON.parse(String(options?.body)), { merge_method: 'squash', sha: source });
-    merges++;
-    return Response.json({ merged: true });
-  } });
-  assert.equal(waits, 1);
-  assert.equal(merges, 1);
+test('cleanup creates a PR for manual QA review and stops', async () => {
+  const source = 'a'.repeat(40), commit = 'b'.repeat(40);
+  const calls: string[] = [];
+  await openCleanupPullRequest(source, commit, async () => '', 'test-token', async (url, options) => {
+    calls.push(`${options?.method} ${String(url).split('?')[0]}`);
+    if (options?.method === 'GET') return Response.json([]);
+    const body = JSON.parse(String(options?.body));
+    assert.equal(body.base, 'main');
+    assert.match(body.body, /merge this PR manually/);
+    return Response.json({ number: 42, html_url: 'https://github.com/nexu-io/opengame/pull/42' });
+  });
+  const pulls = 'https://api.github.com/repos/nexu-io/opengame/pulls';
+  assert.deepEqual(calls, [`GET ${pulls}`, `POST ${pulls}`]);
 });
