@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { GalleryTemplate, TemplatePage } from '../../../shared/catalog';
-import { hasValidCatalogPageEnvelope } from './catalogPageEnvelope';
+import { hasValidCatalogPageEnvelope } from '../../../shared/catalog-page-envelope';
 import { readSwrCache, writeSwrCache } from './swrCache';
 import { motionApi } from './useWorkspace';
 

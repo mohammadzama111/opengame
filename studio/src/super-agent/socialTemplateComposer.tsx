@@ -40,9 +40,9 @@ export function applyPreservedDraftSeed(params: {
     params.clearInlineKeys();
     params.setPlainText(combined);
   }
-  if (!params.hasSocialAttachment) {
-    params.setPendingHidden(params.hiddenInstructions?.trim() || undefined);
-  }
+  params.setPendingHidden(
+    params.hasSocialAttachment ? undefined : (params.hiddenInstructions?.trim() || undefined),
+  );
   if (params.contextTags?.length) {
     params.setPendingTags(params.contextTags);
   }

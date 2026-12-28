@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SocialTemplateCard, SocialTemplatePage } from '../../../shared/social-templates';
-import { hasValidCatalogPageEnvelope } from '../motion/catalogPageEnvelope';
+import { hasValidCatalogPageEnvelope } from '../../../shared/catalog-page-envelope';
 import { readSwrCache, writeSwrCache } from '../motion/swrCache';
 import { motionApi } from '../motion/useWorkspace';
 

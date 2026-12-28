@@ -384,6 +384,8 @@ test('MCP opendesign_catalog separates internal pilot_turn recipe access from ex
     id: 'surprise-unboxing',
   });
   assert.equal(pilotDetail.recipeAccess, 'full');
+  assert.equal(pilotDetail.studio, 'motion');
+  assert.equal(pilotDetail.category, 'social-viral');
   assert.ok(JSON.stringify(pilotDetail).includes(secretMarker));
 
   // Fallback get without category still resolves social templates cleanly.
@@ -404,6 +406,7 @@ test('MCP opendesign_catalog separates internal pilot_turn recipe access from ex
     id: 'surprise-unboxing',
   });
   assert.equal(externalDetail.recipeAccess, 'public_only');
+  assert.equal(externalDetail.studio, 'motion');
   assert.equal('agentSpec' in externalDetail, false);
   assert.equal(JSON.stringify(externalDetail).includes(secretMarker), false);
 

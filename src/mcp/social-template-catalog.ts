@@ -102,10 +102,10 @@ export async function getSocialTemplateForMcp(
   const includeRecipe = auth.authMethod === 'pilot_turn';
   const detail = await catalogPort.getSocialTemplate(auth, { templateId, includeRecipe });
   return {
+    ...detail,
     studio: 'motion',
     category: SOCIAL_TEMPLATES_CATEGORY,
     recipeAccess: includeRecipe ? 'full' : 'public_only',
-    ...detail,
   };
 }
 
