@@ -1,6 +1,7 @@
 import interactiveCopy from '../../../../../../packages/opentv-shared/interactive-copy.json' with { type: 'json' };
 import {
   applyEffects, buildInitialVariables, clamp, createPlaySession, evaluateCondition,
+  compactPlaySession, PLAY_HISTORY_LIMIT, recentPlayKeys,
   getSpoilerSafeTree, getStoryEdges, getVisibleChoices, resolveBranchInteraction, restoreSave, serializeSave, stepPlaySession, unlock,
 } from '../../../../../../packages/opentv-shared/interactive-engine.ts';
 import { INTERACTIVE_SCHEMA_VERSION } from '../../../../../../packages/opentv-shared/interactive-types.ts';
@@ -12,11 +13,13 @@ import { EXPORTER_PLAYER_STYLES } from './exporter-player-styles.ts';
 function engineSource() {
   const functions = [
     clamp, unlock, evaluateCondition, applyEffects, buildInitialVariables, getVisibleChoices, getStoryEdges,
-    createPlaySession, stepPlaySession, getSpoilerSafeTree, resolveBranchInteraction, serializeSave, restoreSave,
+    createPlaySession, stepPlaySession, getSpoilerSafeTree, resolveBranchInteraction,
+    recentPlayKeys, compactPlaySession, serializeSave, restoreSave,
   ];
   // Serialized engine functions lose their module scope in the offline player.
   return `const engineCopy = ${portableJson(interactiveCopy.engine)};
     const INTERACTIVE_SCHEMA_VERSION = ${INTERACTIVE_SCHEMA_VERSION};
+    const PLAY_HISTORY_LIMIT = ${PLAY_HISTORY_LIMIT};
     const structuredClone = value => JSON.parse(JSON.stringify(value));
     if (!Array.prototype.findLast) Object.defineProperty(Array.prototype, 'findLast', {
       value(predicate) {

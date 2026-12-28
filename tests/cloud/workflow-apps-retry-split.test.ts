@@ -106,7 +106,7 @@ describe('Retrying failed clips on a short-duration model', () => {
     ];
     for (const patch of blocked) assert.throws(() => expandRetryShots([shot(1, patch)], [cut]));
     for (const firstSec of [3, 4.5, 6, NaN]) {
-      assert.throws(() => expandRetryShots([shot(1)], [{ index: 1, firstSec }]), /4 or 5/);
+      assert.throws(() => expandRetryShots([shot(1)], [{ index: 1, firstSec }]), /Invalid retry clip durations/);
     }
     assert.throws(() => expandRetryShots([shot(1)], [cut, cut]), /Invalid retry/);
     assert.throws(() => expandRetryShots([shot(2)], [cut]), /Invalid retry/);

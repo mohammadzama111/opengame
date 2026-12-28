@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import type { StoragePort } from '../../src/contracts/storage.ts';
 import type { Database } from '../../src/db/client.ts';
 import { createApiApp, type ApiEventBusPort, type ApiQueuesPort } from '../../src/entrypoints/api.ts';
+import { createLogger, type CreateLoggerOptions } from '../../src/infra/logger.ts';
 import { parseConfig } from '../../src/infra/config.ts';
 import {
   BROWSER_STABILITY_SIGNALS,
@@ -15,7 +16,7 @@ import {
 
 import { PRODUCT_ID } from '../../shared/product-identity.ts';
 
-function createTestApi(runtimeRoot: string, trackingEnabled = true) {
+function createTestApi(runtimeRoot: string, trackingEnabled = true, stabilityLogSink?: CreateLoggerOptions['sink']) {
   return createApiApp({
     config: parseConfig({
       NODE_ENV: 'development', WORKER_ROLE: 'api', APP_PRODUCT: PRODUCT_ID, APP_DEPLOYMENT_MODE: 'cloud',
@@ -27,7 +28,8 @@ function createTestApi(runtimeRoot: string, trackingEnabled = true) {
     storage: {} as unknown as StoragePort,
     queues: {} as unknown as ApiQueuesPort,
     eventBus: { publish: async () => {}, subscribe: () => () => {}, checkHealth: async () => true } as unknown as ApiEventBusPort,
-    runtimeRoot,
+    runtimeRoot, stabilityLogSink,
+    logger: createLogger({ level: 'error' }),
     disableWelcomeBootstrap: true,
     trackingEnv: trackingEnabled
       ? {
@@ -46,6 +48,48 @@ async function readCounter(signal: string): Promise<number> {
 }
 
 describe('POST /{cloud-api,motion-api}/tracking/stability-signal (OPEND-8239)', () => {
+  it('logs only validated draft diagnostics without expanding counter labels', async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'og-stability-draft-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const entries: string[] = [];
+    const { app } = createTestApi(root, true, (_, line) => { entries.push(line); });
+    const headers = { 'content-type': 'application/json', origin: 'https://apps.open-design.ai', 'sec-fetch-site': 'same-origin' };
+    const post = (body: unknown, extra = {}) => app.request('https://apps.open-design.ai/cloud-api/tracking/stability-signal', {
+      method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(body),
+    });
+    const context = { studio: 'motion', save_mode: 'autosave', error_code: 'SYNC_LATEST_DISCARDED',
+      status_code: 409, unsaved_changes_lost: true, client_build_sha: 'abcdef1' };
+    const signal = 'editor_draft_lost';
+    const before = await readCounter(signal);
+    for (const invalid of [
+      { studio: 'name@example.org' }, { save_mode: 'private' }, { error_code: 'private' },
+      { status_code: '503' }, { status_code: 600 }, { status_code: 99 }, { status_code: 400.5 },
+      { unsaved_changes_lost: false }, { unsaved_changes_lost: 1 }, { client_build_sha: 'abcdef1-private' },
+      { client_build_sha: ['abcdef1'] }, { client_build_sha: undefined }, { token: 'private' },
+    ]) {
+      assert.equal((await post({ signal, context: { ...context, ...invalid } })).status, 400);
+    }
+    for (const body of [{ signal, context: null }, { signal, context, extra: 'private' },
+      { signal: 'auth_return_matched', context }]) {
+      assert.equal((await post(body)).status, 400);
+    }
+    for (const extra of [{ 'x-od-synthetic': 'true' }, { dnt: '1' }, { 'sec-gpc': '1' }]) {
+      assert.equal((await post({ signal, context }, extra)).status, 204);
+    }
+    assert.equal(await readCounter(signal), before);
+    assert.equal((await post({ signal, context })).status, 204);
+    assert.equal((await post({ signal, context: { ...context, studio: 'design', save_mode: 'manual',
+      error_code: 'NETWORK_ERROR', status_code: null, client_build_sha: null } })).status, 204);
+    assert.equal(await readCounter(signal), before + 2);
+    const logs = entries.filter(line => line.includes('editor_draft_lost'));
+    assert.equal(logs.length, 2);
+    const { ts, level, service, role, msg, ...logged } = JSON.parse(logs[0]!);
+    assert.ok(ts && level && service && role && msg);
+    assert.deepEqual(logged, context);
+    assert.ok(!entries.join('').includes('private'));
+    assert.ok(!(await renderPrometheusMetrics()).includes('abcdef1'));
+  });
+
   it('enforces strict 4-value allowlist, same-origin, size/type limits, and synthetic bypass', async (t) => {
     const root = await mkdtemp(path.join(tmpdir(), 'og-stability-sig-'));
     t.after(() => rm(root, { recursive: true, force: true }));

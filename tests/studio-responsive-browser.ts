@@ -79,6 +79,54 @@ test('the Create model menu fits its popup when the shared settings styles load 
   });
 });
 
+test('Game trial controls clear the floating stage header in split, stacked and expanded views', { timeout: 60_000 }, async () => {
+  await fixture(async store => {
+    const running = await startServer(store, 0, { editor: true });
+    const browser = await puppeteer.launch({ executablePath: await browserExecutable(), headless: true });
+    try {
+      const page = await browser.newPage();
+      await setBrowserLocale(page, 'en');
+      await page.setViewport({ width: 1280, height: 800 });
+      // The toolbar must work independently of downloading the game's LFS assets.
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        if (new URL(request.url()).pathname.endsWith('/games/candy-match/play/index.html')) {
+          void request.respond({ contentType: 'text/html', body: '<main>Game preview</main>' });
+        } else void request.continue();
+      });
+      await page.goto(new URL('/studios/game?game=candy-match', (await running.info()).previewUrl).href);
+      const toolbar = '.om-sa-game-studio-bar';
+      const checkControls = async (expanded: boolean) => {
+        const toggle = expanded ? 'Exit fullscreen' : 'Expand viewer';
+        const labels = ['Switch preview tab or enter URL', toggle];
+        if (!expanded) labels.push('Close viewer');
+        await page.waitForSelector(`${toolbar} button[aria-label="${toggle}"]`, { visible: true });
+        const result = await page.$eval(toolbar, (bar, labels) => {
+          const header = document.querySelector('.om-stage-top-right-bar, .om-app-collapsed-bar')!;
+          const blocked = labels.filter(label => {
+            const button = bar.querySelector(`button[aria-label="${label}"]`)!;
+            const { x, y, width, height } = button.getBoundingClientRect();
+            return !button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+          });
+          return { clear: bar.getBoundingClientRect().top >= header.getBoundingClientRect().bottom, blocked };
+        }, labels);
+        assert.deepEqual(result, { clear: true, blocked: [] });
+      };
+      await checkControls(false);
+      await page.click(`${toolbar} button[aria-label="Expand viewer"]`);
+      await checkControls(true);
+      await page.setViewport({ width: 480, height: 800 });
+      await page.waitForSelector('.om-app-collapsed-bar', { visible: true });
+      await checkControls(true);
+      await page.click(`${toolbar} button[aria-label="Exit fullscreen"]`);
+      await page.waitForSelector('.om-sa-resizer--horizontal');
+      await checkControls(false);
+      assert.equal(await page.$eval(toolbar, bar => bar.getBoundingClientRect().top
+        - bar.closest('.om-sa-viewer-slot')!.getBoundingClientRect().top), 0);
+    } finally { await browser.close(); await running.close(); }
+  });
+});
+
 test('Explore and project navigation stay in the workspace', { timeout: 60_000 }, async () => {
   await fixture(async store => {
     const running = await startServer(store, 0, { editor: true });

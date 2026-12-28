@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import type { Pool } from 'pg';
 import { media as createPilotMedia, normalizeCloudMediaModel } from '../../pilot/media.ts';
@@ -14,7 +14,7 @@ import { metrics } from '../../metrics.ts';
 import { computeConcurrencyRetryDelayMs, dispatch, submitVideo, inspectDue, recoverStaleEditorHandoffs, type Services } from './orders.ts';
 import { guardApiRequests } from '../../../request-guard.ts';
 import { buildCloudVideoBody, orderKey, planSteps, type Plan } from './plan.ts';
-import { advance, type ReleaseSlotOptions, type SlotAcquisitionResult, type Transport } from './queue.ts';
+import { advance, CONCURRENCY_PACE_TTL_MS, transport, type ReleaseSlotOptions, type SlotAcquisitionResult, type Transport } from './queue.ts';
 import { media as createMedia, writeNodeFailure } from './media.ts';
 
 describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', () => {
@@ -658,6 +658,7 @@ describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', 
           j.errorMessage = (params[4] as string | null) ?? null;
           return { rows: [], rowCount: 1 };
         }
+        if (sql.includes('INSERT INTO tv_project_assets') || sql.includes('UPDATE tv_canvases')) return { rows: [], rowCount: 1 };
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           const o = orderState.get(String(params[1]))!;
           return { rows: [{ project_id: 'p1', canvas_id: 'c1', node_id: o.nodeId }], rowCount: 1 };
@@ -935,6 +936,7 @@ describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', 
         }
         if (sql.includes('UPDATE tv_video_orders SET task_id=$2,inspect_at=')) return { rows: [], rowCount: 1 };
         if (sql.includes('UPDATE tv_video_orders SET status=$2, task_id=$3')) return { rows: [{ status: params[1] }], rowCount: 1 };
+        if (sql.includes('UPDATE tv_jobs SET status=$3') || sql.includes('INSERT INTO tv_project_assets') || sql.includes('UPDATE tv_canvases')) return { rows: [], rowCount: 1 };
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           const item = orderMap.get(String(params[1]))!;
           return { rows: [{ project_id: 'p1', canvas_id: 'c1', node_id: item.nodeId }], rowCount: 1 };
@@ -1104,11 +1106,21 @@ describe('OPEND-8361 generation recovery', () => {
     const takes: unknown[] = [];
     const outputs: string[] = [];
     const canvas = { exists: true };
+    const pendingAssets: unknown[][] = [];
     let originalJob = { ...job };
+    let originalOrder = { ...order };
     const client = {
       async query(sql: string, args: unknown[] = []) {
-        if (sql === 'BEGIN') originalJob = { ...job };
-        if (sql === 'ROLLBACK') Object.assign(job, originalJob);
+        if (sql === 'BEGIN') {
+          originalJob = { ...job };
+          originalOrder = { ...order };
+        }
+        if (sql === 'COMMIT') assets.push(...pendingAssets.splice(0));
+        if (sql === 'ROLLBACK') {
+          pendingAssets.length = 0;
+          Object.assign(job, originalJob);
+          Object.assign(order, originalOrder);
+        }
         if (sql.includes('WITH due AS') && ['failed', 'succeeded', 'cancelled'].includes(order.status)) {
           return { rows: [], rowCount: 0 };
         }
@@ -1122,7 +1134,8 @@ describe('OPEND-8361 generation recovery', () => {
         if (sql.includes('SELECT auth_user_id,app_user_id')) return { rows: [{ auth_user_id: 'user', app_user_id: 'app' }] };
         if (sql.includes('SELECT j.job_id AS id') && sql.includes('j.run_id=$2')) return { rows: [{ ...job }, ...dependents] };
         if (sql.includes('SELECT status FROM tv_jobs') || sql.includes('SELECT j.job_id AS id')) return { rows: [{ ...job }] };
-        if (sql.includes('INSERT INTO tv_project_assets')) assets.push(args);
+        if (sql.includes('INSERT INTO tv_project_assets')) pendingAssets.push(args);
+        if (sql.includes('UPDATE tv_canvases') && !canvas.exists) return { rows: [], rowCount: 0 };
         if (sql.includes("jsonb_build_object('takes'")) takes.push(args[4]);
         if (sql.includes("UPDATE tv_jobs SET status='submitting'")) job.status = 'submitting';
         if (sql.includes("UPDATE tv_video_orders SET status='submitting'")) {
@@ -1131,6 +1144,11 @@ describe('OPEND-8361 generation recovery', () => {
         }
         if (sql.includes('UPDATE tv_video_orders SET status=$2, task_id=$3')) {
           Object.assign(order, { status: args[1], task_id: args[2] });
+        }
+        if (sql.includes("UPDATE tv_video_orders SET status='failed' WHERE idempotency_key=$1 AND status='succeeded'")) {
+          assert.equal(order.status, 'succeeded');
+          assert.equal(args[0], order.idempotency_key);
+          order.status = 'failed';
         }
         if (sql.includes('UPDATE tv_video_orders o SET task_id=$2')) {
           Object.assign(order, { task_id: args[1], status: args[2] });
@@ -1147,7 +1165,6 @@ describe('OPEND-8361 generation recovery', () => {
           return { rows: [{ project_id: 'p', canvas_id: 'c', node_id: 'node' }] };
         }
         if (sql.includes("'outputText'")) {
-          if (!canvas.exists) return { rows: [], rowCount: 0 };
           outputs.push(String(args[4]));
         }
         return { rows: [], rowCount: 1 };
@@ -1160,7 +1177,7 @@ describe('OPEND-8361 generation recovery', () => {
       client: { publish: async () => 1 },
       queue: { remove: async () => 1 },
     } as unknown as Transport;
-    const services = { bus, media: {} } as Services;
+    const services = { bus, media: { saveBytes: async () => ({ sha: 'a'.repeat(64), size: 3 }) } } as unknown as Services;
     const calls: string[] = [];
     const requests: Array<[string | undefined, string | null]> = [];
     const api = (reply: () => Response) => ({
@@ -1172,12 +1189,113 @@ describe('OPEND-8361 generation recovery', () => {
       membership: async () => ({ workspaceId: 'ws', memberId: 'member', role: 'member', appUserId: 'app', writable: true }),
     });
     return {
-      job, order, outputs, calls, requests, bus, canvas, db, plan, ticket, services, dependents, assets, takes,
+      job, order, outputs, calls, requests, bus, canvas, db, plan, ticket, services, api, dependents, assets, takes,
       send: (reply: () => Response) => dispatch(db, api(reply), services, ticket),
       inspect: (reply: () => Response) => inspectDue(db, api(reply), services),
       advance: () => advance(db, bus, 'ws', 'run'),
     };
   }
+
+  for (const outcome of ['succeeded', 'failed', 'cancelled', 'exception'] as const) {
+    it(`renews a slow video slot beyond 180s and stops on ${outcome}`, async t => {
+      t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1_700_000_000_000 });
+      const clear = t.mock.method(globalThis, 'clearInterval');
+      const f = fixture('video');
+      const errors: string[] = [];
+      f.services.onError = (_error, feature) => errors.push(feature);
+      let expires = Date.now() + CONCURRENCY_PACE_TTL_MS;
+      let renewals = 0;
+      let releases = 0;
+      f.bus.renewSlot = async (ws, job, modality, owner) => {
+        assert.deepEqual([ws, job, modality, owner], ['ws', 'job', 'video', 'key']);
+        if (++renewals === 2) throw new Error('temporary Redis outage');
+        expires = Date.now() + CONCURRENCY_PACE_TTL_MS;
+        return true;
+      };
+      f.bus.release = async (_ws, _job, options) => {
+        assert.equal(options?.owner, 'key');
+        releases++;
+        return 1;
+      };
+      const slow = async () => {
+        for (let i = 0; i < 36; i++) {
+          t.mock.timers.tick(20_000);
+          await Promise.resolve();
+          assert.ok(Date.now() < expires);
+        }
+      };
+      const api = f.api(() => Response.json({ task_id: 'task', status: outcome }));
+      if (outcome === 'exception') {
+        f.db.connect = async () => {
+          await slow();
+          throw new Error('claim failed');
+        };
+        await assert.rejects(dispatch(f.db, api, f.services, f.ticket), /claim failed/);
+      } else {
+        f.order.task_id = 'task';
+        f.order.status = f.job.status = outcome === 'cancelled' ? 'cancelling' : 'running';
+        f.services.media.cancel = async () => {
+          await slow();
+          return 'cancelled';
+        };
+        f.services.media.save = async () => ({ sha: 'a'.repeat(64), size: 10 });
+        api.inspect = async () => {
+          assert.notEqual(outcome, 'cancelled', 'a confirmed cancellation stops inspection');
+          await slow();
+          return Response.json({ task_id: 'task', status: outcome });
+        };
+        await inspectDue(f.db, api, f.services);
+        assert.equal(f.job.status, outcome);
+      }
+      assert.deepEqual(errors, ['renew-slot']);
+      assert.equal(releases, 1);
+      assert.equal(clear.mock.callCount(), 1);
+      assert.equal(renewals, 36);
+      t.mock.timers.tick(360_000);
+      assert.equal(renewals, 36);
+    });
+  }
+
+  it('releases a queued slot if cancellation wins during membership validation', async t => {
+    const f = fixture('video');
+    const release = t.mock.method(f.bus, 'release');
+    const api: Amr = {
+      ...f.api(() => { throw new Error('unexpected submit'); }),
+      membership: async () => {
+        f.job.status = 'cancelled';
+        return null;
+      },
+    };
+    await dispatch(f.db, api, f.services, f.ticket);
+    assert.equal(f.job.status, 'cancelled');
+    assert.equal(release.mock.callCount(), 1);
+    assert.equal(f.calls.length, 0);
+  });
+
+  it('does not overlap pending heartbeats or mask a dispatch exception when Redis is unavailable', async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const f = fixture('video');
+    const errors: string[] = [];
+    f.services.onError = (_error, feature) => errors.push(feature);
+    const renewal = Promise.withResolvers<boolean>();
+    let calls = 0;
+    f.bus.renewSlot = () => {
+      calls++;
+      return renewal.promise;
+    };
+    f.bus.release = async () => { throw new Error('Redis offline'); };
+    const api = f.api(() => Response.json({}));
+    api.membership = async () => {
+      t.mock.timers.tick(60_000);
+      throw new Error('membership failed');
+    };
+    await assert.rejects(dispatch(f.db, api, f.services, f.ticket), /membership failed/);
+    renewal.reject(new Error('Redis offline'));
+    await Promise.resolve();
+    t.mock.timers.tick(180_000);
+    assert.equal(calls, 1);
+    assert.deepEqual(errors, ['release-slot', 'renew-slot']);
+  });
 
   it('honors execution-only confirmations in submitVideo and keeps legacy retries without either identifier', async () => {
     for (const executionId of ['run', undefined]) {
@@ -1423,6 +1541,61 @@ describe('OPEND-8361 generation recovery', () => {
       assert.ok(f.job.errorMessage);
       assert.doesNotMatch(f.job.errorMessage, /private/);
     }
+  });
+
+  it('keeps the paid image in assets and fails the job when the canvas update affects zero rows', async () => {
+    const f = fixture('image');
+    f.canvas.exists = false;
+    await f.send(() => Response.json({ assets: [{ b64_json: 'YWJj' }] }));
+    assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64), 'image', 'image/png']]);
+    assert.equal(f.order.status, 'failed');
+    assert.equal(f.job.status, 'failed');
+    assert.equal(f.job.errorCode, 'GENERATION_PERSIST_FAILED');
+    assert.equal(f.calls.length, 1);
+  });
+
+  it('commits a paid async image and terminates the order without publishing a missing canvas update', async t => {
+    const f = fixture('image');
+    f.canvas.exists = false;
+    f.job.status = f.order.status = 'running';
+    f.order.task_id = 'img-paid';
+    const publish = t.mock.method(f.bus.client, 'publish');
+    const release = t.mock.method(f.bus, 'release');
+    await f.inspect(() => Response.json({
+      task_id: 'img-paid', status: 'succeeded', assets: [{ b64_json: 'YWJj', content_type: 'image/png' }],
+    }));
+    assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64), 'image', 'image/png']]);
+    assert.deepEqual(f.takes, []);
+    assert.equal(f.order.task_id, 'img-paid');
+    assert.equal(f.order.status, 'failed');
+    assert.equal(f.job.status, 'failed');
+    assert.equal(f.job.errorCode, 'GENERATION_PERSIST_FAILED');
+    assert.match(String(f.job.errorMessage), /project assets/);
+    assert.equal(release.mock.callCount(), 1);
+    const events = publish.mock.calls.map(call => JSON.parse(String(call.arguments[1])));
+    assert.partialDeepStrictEqual(events, [
+      { type: 'job:progress', payload: { job: { status: 'failed', errorCode: 'GENERATION_PERSIST_FAILED' } } },
+      { type: 'run:completed', payload: { status: 'failed' } },
+    ]);
+    assert.ok(!events.some(event => event.type === 'canvas:updated'));
+    await f.inspect(() => assert.fail('a terminal order must not be polled or submitted again'));
+    assert.equal(f.calls.length, 1);
+    assert.match(f.calls[0], /img-paid/);
+    assert.equal(f.assets.length, 1);
+  });
+
+  it('does not claim project asset recovery when the missing node has no stored output', async () => {
+    const f = fixture('image');
+    f.canvas.exists = false;
+    f.job.status = f.order.status = 'running';
+    f.order.task_id = 'img-incomplete';
+    await assert.rejects(f.inspect(() => Response.json({
+      task_id: 'img-incomplete', status: 'succeeded',
+    })), /Media completion target no longer exists/);
+    assert.deepEqual(f.assets, []);
+    assert.equal(f.order.status, 'running');
+    assert.equal(f.job.status, 'running');
+    assert.doesNotMatch(String(f.job.errorMessage), /project assets/);
   });
 
   it('records a persistence failure if the text node vanished before completion', async () => {
@@ -2018,7 +2191,7 @@ describe('OPEND-8361 generation recovery', () => {
       await f.inspect(() => Response.json({ task_id: 'vwt_paid', status: 'succeeded' }));
       assert.deepEqual(deleted, ['DELETE https://amr.test/api/v1/media/videos/tasks/vwt_paid']);
       assert.deepEqual(saved, ['vwt_paid']);
-      assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64)]]);
+      assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64), 'video', 'video/mp4']]);
       assert.partialDeepStrictEqual(f.takes, [{ id: 'job', outputAssets: [{ id: 'job', kind: 'video' }] }]);
       assert.equal(f.job.status, 'succeeded');
       assert.equal(f.order.status, 'succeeded');
@@ -2455,13 +2628,13 @@ describe('OPEND-8361 generation recovery', () => {
   });
 
   it('caps persistent pre-billing HTTP 429 retries and fails permanent 429 quota errors immediately with surfaced AMR errorCode', async () => {
-    const step = {
-      nodeId: 'vid-429',
-      parents: [] as string[],
-      modality: 'video' as const,
-      body: JSON.stringify({ model: 'happywan', prompt: 'test', duration: 5 }),
-    };
-    const makeEnv = (keySuffix: string, responseFactory: () => Response) => {
+    const makeEnv = (keySuffix: string, responseFactory: () => Response, model = 'happywan') => {
+      const step = {
+        nodeId: 'vid-429',
+        parents: [] as string[],
+        modality: 'video' as const,
+        body: JSON.stringify({ model, prompt: 'test', duration: 5 }),
+      };
       const job = { status: 'queued', errorCode: null as string | null, errorMessage: null as string | null };
       const order = {
         workspaceId: 'ws-429',
@@ -2477,6 +2650,7 @@ describe('OPEND-8361 generation recovery', () => {
         memberId: 'member-1',
         role: 'editor',
         wait: 0,
+        uncertain_since: null as Date | null,
       };
       const redisCounts = new Map<string, number>();
       const bus = {
@@ -2512,7 +2686,9 @@ describe('OPEND-8361 generation recovery', () => {
           }
           if (sql.includes("UPDATE tv_video_orders SET status='submitting'")) {
             order.status = 'submitting';
-            return { rows: [], rowCount: 1 };
+            order.uncertain_since = order.uncertain_since
+              ? new Date(order.uncertain_since.getTime() + Number(params[2])) : new Date();
+            return { rows: [{ uncertain_since: order.uncertain_since }], rowCount: 1 };
           }
           if (sql.includes("SET status=CASE WHEN status='cancelling'")) {
             job.status = 'queued';
@@ -2550,6 +2726,27 @@ describe('OPEND-8361 generation recovery', () => {
       });
       return { db, api, services: { bus, media: { cancel: async () => 'cancelled' as const, save: async () => ({ sha: 'a'.repeat(64), size: 1 }) } } as Services, job, order };
     };
+
+    // Real provider backoff consumes the retry budget, local cap waits do not.
+    for (const model of ['happywan', 'magi-2']) {
+      const env = makeEnv(model, () => Response.json({ error: 'video_concurrency_limit_exceeded' },
+        { status: 429, headers: { 'retry-after': '12' } }), model);
+      const ticket = { workspaceId: env.order.workspaceId, jobId: env.order.job_id };
+      const submit = () => dispatch(env.db, env.api, env.services, ticket);
+      assert.equal(await submit(), 12_000);
+      env.services.bus.acquireSlot = async () => ({ acquired: false, reason: 'concurrency_cap', retryAfterMs: 3000 });
+      env.order.uncertain_since = new Date(Date.now() - 12_000 - 40 * 60_000);
+      env.order.wait = -40 * 60_000;
+      assert.equal(await submit(), 3000);
+      assert.equal(env.job.status, 'queued');
+      env.services.bus.acquireSlot = async () => ({ acquired: true });
+      assert.equal(await submit(), 12_000, model + ' should retry a real 429 after a long slot wait');
+      assert.equal(env.job.status, 'queued');
+      env.order.wait = 0;
+      env.order.uncertain_since = new Date(Date.now() - 300_000);
+      assert.equal(await submit(), undefined);
+      assert.equal(env.job.status, 'failed', 'external occupancy still has a 300s window');
+    }
 
     // 1. Persistent retryable 429 retries 5 times then terminates cleanly on attempt 6 with surfaced error code
     const persistent = makeEnv('persist', () => new Response(
@@ -2941,6 +3138,45 @@ it('the locked failure update compares bigint order sequences before replacing a
   assert.deepEqual(await fail(active + 1n), { projectId: 'p', canvasId: 'c' });
 });
 
+const testRedisUrl = process.env.OPENTV_TEST_REDIS_URL;
+it('renews learned pacing atomically without reviving released slots or affecting another order', {
+  skip: !testRedisUrl,
+}, async () => {
+  const ws = randomUUID();
+  const bus = transport({ REDIS_URL: testRedisUrl }, 'test-' + ws);
+  const pace = 'tv:gen:pace:' + ws + ':video';
+  try {
+    assert.ok((await bus.acquireSlot(ws, 'video', 'video', 'first')).acquired);
+    assert.ok((await bus.acquireSlot(ws, 'probe', 'video')).acquired);
+    await bus.paceConcurrencyLimit(ws, 'video', 'probe', 300_000);
+    assert.ok(await bus.renewSlot(ws, 'video', 'video', 'first'));
+    assert.ok(await bus.client.pttl(pace) > 300_000, 'never shorten a longer Retry-After');
+    await bus.client.hdel(pace, 'cooldown_until');
+    for (const refresh of [bus.reserve, bus.renewSlot]) {
+      await bus.client.pexpire(pace, 10_000);
+      assert.ok(await refresh(ws, 'video', 'video', 'first'));
+      assert.ok(await bus.client.pttl(pace) > CONCURRENCY_PACE_TTL_MS - 5_000);
+      const wait = await bus.acquireSlot(ws, 'next', 'video');
+      assert.ok(!wait.acquired && wait.reason === 'concurrency_cap');
+    }
+    assert.equal(await bus.release(ws, 'video', { owner: 'first', modality: 'video' }), 1);
+    assert.equal(await bus.renewSlot(ws, 'video', 'video', 'first'), false);
+    assert.ok((await bus.acquireSlot(ws, 'video', 'video', 'second')).acquired);
+    await bus.client.pexpire(pace, 10_000);
+    assert.ok(await bus.reserve(ws, 'image', 'image'));
+    assert.equal(await bus.renewSlot(ws, 'video', 'video', 'first'), false);
+    assert.equal(await bus.release(ws, 'video', { owner: 'first', modality: 'video', clearCooldown: true }), 0);
+    const remaining = await bus.client.pttl(pace);
+    assert.ok(remaining > 0 && remaining <= 10_000);
+    assert.equal(await bus.release(ws, 'video', { owner: 'second', modality: 'video' }), 1);
+    assert.equal(await bus.release(ws, 'image'), 1);
+    assert.equal(await bus.client.exists('tv:video-slots:' + ws, 'tv:gen:slots:' + ws + ':video'), 0);
+  } finally {
+    await bus.client.del(pace, bus.queue.toKey('meta'));
+    await bus.close();
+  }
+});
+
 it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_limit_exceeded without retry storms, isolates other modalities, and logs structured JSON', async () => {
   const logs: StructuredLogEntry[] = [];
   const env: NodeJS.ProcessEnv = {
@@ -3004,7 +3240,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
     let fakeNowMs = 1_700_000_000_000;
     const globalSlots = new Set<string>();
     const modalitySlotSets = new Map<string, Set<string>>();
-    const paceState = new Map<string, { cap: number; cooldownUntil: number }>();
+    const paceState = new Map<string, { cap: number; cooldownUntil: number; expires: number }>();
     const redis429Counts = new Map<string, number>();
     const getModSet = (mod: string) => {
       let set = modalitySlotSets.get(mod);
@@ -3037,10 +3273,13 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
         if (!globalSlots.has(jobId) && globalSlots.size >= 4) return false;
         globalSlots.add(jobId);
         getModSet(modality).add(jobId);
+        const pace = paceState.get(modality);
+        if (pace && pace.expires > fakeNowMs) pace.expires = fakeNowMs + CONCURRENCY_PACE_TTL_MS;
         return true;
       },
       acquireSlot: async (_ws, jobId, modality = 'video'): Promise<SlotAcquisitionResult> => {
         if (globalSlots.has(jobId)) return { acquired: true };
+        if ((paceState.get(modality)?.expires ?? 0) <= fakeNowMs) paceState.delete(modality);
         const pace = paceState.get(modality);
         if (pace && pace.cooldownUntil > fakeNowMs) {
           return { acquired: false, reason: 'concurrency_cooldown', retryAfterMs: pace.cooldownUntil - fakeNowMs };
@@ -3064,7 +3303,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
         const prev = paceState.get(modality);
         const nextCap = prev && prev.cap > 0 ? Math.min(prev.cap, learnedCap) : learnedCap;
         const nextCooldown = Math.max(prev?.cooldownUntil ?? 0, fakeNowMs + cooldownMs);
-        paceState.set(modality, { cap: nextCap, cooldownUntil: nextCooldown });
+        paceState.set(modality, { cap: nextCap, cooldownUntil: nextCooldown, expires: fakeNowMs + CONCURRENCY_PACE_TTL_MS });
         return { cap: nextCap, cooldownUntil: nextCooldown };
       },
       release: async (_ws, jobId, options?: ReleaseSlotOptions) => {
@@ -3137,6 +3376,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
           j.errorMessage = (params[4] as string | null) ?? null;
           return { rows: [], rowCount: 1 };
         }
+        if (sql.includes('INSERT INTO tv_project_assets') || sql.includes('UPDATE tv_canvases')) return { rows: [], rowCount: 1 };
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           const o = orderState.get(String(params[1]))!;
           return { rows: [{ project_id: 'p1', canvas_id: 'c1', node_id: o.nodeId }], rowCount: 1 };
@@ -3236,6 +3476,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
     let videoSubmitCalls = 0;
     let video429Calls = 0;
     let nextTaskSeq = 1;
+    const firstCompletion = fakeNowMs + 12 * 60_000;
 
     const fakeFetch: typeof fetch = async (input, init) => {
       const url = String(input);
@@ -3269,6 +3510,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
       }
       if (url.includes('/v1/media/videos/tasks/') && init?.method === 'GET') {
         const taskId = url.split('/').pop()!;
+        if (fakeNowMs < firstCompletion) return Response.json({ task_id: taskId, status: 'running' });
         activeUpstreamVideos.delete(taskId);
         return Response.json({ task_id: taskId, status: 'succeeded' });
       }
@@ -3301,10 +3543,12 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
     assert.equal(jobState.get('job-img-parallel')?.status, 'succeeded');
 
     // Even after the cooldown expires while job-0 is still running, jobs 1..19 must NOT hit AMR.
-    fakeNowMs += 30_000;
-    for (let i = 1; i < 20; i++) {
-      const yieldDelay = await dispatch(db, api, services, { workspaceId: ws, jobId: `job-vid-${i}` });
-      assert.ok(typeof yieldDelay === 'number' && yieldDelay >= 2500, `job-vid-${i} must yield while job-0 holds cap=1`);
+    for (fakeNowMs += 30_000; fakeNowMs < firstCompletion; fakeNowMs += 30_000) {
+      await inspectDue(db, api, services, true);
+      for (let i = 1; i < 20; i++) {
+        const yieldDelay = await dispatch(db, api, services, { workspaceId: ws, jobId: `job-vid-${i}` });
+        assert.ok(typeof yieldDelay === 'number' && yieldDelay >= 2500, `job-vid-${i} must yield while job-0 holds cap=1`);
+      }
     }
     assert.equal(video429Calls, 1, 'no additional 429s while active video holds the learned cap');
 

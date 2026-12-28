@@ -609,6 +609,7 @@ describe("useTimelineEditing timeline z-index reorder", () => {
         error_code: "SERVER_ERROR",
         status_code: 503,
         unsaved_changes_lost: false,
+        client_build_sha: null,
         stability_module: "work_load",
       });
       // Non-persistence client validation errors must not trigger editor_save_failed.

@@ -251,13 +251,17 @@ describe('TvAssetsSection (OPEND-8412)', () => {
     });
 
     let captured: MyTvWorkspace | undefined;
-    function Probe() {
-      captured = useMyTvWorkspace(true, 'ws-internal-1', 'ws_ext_123');
+    function Probe({ workspace }: { workspace?: string }) {
+      captured = useMyTvWorkspace(true, 'ws-internal-1', workspace);
       return null;
     }
 
     await act(async () => {
       root.render(<Probe />);
+    });
+    expect(browserRequest).not.toHaveBeenCalled();
+    await act(async () => {
+      root.render(<Probe workspace="ws_ext_123" />);
     });
     await act(async () => {
       await Promise.resolve();

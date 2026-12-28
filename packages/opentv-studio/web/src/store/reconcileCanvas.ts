@@ -1,6 +1,8 @@
 import type { StoreApi } from 'zustand';
 import type { AppState } from './useAppStore';
-import type { CanvasDocument } from '@shared/types';
+import type { CanvasDocument, CanvasNode } from '@shared/types';
+import { dropsStoredTake } from '../../../../../packages/opentv-shared/canvas-takes.ts';
+import { generationSnapshot } from './canvasBase.ts';
 
 function equal(a: unknown, b: unknown) {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -19,8 +21,19 @@ function mergeFields<T extends object>(base: T, local: T, remote: T, prior: T[])
   return merged;
 }
 
+const resultFields: string[] = [
+  'takes', 'takeHistory', 'activeTakeIndex', 'activeOrderSeq', 'outputAssets', 'outputText',
+  'lastJobId', 'status', 'errorCode', 'errorMessage',
+];
+
+function newResult(before: CanvasNode, latest: CanvasNode) {
+  return Boolean(latest.data.lastJobId || latest.data.takeHistory?.length || latest.data.takes?.length ||
+    latest.data.outputAssets?.length) && generationSnapshot(before) !== generationSnapshot(latest);
+}
+
 function mergeItems<T extends { id: string }>(
   base: T[], local: T[], remote: T[], prior: T[][], merge: (before: T, edit: T, latest: T, sent: T[]) => T,
+  preserve?: (before: T, latest: T) => boolean,
 ) {
   const before = new Map(base.map(item => [item.id, item]));
   const attempted = prior.map(items => new Map(items.map(item => [item.id, item])));
@@ -38,17 +51,24 @@ function mergeItems<T extends { id: string }>(
     else if (!original || !equal(original, item) || sent.length < attempted.length) result.push(item);
   }
   for (const item of latest.values()) {
-    if (!before.has(item.id) && !attempted.some(items => items.has(item.id))) result.push(item);
+    const original = before.get(item.id) ?? attempted.find(items => items.has(item.id))?.get(item.id);
+    if (!original || preserve?.(original, item)) result.push(item);
   }
   return result;
 }
 
 export function reconcileCanvas(local: CanvasDocument, remote: CanvasDocument, base: CanvasDocument | undefined, ...prior: CanvasDocument[]) {
   if (!base) throw new Error('Missing original canvas for revision conflict');
-  const nodes = mergeItems(base.nodes, local.nodes, remote.nodes, prior.map(doc => doc.nodes), (before, edit, latest, sent) => ({
-    ...mergeFields(before, edit, latest, sent),
-    data: mergeFields(before.data, edit.data, latest.data, sent.map(node => node.data)),
-  }));
+  const nodes = mergeItems(base.nodes, local.nodes, remote.nodes, prior.map(doc => doc.nodes), (before, edit, latest, sent) => {
+    const data = mergeFields(before.data, edit.data, latest.data, sent.map(node => node.data));
+    if (newResult(before, latest) || dropsStoredTake(latest.data, edit.data)) {
+      for (const field of resultFields) {
+        if (Object.hasOwn(latest.data, field)) data[field] = latest.data[field];
+        else delete data[field];
+      }
+    }
+    return { ...mergeFields(before, edit, latest, sent), data };
+  }, newResult);
   const ids = new Set(nodes.map(node => node.id));
   const edges = mergeItems(base.edges, local.edges, remote.edges, prior.map(doc => doc.edges), mergeFields)
     .filter(edge => ids.has(edge.source) && ids.has(edge.target));
@@ -107,7 +127,12 @@ export async function rebaseConflict(
   if (current !== sent) throw new Error('Canvas changed during conflict resolution');
   if (latest.revision === current.revision) {
     unacknowledged.delete(key);
-    return current;
+    // A same-revision conflict can also mean a stale UI snapshot stripped
+    // worker history. Repair it before retrying the rejected PUT.
+    const edits = new Map(current.nodes.map(node => [node.id, node.data]));
+    if (!latest.nodes.some(node => edits.has(node.id) && dropsStoredTake(node.data, edits.get(node.id)))) {
+      return current;
+    }
   }
   // A lost response may be followed by independent job output. Use the
   // attempted write only where its individual effects are visible on disk.

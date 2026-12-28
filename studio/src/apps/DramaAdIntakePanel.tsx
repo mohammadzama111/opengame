@@ -1,10 +1,11 @@
+import { DramaSceneField, type SceneActions } from './DramaSceneField';
 import { Button } from 'open-design-ui/button';
 import { Checkbox } from 'open-design-ui/checkbox';
 import { Input } from 'open-design-ui/input';
-import { useId, useRef, type ChangeEvent, type DragEvent } from 'react';
+import { Modal } from 'open-design-ui/modal';
+import { useId, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { assetMediaUrl } from '../../../shared/asset-library';
 import type { Model, ProviderState } from '../../../shared/gateway';
-import type { activeSignupGrant } from '../../../shared/signup-grant';
 import { MAX_BATCH_ITEMS, type DramaAdCostEstimate, type WorkflowAppRunMode } from '../../../shared/workflow-apps';
 import { Select, type SelectOption } from '../components/ui/Select';
 import { Tab, Tabs, TabsList } from '../components/ui/Tabs';
@@ -13,9 +14,9 @@ import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import type { CloudAccountSummary } from '../motion/AccountSettings';
 import { CreationModelPicker } from '../motion/GenerationModelPickers';
-import { clipSummary, fmtUsd, type DraftProductPhoto, type PlannedDraft } from './dramaAdHelpers';
+import { clipSummary, fittedClipNotice, fmtUsd, type DraftProductPhoto, type PlannedDraft } from './dramaAdHelpers';
 
-interface DramaAdIntakePanelProps {
+interface DramaAdIntakePanelProps extends SceneActions {
   readonly drafts: readonly PlannedDraft[];
   readonly activeDraft: PlannedDraft | null;
   readonly selectedDraftCount: number;
@@ -33,7 +34,6 @@ interface DramaAdIntakePanelProps {
   readonly catalogProviders: readonly ProviderState[];
   readonly unifiedCloudOnly: boolean;
   readonly accountPrompt: 'sign-in' | 'upgrade' | undefined;
-  readonly activeGrant: ReturnType<typeof activeSignupGrant>;
   readonly account: CloudAccountSummary | null;
   readonly modelProvidersEnabled: boolean;
   readonly adaptationNote: string;
@@ -44,7 +44,7 @@ interface DramaAdIntakePanelProps {
   readonly onAddBlankDraft: () => void;
   readonly onSelectDraft: (id: string) => void;
   readonly onToggleDraftSelected: (id: string, selected: boolean) => void;
-  readonly onUpdateActiveDraft: (patch: Partial<Pick<PlannedDraft, 'title' | 'script' | 'timingMode'>>) => void;
+  readonly onUpdateActiveDraft: (patch: Partial<Pick<PlannedDraft, 'title' | 'script' | 'timingMode' | 'aspectRatio'>>) => void;
   readonly onRemoveActiveDraft: () => void;
   readonly onFilesSelected: (files: readonly File[] | FileList | null) => void;
   readonly onProductPhotoChange: (files: readonly File[] | null) => void;
@@ -170,7 +170,7 @@ function ScriptTiming({ draft }: { draft: PlannedDraft }) {
   if (!shots.length) return <span>{t('The director will plan the clips and timing.')}</span>;
 
   const adjusted = requestedSec !== undefined && requestedSec !== sec && !plan.warnings.length;
-  const formatSections = (times: number[]) => times.map((seconds) => `${seconds}s`).join(' + ');
+  const formatSections = (times: number[]) => times.map((duration) => t('{duration}s', { duration })).join(' + ');
   const original = requestedSections?.length === sections.length ? formatSections(requestedSections) : '';
   const planned = formatSections(sections);
   const timing = original && original !== planned ? `${original} → ${planned}` : planned;
@@ -207,7 +207,6 @@ export function DramaAdIntakePanel({
   catalogProviders,
   unifiedCloudOnly,
   accountPrompt,
-  activeGrant,
   account,
   modelProvidersEnabled,
   adaptationNote,
@@ -221,6 +220,8 @@ export function DramaAdIntakePanel({
   onUpdateActiveDraft,
   onRemoveActiveDraft,
   onFilesSelected,
+  scene,
+  onSceneUpload,
   onProductPhotoChange,
   onPreviewProductPhoto,
   onRunModeChange,
@@ -241,9 +242,24 @@ export function DramaAdIntakePanel({
 
   const summaryId = useId();
   const plan = activeDraft?.plan;
+  const frameLocked = submitting || activeDraft?.sceneJob?.status === 'generating';
   const tooManyScripts = selectedDraftCount > MAX_BATCH_ITEMS;
   const reviewFirst = runMode === 'confirm_turnaround';
   const stageUsd = reviewFirst ? castEstimateUsd : liveEstimate?.stageNowUsd;
+  const fitNotice = fittedClipNotice(drafts, selectedVideoModel, t);
+  const disabled = submitting || selectedDraftCount === 0 || tooManyScripts || Boolean(batchWarning) ||
+    Boolean(fitNotice && !liveEstimate);
+  const stageName = reviewFirst
+    ? t('Stage 1 est. (turnaround · {count})', { count: selectedDraftCount })
+    : t('Full run est. (24h auto · {count})', { count: selectedDraftCount });
+  const submitLabel = reviewFirst
+    ? t('Generate turnarounds & queue ({count})', { count: selectedDraftCount })
+    : t('Submit to 24h auto queue ({count})', { count: selectedDraftCount });
+  const videoEstimate = reviewFirst && liveEstimate && t('Est. video: {video} · Total: {total}', {
+    video: fmtUsd(liveEstimate.remainingAfterApprovalUsd), total: fmtUsd(liveEstimate.totalUsd),
+  });
+  const [review, setReview] = useState<{ drafts: typeof drafts; scope: string }>();
+  const scope = JSON.stringify([selectedImageModel?.id, selectedVideoModel?.id, runMode, liveEstimate, adaptationNote]);
   const draftTitle = (draft: PlannedDraft) =>
     draft.title.trim() || t('Script {num}', { num: drafts.indexOf(draft) + 1 });
 
@@ -328,11 +344,12 @@ export function DramaAdIntakePanel({
                   onClick={() => onSelectDraft(item.id)}
                 >
                   <span className="od-wa-draft-name">{draftTitle(item)}</span>
-                  {item.productPhoto?.status === 'ready' && <RemixIcon name="image-line" size={13} />}
-                  {(item.plan.warnings.length > 0 || item.productPhoto?.status === 'invalid' || item.productPhoto?.status === 'failed') && (
+                  {(item.productPhoto?.status === 'ready' || item.scenePhoto?.status === 'ready') && <RemixIcon name="image-line" size={13} />}
+                  {(item.plan.warnings.length > 0 || item.scenePhoto?.status === 'invalid' || item.scenePhoto?.status === 'failed' || item.sceneJob?.status === 'unconfirmed' || item.productPhoto?.status === 'invalid' || item.productPhoto?.status === 'failed') && (
                     <RemixIcon name="error-warning-line" size={13} />
                   )}
-                  {item.sec > 0 && <span className="od-wa-draft-dur od-wa-mono">{`≈${item.sec}s`}</span>}
+                  {item.aspectRatio === '16:9' && <span className="od-wa-mono">{item.aspectRatio}</span>}
+                  {item.sec > 0 && <span className="od-wa-draft-dur od-wa-mono">{`≈${t('{duration}s', { duration: item.sec })}`}</span>}
                 </Button>
               </div>
             ))}
@@ -371,6 +388,20 @@ export function DramaAdIntakePanel({
               aria-describedby={activeDraft.script.trim() ? summaryId : undefined}
               placeholder={t('One line per dialogue turn: Character: Line...')}
             />
+            <div className="od-wa-frame">
+              <span className="od-wa-field-dim">{t('Aspect ratio')}</span>
+              <Tabs
+                value={activeDraft.aspectRatio ?? '9:16'}
+                onValueChange={ratio => {
+                  if (ratio === '9:16' || ratio === '16:9') onUpdateActiveDraft({ aspectRatio: ratio });
+                }}
+              >
+                <TabsList aria-label={t('Aspect ratio')} className="od-wa-tabs-list">
+                  <Tab value="9:16" className="od-wa-tab" disabled={frameLocked}>{t('Portrait')} 9:16</Tab>
+                  <Tab value="16:9" className="od-wa-tab" disabled={frameLocked}>{t('Landscape')} 16:9</Tab>
+                </TabsList>
+              </Tabs>
+            </div>
             <ProductPhotoField
               key={activeDraft.id}
               photo={activeDraft.productPhoto}
@@ -378,10 +409,21 @@ export function DramaAdIntakePanel({
               onProductPhotoChange={onProductPhotoChange}
               onPreviewProductPhoto={onPreviewProductPhoto}
             />
+            <DramaSceneField
+              key={'scene-' + activeDraft.id}
+              draft={activeDraft}
+              scene={scene}
+              onSceneUpload={onSceneUpload}
+              model={selectedImageModel}
+              preview={onPreviewProductPhoto}
+              submitting={submitting}
+            />
             {activeDraft.script.trim() && plan && (
               <div className="od-wa-editor-foot" id={summaryId}>
-                {plan.roles.length > 0 && <span>{t('Cast: {roles}', { roles: plan.roles.join(', ') })}</span>}
-                {plan.turns > 0 && <span>{t('Dialogue turns: {turns}', { turns: plan.turns })}</span>}
+                <span>{t('The AI director identifies the cast during storyboarding.')}</span>
+                {plan.shots.length > 0 && plan.turns > 0 && (
+                  <span>{t('Estimated dialogue turns: {turns}', { turns: plan.turns })}</span>
+                )}
                 <ScriptTiming draft={activeDraft} />
                 {activeDraft.canUseOriginal && (
                   <Checkbox
@@ -434,9 +476,9 @@ export function DramaAdIntakePanel({
                 models={[...pickerImageModels]}
                 providers={[...catalogProviders]}
                 selected={selectedImageModel}
-                runnableModels={previewCatalogNeeded ? [...liveImageModels] : undefined}
-                signupOffer={activeGrant}
+                runnableModels={unifiedCloudOnly ? liveImageModels : undefined}
                 account={account}
+                popupClassName="od-wa-model-popup"
                 appearance="boxed"
                 hideProvider={unifiedCloudOnly}
                 suppressCampaign
@@ -463,6 +505,7 @@ export function DramaAdIntakePanel({
                 selected={selectedVideoModel}
                 runnableModels={previewCatalogNeeded ? [...liveVideoModels] : undefined}
                 account={account}
+                popupClassName="od-wa-model-popup"
                 appearance="boxed"
                 hideProvider={unifiedCloudOnly}
                 suppressCampaign
@@ -533,21 +576,32 @@ export function DramaAdIntakePanel({
             <textarea
               ref={noteAreaRef}
               className="od-wa-textarea-sm"
+              aria-label={t('Adaptation note (optional)')}
               value={adaptationNote}
               onChange={(e) => onAdaptationNoteChange(e.target.value)}
-              placeholder={t('Example: late-night convenience store, crisp warm food macro')}
+              placeholder={t('Describe any changes to the setting, characters or voices')}
             />
           )}
         </div>
       </div>
 
       <div className="od-wa-pane-foot">
+        {fitNotice && !disabled && review?.drafts === drafts && review.scope === scope && liveEstimate && (
+          <Modal
+            open
+            title={t('Confirm adjusted estimate')}
+            labels={{ close: t('Close'), cancel: t('Cancel'), confirm: submitLabel }}
+            onOpenChange={open => { if (!open) setReview(undefined); }}
+            onConfirm={() => { setReview(undefined); onSubmitBatch(); }}
+          >
+            <strong>{fitNotice}</strong>
+            <div>{stageName} · {fmtUsd(liveEstimate.stageNowUsd)}</div>
+            {videoEstimate && <div>{videoEstimate}</div>}
+            <div>{t('Actual charges may vary.')}</div>
+          </Modal>
+        )}
         <div className="od-wa-est-box">
-          <span className="od-wa-field-dim">
-            {reviewFirst
-              ? t('Stage 1 est. (turnaround · {count})', { count: selectedDraftCount })
-              : t('Full run est. (24h auto · {count})', { count: selectedDraftCount })}
-          </span>
+          <span className="od-wa-field-dim">{stageName}</span>
           <span className="od-wa-est-usd od-wa-mono">
             {!tooManyScripts && !batchWarning && stageUsd !== undefined ? fmtUsd(stageUsd) : t('Estimate unavailable')}
           </span>
@@ -567,11 +621,9 @@ export function DramaAdIntakePanel({
           )}
           {!tooManyScripts && !batchWarning && liveEstimate && selectedDraftCount > 0 && (
             <>
+              {fitNotice && <div role="status">{fitNotice}</div>}
               {t('Est. per clip: {usd}', { usd: fmtUsd(liveEstimate.unitShotUsd) })}
-              {reviewFirst && ` · ${t('Est. video: {video} · Total: {total}', {
-                video: fmtUsd(liveEstimate.remainingAfterApprovalUsd),
-                total: fmtUsd(liveEstimate.totalUsd),
-              })}`}
+              {videoEstimate && ` · ${videoEstimate}`}
               {` · ${t('Actual charges may vary.')}`}
             </>
           )}
@@ -591,14 +643,10 @@ export function DramaAdIntakePanel({
           className="od-wa-cta-full"
           loading={submitting}
           icon={<RemixIcon name="sparkling-line" size={15} />}
-          disabled={submitting || selectedDraftCount === 0 || tooManyScripts || Boolean(batchWarning)}
-          onClick={onSubmitBatch}
+          disabled={disabled}
+          onClick={() => fitNotice ? setReview({ drafts, scope }) : onSubmitBatch()}
         >
-          {submitting
-            ? t('Queueing cloud batch...')
-            : runMode === 'confirm_turnaround'
-              ? t('Generate turnarounds & queue ({count})', { count: selectedDraftCount })
-              : t('Submit to 24h auto queue ({count})', { count: selectedDraftCount })}
+          {submitting ? t('Queueing cloud batch...') : submitLabel}
         </Button>
       </div>
     </section>

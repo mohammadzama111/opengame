@@ -1,3 +1,4 @@
+import { validDramaRetryCut } from './drama-ad-timeline.ts';
 import { snapVideoDurationToModel, supportsDramaReference } from './drama-ad-video-options.ts';
 import { modelReferenceLimit, type Model } from './gateway.ts';
 import { generationOptions, usesInputImageRatio } from './generation-options.ts';
@@ -13,7 +14,9 @@ export function supportsDramaFrame(model: Model, aspectRatio = '9:16'): boolean 
   if (model.modality !== 'video' || !supportsDramaReference(model)) return false;
   if (usesInputImageRatio(model, [{ role: 'reference' }])) return false;
   const ratios = dramaVideoField(model, 'ratio')?.choices;
-  return !ratios?.length || ratios.some(r => r.value === aspectRatio);
+  // Older portrait catalogs sometimes omitted ratio metadata. A new landscape
+  // order needs an explicit 16:9 option before any spend on a reference sheet.
+  return ratios?.length ? ratios.some(r => r.value === aspectRatio) : aspectRatio === '9:16';
 }
 
 /** Use the template's 1080p option only when the catalogue explicitly offers it. */
@@ -42,6 +45,15 @@ export function supportsDramaProductReference(
   return model.modality === 'video' && modelReferenceLimit(model) >= 2 && supportsDramaReference(model);
 }
 
+/** Reference order is cast, optional standalone product, then the fixed set. */
+export function supportsDramaSceneReference(
+  model: Model | undefined, hasDirectProduct = false,
+  photo?: { readonly mimeType: string; readonly sizeBytes: number },
+): boolean {
+  return model?.modality === 'video' && supportsDramaProductReference(model, photo)
+    && modelReferenceLimit(model) >= (hasDirectProduct ? 3 : 2);
+}
+
 export type DramaRetrySplit = { index: number; firstSec: number };
 
 /** Only offer a paid split if every failed clip can keep its exact duration with the selected model. */
@@ -49,18 +61,21 @@ export function retryDramaSplits(run: WorkflowAppRunRecord, model: Model | undef
   if (run.state.plan?.templateId) return undefined;
   const shots = run.state.shots ?? [];
   if (!model || model.modality !== 'video' || run.status !== 'failed' || run.currentStep !== 'shots' ||
-      !run.state.plan?.sourceTimeline || incompatibleDramaClip(model, []) !== undefined ||
-      (run.input.productReference && !supportsDramaProductReference(model))) return undefined;
+      !run.state.plan?.sourceTimeline || incompatibleDramaClip(model, [], run.input.aspectRatio) !== undefined ||
+      (run.input.productReference && !supportsDramaProductReference(model)) ||
+      (run.input.sceneReference && !supportsDramaSceneReference(model, Boolean(run.input.productReference)))) return undefined;
 
-  const supports = (durationSec: number) => snapVideoDurationToModel(durationSec, model, true).effectiveSec === durationSec;
+  const supports = (durationSec: number) => snapVideoDurationToModel(durationSec, model, true)?.effectiveSec === durationSec;
   const splits: DramaRetrySplit[] = [];
   for (const shot of shots) {
     if (shot.status === 'succeeded') continue;
     if (shot.status !== 'failed') return undefined;
     if (supports(shot.durationSec)) continue;
-    if (shot.retryPart || !Number.isInteger(shot.durationSec) || shot.durationSec < 8 || shot.durationSec > 10) return undefined;
-    const firstSec = Math.floor(shot.durationSec / 2);
-    if (!supports(firstSec) || !supports(shot.durationSec - firstSec)) return undefined;
+    if (shot.retryPart) return undefined;
+    let firstSec = Math.floor(shot.durationSec / 2);
+    while (validDramaRetryCut(firstSec, shot.durationSec) &&
+           (!supports(firstSec) || !supports(shot.durationSec - firstSec))) firstSec--;
+    if (!validDramaRetryCut(firstSec, shot.durationSec)) return undefined;
     splits.push({ index: shot.index, firstSec });
   }
   return splits.length > 0 && shots.length + splits.length <= 12 ? splits : undefined;
@@ -75,7 +90,7 @@ export function incompatibleDramaClip(
   if (!model) return undefined;
   if (!supportsDramaFrame(model, aspectRatio)) return 0;
   for (const sec of new Set(shots.map(shot => shot.durationSec))) {
-    if (snapVideoDurationToModel(sec, model, true).effectiveSec !== sec) return sec;
+    if (snapVideoDurationToModel(sec, model, true)?.effectiveSec !== sec) return sec;
   }
   return undefined;
 }

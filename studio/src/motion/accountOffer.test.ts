@@ -21,6 +21,26 @@ it('keeps a standing offer without an end date and hides a disabled one', () => 
   expect(activeAccountOffer(Date.parse('2026-12-01T00:00:00Z'), null)).toBeNull();
 });
 
+it.each([
+  [undefined, 'https://open-design.ai/cloud/dashboard'],
+  ['', 'https://open-design.ai/cloud/dashboard'],
+  ['https://console.example/', 'https://console.example/dashboard'],
+  ['https://console.example/cloud/', 'https://console.example/cloud/dashboard'],
+  ['https://console.example/tenant/console/', 'https://console.example/tenant/console/dashboard'],
+] as const)('uses the default cloud mount only when the direct console base is missing (%s)', (consoleUrl, dashboard) => {
+  const plan = new URL(buildModelSubscriptionUrl(consoleUrl, false));
+  const recharge = new URL(buildCloudSubscriptionUrl(
+    { hookId: 'balance_gate_topup', entryId: crypto.randomUUID() },
+    { authMode: 'dev', consoleUrl },
+    { billing: 'recharge' },
+  ));
+  expect(plan.origin + plan.pathname).toBe(dashboard);
+  expect(plan.searchParams.get('billing')).toBe('plan');
+  expect(recharge.origin + recharge.pathname).toBe(dashboard);
+  expect(recharge.searchParams.get('billing')).toBe('recharge');
+  expect(recharge.searchParams.get('od_entry_source')).toBe('balance_gate_topup');
+});
+
 // Cloud subscription and upgrade links route through the same-origin handoff; `requireAuth` makes that handoff sign a
 // guest in first so one click lands the plans page whether the browser already holds a session or not.
 it('asks the cloud upgrade handoff to sign a guest in when the caller requires an authenticated landing', () => {

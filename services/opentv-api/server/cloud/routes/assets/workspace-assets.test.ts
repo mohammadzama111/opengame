@@ -552,3 +552,32 @@ test('OPEND-9146: reconcileLegacyCanvasNodes repairs persisted broken image node
   assert.equal(signOptsSeen[1]?.responseContentType, 'application/octet-stream');
   assert.ok(String(signOptsSeen[1]?.responseContentDisposition).startsWith('attachment;'));
 });
+
+test('batch image takes keep generated provenance without canvas references', async () => {
+  const { listAssets } = await import('./media.ts');
+  const { writeTake } = await import('../../workers/gen/media.ts');
+  const rows: unknown[] = [];
+  const db = {
+    async query(sql: string, args: unknown[]) {
+      if (sql.includes('SELECT r.project_id')) return { rows: [{ project_id: 'p', canvas_id: 'c', node_id: 'image' }] };
+      if (sql.includes('INSERT INTO tv_project_assets')) {
+        assert.match(sql, /generated_kind,mime_type/);
+        rows.push({ projectId: args[1], assetId: args[2], generatedKind: args[4], assetMimeType: args[5] });
+      }
+      if (sql.includes('FROM tv_project_assets')) {
+        assert.match(sql, /a.generated_kind/);
+        return { rows };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+  };
+  for (const job of ['first', 'second']) {
+    await writeTake(db as unknown as import('pg').PoolClient, 'ws', job, '1',
+      { sha: 'b'.repeat(64), size: 3, contentType: 'image/jpeg' }, 'image');
+  }
+  const items = await listAssets(db as unknown as import('pg').Pool,
+    { workspaceId: 'ws', memberId: 'm', workspaceType: 'personal' }, undefined, '');
+  assert.deepEqual(items.map(i => [i.assetId, i.kind, i.source, i.mimeType]), [
+    ['first', 'image', 'generated', 'image/jpeg'], ['second', 'image', 'generated', 'image/jpeg'],
+  ]);
+});

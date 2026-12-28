@@ -6,6 +6,7 @@ import type {
   CanvasNodeData,
   ProjectMetadata,
 } from '../../../../../packages/opentv-shared/types.ts';
+import { hasUnconfirmedNodes } from '../store/canvasBase.ts';
 import { cloudSignal } from './cloud.ts';
 import { canNodeCarryProjectAspectRatio } from '../utils/nodeParamVisibility.ts';
 
@@ -176,10 +177,20 @@ export async function writeCloudCanvas(request: CloudRequest, doc: CanvasDocumen
     return old?.x === safe.x && old.y === safe.y ? [] : [[id, safe]];
   }));
   let revision = doc.revision;
+  if (!revision || (base && (base.id !== doc.id || base.projectId !== doc.projectId || base.revision !== revision))) {
+    throw new Error('Canvas save requires a matching revision');
+  }
   if (!base || JSON.stringify(structure(base)) !== JSON.stringify(graph)) {
+    const ids = new Set(doc.nodes.map(node => node.id));
+    const deletedNodeIds = base?.nodes.filter(node => !ids.has(node.id)).map(node => node.id);
     const saved = await request<CanvasRow>(path, {
-      method: 'PUT', body: JSON.stringify({ revision, graph }), signal,
+      method: 'PUT', body: JSON.stringify({ revision, graph, deletedNodeIds }), signal,
     });
+    signal?.throwIfAborted();
+    if (saved.id !== doc.id || !saved.revision || BigInt(saved.revision) < BigInt(revision) ||
+        hasUnconfirmedNodes({ ...doc, revision: saved.revision }, canvasDocument(doc.projectId, saved))) {
+      throw new Error('Canvas save did not acknowledge the submitted nodes');
+    }
     revision = saved.revision;
   }
   if (Object.keys(positions).length) {

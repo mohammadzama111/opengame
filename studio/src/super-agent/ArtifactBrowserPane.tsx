@@ -1,4 +1,5 @@
 import { sameBrowserUrl } from './browserUrlComparison';
+import { StaticDesignTemplatePreviewFrame } from './StaticDesignTemplatePreviewFrame';
 import { SessionActions } from '../contexts/SessionActions';
 import { embeddedEditors } from '../gameHostBoundary/editor';
 import { createPortal } from 'react-dom';
@@ -2247,10 +2248,14 @@ function GameProjectArtifactView({
                 doc.removeEventListener('pointerdown', markUserInteracted);
                 doc.removeEventListener('keydown', markUserInteracted);
                 doc.removeEventListener('touchstart', markUserInteracted);
-              } catch { /* ignore detached iframe document */ }
+              } catch {
+                // fail-open: a detached document can no longer send interaction events.
+              }
             };
           }
-        } catch { /* cross-origin iframe relies on stage pointer/blur tracking */ }
+        } catch {
+          // fail-open: cross-origin frames still have stage pointer and blur tracking.
+        }
         if (resolvedFeedGame) handleReportedPlayOutcome(resolvedFeedGame, 'success');
         if (canUsePreviewBridge) bridge.syncPickMode();
         if (!isExternalGame) {
@@ -3317,15 +3322,13 @@ export function ArtifactBrowserPane({
   useEffect(() => {
     if (isGameTrial && viewMode !== 'preview') setViewMode('preview');
   }, [isGameTrial, viewMode]);
-  const supportsAnnotate = Boolean(
-    activeArtifact && (
-      isRemoteWeb
-      || (activeArtifact.kind === 'design-project' && (viewMode === 'preview' || !activeArtifact.projectId))
-      || (Boolean(activeGameProjectId) && !isGameTrial && viewMode === 'preview')
-    ),
-  );
+  const isStaticDesignTemplatePreview = Boolean(activeArtifact?.kind === 'design-project' && !activeArtifact.projectId && activeArtifact.url);
+  const supportsAnnotate = Boolean(activeArtifact && (
+    isRemoteWeb || (activeArtifact.kind === 'design-project' && Boolean(activeArtifact.projectId) && viewMode === 'preview')
+    || (Boolean(activeGameProjectId) && !isGameTrial && viewMode === 'preview')
+  ));
   // Templates keep the viewport presets so players can try phone and tablet sizes.
-  const showViewportMenu = supportsAnnotate || (isGameTrial && viewMode === 'preview');
+  const showViewportMenu = supportsAnnotate || isStaticDesignTemplatePreview || (isGameTrial && viewMode === 'preview');
   const canCaptureScreenshot = supportsAnnotate && Boolean(onAttachBrowserAnnotation);
   const isMultiplayerGame = Boolean(activeArtifact?.kind === 'game-project' && (
     bundledMatch?.multiplayer || gameMeta?.multiplayer || isMultiplayerGameArtifact(activeArtifact)
@@ -3927,10 +3930,9 @@ export function ArtifactBrowserPane({
     ? gameFeed?.onSurpriseMe
     : undefined;
   const externalHref = activeArtifact
-    ? activeArtifact.kind === 'design-project' && activeArtifact.projectId
-      // The cloud serves project pages only on the isolated preview origin, under a short-lived token, so the
-      // project opens in its editor there instead.
-      ? cloud ? designEditorHref(activeArtifact.projectId) : designRoutes.raw(activeArtifact.projectId, activeArtifact.entry || 'index.html')
+    ? activeArtifact.kind === 'design-project'
+      // Cloud serves project pages on isolated preview origin; static template previews open directly.
+      ? activeArtifact.projectId ? (cloud ? designEditorHref(activeArtifact.projectId) : designRoutes.raw(activeArtifact.projectId, activeArtifact.entry || 'index.html')) : activeArtifact.url
       : activeArtifact.kind === 'game-project'
         ? activeArtifact.projectId
           ? gameTrialPath(activeArtifact.projectId, isGameTrial ? trialPin : undefined)
@@ -5764,6 +5766,8 @@ export function ArtifactBrowserPane({
               />
             )}
           </Suspense>
+        ) : activeArtifact.kind === 'design-project' && activeArtifact.url ? (
+          <StaticDesignTemplatePreviewFrame id={activeArtifact.id} reloadKey={reloadKey} title={activeArtifact.title} url={activeArtifact.url} viewport={viewport} />
         ) : activeArtifact.kind === 'design-project' ? (
           <div className="om-empty om-sa-viewer-empty">
             <RiLayoutLine size={24} />
@@ -5921,15 +5925,14 @@ export function ArtifactBrowserPane({
           </GameRemixHost>
         ) : activeArtifact.kind === 'web' && activeArtifact.url && isTvCanvas ? (
           <TvCanvasArtifactView
+            active={active}
             url={activeArtifact.url}
             title={activeArtifact.title}
             reloadKey={reloadKey}
             artifact={activeArtifact}
-            onAttachTvContext={
-              onAttachBrowserAnnotation
-                ? attachment => onAttachBrowserAnnotation(attachment, false, chatId)
-                : undefined
-            }
+            onAttachTvContext={onAttachBrowserAnnotation
+              ? attachment => onAttachBrowserAnnotation(attachment, false, chatId)
+              : undefined}
             onFocusComposer={onFocusComposer}
             pendingFocus={pendingTvFocus}
             onConsumePendingFocus={onConsumePendingTvFocus}
