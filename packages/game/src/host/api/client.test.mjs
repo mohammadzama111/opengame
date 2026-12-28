@@ -385,9 +385,16 @@ async function verifyChatRequests(t, { chats, wechatClient }, host) {
   const uploadId = '73f4622b-92ac-429d-8044-19c41ef00eb0';
   const uploadUrl = 'https://storage.invalid/object';
   const uploads = productApiPrefix('game') + '/super-agent/uploads/';
+  const requests = [];
+  let sessionUser = 'user';
   const fetch = async (url, init) => {
     assert.equal(init.method, 'POST');
+    assert.equal(url.origin, host.route.current().origin);
+    const headers = new Headers(init.headers);
+    const user = headers.get('x-studio-draft-user-id');
+    requests.push([url.pathname, headers.get('x-studio-draft-state'), user, headers.get('x-studio-draft-workspace-id')]);
     if (url.pathname === uploads + 'tickets') {
+      if (user && user !== sessionUser) return Response.json({ code: 'DRAFT_OWNER_MISMATCH' }, { status: 409 });
       assert.deepEqual(JSON.parse(init.body), {
         name: file.name, relativePath: 'folder/' + file.name, chatId, sizeBytes: file.size, mimeType: file.type,
       });
@@ -399,11 +406,20 @@ async function verifyChatRequests(t, { chats, wechatClient }, host) {
   host.api = createGameApi({ ...host, origin: host.route.current().origin, sdk: { fetch } });
   const put = t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(url.href, uploadUrl);
+    assert.equal(init.method, 'PUT');
+    assert.deepEqual([...new Headers(init.headers)], [['content-type', 'application/octet-stream']]);
     assert.equal(init.body, file);
     return new Response();
   });
   const attachment = await chats.uploadSuperAgentFile(file, 'folder/' + file.name, { chatId });
   assert.deepEqual(attachment, { id: 'saved' });
+  const owner = ['owned', 'user', 'first'];
+  assert.deepEqual(requests, [[uploads + 'tickets', ...owner], [uploads + uploadId + '/confirm', ...owner]]);
+  // The cookie has changed but the mounted account has not received the notification yet.
+  sessionUser = 'second';
+  const next = new File(['next'], 'second.txt', { type: 'text/plain' });
+  await assert.rejects(chats.uploadSuperAgentFile(next, next.name, { chatId }), /HTTP 409/);
+  assert.deepEqual(requests.slice(2), [[uploads + 'tickets', ...owner]]);
   assert.equal(put.mock.callCount(), 1);
   put.mock.restore();
   const previous = globalThis.EventSource;

@@ -1,3 +1,5 @@
+import { captureChatSubmission } from '../motion/chatOwner';
+import type { ChatSubmission } from '../../../shared/chat-submission';
 import { sameBrowserUrl } from './browserUrlComparison';
 import { StaticDesignTemplatePreviewFrame } from './StaticDesignTemplatePreviewFrame';
 import { SessionActions } from '../contexts/SessionActions';
@@ -2978,6 +2980,7 @@ export function ArtifactBrowserPane({
     attachment: SuperAgentResourceAttachment,
     sendImmediately?: boolean,
     sourceChatId?: string | null,
+    submission?: ChatSubmission,
   ) => void;
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
   onOpenInDesignStudio: (projectId: string) => void;
@@ -3405,12 +3408,11 @@ export function ArtifactBrowserPane({
   ) => {
     if (!onAttachBrowserAnnotation) return;
     const sourceChatId = chatId;
+    const submission = captureChatSubmission();
     const session = annotationSessionRef.current;
     const isStale = () => !mountedRef.current || annotationSessionRef.current !== session || chatIdRef.current !== sourceChatId;
     const uploaded = await tryUploadSuperAgentAnnotationScreenshot(
-      sourceChatId,
-      payload.captureScreenshot,
-      effectivePreviewBrowserSessionId,
+      sourceChatId, payload.captureScreenshot, effectivePreviewBrowserSessionId, submission,
     );
     if (isStale()) return;
     const screenshotUrl = uploaded?.screenshotUrl;
@@ -3460,24 +3462,18 @@ export function ArtifactBrowserPane({
         ...(resolvedRevision ? { revision: resolvedRevision } : {}),
       },
     };
-    onAttachBrowserAnnotation(attachment, sendImmediately, sourceChatId);
+    onAttachBrowserAnnotation(attachment, sendImmediately, sourceChatId, submission);
     setAnnotateActive(false);
   }, [
-    onAttachBrowserAnnotation,
-    onNotify,
-    chatId,
-    effectivePreviewBrowserSessionId,
-    activeArtifact?.id,
-    activeArtifact?.kind,
-    activeArtifact?.projectId,
-    activeArtifact?.playableRevision,
-    activeArtifact?.revision,
-    t,
+    onAttachBrowserAnnotation, onNotify, chatId, effectivePreviewBrowserSessionId, t,
+    activeArtifact?.id, activeArtifact?.kind, activeArtifact?.projectId,
+    activeArtifact?.playableRevision, activeArtifact?.revision,
   ]);
 
   const handleCaptureScreenshot = async () => {
     if (!activeArtifact || capturingScreenshot || !onAttachBrowserAnnotation) return;
     const sourceChatId = chatId;
+    const submission = captureChatSubmission();
     const session = annotationSessionRef.current;
     const isStale = () => !mountedRef.current || annotationSessionRef.current !== session || chatIdRef.current !== sourceChatId;
     setCapturingScreenshot(true);
@@ -3503,7 +3499,7 @@ export function ArtifactBrowserPane({
 
       const uploadDataUrl = await compressAnnotationPngDataUrl(dataUrl);
       if (isStale()) return;
-      const uploaded = await uploadSuperAgentAnnotationImage(sourceChatId, uploadDataUrl, effectivePreviewBrowserSessionId);
+      const uploaded = await uploadSuperAgentAnnotationImage(sourceChatId, uploadDataUrl, effectivePreviewBrowserSessionId, undefined, submission);
       if (isStale()) return;
       const screenshotUrl = uploaded.screenshotUrl;
       const screenshotPath = uploaded.screenshotPath;
@@ -5594,7 +5590,7 @@ export function ArtifactBrowserPane({
               captureRef={previewCaptureRef}
               onConsoleEntry={pushActivePreviewConsoleEntry}
               onAttachToChat={onAttachBrowserAnnotation
-                ? (attachment, sendImmediately) => onAttachBrowserAnnotation(attachment, sendImmediately, chatId)
+                ? (attachment, sendImmediately, submission) => onAttachBrowserAnnotation(attachment, sendImmediately, chatId, submission)
                 : undefined}
               onAttachFile={filePath => {
                 const base = filePath.split('/').pop() || filePath;
@@ -5630,7 +5626,7 @@ export function ArtifactBrowserPane({
             onToolbarHostChange={isGameStudio ? undefined : setMotionToolbarHost}
             onSnapshotChange={setMotionSnapshot}
             onAttachAnnotation={onAttachBrowserAnnotation
-              ? (attachment, sendImmediately) => onAttachBrowserAnnotation(attachment, sendImmediately, chatId)
+              ? (attachment, sendImmediately, submission) => onAttachBrowserAnnotation(attachment, sendImmediately, chatId, submission)
               : undefined}
             onNotify={onNotify}
           />

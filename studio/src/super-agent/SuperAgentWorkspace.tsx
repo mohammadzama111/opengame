@@ -2727,6 +2727,7 @@ export function SuperAgentWorkspace({
     attachment: SuperAgentResourceAttachment,
     sendImmediately = false,
     sourceChatId?: string | null,
+    submission?: ChatSubmission,
   ) => {
     if (sourceChatId !== undefined && sourceChatId !== (routedChatIdRef.current ?? null)) {
       return;
@@ -2746,7 +2747,7 @@ export function SuperAgentWorkspace({
             ? t('Update the selected code in the editor.')
             : t('Update the page based on the attached browser preview annotation.');
       const promptText = attachment.annotation?.comment?.trim() || fallbackPrompt;
-      void handleSend(promptText, { overrideAttachments: nextAttachments });
+      void handleSend(promptText, { submission, overrideAttachments: nextAttachments });
       return;
     }
     showToast(t('Attached "{title}" to prompt', { title: attachment.title }), 'info', 'feedback');

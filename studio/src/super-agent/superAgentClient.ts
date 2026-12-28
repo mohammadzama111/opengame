@@ -683,13 +683,14 @@ export async function uploadSuperAgentAnnotationImage(
   dataUrl: string,
   previewSessionId = 'preview',
   signal?: AbortSignal,
+  submission = captureChatSubmission(),
 ): Promise<{ id: string; screenshotUrl: string; screenshotPath: string }> {
   const endpoint = chatId
     ? `${SUPER_AGENT_API}/chats/${encodeURIComponent(chatId)}/annotations`
     : `${SUPER_AGENT_API}/preview-annotations/${encodeURIComponent(previewSessionId)}`;
   const response = await gameFetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...await chatHeaders(submission) },
     body: JSON.stringify({ dataUrl }),
     signal,
   });
@@ -703,6 +704,7 @@ export async function tryUploadSuperAgentAnnotationScreenshot(
   chatId: string | null,
   capture: (signal: AbortSignal) => Promise<string | null>,
   previewSessionId?: string,
+  submission = captureChatSubmission(),
 ) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -719,7 +721,7 @@ export async function tryUploadSuperAgentAnnotationScreenshot(
     const compressed = await compressAnnotationPngDataUrl(dataUrl);
     if (estimateDataUrlDecodedBytes(compressed) >= ANNOTATION_PNG_MAX_BYTES) return null;
     controller.signal.throwIfAborted();
-    return uploadSuperAgentAnnotationImage(chatId, compressed, previewSessionId, controller.signal);
+    return uploadSuperAgentAnnotationImage(chatId, compressed, previewSessionId, controller.signal, submission);
   };
   try {
     return await Promise.race([upload(), deadline]);

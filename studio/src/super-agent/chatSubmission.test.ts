@@ -170,3 +170,19 @@ it('pins a file batch and its failed retries to the owner at selection', async (
   expect(owners).toEqual([['first', 'shared'], ['first', 'shared'], ['first', 'shared'], ['second', 'next']]);
   expect(options.insert).toHaveBeenCalledOnce();
 });
+
+it.each(['chat', null])('pins annotation uploads before capture for %s', async chatId => {
+  const { tryUploadSuperAgentAnnotationScreenshot } = await import('./superAgentClient');
+  const captured = Promise.withResolvers<string>();
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ id: 'shot' }));
+  vi.stubGlobal('fetch', fetch);
+  bind('first', 'shared');
+  const upload = tryUploadSuperAgentAnnotationScreenshot(chatId, () => captured.promise);
+  bind('second', 'next');
+  captured.resolve('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB');
+  expect(await upload).toMatchObject({ id: 'shot' });
+  const headers = new Headers(fetch.mock.calls[0]![1].headers);
+  expect(headers.get('x-studio-draft-state')).toBe('owned');
+  expect(headers.get('x-studio-draft-user-id')).toBe('first');
+  expect(headers.get('x-studio-draft-workspace-id')).toBe('shared');
+});
