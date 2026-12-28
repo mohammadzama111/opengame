@@ -963,6 +963,7 @@ export function SoundStudioWorkspace({
       ...(job.capabilityId ? { capabilityId: job.capabilityId } : {}),
       ...(job.capabilityOptions ? { capabilityOptions: job.capabilityOptions } : {}),
       references: job.library?.references ?? [],
+      mediaWorkbench: studio.destination.studio.id,
     });
     handleCreated(result.job);
   };

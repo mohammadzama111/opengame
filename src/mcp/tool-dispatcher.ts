@@ -164,6 +164,7 @@ export interface McpDomainPorts {
       options: {
         compatAlias: boolean;
         entrySurface?: MediaGenerationEntrySurface;
+        directMediaWorkbench?: true;
         hostContext?: HostContext;
         isSynthetic?: boolean;
       },
@@ -275,6 +276,7 @@ export interface McpDomainPorts {
 }
 
 export interface McpDispatchContext {
+  directMediaWorkbench?: true;
   auth: AuthContext;
   boundSessionId?: string;
   boundProjectId?: string;
@@ -1402,6 +1404,7 @@ export class McpToolDispatcher {
           {
             clientName: resolveAuthClientAppRaw(auth, explicitClientName),
             traceId: ctx.traceId,
+            ...(ctx.directMediaWorkbench ? { directMediaWorkbench: true } : {}),
             ...(ctx.synthetic ? { isSynthetic: true } : {}),
           },
         );
@@ -1539,7 +1542,7 @@ export class McpToolDispatcher {
     args: Record<string, unknown>,
     compatAlias: boolean,
     hostContext?: HostContext,
-    meta?: { clientName?: string; traceId?: string; isSynthetic?: boolean },
+    meta?: { clientName?: string; traceId?: string; isSynthetic?: boolean; directMediaWorkbench?: true },
   ): Promise<Record<string, unknown>> {
     const action = String(args.action ?? '');
 
@@ -1774,6 +1777,7 @@ export class McpToolDispatcher {
       entrySurface: auth.entry === 'mcp' ? 'mcp_assets_use' : auth.entry === 'web' ? 'studio' : 'unknown',
       ...(hostContext ? { hostContext } : {}),
       ...(meta?.isSynthetic ? { isSynthetic: true } : {}),
+      ...(meta?.directMediaWorkbench ? { directMediaWorkbench: true } : {}),
     });
 
     const job = action === 'status' ? result.job as (GenerationJob & Record<string, unknown>) | undefined : undefined;

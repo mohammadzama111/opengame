@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { uploadLibraryAsset } from './assetClient';
+import { assetRequest, uploadLibraryAsset } from './assetClient';
 import { gatewayRequest } from './gatewayClient';
 import { MAX_ASSET_BYTES } from '../../../shared/asset-limits';
 import { MULTIPART_DEFAULT_PART_BYTES, MULTIPART_STORAGE_PREFIX, MULTIPART_THRESHOLD_BYTES, UPLOAD_COMMIT_MAX_WAIT_MS } from '../hooks/cloudDirectUpload';
@@ -403,4 +403,21 @@ describe('cloud library upload', () => {
       setItemSpy.mockRestore();
     }
   });
+});
+
+it.each([
+  [true, 'design', 'image', 'design'],
+  [true, 'cinema', 'video', 'cinema'],
+  [true, 'sound', 'audio', 'sound'],
+  [true, 'game', 'image', undefined],
+  [true, 'design', 'video', undefined],
+  [true, undefined, 'image', undefined],
+  [false, 'design', 'image', undefined],
+] as const)('routes cloud=%s workbench=%s modality=%s outside tool arguments', async (cloud, studio, modality, expected) => {
+  setCachedCloudDisklessMode(cloud);
+  await assetRequest({ action: 'generate', modality, mediaWorkbench: studio });
+  expect(gatewayRequest).toHaveBeenCalledWith('phase1/call', 'POST', {
+    name: 'openmotion_assets_use', arguments: { action: 'generate', modality }, channel: 'gui',
+    ...(expected ? { mediaWorkbench: expected } : {}),
+  }, undefined);
 });

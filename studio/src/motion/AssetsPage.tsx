@@ -610,7 +610,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       return typeof mod.loadGateway === 'function' ? (await mod.loadGateway()).models : undefined;
     });
     assertRetryEpoch(accountEpoch, getPrivateCacheEpoch);
-    const { job: next } = await assetRequest<{ job: GenerationJob }>(request);
+    const { job: next } = await assetRequest<{ job: GenerationJob }>({ ...request, mediaWorkbench: studio?.destination.studio.id });
     assertRetryEpoch(accountEpoch, getPrivateCacheEpoch);
     registerGeneratedJob(next);
   };
@@ -626,6 +626,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       ...(job.capabilityId ? { capabilityId: job.capabilityId } : {}),
       ...(job.capabilityOptions ? { capabilityOptions: job.capabilityOptions } : {}),
       references: job.library?.references ?? [],
+      mediaWorkbench: studio?.destination.studio.id,
     });
     return next;
   };

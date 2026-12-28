@@ -311,6 +311,7 @@ export function SoundComposer({
         ...(activeCapability ? { capabilityId: activeCapability.id } : {}),
         ...(Object.keys(effectiveCapabilityOptions).length ? { capabilityOptions: effectiveCapabilityOptions } : {}),
         references: draft.references.map(item => item.reference),
+        mediaWorkbench: studio.destination.studio.id,
       });
       if (mounted.current) {
         setDraft(current => current === draft ? { ...current, model: selected.id, parameters: submitParams } : current);

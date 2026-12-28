@@ -283,6 +283,7 @@ export function classifyBalanceCircuitTrigger(error: unknown): {
   accountWide: boolean;
 } | null {
   if (!error || typeof error !== 'object') return null;
+  if ('outcomeUnknown' in error && error.outcomeUnknown === true) return null;
   const rawCode =
     error instanceof GatewayError
       ? error.code

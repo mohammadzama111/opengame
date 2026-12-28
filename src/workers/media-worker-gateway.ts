@@ -1,13 +1,17 @@
+import type { ReferenceUpload } from '../services/vela-reference.ts';
 import type { Model } from '../../shared/gateway.ts';
 import type { AssetModality } from '../db/schema/blobs-assets.ts';
 import type {
   GatewayBillingSummary,
+  GatewaySubmissionKey,
+  GatewayRecoveryInput,
   GatewaySubmitInput as ServiceSubmitInput,
   GatewayTaskOutput,
   GatewayTaskPollResult,
 } from '../services/model-gateway.ts';
 
 export interface GatewayCallContext {
+  readonly mediaSdkEnabled?: boolean;
   readonly workspaceId: string;
   readonly externalWorkspaceId?: string;
   readonly externalUserId?: string;
@@ -31,9 +35,14 @@ export interface PlatformModelGateway {
   ): Promise<GatewayBillingSummary>;
   uploadReference(
     ctx: GatewayCallContext,
-    input: { bytes: Buffer; mimeType: string; idempotencyKey: string },
+    input: ReferenceUpload,
   ): Promise<{ remoteAssetId: string }>;
-  submitTask(ctx: GatewayCallContext, input: GatewaySubmitInput): Promise<{ remoteTaskId: string }>;
+  recoverTask?(ctx: GatewayCallContext, input: GatewayRecoveryInput, key: GatewaySubmissionKey): Promise<string | undefined>;
+  submitTask(
+    ctx: GatewayCallContext,
+    input: GatewaySubmitInput,
+    save?: (key: GatewaySubmissionKey) => Promise<void>,
+  ): Promise<{ remoteTaskId: string }>;
   pollTask(
     ctx: GatewayCallContext,
     input: { modality: AssetModality; remoteTaskId: string },

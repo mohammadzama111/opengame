@@ -1,3 +1,4 @@
+import { isDirectMediaWorkbench } from './media-workbench.ts';
 import { healthPaths } from '../../gateway/health-paths.ts';
 import { accountPaths, modelPaths, phaseOneCallPath } from '../../gateway/account-paths.ts';
 import {
@@ -1502,7 +1503,12 @@ function createCloudMediaJobsPort(deps: {
       explicitWorkType: input.workType,
       resolvedProject: resolvedProjectAttribution,
     });
+    // Replays have already returned the original job. Pin this decision for
+    // all worker attempts without including it in the client request hash.
+    const directWorkbench = context?.directMediaWorkbench === true && context.entrySurface === 'studio' && caller === 'user';
+    const mediaSdkEnabled = directWorkbench && await deps.gateway.resolveMediaSdk?.(gatewayCallContextFromAuth(auth)) === true;
     parameters = runMediaGenerationPreflight({
+      preserveExplicitParameters: mediaSdkEnabled,
       modelForValidation, matchedCatalogModel, catalogModels, parameters, prompt, resolvedRefs,
       requireSignupGrant: grantOnly, signupGrantModelIds,
       signup: activeGrantRule && { rule: activeGrantRule, consoleUrl: deps.consoleUrl },
@@ -1527,6 +1533,7 @@ function createCloudMediaJobsPort(deps: {
       ? settleLibraryQuotaReservation(deps.db, auth.workspaceId, `generation:${jobId}`, 'released')
       : Promise.resolve();
     const inputPayload: Record<string, unknown> = {
+      ...(directWorkbench ? { __velaRoute: mediaSdkEnabled ? 'sdk' : 'legacy' } : {}),
       ...(grantOnly ? { requireSignupGrant: true } : {}),
       ...videoPolicy,
       modality,
@@ -2750,6 +2757,7 @@ export function createMcpDomainPorts(deps: {
         if (['generate', 'jobs', 'status', 'cancel', 'resume', 'retry_save'].includes(action)) {
           return deps.mediaJobs.handleMediaAction(auth, args, {
             entrySurface: options.entrySurface,
+            ...(options.directMediaWorkbench ? { directMediaWorkbench: true } : {}),
             hostContext: options.hostContext,
             ...(options.isSynthetic ? { isSynthetic: true } : {}),
           });
@@ -2844,6 +2852,7 @@ export function createMcpDomainPorts(deps: {
 // ---------------------------------------------------------------------------
 
 export interface Phase1CallHandlerDeps {
+  readonly unifiedMediaWorkbenches?: boolean;
   /** Reads the caller that the surrounding auth middleware already resolved. */
   readonly getAuth: (c: Context<AuthEnv>) => AuthContext;
   /** Active project fallback for write tools that omit an explicit `projectId`. */
@@ -2857,7 +2866,7 @@ export interface Phase1CallHandlerDeps {
 export function createPhase1CallHandler(deps: Phase1CallHandlerDeps) {
   return async (c: Context<AuthEnv>) => {
     const auth = deps.getAuth(c);
-    let body: { name?: unknown; arguments?: unknown };
+    let body: { name?: unknown; arguments?: unknown; channel?: unknown; mediaWorkbench?: unknown };
     try {
       const parsed = await c.req.json();
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -2902,7 +2911,9 @@ export function createPhase1CallHandler(deps: Phase1CallHandlerDeps) {
       }
     }
 
+    const directMediaWorkbench = deps.unifiedMediaWorkbenches && isDirectMediaWorkbench(auth, toolName, body);
     const result = await deps.dispatch(toolName, body.arguments ?? {}, {
+      ...(directMediaWorkbench ? { directMediaWorkbench: true } : {}),
       auth,
       supportsMcpAppsUi: false,
       skipMcpToolTracking: true,
@@ -5364,6 +5375,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
 
   // POST /motion-api/phase1/call — Studio bridge delegating directly to the canonical MCP tool dispatcher.
   app.post(phaseOneCallPath, authWithWelcome, createPhase1CallHandler({
+    unifiedMediaWorkbenches: config.APP_DEPLOYMENT_MODE === 'cloud' && externalOpenDesignConfigured(config),
     getAuth: (c) => getAuthContext(c),
     resolveActiveProjectId: async (auth) => (await workspace.getCatalog(auth).catch(() => null))?.activeId ?? '',
     // Deferred so this registration may precede the resolver's own initialization below.

@@ -2,6 +2,7 @@ import { projectSessionRequest, verifyProjectSessionSwitch } from './session-rec
 import { registerMediaQueue100ApiCases } from './media-queue-100-api-cases.ts';
 import { registerMergedPreviewOriginCases } from './merged-preview-origin-cases.ts';
 import { registerPrismReadinessCases } from './prism-readiness-api-cases.ts';
+import { registerVelaWorkbenchCases } from './vela-workbench-api-cases.ts';
 import { connectMcp, registerAccountApiCases } from './signup-grant-api-cases.ts';
 import { registerSeedance26VideoCases } from './seedance26-api-cases.ts';
 import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server';
@@ -743,6 +744,7 @@ it('returns an uncacheable 413 for oversized user feedback without an unhandled 
 });
 
 registerAccountApiCases(createApiFixture, SILENT_LOGGER, 'opengame');
+registerVelaWorkbenchCases(createApiFixture);
 
 describe('Cloud read ownership', () => {
   it('isolates project reads across OpenGame workspaces', async (t) => {

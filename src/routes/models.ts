@@ -20,6 +20,8 @@ import { clearMediaBalanceCircuit, type MediaBalanceCircuitRedis } from '../serv
 const VALID_DEFAULT_MODEL_REGEX = /^(?:opendesign:)?[a-zA-Z0-9][a-zA-Z0-9._/-]{0,179}$/;
 
 export interface MediaJobSubmissionContext {
+  /** Set only by the hosted Studio bridge, never from generation parameters. */
+  readonly directMediaWorkbench?: true;
   readonly entrySurface?: MediaGenerationEntrySurface;
   readonly hostContext?: HostContext;
   readonly isSynthetic?: boolean;
