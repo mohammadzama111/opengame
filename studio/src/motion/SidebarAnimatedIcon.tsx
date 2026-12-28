@@ -65,10 +65,10 @@ export function SidebarAnimatedIcon({ name, size = 18 }: { name: string; size?: 
     case 'plug-line':
       return (
         <svg {...common} className="om-sidebar-anim-icon om-ic-mcp" data-sidebar-icon={name}>
-          <path className="om-ic-cord" d="M12 15.5v5" />
           <g className="om-ic-plug-head">
             <path d="M9 3.5v4.5M15 3.5v4.5" />
             <path d="M6.5 8h11v3a5.5 5.5 0 0 1-11 0V8Z" />
+            <path className="om-ic-cord" d="M12 16.8v3.7" />
           </g>
         </svg>
       );
