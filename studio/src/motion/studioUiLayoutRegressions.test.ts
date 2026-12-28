@@ -12,6 +12,8 @@ describe('Studio UI layout regressions', () => {
       .filter(([, width]) => Number(width) >= 560)
       .map(([, , body]) => body).join('\n');
     expect(css).not.toContain('.om-gf-rail');
+    expect(css).toMatch(/om-sa-game-studio-bar[^{}]*:has\(\.om-sa-publish-trigger\)\s*\{[^}]*display: flex;[^}]*flex-wrap: wrap;/);
+    expect(css).toMatch(/om-sa-game-studio-center\s*\{[^}]*flex: 1 1 min\(220px, 40%\);/);
     expect(css).toContain('grid-template-columns: auto minmax(0, 1fr) max-content;');
     expect(rules).toMatch(/om-sa-publish-trigger[^{}]*om-game-mcp\s*\{\s*display: none/);
     expect(rules).toMatch(/om-sa-publish-trigger[^{}]*a\[data-layout="header"\]\s*\{\s*display: none/);

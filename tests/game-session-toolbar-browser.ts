@@ -20,16 +20,28 @@ test('owned game actions leave room for the selector and wrap on small viewers',
           <div class="om-sa-game-studio-center">
             <div class="om-sa-game-browser-bar">
               <span style="flex:none;width:36px">View</span>
-              <button class="om-sa-game-target-trigger">My game project</button>
+              <button class="om-sa-game-target-trigger">
+                <svg class="om-sa-game-target-icon" width="13" height="13"></svg>
+                <span class="om-sa-game-target-label">My long game project title</span>
+                <span class="om-sa-game-tab-count">2</span>
+                <svg class="om-sa-device-caret" width="13" height="13"></svg>
+              </button>
             </div>
           </div>
           <div class="om-sa-game-studio-actions">
+            <button style="width:64px">Tuning</button>
+            <button class="om-sa-share-trigger" style="width:36px" aria-label="Share"></button>
             <button class="om-sa-share-trigger om-sa-publish-trigger">Publish</button>
-            <span style="width:128px">Share / Viewer</span>
-            <div class="om-session-actions">
-              <a data-layout="header" style="width:90px">Pricing</a>
-              <button class="om-header-action om-game-mcp">MCP</button>
-              <button style="width:60px">Login</button>
+            <button class="motion-icon-button" style="width:28px" aria-label="Browser menu"></button>
+            <span class="om-sa-toolbar-divider"></span>
+            <div class="om-sa-viewer-win-actions">
+              <button class="motion-icon-button" aria-label="Expand"></button>
+              <button class="motion-icon-button om-sa-close-viewer" aria-label="Close"></button>
+              <div class="om-session-actions">
+                <a data-layout="header" style="width:90px">Pricing</a>
+                <button class="om-header-action om-game-mcp">MCP</button>
+                <button style="width:32px" aria-label="Account menu"></button>
+              </div>
             </div>
           </div>
         </header>
@@ -37,7 +49,7 @@ test('owned game actions leave room for the selector and wrap on small viewers',
     for (const name of ['superAgent', 'gameSessionToolbar']) {
       await page.addStyleTag({ path: `studio/src/super-agent/${name}.css` });
     }
-    for (const width of [320, 400, 480, 500, 540, 560, 620]) {
+    for (const width of [320, 360, 361, 400, 480, 500, 540, 541, 560, 600, 620, 621, 680, 681, 720, 760, 761, 800, 960]) {
       const layout = await page.$eval('.om-sa-viewer', (viewer, size) => {
         (viewer as HTMLElement).style.width = size + 'px';
         const rect = (selector: string) => viewer.querySelector(selector)!.getBoundingClientRect();
@@ -47,11 +59,17 @@ test('owned game actions leave room for the selector and wrap on small viewers',
         return {
           wrapped: actions.top >= selector.bottom,
           fits: actions.left >= bar.left && actions.right <= bar.right && actions.bottom <= bar.bottom,
-          titleWidth: selector.width,
+          titleWidth: rect('.om-sa-game-target-label').width,
+          triggerWidth: selector.width,
         };
       }, width);
-      assert.equal(layout.wrapped, width <= 540, `wrap at ${width}px`);
-      assert.ok(layout.fits && layout.titleWidth >= (width <= 360 ? 24 : 40), `${width}px: ${JSON.stringify(layout)}`);
+      const detail = `${width}px: ${JSON.stringify(layout)}`;
+      assert.ok(layout.fits, detail);
+      // At phone widths the existing toolbar deliberately switches to an icon.
+      if (width <= 360) assert.ok(layout.triggerWidth >= 24, detail);
+      else assert.ok(layout.titleWidth >= 48, detail);
+      if (width <= 620) assert.ok(layout.wrapped, detail);
+      if (width === 960) assert.ok(!layout.wrapped, detail);
     }
   } finally {
     await browser.close();
