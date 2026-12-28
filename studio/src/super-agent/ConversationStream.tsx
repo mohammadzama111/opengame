@@ -1,4 +1,4 @@
-import { expiredHandoff, type ComposerDraft } from './composerDraft';
+import { expiredHandoff, useComposerDraftRestore, type ComposerDraft } from './composerDraft';
 import { useGuestChatOwner } from './useGuestChatOwner';
 import type { ChatSend, ChatQueueEdit } from './chatSend';
 import { draftRoute, restoreRejectedChatDraft } from './rejectedChatDraft';
@@ -2002,10 +2002,7 @@ export function ConversationStream({
     }
   };
 
-  const restoreComposerDraft = (snapshot: ComposerDraft & { scopeKey: string; editingQueuedId?: string | null }) => {
-    if (snapshot.submission?.ownerMismatch || !mountedRef.current || effectiveScopeKeyRef.current !== snapshot.scopeKey) {
-      return;
-    }
+  const restoreComposerDraft = useComposerDraftRestore(mountedRef, effectiveScopeKeyRef, snapshot => {
     const currentSnap = composerRef.current?.getSnapshot();
     if (
       (currentSnap && (currentSnap.text.trim() || currentSnap.mentions.length > 0))
@@ -2017,7 +2014,7 @@ export function ConversationStream({
       setEditingQueuedId(snapshot.editingQueuedId);
     }
     applyComposerDraft(snapshot);
-  };
+  });
 
   const handleSubmit = async (overrideBehavior?: SuperAgentFollowUpMode, automatic = false, guestSubmission?: ChatSubmission) => {
     if (!canSubmit || submittingRef.current || isVerifyingPrivateOwner()) return;
@@ -2298,7 +2295,10 @@ export function ConversationStream({
               );
           createdGameId = created.game.id;
           rememberInstruction(created.game.id, created.agentInstruction);
-          if (!mountedRef.current || effectiveScopeKeyRef.current !== scopeAtStart) return;
+          if (!mountedRef.current || effectiveScopeKeyRef.current !== scopeAtStart) {
+            if (pendingGameText) restoreComposerDraft(draftSnapshot);
+            return;
+          }
           const displayTitle = localizedGameTitle(created.game, locale);
           const ready = created.game.status === 'ready' || created.game.status === 'published' || isPlayableRemixDraft(created.game);
           const userVisiblePrompt = snapText.trim() || templatePrompt || buildGameUserPrompt(created.game, locale);
