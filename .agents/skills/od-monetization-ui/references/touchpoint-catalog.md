@@ -2,7 +2,7 @@
 
 Single-source inventory of active Cloud Studio monetization touchpoints, campaign skin-sync files, and retired touchpoints. Keep this table updated in the same PR whenever a touchpoint slot is added, moved, or retired.
 
-> **Merged baseline note:** Authoritative merged state combines `main` (`#1936` global consolidation & legacy retirement, `#1994` Wave 2 E21/E22/E25/E26 v2, plus `#1379`/`#1380`/`#1395`/`#1826`/`#1827`/`#1828`/`#1883`) and `cloud/opendesign` (`#1876` unified `ModelPickerMenu` / OpenTV `TvStageQuoteCard` / B1–B7 polish & `#1981` resolution tracking). Always verify which branch your PR targets before referencing `cloud/opendesign`-only files.
+> **Merged baseline note:** Authoritative merged state combines `main` (`#1936` global consolidation & legacy retirement, `#1994` Wave 2 E21/E22/E25/E26 v2, `#2014` MCP recovery & subscription fallback CTA, plus `#1379`/`#1380`/`#1395`/`#1826`/`#1827`/`#1828`/`#1883`) and `cloud/opendesign` (`#1876` unified `ModelPickerMenu` / OpenTV `TvStageQuoteCard` / B1–B7 polish & `#1981` resolution tracking). Always verify which branch your PR targets before referencing `cloud/opendesign`-only files.
 
 ---
 
@@ -34,7 +34,7 @@ Single-source inventory of active Cloud Studio monetization touchpoints, campaig
 | --- | --- | --- | --- | --- |
 | B3 / E07 | In-turn insufficient balance card | `BalanceGateActionCard` (`studio/src/super-agent/BalanceGateActionCard.tsx`); reused by OpenTV `TvStageQuoteCard` on `cloud/opendesign` (`#1876`) | `ExecutionTimeline.tsx`, OpenTV stage | `--motion-panel` dark surface (`#1826`), brand-green paid CTA; Ultra pure top-up only; Team non-Owner contact notice |
 | B1 / B2 / B4 | Sign-in & Free/Go upgrade handoff card | `AccountHandoffCard` (`studio/src/super-agent/AccountHandoffCard.tsx`) | `ExecutionTimeline.tsx`, `GameRemixGate.tsx` | Handles `sign_in`, `web_publish_sign_in`, `upgrade_free`, `upgrade_go`; auto-resumes on return |
-| B5 / B6 / B7 | Concurrency, tier upgrade & billing attention card | `GateActionCard` (`studio/src/super-agent/ExecutionTimeline.tsx`) | `ExecutionTimeline.tsx` | `concurrency_limit` hides upgrade CTA only for `Ultra`/`Team`/`Enterprise`; `billing_attention` uses single primary CTA; Team non-Owner hides billing CTAs |
+| B5 / B6 / B7 | Concurrency, tier upgrade & billing attention card | `GateActionCard` (`studio/src/super-agent/ExecutionTimeline.tsx`) | `ExecutionTimeline.tsx` | `concurrency_limit` hides upgrade CTA for `Pro`/`Max`/`Ultra`/`Team`/`Enterprise` (local `isTopConcurrencyPlan` check in `ExecutionTimeline.tsx`); `billing_attention` uses single primary CTA; Team non-Owner hides billing CTAs |
 | Auth / Fallback | 401 session expired & Pilot failure fallback | `AgentAuthErrorCard` (`ExecutionTimeline.tsx`), `PilotFailureCard` (`studio/src/super-agent/PilotFailureCard.tsx`) | `ExecutionTimeline.tsx` | Converged 401 re-auth and fallback `openBalanceGate` routing |
 | Sub-hint | Signup grant rescue hint | `SignupGrantRescueHint` (`studio/src/motion/monetization/SignupGrantRescueHint.tsx`) | Embedded inside `BalanceGateActionCard` & `AccountHandoffCard` | Subtle green-tinted guidance strip for eligible signup-grant accounts |
 
@@ -61,9 +61,10 @@ Single-source inventory of active Cloud Studio monetization touchpoints, campaig
 
 | ID | Touchpoint | Component & Source | Mount Locations | Notes & Boundaries |
 | --- | --- | --- | --- | --- |
-| E26 A | Subscription paid tier-ladder strip | `AccountTierUpgradeBar` (`studio/src/motion/monetization/AccountTierUpgradeBar.tsx`) on `HighArpuInlineBar` | `/settings/subscription` (`#1994`, merged on `main`) | Paid tiers only (`Plus→Pro`, `Pro→Max`, `Max→Ultra`); hidden for Free/Go/Ultra/Team non-Owner |
-
-> **Pending PR `#2014` (not yet merged on `main`):** Three Zone 6 follow-up touchpoints are under review — (1) plain inline `Go to upgrade` fallback inside `AccountSettings.tsx` for Free/Go owners, (2) neutral-card `McpAccountRecoveryBanner` (M3, visible only on external MCP 402/plan-gate URL params), and (3) simplified single-surface `McpPostCopyUpsellCard` (M5 / E34, accent text CTA link, `billingCycle: 'yearly'`). Do not reference those files on `main` until `#2014` merges; once merged, move them into the active Zone 6 table above.
+| E26 A | Subscription paid tier-ladder strip | `AccountTierUpgradeBar` (`studio/src/motion/monetization/AccountTierUpgradeBar.tsx`) on `HighArpuInlineBar` | `/settings/subscription` (`#1994`) | Paid tiers only (`Plus→Pro`, `Pro→Max`, `Max→Ultra`); hidden for Free/Go/Ultra/Team non-Owner |
+| Sub fallback | Subscription Free/Go inline upgrade CTA | `AccountSettings` (`studio/src/motion/AccountSettings.tsx`) | `/settings/subscription` `Current plan` card (`#2014`) | Plain inline `Go to upgrade` button for Cloud Web Free/Go owners; emits 2.0 `element_clicked`; hidden for Team non-Owner |
+| M3 | MCP 402/plan-gate recovery banner | `McpAccountRecoveryBanner` (`studio/src/motion/McpAccountRecoveryBanner.tsx`) | `AccountSettings.tsx` (`#2014`) | Neutral card visible only on external MCP 402/plan-gate URL params; Ultra shows pure top-up; Team non-Owner shows neutral contact-owner copy |
+| M5 / E34 | MCP post-copy lightweight nudge | `McpPostCopyUpsellCard` (`studio/src/motion/monetization/McpPostCopyUpsellCard.tsx`) | `McpConnectionPage.tsx` / `AgentMcpTokensCard.tsx` (`#2014`) | Single clean card surface (`McpPostCopyUpsellCard.module.css`) with accent text CTA link (`billingCycle: 'yearly'`); hidden for Max/Ultra/Team non-Owner |
 
 ---
 

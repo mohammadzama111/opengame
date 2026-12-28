@@ -8,7 +8,7 @@ description: Design, reuse, extend, or review Cloud Studio monetization touchpoi
 Use this repository-local contributor Skill whenever a change introduces, modifies, removes, or re-skins a commercialization touchpoint in Studio (`studio/src/` and `packages/game/src/`). Read the repository [AGENTS.md](../../../AGENTS.md) and follow its development, design-system, i18n, and PR rules.
 
 **Core principle — Lock the skeleton, read the live skin:**
-- **Canonical merged baseline**: Final Super Agent & Studio unification (`#1876` & `#1981` merged on `cloud/opendesign`), global touchpoint consolidation & retirement (`#1936` merged on `main`), and Wave 2 non-blocking touchpoints (`#1994` merged on `main`). Ignore pre-consolidation patterns from earlier intermediate PRs.
+- **Canonical merged baseline**: Final Super Agent & Studio unification (`#1876` & `#1981` merged on `cloud/opendesign`), global touchpoint consolidation & retirement (`#1936` merged on `main`), Wave 2 non-blocking touchpoints (`#1994` merged on `main`), and MCP recovery / subscription fallback restoration (`#2014` merged on `main`). Ignore pre-consolidation patterns from earlier intermediate PRs.
 - This Skill locks **stable structural invariants**: approved touchpoint slots, reusable component primitives, retired-component blacklists, direct AMR Plans routing, tier/role boundaries, and OpenDesign 2.0 attribution.
 - This Skill intentionally **does not hardcode seasonal campaign colors, hex values, or promo percentages** as permanent rules. Whenever you style or re-theme a touchpoint, inspect the live code in `packages/design-system/tokens.json`, `packages/design-system/material.css`, and the closest active reference component so new work always matches the current theme.
 
@@ -58,7 +58,7 @@ Read [references/tier-role-matrix.md](references/tier-role-matrix.md) for the ex
 
 ### 3.2 Membership Tier & Role Boundaries
 - **Resolution tier ladder**: `2K → Pro` (`plan=pro`), `4K → Max` (`plan=max`), `8K → Ultra` (`plan=ultra`). Pro users must keep `4K` locked.
-- **Concurrency cap hiding**: Only `Ultra`, `Team`, and `Enterprise` hide concurrency-upgrade CTAs (`isTopConcurrencyPlan`); `Pro` and `Max` must retain them.
+- **Concurrency cap hiding**: In `GateActionCard` (`studio/src/super-agent/ExecutionTimeline.tsx`), `pro`, `max`, `ultra`, `team`, and `enterprise` hide `concurrency_limit` upgrade CTAs (local `isTopConcurrencyPlan` check); `free`, `go`, and `plus` retain them.
 - **Ultra top-up copy**: Ultra balance/low-quota touchpoints must show **pure top-up copy only** — never include "or upgrade" wording or upgrade links.
 - **Team non-Owner guard (mandatory on every touchpoint)**: Check `resolveWorkspaceBillingNotice(account).isTeamNonOwner` (`studio/src/motion/monetization/monetizationGateBus.ts`). Hide every billing, upgrade, top-up, and promo CTA for Team non-Owner members; on blocking gates or recovery banners, replace CTAs with neutral contact-workspace-owner guidance (`teamNonOwnerGateNoticeCopy`).
 - **Guest flow**: Preserve any pending user draft (`saveUpgradeIntent` / draft storage) before starting sign-in, and do not show blocking marketing splash modals.
@@ -106,6 +106,6 @@ Run the applicable checks before opening or updating a PR:
 2. `npm run check` (enforces design tokens, theme parity, i18n across all 11 locales, routing, security, and `checkTrackingV2`)
 3. `npx oxlint --deny-warnings <touched-files>`
 4. Targeted Vitest suites (`npx vitest run --config studio/vitest.config.ts ...`) covering tier boundaries, Team non-Owner hiding, guest draft handoff, and paired `entry_id` attribution
-5. OpenDesign 2.0 static tracking validator (`check_tracking_v2.py --strict`, when available in environment)
+5. OpenDesign 2.0 static tracking validator (`scripts/check-tracking-v2.ts`, enforced automatically by `npm run check`)
 6. Visual verification in **Dark** and **Paper Light** themes across affected account states (`Guest`, `Free`, `Pro`, `Max`, `Ultra`, `Team non-Owner`)
 7. **Keep the catalog fresh**: If your PR adds, moves, or retires a touchpoint slot, update [references/touchpoint-catalog.md](references/touchpoint-catalog.md) in the same PR.

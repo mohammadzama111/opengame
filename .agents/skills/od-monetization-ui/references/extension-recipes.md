@@ -47,7 +47,7 @@ Use this only when a new lightweight conversion experiment is approved and canno
 1. **Pick the Right Primitive**:
    - Free / Go / lower-tier soft upsell → **`InlineUpgradeStrip`** (`studio/src/motion/monetization/InlineUpgradeStrip.tsx`)
    - Paid-user tier ladder or monthly-to-annual nudge → **`HighArpuInlineBar`** (`studio/src/motion/monetization/HighArpuInlineBar.tsx`)
-   - Post-action contextual hint inside an existing settings/setup card → single clean card surface (`--od-card` + `1px solid --od-border`) with an accent text CTA link and dismiss button (avoid box-inside-box borders, nested capsules, or sparkle/arrow clutter; see PR `#2014` E34 pattern once merged).
+   - Post-action contextual hint inside an existing settings/setup card → single clean card surface (`--od-card` + `1px solid --od-border`) with an accent text CTA link and dismiss button (avoid box-inside-box borders, nested capsules, or sparkle/arrow clutter; see `McpPostCopyUpsellCard.tsx` from `#2014`).
 2. **Enforce Audience, Role & Cooldown Guards**:
    - Return `null` for `resolveWorkspaceBillingNotice(account).isTeamNonOwner`.
    - Return `null` for top/irrelevant tiers (e.g., hide upgrade nudges for Ultra; hide annual nudges for annual subscribers).
