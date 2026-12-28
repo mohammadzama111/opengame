@@ -1,3 +1,4 @@
+import { isSaveAbort } from '../../../../shared/editor-stability';
 import { workbenchHost } from '../platform/hosted-runtime';
 import { consumeSeededDesignProjectDetail } from './design-cloud-cache';
 import {
@@ -119,7 +120,8 @@ export function createDesignCloudProjectController(options: DesignCloudControlle
   let unchangedPolls = 0;
   let pollingActive = false;
   let retry: { key: string; requestId: string } | undefined;
-  let lastSaveFailure: (DesignSaveFailureInfo & { readonly editVersion: number }) | null = null;
+  let notesVersion = 0;
+  let lastSaveFailure: (DesignSaveFailureInfo & { readonly editVersion: number; readonly notes: boolean }) | null = null;
   let initializing: Promise<DesignCloudSessionState> | undefined;
   let timer: ReturnType<typeof setInterval> | ReturnType<typeof setTimeout> | undefined;
   let poll: { controller: AbortController; promise: Promise<void> } | undefined;
@@ -422,22 +424,27 @@ export function createDesignCloudProjectController(options: DesignCloudControlle
     }
     if (mutating) throw new Error('Project mutation already in progress');
     mutating = true;
-    if (save) lastSaveFailure = null;
+    // Speaker notes travel as visual snapshots but have an independent dirty buffer.
+    const notes = save?.source === 'visual' && telemetrySaveMode === 'manual';
+    const draftWrite = Boolean(save?.puts?.length);
+    const draftVersion = notes ? notesVersion : edits;
+    if (draftWrite) lastSaveFailure = null;
     cancelPoll();
     const startedAt = edits;
     let result: DesignSnapshotResult;
     try {
       result = await write();
     } catch (error) {
-      if (save) {
+      if (save && !disposed && !isSaveAbort(error) &&
+        !(error instanceof DesignCloudApiError && error.applied === true)) {
         const saveMode: 'visual' | 'manual' = telemetrySaveMode ?? (save.source === 'visual' ? 'visual' : 'manual');
         const { statusCode, errorCode } = classifyDesignSaveError(error);
-        if (!disposed) {
+        if (draftWrite) {
           lastSaveFailure = {
             saveMode,
             ...(statusCode !== undefined ? { statusCode } : {}),
             errorCode,
-            editVersion: startedAt,
+            editVersion: draftVersion, notes,
           };
         }
         try {
@@ -516,18 +523,20 @@ export function createDesignCloudProjectController(options: DesignCloudControlle
     setViewingFile(path?: string) { viewingFile = path; },
     revokeAccess: (error: DesignCloudApiError) => { restrictOnDenial(error); },
     getState: () => state,
-    getLastSaveFailure: (): DesignSaveFailureInfo | null => {
+    getLastSaveFailure: (hasUnsavedNotes = false): DesignSaveFailureInfo | null => {
       if (disposed || mutating || !lastSaveFailure) return null;
-      if (lastSaveFailure.editVersion !== edits) return null;
-      if (lastSaveFailure.saveMode === 'visual' && !state.hasUnsavedChanges) return null;
+      if (lastSaveFailure.notes) {
+        if (!hasUnsavedNotes || lastSaveFailure.editVersion !== notesVersion) return null;
+      } else if (!state.hasUnsavedChanges || lastSaveFailure.editVersion !== edits) return null;
       return {
         saveMode: lastSaveFailure.saveMode,
         ...(lastSaveFailure.statusCode !== undefined ? { statusCode: lastSaveFailure.statusCode } : {}),
         errorCode: lastSaveFailure.errorCode,
       };
     },
-    clearSaveFailure(mode?: 'visual' | 'manual') {
-      if (!mode || lastSaveFailure?.saveMode === mode) lastSaveFailure = null;
+    noteDraftChanged() {
+      notesVersion++;
+      if (lastSaveFailure?.notes) lastSaveFailure = null;
     },
     get mutating() { return mutating; },
     get hasUnsavedChanges() { return state.hasUnsavedChanges; },
