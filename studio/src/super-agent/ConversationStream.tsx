@@ -4,6 +4,9 @@ import type { ChatSend, ChatQueueEdit } from './chatSend';
 import { draftRoute, restoreRejectedChatDraft } from './rejectedChatDraft';
 import type { ChatSubmission } from '../../../shared/chat-submission';
 import { captureChatSubmission } from '../motion/chatOwner';
+import type { AgentSelection, DraftStudio } from './composerDraftTypes';
+import { resolveStudioEntryMode, useStudioEntryTracking } from './studioEntryTracking';
+export type { AgentSelection, DraftStudio } from './composerDraftTypes';
 import { SuspenseMountSignal } from './SuspenseMountSignal';
 import { SessionActions } from '../contexts/SessionActions';
 import { buildResendTurnOptions, resolveFallbackCloudModel, type TurnRecoveryMode } from './pilotFallbackModel';
@@ -189,15 +192,6 @@ import { hasUntouchedExample, manualDraft, type ComposerExample } from './compos
 const COMPOSER_MODES = (['research', 'visualization', 'coding', 'motion', 'audio', 'media'] satisfies SuperAgentCreationModeId[])
   .map(findSuperAgentMode)
   .filter(mode => mode !== null);
-
-export type DraftStudio = 'create' | 'game' | 'motion' | 'design';
-
-export type AgentSelection = {
-  runtimeId?: string;
-  engine: SuperAgentEngine;
-  model: string;
-  reasoning: string;
-};
 
 const ZH_NO_CREATE_VERB = '(?:创建|新建|生成|建立|建|修改|改动|编辑)';
 const ZH_NO_CREATE_QUALIFIER = '(?:任何|一个|个|空白|空|新的|新)';
@@ -989,6 +983,9 @@ export function ConversationStream({
       ? getMotionSceneTabs(locale) : null,
     [chat, starterStudio, modeOptions.motionEngine, locale],
   );
+  const entries = useStudioEntryTracking(routeCtx,
+    resolveStudioEntryMode(active && !chat && !effectivePendingSubmission, activeMode?.id),
+    JSON.stringify([effectiveScopeKey, draftOwner, homeVisit]));
   const promptStarters = useMemo(() => {
     if (!starterStudio) return [];
     const cards = getStudioPromptStarters(starterStudio, locale, t);
@@ -1191,7 +1188,8 @@ export function ConversationStream({
 
   const applyStarterPrompt = useCallback((starter: StudioPromptStarter, position?: number) => {
     if (sending || scaffoldingGame || submittingRef.current) return;
-    trackV2ElementClicked({
+    entries.pick('prompt');
+    if (!routeCtx.suppressed) trackV2ElementClicked({
       page: routeCtx.page,
       ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
       area: 'onboarding',
@@ -1218,11 +1216,12 @@ export function ConversationStream({
     if (starter.motionOptions) updateModeOptions(starter.motionOptions);
     fillStudioStarter(starter.prompt);
   }, [applyDraftExample, applyHomeExample, clearExampleContext, fillStudioStarter, focusModeComposer,
-    isHomeComposer, routeCtx.page, routeCtx.scene, routeCtx.studio, sending, scaffoldingGame, triggerRemixAttention, updateModeOptions]);
+    entries, isHomeComposer, routeCtx.page, routeCtx.scene, routeCtx.studio, routeCtx.suppressed, sending, scaffoldingGame, triggerRemixAttention, updateModeOptions]);
   const handlePickRandomStarter = useCallback(() => {
     if (sending || scaffoldingGame || submittingRef.current) return;
     const picked = pickNextRandomInspiration(randomInspirations, text, lastRandomPromptRef.current);
     if (!picked) return;
+    entries.pick('random_inspiration');
     trackRandomInspirationPick({
       picked, pickedIndex: randomInspirations.indexOf(picked), starterStudio, activeModeId: activeMode?.id, isHomeComposer, routeCtx, locale, t,
     });
@@ -1234,7 +1233,7 @@ export function ConversationStream({
     }
     setSelectedStarter(null);
     fillStudioStarter(picked);
-  }, [activeMode?.id, applyHomeExample, fillStudioStarter, isHomeComposer, locale, randomInspirations, routeCtx.page, routeCtx.scene, routeCtx.studio, scaffoldingGame, sending, starterStudio, t, text]);
+  }, [activeMode?.id, applyHomeExample, fillStudioStarter, entries, isHomeComposer, locale, randomInspirations, routeCtx.page, routeCtx.scene, routeCtx.studio, routeCtx.suppressed, scaffoldingGame, sending, starterStudio, t, text]);
   const queuedMessages = chat?.queuedMessages ?? [];
 
   useEffect(() => {
@@ -1299,6 +1298,10 @@ export function ConversationStream({
   const [startingSignIn, setStartingSignIn] = useState(false);
   const cloudGuestRef = useRef(cloudGuest); cloudGuestRef.current = cloudGuest;
   const guestSignInIntentRef = useRef<string | null>(null);
+  const trackSend = (method: 'send_button' | 'send_enter') => {
+    if (!canSubmit && !(signInToSend && hasDraft && !startingSignIn)) return;
+    entries.send(method, modeOptions.designFormat === 'image' ? 'image' : modeOptions.designScenario ?? 'prototype');
+  };
   const guestDraftContent = chat?.messages.length ? '' : JSON.stringify([
     effectiveScopeKey, draftSeed?.id ?? appliedDraftSeedRef.current, text, activeMode?.id, modeOptions, selectedStarter, starterTemplate?.id, cloneUrl, permissionMode,
     attachments, inlineMentions,
@@ -1678,6 +1681,7 @@ export function ConversationStream({
         exampleDraftRef.current = null;
       }
       if (handoff && !handoff.consumed && handoff.submit !== snap.text) handoff.submit = null;
+      entries.recordEdit.current?.(Boolean(snap.text.trim()));
       if (pendingHiddenDraftRef.current && snap.text !== pendingHiddenDraftRef.current.text) {
         pendingHiddenInstructionsRef.current = undefined;
         pendingHiddenDraftRef.current = undefined;
@@ -1702,7 +1706,7 @@ export function ConversationStream({
         updatePickedResources([...filtered, ...added]);
       }
     },
-    [clearStarterForTemplate, handoff, updatePickedResources],
+    [clearStarterForTemplate, entries, handoff, updatePickedResources],
   );
 
   const handleComposerTriggerChange = useCallback((trig: ComposerMentionTrigger) => {
@@ -2983,7 +2987,10 @@ export function ConversationStream({
         : editingQueuedId ? t('Save queued message')
         : isRunning ? t(followUpBehavior === 'queue' ? 'Queue message' : 'Steer') : t('Send')}
       disabled={signInToSend ? startingSignIn : !canSubmit}
-      onClick={() => void (signInToSend ? startSignInToSend() : handleSubmit())}
+      onClick={() => {
+        trackSend('send_button');
+        void (signInToSend ? startSignInToSend() : handleSubmit());
+      }}
       icon={<RemixIcon size={(showDesignLandingTabs || showMotionMedia || showGameLandingTabs) && !sending && !effectivePendingSubmission && !scaffoldingGame && !startingSignIn && !editingQueuedId ? 16 : 18} className={showDesignLandingTabs || showMotionMedia || showGameLandingTabs ? 'om-sa-send-arrow' : undefined} name={
         (sending || Boolean(effectivePendingSubmission) || scaffoldingGame || startingSignIn) ? 'loader-4-line'
           : editingQueuedId ? 'check-line'
@@ -3111,6 +3118,8 @@ export function ConversationStream({
   const selectMotionScene = (index: number) => {
     const nextIndex = index === motionTabIndex ? -1 : index;
     const nextScene = motionTabs?.[nextIndex]?.scene;
+    const tab = motionTabs?.[index];
+    if (tab) entries.scene(tab.scene, index + 1, nextIndex < 0);
     if (!starterTemplate && !text.trim()) {
       if (nextScene === 'social') {
         aspectBeforeSocial.current = modeOptions.motionAspect;
@@ -3125,6 +3134,7 @@ export function ConversationStream({
 
   return (
     <section
+      ref={entries.host}
       className="om-sa-stream"
       data-mode={activeMode?.id || undefined}
       aria-label={t('Super Agent conversation')}
@@ -3397,6 +3407,7 @@ export function ConversationStream({
               onFocusComposer={focusModeComposer}
               onPickPrompt={(prompt, meta) => {
                 if (sending || scaffoldingGame || submittingRef.current) return;
+                if (meta?.motionTemplate && meta.motionPosition) entries.template(meta.motionTemplate.id, meta.motionPosition);
                 // A gallery pick and its starter must submit the same project, brief and settings.
                 const starter = motionTabs && meta?.motionTemplate
                   ? promptStarters.find(card => card.projectTemplate?.id === meta.motionTemplate?.id)
@@ -4161,6 +4172,7 @@ export function ConversationStream({
                     : undefined,
                   hint: (motionTabs || showDesignLandingTabs || showGameLandingTabs) ? t('Tab to fill in') : t('Press Tab to fill in'),
                   onAccept: () => {
+                    entries.pick('starter_prompt');
                     trackStarterPromptTabAccept({
                       examplePrompt, placeholderIdx: motionTab ? motionTabIndex : starterPlaceholderIndex % placeholderPrompts.length,
                       defaultMotionPrompt, starterStudio, activeModeId: activeMode?.id,
@@ -4182,6 +4194,7 @@ export function ConversationStream({
                 onChange={handleComposerSnapshotChange}
                 onTriggerChange={handleComposerTriggerChange}
                 onSubmit={oppositeMeta => {
+                  trackSend('send_enter');
                   if (signInToSend) {
                     if (!startingSignIn) void startSignInToSend();
                     return;
