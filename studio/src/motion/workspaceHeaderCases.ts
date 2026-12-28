@@ -167,8 +167,12 @@ export function registerWorkspaceHeaderCases(getFixture: () => HeaderFixture) {
     const gamePreview = url.startsWith('/studios/game?game=');
     const session = url.startsWith('/agent/') || gamePreview;
     if (gamePreview) {
+      await waitForMount(() => Boolean(container.querySelector('.om-sa-game-studio-bar .om-game-mcp')), 'game preview actions');
       expect(container.querySelector('.om-stage-top-right-bar, .om-app-collapsed-bar')).toBeNull();
       expect(container.querySelector('.om-sa-game-studio-bar .om-game-mcp')).toBeTruthy();
+      const toggle = container.querySelector('.om-sa-sidebar-trigger-host button[aria-label="Open sidebar"]');
+      expect(toggle).toBeTruthy();
+      expect(toggle?.closest('[hidden], [style*="display: none"]')).toBeNull();
     }
     const headerPricing = container.querySelector<HTMLAnchorElement>(session ? '.om-session-actions a[data-layout="header"]' : '[data-testid="stage-topbar-monetization"] a[data-layout="header"], .om-app-collapsed-bar a[data-layout="header"]');
     expect(container.querySelectorAll('.om-session-actions a[data-layout="header"], [data-testid="stage-topbar-monetization"] a[data-layout="header"], .om-app-collapsed-bar a[data-layout="header"]')).toHaveLength(1);
