@@ -210,7 +210,7 @@
   padding: var(--motion-space-40) var(--motion-space-24);
   color: var(--motion-muted);
 }
-[data-motion-studio] .om-empty > p { margin: 0; max-width: 360px; }
+[data-motion-studio] .om-empty:not(.om-empty-state) > p { margin: 0; max-width: 360px; }
 [data-motion-studio] .om-empty :is(.om-button, button.om-button):not([data-primary]) {
   min-height: calc(var(--motion-control) + var(--motion-space-2));
   height: calc(var(--motion-control) + var(--motion-space-2));
@@ -318,7 +318,16 @@
   font-weight: var(--motion-weight-medium);
   line-height: 1;
   white-space: nowrap;
+  cursor: pointer;
   transition: background-color var(--motion-duration-fast) var(--motion-ease-out), color var(--motion-duration-fast) var(--motion-ease-out);
+}
+:root[data-motion-ui][data-motion-studio] .om-empty-state-btn:focus-visible {
+  outline: 1px solid var(--motion-focus);
+  outline-offset: 1px;
+}
+:root[data-motion-ui][data-motion-studio] .om-empty-state-btn:is(:disabled, [aria-disabled="true"], [data-disabled]) {
+  cursor: not-allowed;
+  opacity: .45;
 }
 :root[data-motion-ui][data-motion-studio] .om-empty-state-btn[data-size="sm"] {
   min-height: calc(var(--motion-control-sm) + var(--motion-space-2));

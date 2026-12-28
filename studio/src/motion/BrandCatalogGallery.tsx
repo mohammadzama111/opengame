@@ -102,6 +102,7 @@ export const BrandCatalogGallery = memo(function BrandCatalogGallery({ onImport,
         <EmptyState
           icon="error-warning-line"
           tone="error"
+          titleAs="h2"
           title={t('Could not load the official collection')}
           actions={[{ label: t('Retry'), icon: 'refresh-line', onClick: () => setRevision(value => value + 1) }]}
         />

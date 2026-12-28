@@ -19,6 +19,7 @@ export function SettingsError({ retry }: { retry: () => void }) {
     <EmptyState
       icon="error-warning-line"
       tone="error"
+      titleAs="h2"
       title={t('Could not load settings')}
       description={t('Check your connection and try again.')}
       actions={[{ label: t('Retry'), icon: 'refresh-line', onClick: retry }]}

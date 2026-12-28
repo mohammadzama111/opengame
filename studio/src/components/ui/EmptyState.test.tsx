@@ -59,16 +59,21 @@ describe('EmptyState', () => {
     expect(onClear).toHaveBeenCalledTimes(1);
   });
 
-  it('sets role="alert" automatically for error tone and supports compact size', () => {
+  it('sets role="alert" automatically for error tone, supports heading semantics, and wires disabled actions', () => {
     const onRetry = vi.fn();
+    const onClear = vi.fn();
     act(() => {
       root.render(
         <EmptyState
           size="sm"
           tone="error"
+          titleAs="h2"
           icon="error-warning-line"
           title="Could not load resources"
-          actions={[{ label: 'Retry', onClick: onRetry }]}
+          actions={[
+            { label: 'Retry', onClick: onRetry },
+            { label: 'Clear', emphasis: 'quiet', disabled: true, onClick: onClear },
+          ]}
         />,
       );
     });
@@ -77,9 +82,12 @@ describe('EmptyState', () => {
     expect(el.dataset.size).toBe('sm');
     expect(el.dataset.tone).toBe('error');
     expect(el.getAttribute('role')).toBe('alert');
-    const btn = host.querySelector<HTMLButtonElement>('.om-empty-state-btn')!;
-    expect(btn.dataset.emphasis).toBe('tonal');
-    expect(btn.dataset.size).toBe('sm');
+    expect(host.querySelector('h2.om-empty-state-title')?.textContent).toBe('Could not load resources');
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.om-empty-state-btn')];
+    expect(buttons[0].dataset.emphasis).toBe('tonal');
+    expect(buttons[0].dataset.size).toBe('sm');
+    expect(buttons[1].dataset.emphasis).toBe('quiet');
+    expect(buttons[1].disabled).toBe(true);
   });
 
   it('keeps Option A borderless tonal empty-state styles in application.css and excludes .om-empty-state-btn from control-states hover overrides', () => {
@@ -91,8 +99,10 @@ describe('EmptyState', () => {
       path.resolve(import.meta.dirname, '../../../../packages/design-system/studio/control-states.css'),
       'utf8',
     );
+    expect(appCss).toContain('.om-empty:not(.om-empty-state) > p');
     expect(appCss).toContain('.om-empty-state-icon');
     expect(appCss).toContain('.om-empty-state-btn[data-emphasis="tonal"]');
+    expect(appCss).toContain('.om-empty-state-btn:is(:disabled, [aria-disabled="true"], [data-disabled])');
     expect(appCss).toContain('.om-empty :is(.om-button, button.om-button):not([data-primary])');
     expect(controlStatesCss).toContain('.om-empty-state-btn');
   });

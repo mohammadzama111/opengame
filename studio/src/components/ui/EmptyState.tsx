@@ -20,6 +20,8 @@ export interface EmptyStateProps {
   actions?: EmptyStateAction[];
   /** Custom trailing content when structured actions[] does not fit. */
   children?: ReactNode;
+  /** Semantic element for the title; defaults to paragraph for inline/panel empty states. */
+  titleAs?: 'p' | 'h2' | 'h3';
   size?: 'sm' | 'md';
   tone?: 'neutral' | 'error';
   role?: 'status' | 'alert';
@@ -36,11 +38,13 @@ export function EmptyState({
   description,
   actions,
   children,
+  titleAs = 'p',
   size = 'md',
   tone = 'neutral',
   role,
   className,
 }: EmptyStateProps) {
+  const TitleTag = titleAs;
   const iconSize = size === 'sm' ? 16 : 20;
   const resolvedIcon = typeof icon === 'string'
     ? <RemixIcon name={icon} size={iconSize} />
@@ -59,7 +63,7 @@ export function EmptyState({
           {resolvedIcon}
         </span>
       )}
-      <p className="om-empty-state-title">{title}</p>
+      <TitleTag className="om-empty-state-title">{title}</TitleTag>
       {description && <p className="om-empty-state-desc">{description}</p>}
       {hasFooter && (
         <div className="om-empty-state-actions">

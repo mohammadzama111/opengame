@@ -65,6 +65,7 @@ export function ModelCatalog({ models, defaultIds, render }: { models: Directory
       {!filtered.length && (
         <EmptyState
           icon="box-3-line"
+          titleAs="h3"
           title={t(models.length ? 'No matching models' : 'Choose your models')}
           description={t(models.length ? 'Try another search or clear the filters.' : 'Sync the provider catalogue or add a model by its exact ID.')}
         />
