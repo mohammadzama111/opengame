@@ -1,5 +1,8 @@
 {
   "zh-CN": {
+    "The video estimate changed. Review the new clip count and price before generating.": "视频预估已变化，请重新确认片段数量和价格后再生成。",
+    "Adjusted for {model} · {before} → {after}": "已按 {model} 支持的时长重新分段 · {before} → {after}",
+    "Confirm adjusted estimate": "确认调整后的预估费用",
     "Checking video model capabilities...": "正在核对视频模型能力…",
     "Supported clip lengths: {durations}s.": "支持的片段时长为 {durations} 秒。",
     "Compatible model: {model}.": "可选用 {model}。",
@@ -231,6 +234,9 @@
     "Could not verify the account and workspace. Please try again.": "暂时无法确认账号和工作区，请稍后再试。"
   },
   "ja": {
+    "The video estimate changed. Review the new clip count and price before generating.": "動画の見積もりが変更されました。生成前にクリップ数と料金を再確認してください。",
+    "Adjusted for {model} · {before} → {after}": "{model} に合わせて再分割 · {before} → {after}",
+    "Confirm adjusted estimate": "調整後の見積もりを確認",
     "Checking video model capabilities...": "動画モデルの対応機能を確認中…",
     "Supported clip lengths: {durations}s.": "対応する長さは {durations} 秒です。",
     "Compatible model: {model}.": "対応モデルは {model} です。",
@@ -462,6 +468,9 @@
     "Could not verify the account and workspace. Please try again.": "アカウントとワークスペースを確認できませんでした。もう一度お試しください。"
   },
   "ko": {
+    "The video estimate changed. Review the new clip count and price before generating.": "영상 예상 비용이 변경되었습니다. 생성 전에 클립 수와 가격을 다시 확인하세요.",
+    "Adjusted for {model} · {before} → {after}": "{model}에 맞춰 재분할 · {before} → {after}",
+    "Confirm adjusted estimate": "조정된 예상 비용 확인",
     "Checking video model capabilities...": "동영상 모델 지원 기능 확인 중…",
     "Supported clip lengths: {durations}s.": "지원 클립 길이는 {durations}초입니다.",
     "Compatible model: {model}.": "{model} 모델을 사용할 수 있습니다.",
@@ -693,6 +702,9 @@
     "Could not verify the account and workspace. Please try again.": "계정과 워크스페이스를 확인할 수 없습니다. 다시 시도해 주세요."
   },
   "de": {
+    "The video estimate changed. Review the new clip count and price before generating.": "Die Videoschätzung hat sich geändert. Prüfe vor der Erstellung die Anzahl der Clips und den Preis.",
+    "Adjusted for {model} · {before} → {after}": "An {model} angepasst · {before} → {after}",
+    "Confirm adjusted estimate": "Angepasste Kostenschätzung bestätigen",
     "Checking video model capabilities...": "Videomodell wird geprüft…",
     "Supported clip lengths: {durations}s.": "Unterstützte Cliplängen: {durations} s.",
     "Compatible model: {model}.": "Kompatibles Modell: {model}.",
@@ -924,6 +936,9 @@
     "Could not verify the account and workspace. Please try again.": "Konto und Arbeitsbereich konnten nicht überprüft werden. Bitte versuche es erneut."
   },
   "fr": {
+    "The video estimate changed. Review the new clip count and price before generating.": "L’estimation a changé. Vérifiez le nombre de clips et le prix avant de générer la vidéo.",
+    "Adjusted for {model} · {before} → {after}": "Adapté à {model} · {before} → {after}",
+    "Confirm adjusted estimate": "Confirmer le coût estimé après ajustement",
     "Checking video model capabilities...": "Vérification du modèle vidéo…",
     "Supported clip lengths: {durations}s.": "Durées prises en charge : {durations} s.",
     "Compatible model: {model}.": "Modèle compatible : {model}.",
@@ -1155,6 +1170,9 @@
     "Could not verify the account and workspace. Please try again.": "Impossible de vérifier le compte et l’espace de travail. Veuillez réessayer."
   },
   "ru": {
+    "The video estimate changed. Review the new clip count and price before generating.": "Оценка стоимости видео изменилась. Перед созданием проверьте количество клипов и цену.",
+    "Adjusted for {model} · {before} → {after}": "С учётом ограничений {model} · {before} → {after}",
+    "Confirm adjusted estimate": "Подтвердить новую оценку стоимости",
     "Checking video model capabilities...": "Проверяем возможности видеомодели…",
     "Supported clip lengths: {durations}s.": "Доступная длина клипа: {durations} с.",
     "Compatible model: {model}.": "Подходит модель {model}.",
@@ -1386,6 +1404,9 @@
     "Could not verify the account and workspace. Please try again.": "Не удалось проверить аккаунт и рабочее пространство. Повторите попытку."
   },
   "es": {
+    "The video estimate changed. Review the new clip count and price before generating.": "La estimación ha cambiado. Revisa el número de clips y el precio antes de generar el vídeo.",
+    "Adjusted for {model} · {before} → {after}": "Ajustado para {model} · {before} → {after}",
+    "Confirm adjusted estimate": "Confirmar el coste estimado actualizado",
     "Checking video model capabilities...": "Comprobando el modelo de vídeo…",
     "Supported clip lengths: {durations}s.": "Duraciones compatibles: {durations} s.",
     "Compatible model: {model}.": "Modelo compatible: {model}.",
@@ -1617,6 +1638,9 @@
     "Could not verify the account and workspace. Please try again.": "No se pudieron verificar la cuenta y el espacio de trabajo. Vuelve a intentarlo."
   },
   "pt-BR": {
+    "The video estimate changed. Review the new clip count and price before generating.": "A estimativa mudou. Confira a quantidade de clipes e o preço antes de gerar o vídeo.",
+    "Adjusted for {model} · {before} → {after}": "Ajustado para {model} · {before} → {after}",
+    "Confirm adjusted estimate": "Confirmar estimativa ajustada",
     "Checking video model capabilities...": "Verificando o modelo de vídeo…",
     "Supported clip lengths: {durations}s.": "Durações aceitas: {durations} s.",
     "Compatible model: {model}.": "Modelo compatível: {model}.",
@@ -1848,6 +1872,9 @@
     "Could not verify the account and workspace. Please try again.": "Não foi possível verificar a conta e o espaço de trabalho. Tente novamente."
   },
   "it": {
+    "The video estimate changed. Review the new clip count and price before generating.": "La stima è cambiata. Controlla il numero di clip e il prezzo prima di generare il video.",
+    "Adjusted for {model} · {before} → {after}": "Adattato al modello {model} · {before} → {after}",
+    "Confirm adjusted estimate": "Conferma la stima aggiornata",
     "Checking video model capabilities...": "Verifica del modello video…",
     "Supported clip lengths: {durations}s.": "Durate supportate: {durations} s.",
     "Compatible model: {model}.": "Modello compatibile: {model}.",
@@ -2079,6 +2106,9 @@
     "Could not verify the account and workspace. Please try again.": "Impossibile verificare l’account e lo spazio di lavoro. Riprova."
   },
   "tr": {
+    "The video estimate changed. Review the new clip count and price before generating.": "Video tahmini değişti. Oluşturmadan önce klip sayısını ve fiyatı kontrol edin.",
+    "Adjusted for {model} · {before} → {after}": "{model} için uyarlandı · {before} → {after}",
+    "Confirm adjusted estimate": "Güncellenen tahmini maliyeti onayla",
     "Checking video model capabilities...": "Video modeli özellikleri kontrol ediliyor…",
     "Supported clip lengths: {durations}s.": "Desteklenen süreler: {durations} sn.",
     "Compatible model: {model}.": "Uyumlu model: {model}.",

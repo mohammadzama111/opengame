@@ -699,6 +699,32 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     await act(async () => button(label, document.querySelector('[role="listbox"][aria-label="Generation model"]')!).click());
   }
 
+  it('quotes shorter clips after a manual model change and waits for approval before sending the original script', async () => {
+    const { requests } = await renderWorkbench([], videoCatalog);
+    const script = [
+      '队长：今天是决赛，我带了幸运手环，大家不要紧张，先听我说两句。',
+      '队员：好久没有回母校踢球了，我们再练一次，一会儿能跑得更快。',
+      '教练：记得呼吸，队形不要散，盯紧自己的位置，先站到这边来。',
+      '队长：是啊，我们只要团结起来，肯定能够赢的。', '队员：我们出发吧！',
+    ].join('\n');
+    await enterDialogue(container.querySelector('textarea')!, script);
+    expect(container.textContent).not.toContain('Adjusted for');
+    await selectVideo('Magi 2');
+    expect(container.textContent).toContain('Adjusted for Magi 2 · Clips: 5 · 45s → Clips: 9 · 45s');
+    const submit = button('Generate turnarounds & queue');
+    await act(async () => submit.click());
+    const dialog = () => document.querySelector('[role="dialog"]')!;
+    expect(dialog().textContent).toContain('Est. video: $0.99 · Total: $1.03');
+    await act(async () => button('Cancel', dialog()).click());
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    await act(async () => submit.click());
+    await act(async () => button('Generate turnarounds & queue', dialog()).click());
+    const post = expectOwnedPost(requests, dramaRunsPath);
+    expect(JSON.parse(String(post?.body)).items).toMatchObject([{
+      script, timingMode: 'smart', videoModel: 'magi-2', adaptedDurationsSec: Array(9).fill(5),
+    }]);
+  });
+
   const flashModel = 'doubao-seedance-2-6-flash-261215';
   const fiveScenes = Array.from({ length: 5 }, (_, i) => `第${i + 1}段 9秒\n店主：今天的煎锅怎么用？`).join('\n');
 

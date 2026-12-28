@@ -36,7 +36,7 @@ import {
 } from './workflow-app-drama-director.ts';
 import { advanceDramaShots, cancelOrphanJob } from './workflow-app-drama-media.ts';
 import { WorkflowAppLeaseLostError } from './workflow-app-llm.ts';
-import { authoredDramaPlan } from './workflow-app-drama-template.ts';
+import { authoredDramaPlan, checkTemplateModel, confirmTemplateEstimate } from './workflow-app-drama-template.ts';
 import { DramaClipAspectError, DramaClipDurationError, type WorkflowAppStitchPort } from './workflow-app-stitcher.ts';
 import type { WorkflowAppsStore } from './workflow-apps-store.ts';
 
@@ -153,20 +153,6 @@ async function loadLiveModels(ctx: DramaAdRunnerContext, actor: AuthContext): Pr
   }
 }
 
-function checkTemplateModel(
-  models: readonly Model[], cfg: WorkflowAppDramaAdConfig, shots: readonly { durationSec: number }[],
-): void {
-  const video = models.find(m => m.modality === 'video' && m.modelId === cfg.videoModel);
-  if (!video || cfg.aspectRatio !== '9:16') {
-    throw new Error('The selected model is unavailable for the 9:16 template. Choose another model.');
-  }
-  const issue = incompatibleDramaClip(video, shots, cfg.aspectRatio);
-  if (issue !== undefined) {
-    const reason = issue === 0 ? 'use a cast reference for portrait video' : `render ${issue}s clips`;
-    throw new Error(`The selected video model cannot ${reason}. Choose another model before generating.`);
-  }
-}
-
 export async function advanceDramaAdRun(
   ctx: DramaAdRunnerContext,
   app: WorkflowAppDefinition,
@@ -194,14 +180,17 @@ export async function advanceDramaAdRun(
     });
     if (!planning) return;
     const script = run.input.script || run.title;
-    const schedule = ctx.llm.commerceDirector
+    let schedule = ctx.llm.commerceDirector
       ? commerceSchedule(script, cfg.shotCount, run.input.timingMode, run.input.adaptationNote)
       : undefined;
     const models = product ? await preflightDramaProducts(ctx, actor, app, [run.input]) : undefined;
     const authored = await authoredDramaPlan(script, run.input.adaptationNote);
+    if (run.input.adaptedDurationsSec && (!schedule || authored)) {
+      throw new Error('The video estimate changed. Review the new clip count and price before generating.');
+    }
     if (schedule && !authored) {
       const live = models ?? await loadLiveModels(ctx, actor);
-      checkTemplateModel(live, cfg, schedule.timeline.shots);
+      schedule = confirmTemplateEstimate(schedule, live, cfg, run.input.adaptedDurationsSec);
     }
     const requestId = `${run.runId}_llm_plan`;
     let plan: WorkflowAppDramaPlan;
@@ -232,7 +221,7 @@ export async function advanceDramaAdRun(
       throw new Error('The storyboard did not preserve the requested original timing.');
     }
     if (plan.sourceTimeline) {
-      verifyDramaSourceTimeline(run.input.script || run.title, cfg.shotCount, plan.beats, savedTimelineMode(plan), plan.templateId);
+      verifyDramaSourceTimeline(script, cfg.shotCount, plan.beats, savedTimelineMode(plan), plan.templateId, plan.durationChoicesSec);
     }
     const shots: WorkflowAppShotState[] = plan.beats.map((beat) => ({
       index: beat.index,
@@ -314,6 +303,7 @@ export async function advanceDramaAdRun(
   if (state.plan.sourceTimeline && (needsImage || needsVideo)) {
     verifyDramaSourceTimeline(
       run.input.script || run.title, cfg.shotCount, state.shots ?? [], savedTimelineMode(state.plan), state.plan.templateId,
+      state.plan.durationChoicesSec,
     );
   }
 

@@ -372,6 +372,63 @@ const originalSample = `
 `.trim();
 
 describe('Original commerce-dialogue template in the Studio runner', () => {
+  const dialogue = [
+    '店主：你看看我今天准备的新茶，刚从茶园送来的，打开就能闻到清香。',
+    '客人：我平时喜欢喝得淡些，这款怎么泡，才能保留新鲜的味道呢？',
+    '店主：茶叶铺满杯底就行，水不要太烫，等几分钟，叶子就慢慢展开了。',
+    '客人：果然很清香，那我就给家人带两份吧。', '店主：好，我帮你装好。',
+  ].join('\n');
+  const shortModel = { ...video, nativeOptions: { durations: [5, 4], ratios: ['9:16'] } };
+  const adapted = { ...script, script: dialogue, timingMode: 'smart', adaptedDurationsSec: Array(9).fill(5) };
+
+  it('replays the approved smart timing through the director, image review, video and stitching', async () => {
+    const { post, runner, jobs, read, settings } = setup(false, {
+      commerceDirector: true,
+      async planDramaAd(input) {
+        assert.equal(input.script, dialogue);
+        assert.deepEqual(input.commerce!.timeline.shots.map(s => s.durationSec), adapted.adaptedDurationsSec);
+        const planner = (await commercePlanner(input))!;
+        return planner.complete({
+          title: '试茶', cast: '店主和客人三视图', continuity: '店主和客人在茶桌前。', keywords: [],
+          shots: input.commerce!.timeline.shots.map(() => ({ name: '泡茶', camera: '看着茶杯。' })),
+        }, planner.model);
+      },
+    });
+    settings.models = [image, shortModel];
+    const response = await post('', { mode: 'confirm_turnaround', items: [adapted] });
+    assert.equal(response.status, 201);
+    const { runs } = await response.json() as { runs: WorkflowAppRunRecord[] };
+    const id = runs[0].runId;
+    for (let i = 0; i < 3; i++) await runner.tickOnce();
+    const waiting = (await read(id))!;
+    assert.equal(waiting.status, 'awaiting_confirmation', waiting.errorMessage ?? undefined);
+    assert.deepEqual(waiting.state.plan?.durationChoicesSec, [4, 5]);
+    assert.equal(jobs.length, 1);
+    settings.models = [image, video];
+    assert.equal((await post('/' + id + '/confirm', {})).status, 200);
+    for (let i = 0; i < 12; i++) await runner.tickOnce();
+    const saved = (await read(id))!;
+    assert.equal(saved.status, 'succeeded', saved.errorMessage ?? undefined);
+    assert.equal(jobs.filter(j => j.modality === 'video').length, 9);
+    assert.deepEqual(saved.state.shots?.map(s => s.durationSec), adapted.adaptedDurationsSec);
+  });
+
+  it('rejects invalid or stale clip estimates before any paid planner or media call', async () => {
+    const { post, runner, jobs, read, settings } = setup(false, {
+      commerceDirector: true, async planDramaAd() { assert.fail('unexpected planning'); },
+    });
+    settings.models = [image, shortModel];
+    for (const patch of [{ adaptedDurationsSec: [5.5] }, { adaptedDurationsSec: [] },
+      { adaptedDurationsSec: Array(13).fill(5) }, { timingMode: 'original' }, { script: '(1) 9s\n店主：请喝茶。' }]) {
+      assert.equal((await post('', { items: [{ ...adapted, ...patch }] })).status, 400);
+    }
+    const response = await post('', { items: [{ ...adapted, adaptedDurationsSec: Array(8).fill(5) }] });
+    const { runs } = await response.json() as { runs: WorkflowAppRunRecord[] };
+    await runner.tickOnce();
+    assert.match((await read(runs[0].runId))?.errorMessage ?? '', /estimate changed/);
+    assert.equal(jobs.length, 0);
+  });
+
   it('submits the saved per-shot delivery guide even when Pilot omits it and a single clip is retried', async () => {
     const { post, runner, jobs, read } = setup(false, {
       commerceDirector: true,

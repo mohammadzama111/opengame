@@ -31,7 +31,9 @@ import {
   CLONE_SCENE_POOL,
   DEFAULT_SLUG,
   dramaVideoWarning,
+  draftRunItem,
   estimateDraftBatch,
+  fitSelectedDraft,
   productPhotoWarning,
   runPricingPreset,
   turnaroundUnitUsd,
@@ -146,13 +148,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     [apps, activeSlug],
   );
   const maxShots = activeApp.config.dramaAd?.shotCount;
-  const drafts = useMemo(
+  const sourceDrafts = useMemo(
     () => draftInputs.map((draft) => analyzeDraft(draft, maxShots, adaptationNote)),
     [draftInputs, maxShots, adaptationNote],
-  );
-  const activeDraft = useMemo(
-    () => drafts.find((item) => item.id === activeDraftId) ?? drafts[0] ?? null,
-    [drafts, activeDraftId],
   );
   const selectedRun = useMemo(
     () => runs.find((r) => r.runId === selectedRunId) ?? runs[0] ?? null,
@@ -377,19 +375,23 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     }
   };
 
-  const selectedDrafts = useMemo(() => drafts.filter((d) => d.selected && d.script.trim()), [drafts]);
-  const selectedClips = useMemo(() => selectedDrafts.flatMap((draft) => draft.plan.shots), [selectedDrafts]);
-  // Reopening a run after refresh may leave the editor empty. Keep the
-  // default retry model compatible with its saved timeline in that case.
-  const modelClips = stageOpen && !selectedDrafts.length && selectedRun?.state.plan?.sourceTimeline
-    ? selectedRun.state.shots ?? selectedClips : selectedClips;
+  // Verify against the source plan so adapting a draft never changes the model choice.
+  const source = sourceDrafts.filter(d => d.selected && d.script.trim());
+  const modelClips = stageOpen && !source.length && selectedRun?.state.plan?.sourceTimeline
+    ? selectedRun.state.shots ?? [] : source.flatMap(d => d.plan.shots);
   const models = useDramaAdModels(account, bootstrap?.modelPresets, modelClips);
+  const selectedPreset = models.pricingRows.find(row => row.isSelected)?.preset;
+  const fitModel = selectedPreset && models.manualVideoModel;
+  const drafts = useMemo(() => fitModel ? sourceDrafts.map(d => fitSelectedDraft(d, fitModel)) : sourceDrafts,
+    [sourceDrafts, fitModel]);
+  const activeDraft = drafts.find(item => item.id === activeDraftId) ?? drafts[0] ?? null;
+  const selectedDrafts = drafts.filter(d => d.selected && d.script.trim());
+  const selectedClips = selectedDrafts.flatMap(draft => draft.plan.shots);
   const batchWarning = selectedDrafts.length ? models.modelCheckWarning
     ?? productPhotoWarning(selectedDrafts, models.selectedImageModel, models.selectedVideoModel, t)
     ?? dramaVideoWarning(models.selectedVideoModel, selectedClips, t, models.alternativeVideoModels.filter(model =>
       !productPhotoWarning(selectedDrafts, models.selectedImageModel, model, t))) : undefined;
-  const selectedShotCounts = useMemo(() => selectedDrafts.map((d) => d.plan.shots.length), [selectedDrafts]);
-  const selectedPreset = models.pricingRows.find((row) => row.isSelected)?.preset;
+  const selectedShotCounts = selectedDrafts.map(d => d.plan.shots.length);
   const castUnitUsd = turnaroundUnitUsd(selectedPreset, bootstrap?.modelPresets);
   const castEstimateUsd = castUnitUsd === undefined ? undefined : selectedDrafts.length * castUnitUsd;
   const liveEstimate = selectedPreset ? estimateDraftBatch(selectedPreset, selectedShotCounts, runMode) : null;
@@ -564,13 +566,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
       const res = await submitWorkflowAppBatch(activeSlug, {
         ...generation,
         mode: runMode,
-        items: selectedDrafts.map((d) => ({
-          ...generation,
-          title: draftTitle(d),
-          script: d.script,
-          timingMode: d.timingMode,
-          ...(d.productPhoto?.status === 'ready' ? { productReference: d.productPhoto.reference } : {}),
-        })),
+        items: selectedDrafts.map(d => ({ ...generation, ...draftRunItem(d, draftTitle(d)) })),
       }, dramaDraftSessionOwner);
       applyRunChanges(res.runs, 'insert');
       setQueueOpen(true);

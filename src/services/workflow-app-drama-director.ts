@@ -1,4 +1,5 @@
 import { speechUnits } from '../../shared/drama-ad-speech.ts';
+import { fitDramaTimeline } from '../../shared/drama-ad-duration-fit.ts';
 import { templateTimeline } from '../../shared/drama-ad-template.ts';
 import { supportsDramaReference } from '../../shared/drama-ad-video-options.ts';
 export { snapVideoDurationToModel } from '../../shared/drama-ad-video-options.ts';
@@ -539,12 +540,15 @@ export function verifyDramaSourceTimeline(
   shots: readonly Pick<WorkflowAppShotState, 'index' | 'dialogue' | 'lines' | 'durationSec' | 'retryPart'>[],
   mode?: DramaTimelineMode,
   templateId?: WorkflowAppDramaPlan['templateId'],
+  durationChoicesSec?: readonly number[],
 ): void {
-  const sources = templateId === 'commerce-dialogue/yam-v1'
-    ? templateTimeline(script)?.shots ?? []
+  const original = templateId === 'commerce-dialogue/yam-v1'
+    ? templateTimeline(script)
     : templateId === 'commerce-dialogue'
-      ? templateTimeline(script, 'variant')?.shots ?? []
-      : planDramaScript(script, maxShots, mode).shots;
+      ? templateTimeline(script, 'variant')
+      : planDramaScript(script, maxShots, mode);
+  const timeline = durationChoicesSec && original ? fitDramaTimeline(original, durationChoicesSec) : original;
+  const sources = timeline?.shots ?? [];
   const expected: { durationSec: number; lines: readonly WorkflowAppPlanLine[] }[] = [];
   for (const [i, source] of sources.entries()) {
     const next = shots[expected.length]?.retryPart;

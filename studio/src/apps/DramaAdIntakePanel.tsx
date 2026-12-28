@@ -1,7 +1,8 @@
 import { Button } from 'open-design-ui/button';
 import { Checkbox } from 'open-design-ui/checkbox';
 import { Input } from 'open-design-ui/input';
-import { useId, useRef, type ChangeEvent, type DragEvent } from 'react';
+import { Modal } from 'open-design-ui/modal';
+import { useId, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { assetMediaUrl } from '../../../shared/asset-library';
 import type { Model, ProviderState } from '../../../shared/gateway';
 import type { activeSignupGrant } from '../../../shared/signup-grant';
@@ -13,7 +14,7 @@ import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import type { CloudAccountSummary } from '../motion/AccountSettings';
 import { CreationModelPicker } from '../motion/GenerationModelPickers';
-import { clipSummary, fmtUsd, type DraftProductPhoto, type PlannedDraft } from './dramaAdHelpers';
+import { clipSummary, fittedClipNotice, fmtUsd, type DraftProductPhoto, type PlannedDraft } from './dramaAdHelpers';
 
 interface DramaAdIntakePanelProps {
   readonly drafts: readonly PlannedDraft[];
@@ -244,6 +245,20 @@ export function DramaAdIntakePanel({
   const tooManyScripts = selectedDraftCount > MAX_BATCH_ITEMS;
   const reviewFirst = runMode === 'confirm_turnaround';
   const stageUsd = reviewFirst ? castEstimateUsd : liveEstimate?.stageNowUsd;
+  const fitNotice = fittedClipNotice(drafts, selectedVideoModel, t);
+  const disabled = submitting || selectedDraftCount === 0 || tooManyScripts || Boolean(batchWarning) ||
+    Boolean(fitNotice && !liveEstimate);
+  const stageName = reviewFirst
+    ? t('Stage 1 est. (turnaround · {count})', { count: selectedDraftCount })
+    : t('Full run est. (24h auto · {count})', { count: selectedDraftCount });
+  const submitLabel = reviewFirst
+    ? t('Generate turnarounds & queue ({count})', { count: selectedDraftCount })
+    : t('Submit to 24h auto queue ({count})', { count: selectedDraftCount });
+  const videoEstimate = reviewFirst && liveEstimate && t('Est. video: {video} · Total: {total}', {
+    video: fmtUsd(liveEstimate.remainingAfterApprovalUsd), total: fmtUsd(liveEstimate.totalUsd),
+  });
+  const [review, setReview] = useState<{ drafts: typeof drafts; scope: string }>();
+  const scope = JSON.stringify([selectedImageModel?.id, selectedVideoModel?.id, runMode, liveEstimate, adaptationNote]);
   const draftTitle = (draft: PlannedDraft) =>
     draft.title.trim() || t('Script {num}', { num: drafts.indexOf(draft) + 1 });
 
@@ -542,12 +557,22 @@ export function DramaAdIntakePanel({
       </div>
 
       <div className="od-wa-pane-foot">
+        {fitNotice && !disabled && review?.drafts === drafts && review.scope === scope && liveEstimate && (
+          <Modal
+            open
+            title={t('Confirm adjusted estimate')}
+            labels={{ close: t('Close'), cancel: t('Cancel'), confirm: submitLabel }}
+            onOpenChange={open => { if (!open) setReview(undefined); }}
+            onConfirm={() => { setReview(undefined); onSubmitBatch(); }}
+          >
+            <strong>{fitNotice}</strong>
+            <div>{stageName} · {fmtUsd(liveEstimate.stageNowUsd)}</div>
+            {videoEstimate && <div>{videoEstimate}</div>}
+            <div>{t('Actual charges may vary.')}</div>
+          </Modal>
+        )}
         <div className="od-wa-est-box">
-          <span className="od-wa-field-dim">
-            {reviewFirst
-              ? t('Stage 1 est. (turnaround · {count})', { count: selectedDraftCount })
-              : t('Full run est. (24h auto · {count})', { count: selectedDraftCount })}
-          </span>
+          <span className="od-wa-field-dim">{stageName}</span>
           <span className="od-wa-est-usd od-wa-mono">
             {!tooManyScripts && !batchWarning && stageUsd !== undefined ? fmtUsd(stageUsd) : t('Estimate unavailable')}
           </span>
@@ -567,11 +592,9 @@ export function DramaAdIntakePanel({
           )}
           {!tooManyScripts && !batchWarning && liveEstimate && selectedDraftCount > 0 && (
             <>
+              {fitNotice && <div role="status">{fitNotice}</div>}
               {t('Est. per clip: {usd}', { usd: fmtUsd(liveEstimate.unitShotUsd) })}
-              {reviewFirst && ` · ${t('Est. video: {video} · Total: {total}', {
-                video: fmtUsd(liveEstimate.remainingAfterApprovalUsd),
-                total: fmtUsd(liveEstimate.totalUsd),
-              })}`}
+              {videoEstimate && ` · ${videoEstimate}`}
               {` · ${t('Actual charges may vary.')}`}
             </>
           )}
@@ -591,14 +614,10 @@ export function DramaAdIntakePanel({
           className="od-wa-cta-full"
           loading={submitting}
           icon={<RemixIcon name="sparkling-line" size={15} />}
-          disabled={submitting || selectedDraftCount === 0 || tooManyScripts || Boolean(batchWarning)}
-          onClick={onSubmitBatch}
+          disabled={disabled}
+          onClick={() => fitNotice ? setReview({ drafts, scope }) : onSubmitBatch()}
         >
-          {submitting
-            ? t('Queueing cloud batch...')
-            : runMode === 'confirm_turnaround'
-              ? t('Generate turnarounds & queue ({count})', { count: selectedDraftCount })
-              : t('Submit to 24h auto queue ({count})', { count: selectedDraftCount })}
+          {submitting ? t('Queueing cloud batch...') : submitLabel}
         </Button>
       </div>
     </section>

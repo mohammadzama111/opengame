@@ -1,14 +1,51 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { commerceSchedule, isTemplateExample } from '../../shared/drama-ad-template.ts';
+import { commerceSchedule, fitCommerceSchedule, isTemplateExample } from '../../shared/drama-ad-template.ts';
+import { incompatibleDramaClip } from '../../shared/drama-ad-video.ts';
+import type { Model } from '../../shared/gateway.ts';
 import { isDramaVoiceOnly } from '../../shared/drama-ad-timeline.ts';
 import { dramaCastMembers } from '../../shared/drama-ad-cues.ts';
-import type { WorkflowAppDramaPlan } from '../../shared/workflow-apps.ts';
+import type { WorkflowAppDramaAdConfig, WorkflowAppDramaPlan } from '../../shared/workflow-apps.ts';
 import { dialogueFromBeatLines, estimateDramaSpeechSeconds, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
 import { buildSrtFromBeats, type WorkflowAppLlmPlanInput } from './workflow-app-runner-helpers.ts';
 
 const director = fileURLToPath(new URL('./commerce-dialogue/bridge.py', import.meta.url));
 type Schedule = NonNullable<ReturnType<typeof commerceSchedule>>;
+
+function templateVideo(models: readonly Model[], cfg: WorkflowAppDramaAdConfig) {
+  const video = models.find(m => m.modality === 'video' && m.modelId === cfg.videoModel);
+  if (!video || cfg.aspectRatio !== '9:16') {
+    throw new Error('The selected model is unavailable for the 9:16 template. Choose another model.');
+  }
+  return video;
+}
+
+export function checkTemplateModel(
+  models: readonly Model[], cfg: WorkflowAppDramaAdConfig, shots: readonly { durationSec: number }[],
+): void {
+  const issue = incompatibleDramaClip(templateVideo(models, cfg), shots, cfg.aspectRatio);
+  if (issue !== undefined) {
+    const reason = issue === 0 ? 'use a cast reference for portrait video' : `render ${issue}s clips`;
+    throw new Error(`The selected video model cannot ${reason}. Choose another model before generating.`);
+  }
+}
+
+/** A client quote can authorize an exact sequence, never arbitrary extra model calls. */
+export function confirmTemplateEstimate(
+  schedule: Schedule, models: readonly Model[], cfg: WorkflowAppDramaAdConfig, estimate?: readonly number[],
+): Schedule {
+  if (estimate) {
+    const fitted = fitCommerceSchedule(schedule, templateVideo(models, cfg));
+    if (!fitted?.durationChoicesSec || estimate.length !== fitted.timeline.shots.length ||
+        fitted.timeline.shots.some((shot, i) => shot.durationSec !== estimate[i])) {
+      throw new Error('The video estimate changed. Review the new clip count and price before generating.');
+    }
+    schedule = fitted;
+  }
+  checkTemplateModel(models, cfg, schedule.timeline.shots);
+  return schedule;
+}
+
 interface DirectedPlan {
   title: string;
   cast: string;
@@ -41,7 +78,7 @@ async function invoke<T>(data: object): Promise<T> {
   });
 }
 
-function toPlan({ timeline, templateId }: Schedule, plan: DirectedPlan, modelUsed?: string, delivery: string[] = []): WorkflowAppDramaPlan {
+function toPlan({ timeline, templateId, durationChoicesSec }: Schedule, plan: DirectedPlan, modelUsed?: string, delivery: string[] = []): WorkflowAppDramaPlan {
   if (plan.scenes.length !== timeline.shots.length || plan.videos.length !== plan.scenes.length) {
     throw new Error('Director scene count changed. Review the script before generating.');
   }
@@ -63,6 +100,7 @@ function toPlan({ timeline, templateId }: Schedule, plan: DirectedPlan, modelUse
     templateId, title: plan.title, visualStyle: plan.videos[0].prompt.split('。')[0],
     turnaroundPrompt: plan.cast, continuityNote: plan.continuity, lockedKeywords: plan.keywords,
     sourceTimeline: true, timingVersion: 2, timingMode: timeline.timingMode, modelUsed,
+    ...(durationChoicesSec && { durationChoicesSec }),
     characters: timeline.roles.map(name => ({ name, appearance: '', wardrobe: '' })),
     beats, srt: buildSrtFromBeats(beats, plan.keywords),
   };

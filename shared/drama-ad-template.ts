@@ -1,5 +1,9 @@
 import sample from './drama-ad-example.json' with { type: 'json' };
 import { dramaCastMembers, isDramaDirection } from './drama-ad-cues.ts';
+import { fitDramaTimeline } from './drama-ad-duration-fit.ts';
+import { incompatibleDramaClip } from './drama-ad-video.ts';
+import { snapVideoDurationToModel } from './drama-ad-video-options.ts';
+import type { Model } from './gateway.ts';
 import {
   dramaSpeakerName, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan,
 } from './drama-ad-timeline.ts';
@@ -150,7 +154,21 @@ export function templateTimeline(script: string, adaptationNote?: string): Drama
 type CommerceSchedule = {
   templateId: 'commerce-dialogue/yam-v1' | 'commerce-dialogue' | 'commerce-dialogue/locked';
   timeline: DramaScriptPlan;
+  durationChoicesSec?: readonly number[];
 };
+
+/** Offer a new estimate only when the live model constrains otherwise untimed dialogue. */
+export function fitCommerceSchedule(schedule: CommerceSchedule, model: Model): CommerceSchedule | undefined {
+  const { timeline } = schedule;
+  const issue = incompatibleDramaClip(model, timeline.shots);
+  if (issue === undefined) return schedule;
+  if (issue === 0 || schedule.templateId === 'commerce-dialogue/yam-v1' ||
+      timeline.timingMode !== 'smart' || timeline.requestedSec !== undefined || timeline.canUseOriginal) return;
+  const durationChoicesSec = [4, 5, 6, 7, 8, 9, 10].filter(sec =>
+    snapVideoDurationToModel(sec, model, true).effectiveSec === sec);
+  const fitted = fitDramaTimeline(timeline, durationChoicesSec);
+  if (fitted && fitted !== timeline) return { ...schedule, timeline: fitted, durationChoicesSec };
+}
 
 /** Pick the same cue sheet for the estimate, model checks and the paid run. */
 export function commerceSchedule(

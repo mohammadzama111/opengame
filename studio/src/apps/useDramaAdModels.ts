@@ -181,6 +181,7 @@ export function useDramaAdModels(
     pickerVideoModels,
     selectedImageModel,
     selectedVideoModel,
+    manualVideoModel: selectedVideoModelId && !modelCheckWarning ? selectedVideoModel : undefined,
     modelSelectOptions,
     pricingRows,
     openLockedModelGate,

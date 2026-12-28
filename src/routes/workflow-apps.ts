@@ -211,13 +211,17 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
         if (item.productReference) {
           throw new CloudError('INVALID_ARGUMENT', `items[${i}] requires a drama script for a product photo`, { status: 400 });
         }
+        if (item.adaptedDurationsSec) {
+          throw new CloudError('INVALID_ARGUMENT', 'Clip adaptation requires a drama script.', { status: 400 });
+        }
         if (item.timingMode === 'original') {
           throw new CloudError('INVALID_ARGUMENT', `items[${i}] requires a timed drama script`, { status: 400 });
         }
         return item;
       }
       try {
-        const { timingMode } = planDramaScript(item.script, found.config.dramaAd?.shotCount, item.timingMode);
+        const { timingMode, requestedSec } = planDramaScript(item.script, found.config.dramaAd?.shotCount, item.timingMode);
+        if (item.adaptedDurationsSec && requestedSec !== undefined) throw new Error('Explicit timing cannot be adapted.');
         return { ...item, timingMode };
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'Invalid section durations';

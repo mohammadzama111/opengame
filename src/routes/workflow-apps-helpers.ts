@@ -378,6 +378,12 @@ export function parseCreateBatchInput(raw: unknown): {
         : modelPresetId;
     const itemImageModel = normalizeRequestedModelId(item.imageModel) ?? imageModel;
     const itemVideoModel = normalizeRequestedModelId(item.videoModel) ?? videoModel;
+    const adapted = item.adaptedDurationsSec;
+    if (adapted !== undefined && (!itemVideoModel || !rawScript || timingMode !== 'smart' ||
+        !Array.isArray(adapted) || adapted.length < 1 || adapted.length > 12 ||
+        adapted.some(sec => !Number.isInteger(sec) || sec < 4 || sec > 10))) {
+      throw new CloudError('INVALID_ARGUMENT', `items[${i}] requires an explicit model and a valid smart clip estimate`, { status: 400 });
+    }
     const title = (
       typeof item.title === 'string' && item.title.trim()
         ? item.title.trim()
@@ -386,6 +392,7 @@ export function parseCreateBatchInput(raw: unknown): {
 
     items.push({
       title,
+      ...(Array.isArray(adapted) ? { adaptedDurationsSec: adapted } : {}),
       ...(timingMode === 'original' || timingMode === 'smart' ? { timingMode } : {}),
       ...(rawScript ? { script: rawScript } : {}),
       ...(productReference ? { productReference } : {}),

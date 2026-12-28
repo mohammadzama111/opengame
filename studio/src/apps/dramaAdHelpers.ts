@@ -1,4 +1,4 @@
-import { commerceSchedule } from '../../../shared/drama-ad-template';
+import { commerceSchedule, fitCommerceSchedule } from '../../../shared/drama-ad-template';
 import { dramaDurations } from '../../../shared/drama-ad-video-options';
 import { planDramaScript } from '../../../shared/drama-ad-timeline';
 import { incompatibleDramaClip, supportsDramaProductReference } from '../../../shared/drama-ad-video';
@@ -155,6 +155,8 @@ export function productPhotoWarning(
 export function dramaJobError(error: string | null | undefined, t: Translate): string | undefined {
   if (!error) return undefined;
   switch (error) {
+    case 'The video estimate changed. Review the new clip count and price before generating.':
+      return t('The video estimate changed. Review the new clip count and price before generating.');
     case 'Selected video model is unavailable. No substitute was submitted.':
     case 'Selected video model is unavailable for split retries. No substitute was submitted.':
       return t('Video model unavailable. Refresh or choose another model.');
@@ -193,7 +195,42 @@ export function analyzeDraft(draft: DraftScriptItem, maxShots?: number, adaptati
   return { ...draft, templateId: schedule?.templateId, timingMode, canUseOriginal, plan, sec: totalSeconds(plan.shots), sections: [...sections.values()] };
 }
 
-export type PlannedDraft = ReturnType<typeof analyzeDraft>;
+export type PlannedDraft = ReturnType<typeof analyzeDraft> & {
+  readonly originalShots?: readonly TimedClip[];
+};
+
+export function fitSelectedDraft(draft: PlannedDraft, model: Model): PlannedDraft {
+  const { plan, templateId } = draft;
+  if (!draft.selected || !templateId || model.source === 'builtin' || plan.timingMode !== 'smart' ||
+      plan.requestedSec !== undefined || plan.requestedSections || !incompatibleDramaClip(model, plan.shots)) return draft;
+  const original = { templateId, timeline: plan };
+  const fitted = fitCommerceSchedule(original, model);
+  if (!fitted || fitted === original) return draft;
+  return {
+    ...draft, plan: fitted.timeline, templateId: fitted.templateId, originalShots: plan.shots,
+    sec: totalSeconds(fitted.timeline.shots),
+  };
+}
+
+export function fittedClipNotice(drafts: readonly PlannedDraft[], model: Model | undefined, t: Translate) {
+  const adapted = drafts.filter(draft => draft.selected && draft.originalShots);
+  if (!model || !adapted.length) return undefined;
+  const before = adapted.flatMap(draft => draft.originalShots ?? []);
+  const after = adapted.flatMap(draft => draft.plan.shots);
+  return t('Adjusted for {model} · {before} → {after}', {
+    model: model.label, before: clipSummary(before, t), after: clipSummary(after, t),
+  });
+}
+
+export function draftRunItem(draft: PlannedDraft, title: string) {
+  return {
+    title,
+    script: draft.script,
+    timingMode: draft.timingMode,
+    ...(draft.originalShots ? { adaptedDurationsSec: draft.plan.shots.map(shot => shot.durationSec) } : {}),
+    ...(draft.productPhoto?.status === 'ready' ? { productReference: draft.productPhoto.reference } : {}),
+  };
+}
 
 /** The cast step is billable before any video. Without an exact video preset,
  * use the workspace cast rate only if it is shared by every preset. */

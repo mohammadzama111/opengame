@@ -263,6 +263,8 @@ export interface WorkflowAppPlanBeat {
 }
 
 export interface WorkflowAppDramaPlan {
+  /** Server-side snapshot for replaying an approved smart timeline after catalog changes. */
+  readonly durationChoicesSec?: readonly number[];
   readonly templateId?: 'commerce-dialogue/yam-v1' | 'commerce-dialogue' | 'commerce-dialogue/locked';
   readonly title: string;
   readonly visualStyle: string;
@@ -381,6 +383,8 @@ export interface WorkflowAppAtomicTrace {
 
 export interface WorkflowAppRunInput {
   readonly title: string;
+  /** Exact clip lengths accepted in the estimate. Never infer permission to add paid shots. */
+  readonly adaptedDurationsSec?: readonly number[];
   /** Pin the user's product photo across approval, rerolls and variant cloning. */
   readonly productReference?: { readonly assetId: string; readonly versionId: string };
   readonly timingMode?: 'smart' | 'original';
