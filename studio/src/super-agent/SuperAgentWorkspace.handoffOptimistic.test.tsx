@@ -8,6 +8,8 @@ import { consumeSuperAgentHandoff, queueSuperAgentHandoff } from '../motion/supe
 import { readWorkspacePage, shouldDeferSuperAgentHandoffAnnounce } from '../motion/workspacePageRouting';
 import { resetAgentRuntimesCacheForTest } from '../motion/useAgentRuntimes';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
+import { bindChatAccount } from '../motion/chatOwner';
+import { setPrivateSwrIdentity } from '../motion/swrCache';
 import { chatHydration, hydrationCases } from '../motion/chatHydrationTestHarness';
 import { clearSuperAgentCache, peekCachedSuperAgentChat } from './superAgentClient';
 import { resetLaunchHostAgentForTests } from './launchHost';
@@ -502,6 +504,73 @@ it('defers announce and preserves new-chat auto-send across active mode-landing 
   expect(harness.container.querySelector('.om-sa-home')).toBeNull();
   expect(harness.container.querySelector('.om-sa-stream-title')?.textContent).toContain('Motion search campaign');
 });
+
+it.each(['before mount', 'before announcement', 'runtime', 'workspace switch', 'late workspace 409', 'late 503', 'same owner refresh'])(
+  'keeps a Home handoff private through %s and requires an explicit retry', async scenario => {
+    await loadExecutionTimelineComponent();
+    const { container, render, runtimesGate, createDeferred, createBodies } = createHarness({ delayRuntimes: true, delayCreate: true });
+    const publish = (userId: string, workspaceId = 'shared') => act(async () => {
+      bindChatAccount({ state: 'signed-in', userId, activeWorkspace: { id: workspaceId } } as Parameters<typeof bindChatAccount>[0]);
+      setPrivateSwrIdentity({ userId, workspaceId });
+    });
+    onTestFinished(() => { act(() => { bindChatAccount(null); setPrivateSwrIdentity(null); }); });
+    await publish('first');
+    const prompt = 'First account private brief';
+    const title = 'Private campaign';
+    const file = 'private.png';
+    const editor = () => container.querySelector('.om-sa-composer-editor')?.textContent;
+    const send = () => act(async () => container.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.click());
+    const expectPrivate = () => {
+      for (const value of [prompt, title, file]) expect.soft(container.textContent).not.toContain(value);
+      expect.soft(editor()).toBe('');
+    };
+    const staged = scenario === 'before announcement';
+    if (staged) await render();
+    await act(async () => queueSuperAgentHandoff({ prompt, title, autoSend: true, newChat: true,
+      attachments: [{ id: 'source', kind: 'asset', title: file, modality: 'image', versionId: 'v1' }] }, { announce: !staged }));
+    const inFlight = scenario.startsWith('late');
+    const refresh = scenario === 'same owner refresh';
+    if (scenario === 'before mount') await publish('second');
+    if (!staged) await render();
+    if (inFlight) await act(async () => runtimesGate!.resolve());
+    expect(createBodies).toHaveLength(inFlight ? 1 : 0);
+    if (scenario !== 'before mount') {
+      for (const value of [prompt, title, file]) expect(container.textContent).toContain(value);
+      if (scenario === 'workspace switch') await publish('first', 'other');
+      else await publish(refresh ? 'first' : 'second');
+    }
+    if (refresh) expect(container.textContent).toContain(prompt);
+    else expectPrivate();
+    if (staged) {
+      await render({ active: false });
+      await render();
+    }
+    if (!inFlight) await act(async () => runtimesGate!.resolve());
+    const posts = inFlight || refresh ? 1 : 0;
+    expect.soft(createBodies).toHaveLength(posts);
+    await act(async () => createDeferred!.resolve(scenario === 'late workspace 409'
+      ? Response.json({ code: 'DRAFT_WORKSPACE_MISMATCH', current: { user: 'first', workspace: 'other' } }, { status: 409 })
+      : new Response(null, { status: 503 })));
+    if (!refresh) {
+      expectPrivate();
+      await send();
+      expect.soft(createBodies).toHaveLength(posts);
+      await publish('first');
+    }
+    expect(editor()).toBe(prompt);
+    expect(container.textContent).toContain(file);
+    expect(createBodies).toHaveLength(posts);
+    await send();
+    expect(createBodies).toHaveLength(posts + 1);
+    expect(createBodies.at(-1)).toMatchObject({ turn: { text: prompt, attachments: [{ id: 'source' }] } });
+    const writes = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith('/chats') && init?.method === 'POST');
+    for (const [, init] of writes) {
+      const headers = new Headers(init?.headers);
+      expect(headers.get('x-studio-draft-user-id')).toBe('first');
+      expect(headers.get('x-studio-draft-workspace-id')).toBe('shared');
+    }
+  },
+);
 
 for (const autoSend of [true, false]) {
   it.each(hydrationCases)(`${autoSend ? 'Home handoff' : 'Studio send'} during $stage hydration ($change)`, async testCase => {

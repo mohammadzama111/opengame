@@ -1,3 +1,5 @@
+import { useCallback, useEffect, useState } from 'react';
+import { holdRejectedDraft } from './rejectedChatDraft';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
 import { PILOT_RUNTIME_ID } from '../../../shared/agent-runtimes';
 import type {
@@ -15,6 +17,7 @@ import type {
 } from '../../../shared/super-agent';
 import {
   isOptimisticAutoSendHandoff,
+  ownsHandoff,
   type PendingSuperAgentHandoffEntry,
 } from '../motion/superAgentHandoff';
 import type { SuperAgentCreationModeId } from './ModeResourceShowcase';
@@ -31,13 +34,11 @@ export type SuperAgentPendingSubmission = {
   startedAt: number;
 };
 
-export type QueuedAutoSendHandoff = {
+type QueuedAutoSendHandoff = Omit<PendingSuperAgentHandoffEntry, 'id'> & {
   id: number;
   submissionId: string;
-  queuedAt: number;
   scopeKey: number;
   inFlight: boolean;
-  payload: SuperAgentHandoffPayload;
 };
 
 export type SuperAgentDraftSeed = {
@@ -140,6 +141,26 @@ function handoffToPendingSubmission(entry: {
     ...(payload.contextTags?.length ? { contextTags: payload.contextTags } : {}),
     startedAt: entry.queuedAt,
   };
+}
+
+export function useAutoSendQueue(composerRoute: number, returnRoute: string) {
+  const [pendingAutoSends, setPendingAutoSends] = useState<QueuedAutoSendHandoff[]>([]);
+  const holdHandoff = useCallback((payload: SuperAgentHandoffPayload) => {
+    holdRejectedDraft(returnRoute, { ...buildHandoffDraftSeed(0, payload), attachments: payload.attachments });
+  }, [returnRoute]);
+  // Hide on the first render after a switch. Only failed requests belong in recovery once dispatched.
+  const owned = pendingAutoSends.every(ownsHandoff) ? pendingAutoSends : pendingAutoSends.filter(ownsHandoff);
+  useEffect(() => {
+    const expired = pendingAutoSends.filter(entry => !entry.inFlight && (
+      !owned.includes(entry) || (!entry.payload.existingChatId && entry.scopeKey !== composerRoute)
+    ));
+    if (!expired.length) return;
+    for (const entry of expired) {
+      if (!owned.includes(entry) && entry.scopeKey === composerRoute) holdHandoff(entry.payload);
+    }
+    setPendingAutoSends(current => current.filter(entry => !expired.includes(entry)));
+  }, [composerRoute, pendingAutoSends, owned, holdHandoff]);
+  return { pendingAutoSends: owned, setPendingAutoSends, holdHandoff };
 }
 
 export function resolveExternalPendingSubmission(params: {

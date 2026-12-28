@@ -1,3 +1,4 @@
+import { getPrivateAccountLeaveEpoch, getPrivateSwrIdentity } from './swrCache';
 import { captureChatSubmission } from './chatOwner';
 import { useSyncExternalStore } from 'react';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
@@ -8,6 +9,7 @@ export const SUPER_AGENT_HANDOFF_EVENT = 'motion:super-agent-handoff';
 export type PendingSuperAgentHandoffEntry = {
   id: string;
   queuedAt: number;
+  ownerEpoch: number;
   payload: SuperAgentHandoffPayload;
 };
 
@@ -25,8 +27,20 @@ function createHandoffEntry(payload: SuperAgentHandoffPayload): PendingSuperAgen
   return {
     id: `handoff-${++handoffEntrySeq}`,
     queuedAt: Date.now(),
+    ownerEpoch: getPrivateAccountLeaveEpoch(),
     payload: payload.autoSend && !payload.submission ? { ...payload, submission: captureChatSubmission() } : payload,
   };
+}
+
+// A refresh may replace the binding for the same owner. Leaving and returning cancels auto-send.
+export function ownsHandoff({ ownerEpoch, payload }: Pick<PendingSuperAgentHandoffEntry, 'ownerEpoch' | 'payload'>) {
+  const { submission } = payload;
+  if (!submission) return true;
+  if (ownerEpoch !== getPrivateAccountLeaveEpoch()) return false;
+  // Compare with the workspace on screen. A cold click can precede the first account publication.
+  const owner = submission.binding.owner;
+  const identity = getPrivateSwrIdentity();
+  return !owner || !identity || identity === `${owner.user}:${owner.workspace ?? ''}`;
 }
 
 function isHandoffEntry(
@@ -116,5 +130,6 @@ function getPendingHandoffSnapshot(): PendingSuperAgentHandoffEntry | null {
 }
 
 export function usePendingSuperAgentHandoff(): PendingSuperAgentHandoffEntry | null {
-  return useSyncExternalStore(subscribeHandoffSnapshot, getPendingHandoffSnapshot, () => null);
+  const entry = useSyncExternalStore(subscribeHandoffSnapshot, getPendingHandoffSnapshot, () => null);
+  return entry && ownsHandoff(entry) ? entry : null;
 }
