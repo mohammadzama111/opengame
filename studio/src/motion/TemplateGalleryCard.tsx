@@ -29,11 +29,20 @@ export function TemplateIdentity({ template, brand = false, favicon = false }: {
   const name = brand ? template.brand || template.author : template.authorName || template.author || template.brand || 'OpenMotion';
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
   const [loadedUrl, setLoadedUrl] = useState<string>();
+  useEffect(() => {
+    setFailedUrls([]);
+  }, [template.id]);
   const candidates = favicon ? [template.brandLogoUrl] : [!brand && template.authorAvatarUrl, template.brandLogoUrl, brandLogos[template.brand ?? '']];
   const url = candidates.find((candidate): candidate is string => Boolean(candidate) && !failedUrls.includes(candidate as string));
   const loadingFavicon = Boolean(favicon && url && loadedUrl !== url);
-  return <span className="om-gallery-avatar" data-favicon={favicon || undefined} data-loading={loadingFavicon || undefined} aria-hidden="true">
-    {loadingFavicon ? <Skeleton className="om-gallery-avatar-skeleton" /> : (!favicon || !url) ? name.slice(0, 1).toUpperCase() : null}
+  return <span
+    className="om-gallery-avatar"
+    data-favicon={favicon || undefined}
+    data-brand-logo={brand && Boolean(url) ? 'true' : undefined}
+    data-loading={loadingFavicon || undefined}
+    aria-hidden="true"
+  >
+    {loadingFavicon ? <Skeleton className="om-gallery-avatar-skeleton" /> : !url ? name.slice(0, 1).toUpperCase() : null}
     {url && (favicon ? <BrandArtworkImage src={url} channel="favicon" alt="" style={{ opacity: loadedUrl === url ? 1 : 0 }}
         onLoad={() => setLoadedUrl(url)} onError={() => setFailedUrls(previous => [...previous, url])} />
       : <img src={url} alt="" loading="lazy" onError={() => setFailedUrls(previous => [...previous, url])} />)}

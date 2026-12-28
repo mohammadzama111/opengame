@@ -20,10 +20,10 @@ export const formatGalleryFacetValue = (key: string, value: string, t: (text: st
 export function GallerySearchField({ label, value, onChange, className = '' }: { label: string; value: string; onChange: (value: string) => void; className?: string }) {
   const { t } = useI18n();
   const input = useRef<HTMLInputElement>(null);
-  return <div className={`om-field om-search-field ${className}`}>
+  return <div className={`om-field om-search-field ${className}`} data-has-value={value ? 'true' : undefined} onClick={() => input.current?.focus()}>
     <MotionIcon name="search" size={16} />
     <input ref={input} type="search" aria-label={label} placeholder={label} value={value} maxLength={200} onChange={event => onChange(event.target.value)} />
-    {value && <IconButton variant="plain" type="button" className="om-nav-item om-search-clear" aria-label={t('Clear search')} title={t('Clear search')} onClick={() => { onChange(''); input.current?.focus(); }} icon={<MotionIcon name="close" size={14} />} />}
+    {value && <IconButton variant="plain" type="button" className="om-nav-item om-search-clear" aria-label={t('Clear search')} title={t('Clear search')} onClick={event => { event.stopPropagation(); onChange(''); input.current?.focus(); }} icon={<MotionIcon name="close" size={14} />} />}
   </div>;
 }
 

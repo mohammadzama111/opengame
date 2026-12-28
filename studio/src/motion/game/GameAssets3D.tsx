@@ -64,6 +64,7 @@ export function GameAssets3D({ onUse, load = loadGameAssets }: GameAssetProps) {
   const [attempt, setAttempt] = useState(0);
   const [category, setCategory] = useState('all');
   const [query, setQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     setFailed(false);
@@ -120,11 +121,6 @@ export function GameAssets3D({ onUse, load = loadGameAssets }: GameAssetProps) {
   }
   return (
     <section className="om-game-assets" aria-label={t('Free assets')}>
-      <div className="om-field om-search-field">
-        <RemixIcon name="search-line" size={16} />
-        <input type="search" data-panel-search-input value={query} onChange={event => setQuery(event.target.value)}
-          aria-label={t('Search assets')} placeholder={t('Search assets')} />
-      </div>
       <div className="om-game-assets-bar">
         <ChipRail className="om-game-assets-chips" role="group" aria-label={t('Free asset categories')}>
           {['all', ...categories].map(id => (
@@ -144,7 +140,40 @@ export function GameAssets3D({ onUse, load = loadGameAssets }: GameAssetProps) {
             }}>{id === 'all' ? t('All') : label(id)}</Button>
           ))}
         </ChipRail>
-        {assets && <span className="om-muted" role="status">{t('{count} 3D props', { count: matches.length })}</span>}
+        <div className="om-game-assets-tools">
+          <span
+            className="om-field om-game-assets-search"
+            data-has-value={query ? 'true' : undefined}
+            onClick={() => searchInputRef.current?.focus()}
+          >
+            <RemixIcon name="search-line" size={14} />
+            <input
+              ref={searchInputRef}
+              type="search"
+              data-panel-search-input
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              aria-label={t('Search assets')}
+              placeholder={t('Search assets')}
+            />
+            {query && (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-game-assets-search-clear"
+                aria-label={t('Clear')}
+                onMouseDown={event => event.preventDefault()}
+                onClick={event => {
+                  event.stopPropagation();
+                  setQuery('');
+                }}
+              >
+                <RemixIcon name="close-line" size={12} />
+              </Button>
+            )}
+          </span>
+          {assets && <span className="sr-only" role="status">{t('{count} 3D props', { count: matches.length })}</span>}
+        </div>
       </div>
       {assets && !matches.length ? <p className="om-muted">{t(assets.length ? 'No assets found' : 'No free assets yet.')}</p> : (
         <ul className="om-game-assets-grid">

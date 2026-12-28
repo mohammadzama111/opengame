@@ -1,5 +1,5 @@
 import { resourceSearchHaystack, isResearchReportTemplate, isResearchBoardTemplate, isResearchDeckTemplate, isResearchTemplate } from './researchTemplates';
-import { stageFilterBar } from '../utils/stageFilterBar';
+import { StudioFilterRail, type StudioFilterRailItem } from '../components/StudioFilterRail';
 import { ResourceShowcaseThumb } from './ResourceShowcaseThumb';
 import { SectionErrorBoundary } from '../components/SectionErrorBoundary';
 import { embeddedEditors } from '../gameHostBoundary/editor';
@@ -10,7 +10,7 @@ import { isCloudFeatureEnabled, useCloudFeatureEnabled } from '../utils/cloudFea
 import { useCloudAccountEpoch, useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { TemplateIdentity } from '../motion/TemplateGalleryCard';
 import type { GalleryTemplate } from '../../../shared/catalog';
 import { designScenarios, isDesignScenario } from '../../../shared/design-project';
@@ -18,9 +18,7 @@ import { galleryGenreId, galleryGenres } from '../../../shared/game-gallery';
 import { gameTagLabel } from '../../../shared/game-tags';
 import { type GameCard } from '../../../shared/game-contract';
 import type { SuperAgentModeId, SuperAgentResourceAttachment } from '../../../shared/super-agent';
-import { Select } from '../components/ui/Select';
 import { Skeleton } from '../components/ui/Skeleton';
-import { Tab, TabPanel, Tabs, TabsList } from '../components/ui/Tabs';
 
 import { gameSharePlayCounts } from '../components/webPublishStats';
 import { designClient } from '../design/designClient';
@@ -28,7 +26,6 @@ import { designClient } from '../design/designClient';
 import { MotionEditorLink } from '../motion/MotionEditorLink';
 import { useI18n } from '../i18n/I18n';
 import { HorizontalRail } from '../motion/HorizontalRail';
-import { GamepadIcon } from '../icons/GamepadIcon';
 import { MotionSceneIcon } from '../../../packages/design-system/react/MotionSceneIcon';
 import { RemixIcon } from '../icons/RemixIcons';
 import { groupBrandSeries, rankDiscoverySeries } from '../motion/brandStoryData';
@@ -37,8 +34,13 @@ import { gptImageStory, seedanceStory } from '../motion/exploreModelStories';
 import { lazyWithChunkReload } from '../utils/chunkReload';
 import { startDirectAccountSignIn } from '../motion/directSignIn';
 import { GameAssets3D } from '../motion/game/GameAssets3D';
-import { ChipRail } from '../motion/game/ChipRail';
 import { DesignModuleDeck } from './DesignModuleDeck';
+import {
+  designGalleryColumnCount,
+  designItemMetrics,
+  distributeDesignMasonryColumns,
+} from './designGalleryLayout';
+import './designShowcaseGallery.css';
 import { GameGenreDeck } from './GameGenreDeck';
 import { useShowcaseTabGlide } from './useShowcaseTabGlide';
 import sneakerCover from '../scenario/ad-templates/trend-glacier-sneaker.webp';
@@ -778,6 +780,8 @@ function GameTilePoster({
       alt=""
       loading="lazy"
       decoding="async"
+      data-media-reveal="true"
+      data-loaded={state === 'loaded' ? 'true' : 'false'}
       onLoad={() => {
         onSettled?.(cover, 'loaded');
         setState('loaded');
@@ -966,19 +970,28 @@ const ShowcaseGameTile = memo(function ShowcaseGameTile({
   );
 });
 
+const DESIGN_GALLERY_PRIMARY_FILTER_IDS = new Set(['all', 'prototype', 'deck', 'mobile-app', 'webgl']);
+const GAME_GALLERY_PRIMARY_FILTER_IDS = new Set(['all', 'top-earning', 'channel:assets', 'channel:leaderboards', 'channel:news']);
+const GAME_GENRE_PRIORITY_ORDER = ['shooter', 'casual', 'platformer', 'strategy', 'story', 'puzzle', 'racing', 'horror', 'simulation', 'roguelike', 'rpg', 'arcade'] as const;
+
 function TemplateSearchField({ value, label, onChange }: {
   value: string;
   label: string;
   onChange: (value: string) => void;
 }) {
   const { t } = useI18n();
+  const inputRef = useRef<HTMLInputElement>(null);
   return (
-    <span className="om-field om-sa-game-search om-sa-design-search">
+    <span
+      className="om-field om-sa-game-search om-sa-design-search"
+      data-has-value={value ? 'true' : undefined}
+      onClick={() => inputRef.current?.focus()}
+    >
       <RemixIcon name="search-line" size={14} />
-      <input value={value} placeholder={label} aria-label={label} onChange={event => onChange(event.target.value)} />
+      <input ref={inputRef} value={value} placeholder={label} aria-label={label} onChange={event => onChange(event.target.value)} />
       {value && (
         <IconButton variant="plain" className="om-sa-game-search-clear" aria-label={t('Clear')}
-          onClick={() => onChange('')} icon={<RemixIcon name="close-line" size={12} />} />
+          onClick={event => { event.stopPropagation(); onChange(''); }} icon={<RemixIcon name="close-line" size={12} />} />
       )}
     </span>
   );
@@ -998,7 +1011,7 @@ export function ModeResourceShowcase({
   onPlayGame,
   onDeployGame,
   latestRemixedGame = null,
-  onSurpriseMe,
+  onSurpriseMe: _onSurpriseMe,
   onGameLibraryCount,
   onPreloadGameFeed,
   composer,
@@ -1081,7 +1094,6 @@ export function ModeResourceShowcase({
   const [gameCatalog, setGameCatalog] = useState<GameCard[]>(() => (cloud ? communityGames : [...communityGames, ...starterBundledGames]));
   // External H5 single games stay isolated from Explore's template grid and only feed the dedicated leaderboard column.
   const externalPlayableGames = useExternalPlayableGames(mode.id === 'game');
-  const [pickingTrial, setPickingTrial] = useState(false);
   const [loadingKind, setLoadingKind] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1136,11 +1148,10 @@ export function ModeResourceShowcase({
   const gallery = useGameGallery(Boolean(active && pagedGames && activeFilter !== 'community' && showGameTemplates), activeFilter, committedGameQuery, gameSort, locale);
   const galleryCounts = gallery.counts;
   const [visibleCount, setVisibleCount] = useState(PAGE_BATCH_SIZE);
-  const [showcaseBarStuck, setShowcaseBarStuck] = useState(false);
   const gameTitleRef = useRef<HTMLDivElement>(null);
   const showcaseSectionRef = useRef<HTMLElement | null>(null);
   const registerGameCover = useGameCoverLookahead(showcaseSectionRef, pagedGames && active && activeFilter !== 'community' && showGameTemplates);
-  const showcaseBarSentinelRef = useRef<HTMLDivElement | null>(null);
+  const gameSearchInputRef = useRef<HTMLInputElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const scrollToShowcase = useCallback((destination: 'templates' | 'game-title', navigation?: 'instant' | 'smooth') => {
@@ -1309,17 +1320,30 @@ export function ModeResourceShowcase({
       case 'game': {
         const topEarningCount = pagedGames ? galleryCounts['top-earning'] : publishedGameTemplates.filter(isTopEarningGame).length;
         const portraitCount = pagedGames ? galleryCounts.portrait : publishedGameTemplates.filter(g => g.orientation === 'portrait').length;
+        const mineCount = pagedGames ? galleryCounts.mine : myGames.length;
+        const genreRank = (id: string) => {
+          const idx = GAME_GENRE_PRIORITY_ORDER.indexOf(id as (typeof GAME_GENRE_PRIORITY_ORDER)[number]);
+          return idx === -1 ? GAME_GENRE_PRIORITY_ORDER.length : idx;
+        };
+        const orderedGenres = [...galleryGenres].sort((a, b) => genreRank(a.id) - genreRank(b.id));
+        const genreFilterOption = ({ id, tag }: (typeof galleryGenres)[number]) => ({
+          id: `genre:${id}`,
+          label: gameTagLabel(tag, locale),
+          count: pagedGames ? galleryCounts['genre:' + id] ?? 0 : publishedGameTemplates.filter(item => galleryGenreId(item) === id).length,
+        });
+        const leadGenres = orderedGenres.filter(item => item.id === 'shooter' || item.id === 'casual').map(genreFilterOption);
+        const overflowGenres = orderedGenres.filter(item => item.id !== 'shooter' && item.id !== 'casual').map(genreFilterOption);
+        const platformerOption = overflowGenres.find(item => item.id === 'genre:platformer');
+        const restGenres = overflowGenres.filter(item => item.id !== 'genre:platformer');
         return [
           { id: 'all', label: 'All games', count: libraryCount },
           ...(!gameDiscoveryAvailable ? [{ id: 'community', label: 'Community' }] : []),
           ...(topEarningCount > 0 ? [{ id: 'top-earning', label: 'Top earning', count: topEarningCount }] : []),
-          ...((pagedGames ? galleryCounts.mine : myGames.length) > 0 ? [{ id: 'mine', label: 'My games', count: pagedGames ? galleryCounts.mine : myGames.length }] : []),
-          ...galleryGenres.map(({ id, tag }) => ({
-            id: `genre:${id}`,
-            label: gameTagLabel(tag, locale),
-            count: pagedGames ? galleryCounts['genre:' + id] ?? 0 : publishedGameTemplates.filter(item => galleryGenreId(item) === id).length,
-          })),
+          ...leadGenres,
+          ...(platformerOption ? [platformerOption] : []),
           { id: 'portrait', label: 'Playable ads', count: portraitCount },
+          ...restGenres,
+          ...(mineCount > 0 ? [{ id: 'mine', label: 'My games', count: mineCount }] : []),
         ];
       }
       case 'motion':
@@ -1722,28 +1746,25 @@ export function ModeResourceShowcase({
     return () => observer.disconnect();
   }, [assetPage?.pageError, hasMore, loadMore, pagedGames, gallery.pending, gallery.error, gallery.page.nextOffset]);
 
-  // Track when the game showcase filter bar pins to the top of the scroll viewport so it gains a frosted backdrop only while stuck.
+  const isDesignGallery = mode.id === 'design' && modeOptions?.designFormat !== 'image';
+  const useUnifiedFilterRail = mode.id === 'design' || mode.id === 'motion' || isMotionGraphicsView || mode.id === 'game';
+  const designGalleryRef = useRef<HTMLDivElement | null>(null);
+  const [designGalleryColumns, setDesignGalleryColumns] = useState(4);
+
   useEffect(() => {
-    if (!showGameTemplates) {
-      setShowcaseBarStuck(false);
-      return;
-    }
-    const sentinel = showcaseBarSentinelRef.current;
-    const scroller = sentinel?.closest<HTMLElement>('.om-sa-messages') ?? null;
-    if (!sentinel || !scroller) return;
-    const syncStuck = () => {
-      const next = sentinel.getBoundingClientRect().top <= scroller.getBoundingClientRect().top + 1;
-      setShowcaseBarStuck(prev => (prev === next ? prev : next));
+    if (!isDesignGallery) return;
+    const node = designGalleryRef.current;
+    if (!node) return;
+    const syncCols = () => {
+      const next = designGalleryColumnCount(node.getBoundingClientRect().width);
+      setDesignGalleryColumns(prev => (prev === next ? prev : next));
     };
-    syncStuck();
-    scroller.addEventListener('scroll', syncStuck, { passive: true });
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(syncStuck) : null;
-    observer?.observe(scroller);
-    return () => {
-      scroller.removeEventListener('scroll', syncStuck);
-      observer?.disconnect();
-    };
-  }, [showGameTemplates]);
+    syncCols();
+    if (typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(syncCols);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [isDesignGallery]);
 
   const isLoading = activeResourceList ? activeResourceList.state.status === 'loading' : !curatedCards
     && (
@@ -2023,103 +2044,60 @@ export function ModeResourceShowcase({
     </SectionErrorBoundary>
   </Suspense>;
 
-  function renderShowcaseTabs(templates: ReactNode) {
+  function renderShowcaseTabs(templates: ReactNode, unifiedGameRail?: ReactNode) {
     if (mode.id !== 'game') return templates;
     return (
-      <Tabs
-        value={gameShowcaseTab}
-        className="om-sa-game-showcase"
-        onValueChange={tab => {
-          if (tab === gameShowcaseTab) return;
-          setGameShowcaseTab(tab);
-          if (tab === 'leaderboards') {
-            reportGameClick('game_market', 'category_select', null, optionFilter('leaderboard'));
-          } else if (tab === 'assets' || tab === 'news') {
-            reportGameClick('game_market', 'category_select', null, optionFilter(tab === 'assets' ? '3d-assets' : 'news'));
-          }
-        }}
-      >
-        <div className="om-sa-game-showcase-nav">
-          <TabsList className="om-sa-game-showcase-tabs flex rounded-none bg-transparent" aria-label={t('Game Studio')}>
-            <Tab value="leaderboards" className="om-sa-game-showcase-tab">
-              <span className="om-sa-tab-rank-icon" aria-hidden="true"><RemixIcon name="bar-chart-fill" size={15} /><RemixIcon name="sparkling-fill" size={8} /></span>
-              {t('Leaderboards')}
-            </Tab>
-            <Tab value="templates" className="om-sa-game-showcase-tab">
-              <RemixIcon name="grid-fill" size={15} />
-              {t('Templates')}
-            </Tab>
-            {gameDiscoveryAvailable && <>
-              <Tab value="news" className="om-sa-game-showcase-tab">
-                <RemixIcon name="group-line" size={15} />
-                {t('Community', undefined, 'game community')}
-                {communityUnseen && !showGameNews && <span className="om-game-community-tab-dot" aria-hidden="true" />}
-              </Tab>
-              <Tab value="assets" className="om-sa-game-showcase-tab">
-                <RemixIcon name="box-3-line" size={15} />
-                {t('Free assets')}
-              </Tab>
-            </>}
-          </TabsList>
-          {onSurpriseMe && (
-            <Button
-              variant="ghost"
-              type="button"
-              className="om-sa-game-bar-surprise"
-              onPointerEnter={() => onPreloadGameFeed?.('surprise')}
-              onFocus={() => onPreloadGameFeed?.('surprise')}
-              icon={<GamepadIcon size={14} />}
-              aria-busy={pickingTrial}
-              loading={pickingTrial}
-              onClick={async () => {
-                setPickingTrial(true);
-                try { await onSurpriseMe(); }
-                finally { setPickingTrial(false); }
-              }}
-            >
-              <span>{t('Play a random game')}</span>
-            </Button>
-          )}
-        </div>
-        <TabPanel value="leaderboards">
-          <SectionErrorBoundary resetKey={locale}>
-            <GameLeaderboards
-              games={publishedGameTemplates}
-              externalGames={externalPlayableGames}
-              onPreloadGameFeed={onPreloadGameFeed}
-              getTitle={game => localizedGameTitle(game, locale)}
-              onOpen={(game, leaderboardOrigin) => playShowcaseGame(game, { clickAlreadyReported: true, leaderboardOrigin })}
-              onRemix={game => {
-                if (game.multiplayer || isExternalEmbedRemixBlocked(game.id)) return;
-                // Attach the template as a reference, prefill an editable prompt, and focus the composer
-                // so the user can review or customize their request before sending.
-                onChangeModeOptions?.({ gameTemplate: game });
-                onApplyTemplate({ remix: true });
-                onFocusComposer?.();
-              }}
-              onCreateFromTrend={(opportunity) => {
-                onPickPrompt(opportunity.prompt, {
-                  optionsPatch: {
-                    gameGenre: opportunity.gameGenre,
-                    gameOrientation: opportunity.orientation,
-                    gameTemplate: null,
-                  },
-                  clearGameAttachments: true,
-                  autoSend: true,
-                });
-                onApplyTemplate();
-              }}
-            />
-          </SectionErrorBoundary>
-        </TabPanel>
-        <TabPanel value="templates" className="om-sa-game-template-panel">
-          <SectionErrorBoundary resetKey={activeFilter}>{templates}</SectionErrorBoundary>
-        </TabPanel>
-        {gameDiscoveryAvailable && <>
-          <TabPanel value="assets"><SectionErrorBoundary><GameAssets3D onUse={prefillGameBrief} /></SectionErrorBoundary></TabPanel>
-          <TabPanel value="news">{renderGameNews()}</TabPanel>
-        </>}
-      </Tabs>
+      <div className="om-sa-game-showcase">
+        {unifiedGameRail}
+        {gameShowcaseTab === 'leaderboards' && (
+          <div role="tabpanel">
+            <SectionErrorBoundary resetKey={locale}>
+              <GameLeaderboards
+                games={publishedGameTemplates}
+                externalGames={externalPlayableGames}
+                onPreloadGameFeed={onPreloadGameFeed}
+                getTitle={game => localizedGameTitle(game, locale)}
+                onOpen={(game, leaderboardOrigin) => playShowcaseGame(game, { clickAlreadyReported: true, leaderboardOrigin })}
+                onRemix={game => {
+                  if (game.multiplayer || isExternalEmbedRemixBlocked(game.id)) return;
+                  // Attach the template as a reference, prefill an editable prompt, and focus the composer
+                  // so the user can review or customize their request before sending.
+                  onChangeModeOptions?.({ gameTemplate: game });
+                  onApplyTemplate({ remix: true });
+                  onFocusComposer?.();
+                }}
+                onCreateFromTrend={(opportunity) => {
+                  onPickPrompt(opportunity.prompt, {
+                    optionsPatch: {
+                      gameGenre: opportunity.gameGenre,
+                      gameOrientation: opportunity.orientation,
+                      gameTemplate: null,
+                    },
+                    clearGameAttachments: true,
+                    autoSend: true,
+                  });
+                  onApplyTemplate();
+                }}
+              />
+            </SectionErrorBoundary>
+          </div>
+        )}
+        {gameShowcaseTab === 'templates' && (
+          <div role="tabpanel" className="om-sa-game-template-panel">
+            <SectionErrorBoundary resetKey={activeFilter}>{templates}</SectionErrorBoundary>
+          </div>
+        )}
+        {gameDiscoveryAvailable && gameShowcaseTab === 'assets' && (
+          <div role="tabpanel">
+            <SectionErrorBoundary><GameAssets3D onUse={prefillGameBrief} /></SectionErrorBoundary>
+          </div>
+        )}
+        {gameDiscoveryAvailable && gameShowcaseTab === 'news' && (
+          <div role="tabpanel">
+            {renderGameNews()}
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -2317,117 +2295,83 @@ export function ModeResourceShowcase({
       </div>
 
       {mode.id !== 'coding' && (
-      <section ref={showcaseSectionRef} className="om-sa-showcase-panel" aria-labelledby={templateHeadingId}>
-        <h3 id={templateHeadingId} className={mode.id === 'game' ? 'sr-only' : 'om-sa-showcase-heading'}>{t('Discover templates')}</h3>
-        {renderShowcaseTabs(<>
-        {mode.id === 'game' && (
-          <div ref={showcaseBarSentinelRef} className="om-sa-showcase-bar-sentinel" aria-hidden="true" />
-        )}
-        <div ref={mode.id === 'game' ? stageFilterBar : undefined} className="om-sa-showcase-bar" data-stuck={mode.id === 'game' && showcaseBarStuck ? 'true' : undefined}>
-          {(() => {
-            const tablistClass = mode.id === 'game' ? 'om-sa-showcase-tabs om-game-category-tabs' : 'om-sa-showcase-tabs';
-            const tabButtons = filters.map(({ id, label, count = workspaceCounts[id] }) => (
-              <Button
-                key={id}
-                variant="plain"
-                type="button"
-                role="tab"
-                aria-selected={activeFilter === id}
-                data-active={activeFilter === id || undefined}
-                data-featured={id === 'top-earning' || id === 'community' || undefined}
-                className="om-sa-showcase-tab"
-                onClick={() => {
-                  if (mode.id === 'game' && activeFilter !== id) {
-                    const categoryKey = id.startsWith('genre:') ? id.slice(6) : id;
-                    reportGameClick('game_market', 'category_select', null, optionFilter(categoryKey));
-                  } else if (mode.id !== 'game' && activeFilter !== id) {
-                    trackV2ElementClicked({
-                      page: routeCtx.page,
-                      ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
-                      area: 'template_library',
-                      element: 'filter',
-                      option_value: sanitizeSnakeEnum(id) ?? 'other',
-                    }, { studio: routeCtx.studio });
-                  }
-                  setActiveFilter(id);
-                  if (mode.id === 'game' && id !== 'all') {
-                    requestAnimationFrame(() => scrollToShowcase('templates'));
-                  }
-                  if (mode.id === 'design') {
-                    if (modeOptions?.designFormat === 'image') {
-                      if (
-                        id === 'text-to-image'
-                        || id === 'image-edit'
-                        || id === 'remove-background'
-                        || id === 'relight'
-                        || id === 'image-blend'
-                      ) {
-                        onChangeModeOptions?.({ imageScene: id });
-                      }
-                    } else if (isDesignScenario(id)) {
-                      onChangeModeOptions?.(designScenarioOptionsPatch(id), ['designScenario']);
-                    }
-                  } else if (mode.id === 'image') {
-                    if (
-                      id === 'text-to-image'
-                      || id === 'image-edit'
-                      || id === 'remove-background'
-                      || id === 'relight'
-                      || id === 'image-blend'
-                    ) {
-                      onChangeModeOptions?.({ imageScene: id });
-                    }
-                  } else if (mode.id === 'audio') {
-                    if (id === 'music') {
-                      onChangeModeOptions?.({ audioType: 'music', audioModelId: 'auto' }, ['audioType']);
-                    } else if (id === 'speech') {
-                      onChangeModeOptions?.({ audioType: 'voiceover', audioModelId: 'auto' }, ['audioType']);
-                    }
-                  }
-                }}
-              >
-                {id === 'top-earning' && <RemixIcon name="money-cny-circle-fill" size={14} />}
-                {id === 'community' && <RemixIcon name="group-line" size={15} />}
-                <span>{id.startsWith('genre:') ? label : id === 'community' ? t(label, undefined, 'game community') : t(label)}</span>
-                {id === 'community' && communityUnseen && activeFilter !== 'community' && <span className="om-game-community-tab-dot" aria-hidden="true" />}
-                {typeof count === 'number' && <span className="om-sa-tab-count">{count}</span>}
-              </Button>
-            ));
-            return mode.id === 'game'
-              ? (
-                <ChipRail
-                  trackRef={filterTrackRef}
-                  className={tablistClass}
-                  role="tablist"
-                  aria-label={t('Template filters')}
-                  data-glide-ready={filterGlidePill ? 'true' : undefined}
-                >
-                  {filterGlideIndicator}
-                  {tabButtons}
-                </ChipRail>
-              )
-              : (
-                <HorizontalRail
-                  label="Template filters"
-                  className="om-category-strip om-sa-showcase-tabs-rail"
-                  viewportClassName="om-category-strip-viewport"
-                  selection={activeFilter}
-                  plainArrows
-                >
-                  <div
-                    ref={filterTrackRef}
-                    className={tablistClass}
-                    role="tablist"
-                    aria-label={t('Template filters')}
-                    data-glide-ready={filterGlidePill ? 'true' : undefined}
-                  >
-                    {filterGlideIndicator}
-                    {tabButtons}
-                  </div>
-                </HorizontalRail>
-              );
-          })()}
-          {(isMotionGraphicsView || mode.id === 'design' || mode.id === 'research' || mode.id === 'visualization') ? (
+      <section
+        ref={showcaseSectionRef}
+        className="om-sa-showcase-panel"
+        data-design-gallery={isDesignGallery ? 'true' : undefined}
+        aria-labelledby={templateHeadingId}
+      >
+        <h3 id={templateHeadingId} className={useUnifiedFilterRail ? 'sr-only' : 'om-sa-showcase-heading'}>{t('Discover templates')}</h3>
+        {(() => {
+          const tablistClass = mode.id === 'game'
+            ? 'om-sa-showcase-tabs om-game-category-tabs om-sa-game-showcase-tabs'
+            : 'om-sa-showcase-tabs';
+          const selectFilterTab = (id: string) => {
+            if (mode.id === 'game' && id.startsWith('channel:')) {
+              const nextTab = id.slice('channel:'.length);
+              if (nextTab === gameShowcaseTab) return;
+              setGameShowcaseTab(nextTab);
+              if (nextTab === 'leaderboards') {
+                reportGameClick('game_market', 'category_select', null, optionFilter('leaderboard'));
+              } else if (nextTab === 'assets' || nextTab === 'news') {
+                reportGameClick('game_market', 'category_select', null, optionFilter(nextTab === 'assets' ? '3d-assets' : 'news'));
+              }
+              return;
+            }
+            if (mode.id === 'game') {
+              const switchingBackToTemplates = gameShowcaseTab !== 'templates';
+              if (switchingBackToTemplates) setGameShowcaseTab('templates');
+              if (activeFilter !== id || switchingBackToTemplates) {
+                const categoryKey = id.startsWith('genre:') ? id.slice(6) : id;
+                reportGameClick('game_market', 'category_select', null, optionFilter(categoryKey));
+              }
+            } else if (activeFilter !== id) {
+              trackV2ElementClicked({
+                page: routeCtx.page,
+                ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
+                area: 'template_library',
+                element: 'filter',
+                option_value: sanitizeSnakeEnum(id) ?? 'other',
+              }, { studio: routeCtx.studio });
+            }
+            setActiveFilter(id);
+            if (mode.id === 'game' && id !== 'all') {
+              requestAnimationFrame(() => scrollToShowcase('templates'));
+            }
+            if (mode.id === 'design') {
+              if (modeOptions?.designFormat === 'image') {
+                if (
+                  id === 'text-to-image'
+                  || id === 'image-edit'
+                  || id === 'remove-background'
+                  || id === 'relight'
+                  || id === 'image-blend'
+                ) {
+                  onChangeModeOptions?.({ imageScene: id });
+                }
+              } else if (isDesignScenario(id)) {
+                onChangeModeOptions?.(designScenarioOptionsPatch(id), ['designScenario']);
+              }
+            } else if (mode.id === 'image') {
+              if (
+                id === 'text-to-image'
+                || id === 'image-edit'
+                || id === 'remove-background'
+                || id === 'relight'
+                || id === 'image-blend'
+              ) {
+                onChangeModeOptions?.({ imageScene: id });
+              }
+            } else if (mode.id === 'audio') {
+              if (id === 'music') {
+                onChangeModeOptions?.({ audioType: 'music', audioModelId: 'auto' }, ['audioType']);
+              } else if (id === 'speech') {
+                onChangeModeOptions?.({ audioType: 'voiceover', audioModelId: 'auto' }, ['audioType']);
+              }
+            }
+          };
+
+          const trailingControls = (isMotionGraphicsView || mode.id === 'design' || mode.id === 'research' || mode.id === 'visualization') ? (
             <div className="om-sa-design-bar-controls">
               <TemplateSearchField
                 value={isMotionGraphicsView ? motionQuery : designQuery}
@@ -2452,66 +2396,58 @@ export function ModeResourceShowcase({
                 </Button>
               )}
             </div>
-          ) : showGameCards ? (
-            <div className="om-sa-game-bar-controls">
-              <span className="om-field om-sa-game-search">
-                <RemixIcon name="search-line" size={14} />
-                <input
-                  value={gameQuery}
-                  placeholder={t('Search')}
-                  aria-label={t('Search games')}
-                  onFocus={() => reportGameClick('game_market', 'search_focus')}
-                  onBlur={event => {
-                    const nextFocus = event.relatedTarget as Element | null;
-                    if (nextFocus?.closest('.om-sa-game-search-clear')) return;
-                    flushSettledGameSearch();
-                  }}
-                  onKeyDown={event => {
-                    if (event.key === 'Enter' && !event.nativeEvent.isComposing && !gameSearchComposingRef.current) {
+          ) : mode.id === 'game' ? (
+            showGameTemplates && showGameCards ? (
+              <div className="om-sa-game-bar-controls">
+                <span
+                  className="om-field om-sa-game-search"
+                  data-has-value={gameQuery ? 'true' : undefined}
+                  onClick={() => gameSearchInputRef.current?.focus()}
+                >
+                  <RemixIcon name="search-line" size={14} />
+                  <input
+                    ref={gameSearchInputRef}
+                    value={gameQuery}
+                    placeholder={t('Search')}
+                    aria-label={t('Search games')}
+                    onFocus={() => reportGameClick('game_market', 'search_focus')}
+                    onBlur={event => {
+                      const nextFocus = event.relatedTarget as Element | null;
+                      if (nextFocus?.closest('.om-sa-game-search-clear')) return;
                       flushSettledGameSearch();
-                    }
-                  }}
-                  onCompositionStart={() => { gameSearchComposingRef.current = true; setGameSearchComposing(true); }}
-                  onCompositionEnd={event => {
-                    commitGameQuery(event.currentTarget.value);
-                    if (activeFilter === 'community') setActiveFilter('all');
-                  }}
-                  onChange={event => {
-                    applyGameQuery(event.target.value);
-                    if (activeFilter === 'community') setActiveFilter('all');
-                  }}
-                />
-                {gameQuery && (
-                  <IconButton
-                    variant="plain"
-                    className="om-sa-game-search-clear"
-                    aria-label={t('Clear')}
-                    onMouseDown={event => event.preventDefault()}
-                    onClick={() => commitGameQuery('')}
-                    icon={<RemixIcon name="close-line" size={12} />}
-                  />
-                )}
-              </span>
-              {activeFilter !== 'mine' && (
-                <div className="om-sa-game-sort">
-                  <Select
-                    label={t('Sort')}
-                    value={gameSort}
-                    onCommit={next => {
-                      if (next !== gameSort) reportGameClick('game_market', 'sort_option', null, optionFilter(next));
-                      setGameSort(next as GameSort);
+                    }}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' && !event.nativeEvent.isComposing && !gameSearchComposingRef.current) {
+                        flushSettledGameSearch();
+                      }
+                    }}
+                    onCompositionStart={() => { gameSearchComposingRef.current = true; setGameSearchComposing(true); }}
+                    onCompositionEnd={event => {
+                      commitGameQuery(event.currentTarget.value);
                       if (activeFilter === 'community') setActiveFilter('all');
                     }}
-                    options={[
-                      { value: 'relevance', label: t('Default sort') },
-                      { value: 'plays', label: t('Most played') },
-                      { value: 'newest', label: t('Newest') },
-                    ]}
+                    onChange={event => {
+                      applyGameQuery(event.target.value);
+                      if (activeFilter === 'community') setActiveFilter('all');
+                    }}
                   />
-                </div>
-              )}
-            </div>
-          ) : !isImageMode && (
+                  {gameQuery && (
+                    <IconButton
+                      variant="plain"
+                      className="om-sa-game-search-clear"
+                      aria-label={t('Clear')}
+                      onMouseDown={event => event.preventDefault()}
+                      onClick={event => {
+                        event.stopPropagation();
+                        commitGameQuery('');
+                      }}
+                      icon={<RemixIcon name="close-line" size={12} />}
+                    />
+                  )}
+                </span>
+              </div>
+            ) : null
+          ) : !isImageMode ? (
             <Button
               variant="plain"
               type="button"
@@ -2530,8 +2466,117 @@ export function ModeResourceShowcase({
               <span>{t('View all')}</span>
               <RemixIcon name="arrow-right-up-line" size={13} />
             </Button>
-          )}
-        </div>
+          ) : null;
+
+          const gameChannelRailItems: StudioFilterRailItem[] = mode.id === 'game' ? [
+            ...(gameDiscoveryAvailable ? [
+              {
+                id: 'channel:assets',
+                label: t('Free assets'),
+                className: 'om-sa-game-showcase-tab',
+              },
+            ] : []),
+            {
+              id: 'channel:leaderboards',
+              label: t('Leaderboards'),
+              className: 'om-sa-game-showcase-tab',
+            },
+            ...(gameDiscoveryAvailable ? [
+              {
+                id: 'channel:news',
+                label: t('Community', undefined, 'game community'),
+                className: 'om-sa-game-showcase-tab',
+                badge: communityUnseen && !showGameNews ? <span className="om-game-community-tab-dot" aria-hidden="true" /> : undefined,
+              },
+            ] : []),
+          ] : [];
+
+          const renderFilterBar = () => {
+            if (useUnifiedFilterRail) {
+              const baseRailItems: StudioFilterRailItem[] = filters.map(({ id, label, count = workspaceCounts[id] }) => ({
+                id,
+                label: id.startsWith('genre:') ? label : id === 'community' ? t(label, undefined, 'game community') : t(label),
+                count,
+                featured: id === 'top-earning' || id === 'community',
+                badge: id === 'community' && communityUnseen && activeFilter !== 'community'
+                  ? <span className="om-game-community-tab-dot" aria-hidden="true" />
+                  : undefined,
+              }));
+              const railItems: StudioFilterRailItem[] = mode.id === 'game'
+                ? [
+                    ...baseRailItems.filter(item => item.id === 'all' || item.id === 'top-earning'),
+                    ...gameChannelRailItems,
+                    ...baseRailItems.filter(item => item.id !== 'all' && item.id !== 'top-earning'),
+                  ]
+                : baseRailItems;
+              const railActiveId = mode.id === 'game' && gameShowcaseTab !== 'templates'
+                ? `channel:${gameShowcaseTab}`
+                : activeFilter;
+              return (
+                <StudioFilterRail
+                  items={railItems}
+                  activeId={railActiveId}
+                  scopeKey={mode.id === 'game' ? 'game' : `${mode.id}:${modeOptions?.designFormat ?? ''}`}
+                  onSelect={selectFilterTab}
+                  ariaLabel={mode.id === 'game' ? t('Game Studio') : t('Template filters')}
+                  primaryIds={isDesignGallery ? DESIGN_GALLERY_PRIMARY_FILTER_IDS : mode.id === 'game' ? GAME_GALLERY_PRIMARY_FILTER_IDS : undefined}
+                  maxPrimary={5}
+                  barClassName={mode.id === 'game' ? 'om-sa-showcase-bar om-sa-game-showcase-nav' : 'om-sa-showcase-bar'}
+                  tabsClassName={tablistClass}
+                  barDataAttrs={isDesignGallery ? { 'data-design-gallery': 'true' } : undefined}
+                  trailing={trailingControls}
+                />
+              );
+            }
+
+            const renderFilterTabButton = ({ id, label, count = workspaceCounts[id] }: FilterOption) => (
+              <Button
+                key={id}
+                variant="plain"
+                type="button"
+                role="tab"
+                aria-selected={activeFilter === id}
+                data-active={activeFilter === id || undefined}
+                data-featured={id === 'top-earning' || id === 'community' || undefined}
+                className="om-sa-showcase-tab"
+                onClick={() => selectFilterTab(id)}
+              >
+                {id === 'top-earning' && <RemixIcon name="money-cny-circle-fill" size={14} />}
+                {id === 'community' && <RemixIcon name="group-line" size={15} />}
+                <span>{id.startsWith('genre:') ? label : id === 'community' ? t(label, undefined, 'game community') : t(label)}</span>
+                {id === 'community' && communityUnseen && activeFilter !== 'community' && <span className="om-game-community-tab-dot" aria-hidden="true" />}
+                {typeof count === 'number' && <span className="om-sa-tab-count">{count}</span>}
+              </Button>
+            );
+
+            return (
+              <div className="om-sa-showcase-bar">
+                <HorizontalRail
+                  label="Template filters"
+                  className="om-category-strip om-sa-showcase-tabs-rail"
+                  viewportClassName="om-category-strip-viewport"
+                  selection={activeFilter}
+                  plainArrows
+                >
+                  <div
+                    ref={filterTrackRef}
+                    className={tablistClass}
+                    role="tablist"
+                    aria-label={t('Template filters')}
+                    data-glide-ready={filterGlidePill ? 'true' : undefined}
+                  >
+                    {filterGlideIndicator}
+                    {filters.map(item => renderFilterTabButton(item))}
+                  </div>
+                </HorizontalRail>
+                {trailingControls}
+              </div>
+            );
+          };
+
+          const unifiedGameRail = mode.id === 'game' ? renderFilterBar() : undefined;
+          return renderShowcaseTabs(<>
+            {mode.id !== 'game' && renderFilterBar()}
 
         {mode.id === 'game' && activeFilter === 'community' ? (
           renderGameNews()
@@ -2597,14 +2642,21 @@ export function ModeResourceShowcase({
             />
           )
         ) : (
-        <div className="om-sa-showcase-grid" aria-busy={isLoading}>
+        <div
+          ref={isDesignGallery ? designGalleryRef : undefined}
+          className="om-sa-showcase-grid"
+          data-design-gallery={isDesignGallery ? 'true' : undefined}
+          aria-busy={isLoading}
+        >
           {visibleCurated && visibleCurated.length > 0 ? (
-            visibleCurated.map(card => (
+            visibleCurated.map((card, idx) => (
               <Button
-                key={card.id}
+                key={useUnifiedFilterRail ? `${activeFilter}:${card.id}` : card.id}
                 variant="plain"
                 type="button"
                 className="om-sa-showcase-card"
+                data-reveal-card={useUnifiedFilterRail ? 'true' : undefined}
+                style={useUnifiedFilterRail ? ({ '--reveal-index': Math.min(idx, 11) } as CSSProperties) : undefined}
                 data-composer-source
                 aria-label={showPromptCue ? `${t('Use this prompt')}: ${t(card.title)}` : undefined}
                 onClick={() => applyCardPrompt(card)}
@@ -2642,9 +2694,9 @@ export function ModeResourceShowcase({
               )}
             </div>
           ) : isLoading ? (
-            Array.from({ length: 10 }, (_, idx) => (
+            Array.from({ length: isDesignGallery ? 8 : 10 }, (_, idx) => (
               <div key={idx} className="om-sa-showcase-skeleton">
-                <Skeleton style={{ width: '100%', height: 130 }} />
+                <Skeleton style={{ width: '100%', height: isDesignGallery ? 200 : 130, borderRadius: isDesignGallery ? 14 : undefined }} />
               </div>
             ))
           ) : activeResourceList?.state.status === 'error' ? (
@@ -2686,16 +2738,80 @@ export function ModeResourceShowcase({
                 {t('Browse workspace resources')}
               </Button>
             </div>
+          ) : isDesignGallery ? (
+            <div
+              key={`${activeFilter}:${designQuery.trim()}`}
+              className="om-sa-design-masonry"
+              style={{ gridTemplateColumns: `repeat(${designGalleryColumns}, minmax(0, 1fr))` }}
+            >
+              {distributeDesignMasonryColumns(
+                visibleResources,
+                designGalleryColumns,
+                item => designItemMetrics(item).heightWeight,
+              ).map((colItems, colIdx) => (
+                <div key={colIdx} className="om-sa-design-masonry-col">
+                  {colItems.map((item, rowIdx) => {
+                    const isSelected = !item.prompt && selectedKeys.has(resourceKey(item));
+                    const metrics = designItemMetrics(item);
+                    const displayTitle = resourceDisplayTitle(item, t);
+                    const ctaLabel = isSelected ? t('Selected') : t('Use');
+                    const revealIndex = Math.min(rowIdx * designGalleryColumns + colIdx, 11);
+                    return (
+                      <Button
+                        key={resourceKey(item)}
+                        variant="plain"
+                        type="button"
+                        className="om-sa-showcase-card"
+                        data-design-gallery="true"
+                        data-reveal-card="true"
+                        style={{ '--reveal-index': revealIndex } as CSSProperties}
+                        data-composer-source
+                        aria-pressed={item.prompt ? undefined : isSelected}
+                        data-selected={isSelected || undefined}
+                        onClick={() => {
+                          if (item.prompt) {
+                            onPickPrompt(item.prompt, { referenceImage: null });
+                            onApplyTemplate();
+                          } else if (onToggleAttachment(item)) {
+                            onApplyTemplate();
+                            onFocusComposer?.();
+                          }
+                        }}
+                      >
+                        <ResourceShowcaseThumb
+                          item={item}
+                          active={active}
+                          viewport={metrics.viewport}
+                          aspectRatio={metrics.aspectRatio}
+                        />
+                        <div className="om-sa-design-card-overlay">
+                          <div className="om-sa-design-card-bottom">
+                            <strong className="om-sa-design-card-title">{displayTitle}</strong>
+                            <span className="om-sa-design-card-cta">
+                              {isSelected && <RemixIcon name="check-line" size={12} />}
+                              {ctaLabel}
+                            </span>
+                          </div>
+                        </div>
+                      </Button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
           ) : (
-            visibleResources.map(item => {
+            visibleResources.map((item, idx) => {
               const isSelected = !item.prompt && selectedKeys.has(resourceKey(item));
               const mediaTemplate = showPromptCue && (item.kind === 'motion-template' || item.kind === 'design-template');
               const actionLabel = item.motionTemplate ? t('Remix') : item.prompt ? t('Use this prompt') : isSelected ? t('Selected') : t('Attach');
               const subtitle = resourceDisplaySubtitle(item, t);
+              const revealIndex = Math.min(idx, 11);
               return (
                 <Button
-                  key={resourceKey(item)}
+                  key={isMotionGraphicsView ? `${activeFilter}:${resourceKey(item)}` : resourceKey(item)}
                   data-playback-id={item.hoverVideoUrl ? item.id : undefined}
+                  data-reveal-card={isMotionGraphicsView ? 'true' : undefined}
+                  style={isMotionGraphicsView ? ({ '--reveal-index': revealIndex } as CSSProperties) : undefined}
                   onPointerEnter={item.hoverVideoUrl ? event => {
                     if (event.pointerType !== 'touch') motionPlayback.setPriority(item.id);
                   } : undefined}
@@ -2781,7 +2897,8 @@ export function ModeResourceShowcase({
             {[0, 1, 2, 3].map(slot => <div key={slot} className="om-sa-showcase-skeleton"><Skeleton style={{ aspectRatio: '16 / 9' }} /></div>)}
           </div>
         )}
-        </>)}
+        </>, unifiedGameRail);
+        })()}
       </section>
       )}
     </div>

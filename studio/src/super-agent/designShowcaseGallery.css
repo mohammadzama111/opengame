@@ -1,0 +1,267 @@
+/* Design Studio Immersive Visual Gallery (Scheme B — Zero-Ops Editorial Masonry)
+   Filter rail styles live in components/studioFilterRail.css (shared across all 4 studios).
+   Consumes design-system tokens with full light/dark theme parity. */
+
+/* First-screen optical balance: keep Hero H2 (40px), Composer (840px), and filter bar 100% stable across HTML & Image Design */
+.om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] {
+  padding-block-start: clamp(58px, 8vh, 88px);
+  gap: var(--motion-space-28);
+}
+
+.om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-mode-hero {
+  padding-block: var(--motion-space-4) 0;
+}
+
+.om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-showcase-panel {
+  gap: var(--motion-space-18);
+  margin-top: clamp(64px, 8vh, 88px);
+}
+
+/* 4-Column Breathing Visual Masonry Container */
+.om-sa-showcase-grid[data-design-gallery="true"] {
+  display: block;
+  margin: 0;
+}
+
+.om-sa-design-masonry {
+  display: grid;
+  gap: var(--motion-space-16);
+  align-items: start;
+}
+
+.om-sa-design-masonry-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--motion-space-16);
+  min-width: 0;
+}
+
+/* Skeleton grid matching the 4-column rhythm */
+.om-sa-showcase-grid[data-design-gallery="true"][aria-busy="true"] {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--motion-space-16);
+}
+
+/* Pure Visual Card: ZERO resting text below media, ZERO white stroke on hover/select */
+.om-sa-showcase-card[data-design-gallery="true"] {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  gap: 0;
+  border-radius: var(--motion-radius-step-14);
+  border: 0;
+  background: var(--motion-inset);
+  overflow: hidden;
+  box-shadow: var(--motion-shadow-xs);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.om-sa-showcase-card[data-design-gallery="true"]:hover {
+  background: var(--motion-inset);
+  border-color: transparent;
+  transform: translateY(-3px);
+  box-shadow: var(--motion-shadow-lg);
+}
+
+.om-sa-showcase-card[data-design-gallery="true"]:focus-visible {
+  outline: none;
+  box-shadow: var(--motion-shadow-lg);
+}
+
+.om-sa-showcase-card[data-design-gallery="true"][data-selected] {
+  border-color: transparent;
+  box-shadow: var(--motion-shadow-lg);
+}
+
+.om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb,
+.om-sa-showcase-card[data-design-gallery="true"]:is(:hover, :focus-visible, [data-selected]) .om-sa-showcase-thumb {
+  width: 100%;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--motion-inset);
+}
+
+/* Subtle matte frame edge so both bright white and pure black templates read cleanly on the canvas */
+.om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  box-shadow: inset 0 0 0 1px light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.08));
+}
+
+.om-sa-showcase-card[data-design-gallery="true"]:is(:hover, :focus-visible, [data-selected]) .om-sa-showcase-thumb::after {
+  box-shadow: none;
+}
+
+.om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb > .om-design-card-thumb,
+.om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb > img {
+  transition: transform 480ms cubic-bezier(0.22, 1, 0.36, 1),
+              filter var(--motion-duration-normal) var(--motion-ease-out);
+}
+
+.om-sa-showcase-card[data-design-gallery="true"]:hover .om-sa-showcase-thumb > .om-design-card-thumb,
+.om-sa-showcase-card[data-design-gallery="true"]:hover .om-sa-showcase-thumb > img {
+  transform: scale(1.024);
+}
+
+/* Progressive Disclosure Overlay — hidden at rest, silky fade on hover/focus/selected */
+.om-sa-design-card-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: var(--motion-space-14);
+  background: linear-gradient(
+    to top,
+    rgba(9, 9, 13, 0.86) 0%,
+    rgba(9, 9, 13, 0.34) 44%,
+    rgba(9, 9, 13, 0.02) 76%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms var(--motion-ease-out);
+}
+
+.om-sa-showcase-card[data-design-gallery="true"]:is(:hover, :focus-visible, [data-selected]) .om-sa-design-card-overlay {
+  opacity: 1;
+}
+
+.om-sa-design-card-bottom {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--motion-space-10);
+  transform: translateY(6px);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.om-sa-showcase-card[data-design-gallery="true"]:is(:hover, :focus-visible, [data-selected]) .om-sa-design-card-bottom {
+  transform: translateY(0);
+}
+
+.om-sa-design-card-title {
+  min-width: 0;
+  color: #ffffff;
+  font-size: var(--motion-text-md);
+  font-weight: var(--motion-weight-semibold);
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
+}
+
+.om-sa-design-card-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--motion-space-4);
+  height: 28px;
+  padding: 0 var(--motion-space-12);
+  border-radius: var(--motion-radius-full);
+  background: #ffffff;
+  color: #0d0d10;
+  font-size: var(--motion-text-xs);
+  font-weight: var(--motion-weight-semibold);
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.om-sa-showcase-card[data-design-gallery="true"][data-selected] .om-sa-design-card-cta {
+  background: var(--motion-accent);
+  color: var(--motion-on-action);
+}
+
+@media (max-width: 1040px) {
+  .om-sa-showcase-grid[data-design-gallery="true"][aria-busy="true"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 820px) {
+  .om-sa-showcase-grid[data-design-gallery="true"][aria-busy="true"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 540px) {
+  .om-sa-showcase-grid[data-design-gallery="true"][aria-busy="true"] {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Floating compact composer pill (when scrolled into Design Studio gallery — both HTML & Image):
+   equidistant 7px top/bottom/right concentric send button + borderless dark-glass craft */
+:root[data-motion-ui][data-motion-studio] .om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-dock-slot[data-position='compact'] .om-sa-dock-frame {
+  width: min(500px, calc(100% - var(--motion-space-32)));
+  height: 50px;
+  border: 0;
+  border-radius: var(--motion-radius-full);
+  background: light-dark(
+    color-mix(in srgb, var(--motion-bg) 88%, transparent),
+    color-mix(in srgb, var(--motion-canvas) 84%, transparent)
+  );
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.08)),
+    0 0 0 1px light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.08)),
+    0 18px 42px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.58));
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 220ms var(--motion-ease-out),
+              background 180ms var(--motion-ease-out);
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-dock-slot[data-position='compact'] .om-sa-dock-frame:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.11)),
+    0 0 0 1px light-dark(rgba(0, 0, 0, 0.11), rgba(255, 255, 255, 0.14)),
+    0 22px 48px light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.66));
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-dock-slot[data-position='compact'] .om-sa-dock-summary {
+  padding-inline: 22px 56px;
+  font-size: var(--motion-text-md);
+  color: var(--motion-muted);
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-dock-slot[data-position='compact'] .om-sa-dock-summary:is(:hover, :focus-visible) {
+  background: transparent;
+  background-color: transparent;
+  color: var(--motion-text);
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-dock-slot[data-position='compact'] .om-sa-dock-frame > .om-sa-send-btn {
+  width: 36px;
+  height: 36px;
+  top: 50%;
+  bottom: auto;
+  inset-inline-end: 7px;
+  transform: translateY(-50%);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+              background 160ms var(--motion-ease-out);
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-dock-slot[data-position='compact'] .om-sa-dock-frame > .om-sa-send-btn:enabled:hover {
+  transform: translateY(-50%) scale(1.04);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .om-sa-showcase-card[data-design-gallery="true"],
+  .om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb > .om-design-card-thumb,
+  .om-sa-showcase-card[data-design-gallery="true"] .om-sa-showcase-thumb > img,
+  .om-sa-design-card-overlay,
+  .om-sa-design-card-bottom {
+    transition: none;
+  }
+}
