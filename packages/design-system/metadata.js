@@ -1,44 +1,136 @@
 import { brand, designSystemAsset } from './index.js';
+import { resolveStudioRouteKey, studioRouteMetadata } from './route-metadata.js';
+
+export { resolveStudioRouteKey, studioRouteMetadata } from './route-metadata.js';
 
 // Product copy only: never derive share metadata from a project, session or local URL.
+// Tuple: [ossIntro, cloudIntro, details, ogLocale, keywords]
 const copy = {
-  en: ['Open-source AI Game & Video Studio', 'AI Game & Video Studio', '. Turn ideas, templates and references into playable games and editable videos with your AI agent.', 'en_US'],
-  'zh-CN': ['开源 AI 游戏与视频创作工作室', 'AI 游戏与视频创作工作室', '。用 AI Agent 把创意、模板与参考变成可运行的游戏和可编辑视频，一站式生成图片、视频、音乐与配音。', 'zh_CN'],
-  ja: ['オープンソースの AI ゲーム＆動画スタジオ', 'AI ゲーム＆動画スタジオ', '。AI エージェントとアイデア・テンプレート・参考素材から遊べるゲームと編集可能な動画を制作。', 'ja_JP'],
-  ko: ['오픈소스 AI 게임 & 비디오 스튜디오', 'AI 게임 & 비디오 스튜디오', '. AI 에이전트와 아이디어, 템플릿, 참고 자료로 플레이 가능한 게임과 편집 가능한 영상을 만드세요.', 'ko_KR'],
-  de: ['Open-Source AI Game & Video Studio', 'KI-Studio für Spiele und Videos', '. Verwandle Ideen, Vorlagen und Referenzen mit deinem KI-Agenten in spielbare Games und editierbare Videos.', 'de_DE'],
-  fr: ['Studio open-source IA pour jeux et vidéos', 'Studio IA pour jeux et vidéos', '. Transformez idées, modèles et références en jeux jouables et vidéos modifiables avec votre agent IA.', 'fr_FR'],
-  ru: ['Открытая AI-студия для игр и видео', 'ИИ-студия для игр и видео', '. Превращайте идеи, шаблоны и референсы в игры и редактируемые видео вместе с ИИ-агентом.', 'ru_RU'],
-  es: ['Estudio open-source de juegos y vídeo con IA', 'Estudio de juegos y vídeo con IA', '. Convierte ideas, plantillas y referencias en juegos jugables y vídeos editables con tu agente de IA.', 'es_ES'],
-  'pt-BR': ['Estúdio open-source de jogos e vídeo com IA', 'Estúdio de jogos e vídeo com IA', '. Transforme ideias, templates e referências em jogos jogáveis e vídeos editáveis com seu agente de IA.', 'pt_BR'],
-  it: ['Studio open-source AI per giochi e video', 'Studio AI per giochi e video', '. Trasforma idee, modelli e riferimenti in giochi giocabili e video modificabili con il tuo agente IA.', 'it_IT'],
-  tr: ['Açık kaynaklı AI Oyun ve Video Stüdyosu', 'Yapay zekâ oyun ve video stüdyosu', '. Yapay zekâ ajanınızla fikirleri, şablonları ve referansları oynanabilir oyunlara ve düzenlenebilir videolara dönüştürün.', 'tr_TR'],
+  en: [
+    'Open-source AI Creative Suite',
+    'AI Creative Suite',
+    '. Create UI designs, editable motion videos, playable games, images, and audio in one workspace.',
+    'en_US',
+    'OpenDesign, open-source AI creative suite, AI design workspace, AI video editor, AI game maker',
+  ],
+  'zh-CN': [
+    '开源 AI 创意套件',
+    'AI 创意套件',
+    '。在一个云端工作台完成 UI 设计、可编辑动效视频、可玩小游戏、图片与音频创作。',
+    'zh_CN',
+    'OpenDesign, 开源 AI 创意套件, AI 设计工作台, AI 视频编辑, AI 做游戏',
+  ],
+  ja: [
+    'オープンソース AI 創作スイート',
+    'AI 創作スイート',
+    '。UI デザイン、編集可能な動画、遊べるゲーム、画像、音声をひとつのワークスペースで制作できます。',
+    'ja_JP',
+    'OpenDesign, オープンソース AI 創作スイート, AI デザイン, AI 動画編集, AI ゲーム制作',
+  ],
+  ko: [
+    '오픈소스 AI 크리에이티브 스위트',
+    'AI 크리에이티브 스위트',
+    '. UI 디자인, 편집 가능한 모션 영상, 플레이 가능한 게임, 이미지, 오디오를 하나의 워크스페이스에서 제작하세요.',
+    'ko_KR',
+    'OpenDesign, 오픈소스 AI 크리에이티브 스위트, AI 디자인, AI 영상 편집, AI 게임 제작',
+  ],
+  de: [
+    'Open-Source-KI-Kreativsuite',
+    'KI-Kreativsuite',
+    '. Erstelle UI-Designs, editierbare Motion-Videos, spielbare Games, Bilder und Audio in einem Workspace.',
+    'de_DE',
+    'OpenDesign, Open-Source KI-Kreativsuite, KI Design Workspace, KI Videoeditor, KI Spiele',
+  ],
+  fr: [
+    'Suite créative IA open source',
+    'Suite créative IA',
+    '. Créez interfaces UI, vidéos animées éditables, jeux jouables, images et audio dans un seul espace.',
+    'fr_FR',
+    'OpenDesign, suite créative IA open source, design UI IA, vidéo IA, jeux IA',
+  ],
+  ru: [
+    'Открытый AI-пакет для творчества',
+    'AI-пакет для творчества',
+    '. Создавайте UI-дизайн, редактируемые видео, браузерные игры, изображения и аудио в едином рабочем пространстве.',
+    'ru_RU',
+    'OpenDesign, открытый AI-пакет, ИИ-дизайн, видеоредактор ИИ, создание игр ИИ',
+  ],
+  es: [
+    'Suite creativa de IA open source',
+    'Suite creativa de IA',
+    '. Crea diseños UI, vídeos editables, juegos jugables, imágenes y audio en un solo espacio de trabajo.',
+    'es_ES',
+    'OpenDesign, suite creativa de IA open source, diseño UI IA, vídeo IA, juegos IA',
+  ],
+  'pt-BR': [
+    'Suíte criativa de IA open source',
+    'Suíte criativa de IA',
+    '. Crie designs de UI, vídeos editáveis, jogos jogáveis, imagens e áudio em um só workspace.',
+    'pt_BR',
+    'OpenDesign, suíte criativa de IA open source, design UI IA, vídeo IA, jogos IA',
+  ],
+  it: [
+    'Suite creativa IA open source',
+    'Suite creativa IA',
+    '. Crea interfacce UI, video modificabili, giochi giocabili, immagini e audio in un unico workspace.',
+    'it_IT',
+    'OpenDesign, suite creativa IA open source, design UI IA, video IA, giochi IA',
+  ],
+  tr: [
+    'Açık kaynaklı AI yaratıcı paketi',
+    'AI yaratıcı paketi',
+    '. Tek çalışma alanında UI tasarımları, düzenlenebilir videolar, oynanabilir oyunlar, görseller ve sesler üretin.',
+    'tr_TR',
+    'OpenDesign, açık kaynaklı AI yaratıcı paketi, AI tasarım, AI video, AI oyun',
+  ],
 };
 
-// Reuse the public README hero unchanged. Its immutable URL and attribution are
-// recorded in repository-media.json and docs/readme/ASSETS.md.
+// Shared OpenDesign creative suite Open Graph / Twitter artwork (aligned with od-landing PR #777).
 export const socialImage = Object.freeze({
-  url: 'https://releases.open-design.ai/open-motion/media/sha256/730e1d6235820d39ba8adde42810d1165377992136a3b20290ad5d504abb527b.jpg',
-  width: 1586, height: 992, type: 'image/jpeg',
-  alt: 'OpenMotion video recreation: a reference beside its remake, with the editable Studio timeline below.',
+  url: 'https://r.open-design.ai/files/5c295d283b05b17f6e6ae90bd82c71a08673cf5c178151a4f93c9c43cb0bc987',
+  width: 2000, height: 1050, type: 'image/jpeg',
+  alt: 'OpenDesign — Your Open-Source AI Creative Suite',
 });
 
-export function pageMetadata(locale = 'zh-CN', cloudDiskless = false) {
-  const [ossIntro, cloudIntro, details, ogLocale] = copy[locale] ?? copy.en;
-  const description = (cloudDiskless ? cloudIntro : ossIntro) + details;
+export function pageMetadata(locale = 'zh-CN', cloudDiskless = false, pathname = '/') {
+  const [ossIntro, cloudIntro, details, ogLocale, rootKeywords] = copy[locale] ?? copy.en;
+  const routeKey = resolveStudioRouteKey(pathname);
+  const routeEntry = routeKey !== '/' ? (studioRouteMetadata[routeKey]?.[locale] ?? studioRouteMetadata[routeKey]?.en) : undefined;
+
+  const description = routeEntry ? routeEntry[1] : (cloudDiskless ? cloudIntro : ossIntro) + details;
+  const keywords = routeEntry ? routeEntry[2] : rootKeywords;
   const tagline = cloudDiskless ? cloudIntro : brand.website.tagline;
-  const title = `${brand.website.name} — ${tagline}`;
-  const shareTitle = `${brand.website.name} — Create with your AI agent`;
+  const title = routeEntry ? routeEntry[0] : `${brand.website.name} — ${tagline}`;
+  const shareTitle = routeEntry ? routeEntry[0] : title;
+
   return {
     title,
-    name: { description, 'application-name': brand.website.name, 'apple-mobile-web-app-title': brand.website.name,
-      robots: 'noindex, nofollow', 'color-scheme': 'light dark',
-      'twitter:card': 'summary_large_image', 'twitter:title': shareTitle, 'twitter:description': description,
-      'twitter:image': socialImage.url, 'twitter:image:alt': socialImage.alt },
-    property: { 'og:type': 'website', 'og:site_name': brand.website.name, 'og:title': shareTitle,
-      'og:description': description, 'og:locale': ogLocale, 'og:image': socialImage.url,
-      'og:image:secure_url': socialImage.url, 'og:image:type': socialImage.type,
-      'og:image:width': String(socialImage.width), 'og:image:height': String(socialImage.height), 'og:image:alt': socialImage.alt },
+    name: {
+      description,
+      keywords,
+      'application-name': brand.website.name,
+      'apple-mobile-web-app-title': brand.website.name,
+      robots: 'noindex, nofollow',
+      'color-scheme': 'light dark',
+      'twitter:card': 'summary_large_image',
+      'twitter:title': shareTitle,
+      'twitter:description': description,
+      'twitter:image': socialImage.url,
+      'twitter:image:alt': socialImage.alt,
+    },
+    property: {
+      'og:type': 'website',
+      'og:site_name': brand.website.name,
+      'og:title': shareTitle,
+      'og:description': description,
+      'og:locale': ogLocale,
+      'og:image': socialImage.url,
+      'og:image:secure_url': socialImage.url,
+      'og:image:type': socialImage.type,
+      'og:image:width': String(socialImage.width),
+      'og:image:height': String(socialImage.height),
+      'og:image:alt': socialImage.alt,
+    },
   };
 }
 
@@ -59,16 +151,19 @@ export function matchStudioLocale(preferred) {
   return undefined;
 }
 
-export function injectCloudPageMetadata(html, locale = 'en') {
-  const meta = pageMetadata(locale, true);
+export function injectCloudPageMetadata(html, locale = 'en', pathname = '/') {
+  const meta = pageMetadata(locale, true, pathname);
   return html
     .replace(/(<html\b[^>]*\blang=")[^"]*"/, `$1${escape(locale)}"`)
     .replace(/(<meta property="og:locale" content=")[^"]*"/, `$1${meta.property['og:locale']}"`)
     .replace(
-      /<title>[^<]*<\/title>|(<meta (?:name|property)="(?:description|og:description|twitter:description)" content=")[^"]*(")/g,
-      (_match, prefix, suffix) => prefix
-        ? `${prefix}${escape(meta.name.description)}${suffix}`
-        : `<title>${escape(meta.title)}</title>`,
+      /<title>[^<]*<\/title>|(<meta (?:name|property)="(description|keywords|og:title|og:description|twitter:title|twitter:description)" content=")[^"]*(")/g,
+      (_match, prefix, key, suffix) => {
+        if (!prefix) return `<title>${escape(meta.title)}</title>`;
+        if (key === 'keywords') return `${prefix}${escape(meta.name.keywords)}${suffix}`;
+        if (key === 'og:title' || key === 'twitter:title') return `${prefix}${escape(meta.property['og:title'])}${suffix}`;
+        return `${prefix}${escape(meta.name.description)}${suffix}`;
+      },
     );
 }
 

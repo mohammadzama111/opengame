@@ -1,5 +1,5 @@
 import { mergedStudioPath, specialtyStudios } from '../../../shared/merged-studio-path';
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Outlet,
   useLocation,
@@ -205,6 +205,9 @@ function ShellSlot() {
     // Replace direct bookmarks so Back cannot bounce between the alias and the shell.
     if (target && target !== studioPathname() + location.search + location.hash) location.replace(publicUrl(target));
   }, [target]);
+  useEffect(() => {
+    window.dispatchEvent(new Event('od:route-change'));
+  }, [route.pathname]);
   if (target) return null;
   return (
     <>

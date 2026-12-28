@@ -150,21 +150,27 @@ export function I18nProvider({ children, initialLocale, initialRouteLocale }: {
   }, [locale]);
 
   useEffect(() => {
-    document.documentElement.lang = locale;
-    syncDesktopLocale(locale);
-    const metadata = pageMetadata(locale, cloudDiskless);
-    document.title = metadata.title;
-    for (const attribute of ['name', 'property'] as const) {
-      for (const [key, value] of Object.entries(metadata[attribute])) {
-        let element = document.head.querySelector<HTMLMetaElement>(`meta[${attribute}="${key}"]`);
-        if (!element) {
-          element = document.createElement('meta');
-          element.setAttribute(attribute, key);
-          document.head.append(element);
+    const syncMetadata = () => {
+      document.documentElement.lang = locale;
+      syncDesktopLocale(locale);
+      const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+      const metadata = pageMetadata(locale, cloudDiskless, pathname);
+      document.title = metadata.title;
+      for (const attribute of ['name', 'property'] as const) {
+        for (const [key, value] of Object.entries(metadata[attribute])) {
+          let element = document.head.querySelector<HTMLMetaElement>(`meta[${attribute}="${key}"]`);
+          if (!element) {
+            element = document.createElement('meta');
+            element.setAttribute(attribute, key);
+            document.head.append(element);
+          }
+          element.content = value;
         }
-        element.content = value;
       }
-    }
+    };
+    syncMetadata();
+    window.addEventListener('popstate', syncMetadata);
+    window.addEventListener('od:route-change', syncMetadata);
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== localStorage) return;
       if (event.key === LOCALE_STORAGE_KEY || event.key === null) {
@@ -184,7 +190,11 @@ export function I18nProvider({ children, initialLocale, initialRouteLocale }: {
       }
     };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('popstate', syncMetadata);
+      window.removeEventListener('od:route-change', syncMetadata);
+      window.removeEventListener('storage', onStorage);
+    };
   }, [locale, applyLocale, cloudDiskless]);
 
   const value = useMemo(() => ({ ...languageTools(locale), localeExplicit, setLocale, setRouteLocale, clearRouteLocale }),
