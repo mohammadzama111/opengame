@@ -399,7 +399,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: var(--motion-space-2);
+  align-self: flex-start;
+  margin-top: var(--motion-space-8);
 }
 
 .om-pa-msg-stage[data-role='user'] {

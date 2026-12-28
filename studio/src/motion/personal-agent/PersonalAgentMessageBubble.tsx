@@ -174,7 +174,7 @@ export function PersonalAgentMessageBubble({
       <div className="om-pa-msg-stage" data-role={msg.role}>
         {!isUser && (
           <span className="om-pa-msg-avatar-slot" aria-hidden="true">
-            {!groupedNext && <OdiMiniIcon size={24} />}
+            {!groupedPrev && <OdiMiniIcon size={24} />}
           </span>
         )}
         <div className="om-pa-msg-bubble-wrap" data-role={msg.role}>

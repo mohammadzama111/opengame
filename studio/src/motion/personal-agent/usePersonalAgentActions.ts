@@ -613,8 +613,10 @@ export function usePersonalAgentActions({
       );
       setState(normalizeSnapshot(next, t));
       showToast(t('Memory removed'), 'info');
+      return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('Could not remove note.'), 'error');
+      return false;
     }
   };
 

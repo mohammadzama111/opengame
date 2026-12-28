@@ -147,7 +147,7 @@ export function PersonalAgentDrawerActivityTab({
       const localizedSummary = item.kind === 'schedule'
         ? localizeScheduleLabel(rawSummary, t, matchedPresetSched ?? matchedSched)
         : rawSummary;
-      const summaryText = cleanActivitySummary(localizedSummary);
+      const summaryText = localizedSummary === 'Running in background…' ? '' : cleanActivitySummary(localizedSummary);
       const statusText = t(activityStatusLabel(effectiveStatus));
       return {
         session,
@@ -250,7 +250,7 @@ export function PersonalAgentDrawerActivityTab({
                     <span className="om-pa-activity-head">
                       <span className="om-pa-activity-title">{displayTitle}</span>
                       {isFocused && (
-                        <span className="om-pa-activity-current-tag">{t('Current task')}</span>
+                        <span className="om-badge" data-size="xs" data-tone="agent">{t('Current task')}</span>
                       )}
                       {item.kind === 'schedule' && (
                         <span className="om-pa-activity-kind-hint" aria-hidden="true">
@@ -322,7 +322,7 @@ export function PersonalAgentDrawerActivityTab({
                           trigger={
                             <IconButton
                               size="sm"
-                              className="om-pa-activity-more-btn"
+                              variant="ghost"
                               icon={<RemixIcon name="more-line" size={14} />}
                               aria-label={t('More')}
                             />
@@ -335,9 +335,9 @@ export function PersonalAgentDrawerActivityTab({
                     <div className="om-pa-activity-urgent">
                       {(session?.pendingApprovalCount ?? 0) > 0 && (
                         <Button
-                          variant="plain"
+                          variant="primary"
+                          size="md"
                           type="button"
-                          className="om-pa-action-btn"
                           data-tone="primary"
                           disabled={busy}
                           onClick={() => onSessionAction(item.chatId!, 'approve')}
@@ -347,9 +347,9 @@ export function PersonalAgentDrawerActivityTab({
                       )}
                       {session?.state === 'running' && (
                         <Button
-                          variant="plain"
+                          variant="danger"
+                          size="md"
                           type="button"
-                          className="om-pa-action-btn"
                           data-tone="danger"
                           disabled={busy}
                           onClick={() => onSessionAction(item.chatId!, 'stop')}
