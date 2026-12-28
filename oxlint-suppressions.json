@@ -2749,14 +2749,6 @@
       "count": 7
     }
   },
-  "scripts/merge-published-cleanup.ts": {
-    "od/no-process-env": {
-      "count": 1
-    },
-    "od/no-product-token": {
-      "count": 2
-    }
-  },
   "scripts/migrate-library-to-shelf.ts": {
     "od/no-process-env": {
       "count": 1
