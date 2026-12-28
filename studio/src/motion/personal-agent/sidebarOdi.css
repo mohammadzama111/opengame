@@ -12,7 +12,7 @@
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--motion-space-4);
   line-height: 1;
 }
 
@@ -25,7 +25,8 @@
 }
 
 .om-app-sidebar-odi-status[data-status='ready'] .om-app-sidebar-odi-dot {
-  background: color-mix(in srgb, var(--motion-success) 72%, transparent);
+  background: var(--motion-success);
+  opacity: 0.72;
 }
 
 .om-app-sidebar-odi-status[data-status='running'] .om-app-sidebar-odi-dot {
@@ -51,7 +52,7 @@
 .om-app-sidebar-odi-count {
   min-width: 16px;
   height: 16px;
-  padding: 0 5px;
+  padding: 0 var(--motion-space-5);
   border-radius: var(--motion-radius-pill);
   display: inline-flex;
   align-items: center;
@@ -64,12 +65,12 @@
 
 .om-app-sidebar-odi-status[data-status='waiting'] .om-app-sidebar-odi-count {
   color: var(--motion-warning);
-  background: color-mix(in srgb, var(--motion-warning) 16%, transparent);
+  background: color-mix(in srgb, var(--motion-warning) 15%, transparent);
 }
 
 .om-app-sidebar-odi-status[data-status='running'] .om-app-sidebar-odi-count {
   color: var(--motion-success);
-  background: color-mix(in srgb, var(--motion-success) 16%, transparent);
+  background: color-mix(in srgb, var(--motion-success) 15%, transparent);
 }
 
 .om-app-sidebar-odi-status[data-status='updates'] .om-app-sidebar-odi-count {

@@ -7,9 +7,14 @@
   border: 0;
   border-radius: var(--motion-radius-full);
   /* The face supplies hover feedback. Suppress Studio's button wash but keep the focus ring. */
-  background: transparent !important;
+  background: transparent;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+:root[data-motion-ui][data-motion-studio] #root .om-pa-dot-orb,
+:root[data-motion-ui][data-motion-studio] #root .om-pa-dot-orb:is(:hover, :active, :focus, :focus-visible, [data-highlighted]) {
+  background: transparent;
 }
 
 :root[data-motion-ui][data-motion-studio] .om-pa-dot-orb:focus {

@@ -102,7 +102,7 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  margin-top: 1px;
+  margin-top: var(--motion-space-2);
   border-radius: var(--motion-radius-md);
   background: var(--motion-bg);
   color: var(--motion-muted);
@@ -190,18 +190,18 @@
 .om-pa-attached-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--motion-space-6);
   flex-wrap: wrap;
 }
 
 .om-pa-attached-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--motion-space-5);
   height: 24px;
-  padding: 0 4px 0 8px;
+  padding: 0 var(--motion-space-4) 0 var(--motion-space-8);
   border-radius: var(--motion-radius-pill);
-  background: color-mix(in srgb, var(--motion-accent) 13%, var(--motion-panel));
+  background: color-mix(in srgb, var(--motion-accent) 12%, var(--motion-panel));
   color: var(--motion-text);
   font-size: var(--motion-text-sm);
   font-weight: var(--motion-weight-medium);
@@ -217,7 +217,7 @@
 :root[data-motion-ui][data-motion-studio] .om-pa-attached-action {
   height: 18px;
   min-height: 18px;
-  padding: 0 6px;
+  padding: 0 var(--motion-space-6);
   border: 0;
   border-radius: var(--motion-radius-pill);
   background: color-mix(in srgb, var(--motion-text) 10%, transparent);
@@ -229,7 +229,7 @@
 }
 
 :root[data-motion-ui][data-motion-studio] .om-pa-attached-action:hover {
-  background: color-mix(in srgb, var(--motion-text) 16%, transparent);
+  background: color-mix(in srgb, var(--motion-text) 15%, transparent);
 }
 
 :root[data-motion-ui][data-motion-studio] .om-pa-attached-close {
@@ -288,11 +288,11 @@
 .om-pa-composer {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--motion-space-6);
   width: 100%;
-  padding: 10px 12px 9px 15px;
+  padding: var(--motion-space-10) var(--motion-space-12) var(--motion-space-10) var(--motion-space-16);
   border: 1px solid var(--motion-border-subtle);
-  border-radius: 22px;
+  border-radius: var(--motion-radius-step-20);
   background: var(--design-card);
   box-shadow: var(--motion-shadow-md);
   box-sizing: border-box;
@@ -344,7 +344,7 @@
 .om-pa-composer-left {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--motion-space-4);
   flex: 1 1 auto;
   min-width: 0;
   overflow-x: auto;
@@ -358,13 +358,13 @@
 :root[data-motion-ui][data-motion-studio] .om-pa-composer-action-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--motion-space-6);
   height: var(--motion-control);
   min-height: var(--motion-control);
-  padding: 0 11px;
+  padding: 0 var(--motion-space-12);
   border: 0;
   border-radius: var(--motion-radius-pill);
-  background: color-mix(in srgb, var(--motion-text) 5%, transparent);
+  background: color-mix(in srgb, var(--motion-text) 8%, transparent);
   color: var(--motion-text);
   font-size: var(--motion-text-sm);
   font-weight: var(--motion-weight-medium);
@@ -381,10 +381,10 @@
 :root[data-motion-ui][data-motion-studio] .om-pa-composer-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--motion-space-5);
   height: var(--motion-control);
   min-height: var(--motion-control);
-  padding: 0 10px;
+  padding: 0 var(--motion-space-10);
   border: 0;
   border-radius: var(--motion-radius-pill);
   background: transparent;
@@ -416,9 +416,9 @@
   justify-content: center;
   min-width: 16px;
   height: 16px;
-  padding: 0 4px;
+  padding: 0 var(--motion-space-4);
   border-radius: var(--motion-radius-full);
-  background: color-mix(in srgb, var(--motion-accent) 18%, transparent);
+  background: color-mix(in srgb, var(--motion-accent) 20%, transparent);
   color: var(--motion-accent);
   font-size: var(--motion-text-step-10);
   font-weight: var(--motion-weight-semibold);
@@ -458,14 +458,14 @@
 .om-pa-ch-popover {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--motion-space-2);
   width: 256px;
-  padding: 6px;
+  padding: var(--motion-space-6);
   box-sizing: border-box;
 }
 
 .om-pa-ch-popover-title {
-  padding: 6px 8px 4px;
+  padding: var(--motion-space-6) var(--motion-space-8) var(--motion-space-4);
   font-size: var(--motion-text-xs);
   font-weight: var(--motion-weight-semibold);
   color: var(--motion-text);
@@ -475,13 +475,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--motion-space-10);
   width: 100%;
   height: 34px;
   min-height: 34px;
-  padding: 0 8px;
+  padding: 0 var(--motion-space-8);
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--motion-radius-md);
   background: transparent;
   color: var(--motion-text);
   font-size: var(--motion-text-md);
@@ -498,14 +498,14 @@
 .om-pa-ch-row-lead {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--motion-space-8);
   min-width: 0;
 }
 
 .om-pa-ch-row-meta {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--motion-space-5);
   font-size: var(--motion-text-xs);
   color: var(--motion-muted);
   white-space: nowrap;
@@ -517,8 +517,8 @@
 }
 
 .om-pa-ch-popover-foot {
-  margin-top: 4px;
-  padding-top: 4px;
+  margin-top: var(--motion-space-4);
+  padding-top: var(--motion-space-4);
   border-top: 1px solid var(--motion-border-subtle);
 }
 
@@ -529,9 +529,9 @@
   width: 100%;
   height: 32px;
   min-height: 32px;
-  padding: 0 8px;
+  padding: 0 var(--motion-space-8);
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--motion-radius-md);
   background: transparent;
   color: var(--motion-text);
   font-size: var(--motion-text-sm);
@@ -591,7 +591,7 @@
 }
 
 .om-pa-drawer-resizer[data-resizing='true'] {
-  background: color-mix(in srgb, var(--motion-text) 32%, transparent);
+  background: var(--motion-border-strong);
 }
 
 .om-pa-drawer-resizer:focus-visible {
@@ -606,7 +606,7 @@
   align-items: center;
   justify-content: center;
   padding: var(--motion-space-32);
-  background: color-mix(in srgb, var(--motion-bg) 72%, transparent);
+  background: var(--motion-scrim);
   backdrop-filter: blur(6px);
   box-sizing: border-box;
 }
@@ -659,7 +659,7 @@
 .om-pa-drawer-tabs-rail {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--motion-space-4);
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -667,8 +667,8 @@
 .om-pa-drawer-tabs-shell {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 2px;
-  border-radius: 12px;
+  padding: var(--motion-space-2);
+  border-radius: var(--motion-radius-lg);
   background: var(--motion-inset);
   overflow: hidden;
 }
@@ -681,8 +681,8 @@
   overflow-x: auto;
   scrollbar-width: none;
   scroll-behavior: smooth;
-  gap: 2px;
-  padding: 1px;
+  gap: var(--motion-space-2);
+  padding: var(--motion-space-2);
   min-width: 0;
   outline: none;
 }
@@ -736,9 +736,9 @@
   min-width: 0;
   height: 28px;
   min-height: 28px;
-  padding: 0 8px;
+  padding: 0 var(--motion-space-8);
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--motion-radius-md);
   background: transparent;
   color: var(--motion-muted);
   font-size: var(--motion-text-sm);
@@ -751,7 +751,7 @@
 }
 
 :root[data-motion-ui][data-motion-studio] .om-pa-drawer-tab:hover:not([data-active='true']) {
-  background: color-mix(in srgb, var(--motion-text) 6%, transparent);
+  background: color-mix(in srgb, var(--motion-text) 8%, transparent);
   color: var(--motion-text);
 }
 
@@ -764,33 +764,33 @@
 
 @container pa-drawer (max-width: 360px) {
   .om-pa-drawer-header {
-    padding: 16px 14px 12px;
-    gap: 12px;
+    padding: var(--motion-space-16) var(--motion-space-14) var(--motion-space-12);
+    gap: var(--motion-space-12);
   }
 
   .om-pa-drawer-body {
-    padding: 14px 14px 20px;
+    padding: var(--motion-space-14) var(--motion-space-14) var(--motion-space-20);
   }
 
   :root[data-motion-ui][data-motion-studio] .om-pa-drawer-tab {
-    padding: 0 6px;
+    padding: 0 var(--motion-space-6);
     font-size: var(--motion-text-xs);
   }
 
   .om-pa-activity-main {
-    padding: 9px 10px;
-    gap: 10px;
+    padding: var(--motion-space-10);
+    gap: var(--motion-space-10);
   }
 
   .om-pa-activity-files,
   .om-pa-activity-urgent {
-    padding: 0 10px 10px 46px;
+    padding: 0 var(--motion-space-10) var(--motion-space-10) calc(var(--motion-space-44) + var(--motion-space-2));
   }
 
   .om-pa-drawer-card,
   .om-pa-memory-form,
   .om-pa-setting-card {
-    padding: 12px;
+    padding: var(--motion-space-12);
   }
 }
 
@@ -804,21 +804,21 @@
 .om-pa-day-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--motion-space-6);
 }
 
 .om-pa-day-heading {
   font-size: var(--motion-text-xs);
   font-weight: var(--motion-weight-semibold);
   color: var(--motion-muted);
-  padding: 2px 4px;
+  padding: var(--motion-space-2) var(--motion-space-4);
 }
 
 .om-pa-activity-row {
   display: flex;
   flex-direction: column;
   width: 100%;
-  border-radius: 12px;
+  border-radius: var(--motion-radius-lg);
   background: transparent;
   overflow: hidden;
   flex-shrink: 0;
@@ -847,14 +847,14 @@
 :root[data-motion-ui][data-motion-studio] .om-pa-activity-main {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--motion-space-12);
   flex: 1 1 auto;
   min-width: 0;
   height: auto;
   min-height: 0;
-  padding: 10px 12px;
+  padding: var(--motion-space-10) var(--motion-space-12);
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--motion-radius-lg);
   background: transparent;
   color: inherit;
   text-align: left;
@@ -870,7 +870,7 @@
 .om-pa-activity-more {
   display: inline-flex;
   align-items: center;
-  padding: 8px 8px 0 0;
+  padding: var(--motion-space-8) var(--motion-space-8) 0 0;
   flex-shrink: 0;
   opacity: 0;
   transition: opacity var(--motion-duration-fast) var(--motion-ease-out);
@@ -888,7 +888,7 @@
   min-width: 26px;
   min-height: 26px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--motion-radius-md);
   background: transparent;
   color: var(--motion-muted);
   cursor: pointer;
@@ -901,7 +901,7 @@
 }
 
 .om-pa-activity-current-tag {
-  padding: 1px 6px;
+  padding: var(--motion-space-2) var(--motion-space-6);
   border-radius: var(--motion-radius-pill);
   background: color-mix(in srgb, var(--motion-accent) 14%, transparent);
   color: var(--motion-accent);
@@ -920,8 +920,8 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 0 12px 10px 58px;
+  gap: var(--motion-space-6);
+  padding: 0 var(--motion-space-12) var(--motion-space-10) calc(var(--motion-space-56) + var(--motion-space-2));
 }
 
 :root[data-motion-ui][data-motion-studio] .om-pa-activity-main:is(:hover, :active, :focus-visible) {
@@ -939,8 +939,8 @@
   justify-content: center;
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--motion-accent) 13%, var(--motion-inset));
+  border-radius: var(--motion-radius-step-10);
+  background: color-mix(in srgb, var(--motion-accent) 12%, var(--motion-inset));
   color: var(--motion-accent);
   flex-shrink: 0;
   transition: background var(--motion-duration-fast) var(--motion-ease-out);
@@ -948,33 +948,33 @@
 
 .om-pa-activity-row[data-clickable='true']:hover .om-pa-activity-icon,
 .om-pa-activity-row[data-focused='true'] .om-pa-activity-icon {
-  background: color-mix(in srgb, var(--motion-accent) 16%, var(--motion-panel));
+  background: color-mix(in srgb, var(--motion-accent) 15%, var(--motion-panel));
 }
 
 .om-pa-activity-icon[data-kind='session'] {
-  background: color-mix(in srgb, var(--motion-creative-image) 13%, var(--motion-inset));
+  background: color-mix(in srgb, var(--motion-creative-image) 12%, var(--motion-inset));
   color: var(--motion-creative-image);
 }
 
 .om-pa-activity-icon[data-kind='memory'] {
-  background: color-mix(in srgb, var(--motion-creative-agent) 13%, var(--motion-inset));
+  background: color-mix(in srgb, var(--motion-creative-agent) 12%, var(--motion-inset));
   color: var(--motion-creative-agent);
 }
 
 .om-pa-activity-icon[data-kind='publish'] {
-  background: color-mix(in srgb, var(--motion-success) 13%, var(--motion-inset));
+  background: color-mix(in srgb, var(--motion-success) 12%, var(--motion-inset));
   color: var(--motion-success);
 }
 
 .om-pa-activity-icon[data-kind='schedule'] {
-  background: color-mix(in srgb, var(--motion-warning) 13%, var(--motion-inset));
+  background: color-mix(in srgb, var(--motion-warning) 12%, var(--motion-inset));
   color: var(--motion-warning);
 }
 
 .om-pa-activity-copy {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--motion-space-4);
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -982,7 +982,7 @@
 .om-pa-activity-head {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: var(--motion-space-6);
   min-width: 0;
 }
 
@@ -1005,14 +1005,14 @@
   align-items: center;
   color: var(--motion-muted);
   flex-shrink: 0;
-  margin-top: 2px;
+  margin-top: var(--motion-space-2);
 }
 
 .om-pa-activity-meta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: var(--motion-space-5);
   font-size: var(--motion-text-xs);
   line-height: 1.35;
   color: var(--motion-muted);
@@ -1038,7 +1038,7 @@
 }
 
 .om-pa-activity-summary {
-  margin-top: 2px;
+  margin-top: var(--motion-space-2);
   font-size: var(--motion-text-sm);
   line-height: 1.5;
   color: var(--motion-muted);
@@ -1052,22 +1052,22 @@
 .om-pa-activity-files {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 0 12px 10px 58px;
+  gap: var(--motion-space-6);
+  padding: 0 var(--motion-space-12) var(--motion-space-10) calc(var(--motion-space-56) + var(--motion-space-2));
 }
 
 :root[data-motion-ui][data-motion-studio] .om-pa-activity-file-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--motion-space-5);
   max-width: 100%;
   min-width: 0;
   height: 24px;
   min-height: 24px;
-  padding: 0 9px;
+  padding: 0 var(--motion-space-10);
   border: 0;
   border-radius: var(--motion-radius-pill);
-  background: color-mix(in srgb, var(--motion-text) 6%, transparent);
+  background: color-mix(in srgb, var(--motion-text) 8%, transparent);
   color: var(--motion-text);
   font-size: var(--motion-text-xs);
   font-weight: var(--motion-weight-medium);
@@ -1077,7 +1077,7 @@
 }
 
 :root[data-motion-ui][data-motion-studio] .om-pa-activity-file-chip:hover {
-  background: color-mix(in srgb, var(--motion-text) 11%, transparent);
+  background: color-mix(in srgb, var(--motion-text) 12%, transparent);
 }
 
 .om-pa-activity-file-icon {

@@ -11,8 +11,8 @@
   box-sizing: border-box;
   width: max-content;
   max-width: min(640px, calc(100% - 32px));
-  padding: 9px 12px 9px 14px;
-  border: 1px solid color-mix(in srgb, var(--motion-danger) 42%, var(--motion-border));
+  padding: var(--motion-space-10) var(--motion-space-12) var(--motion-space-10) var(--motion-space-14);
+  border: 1px solid color-mix(in srgb, var(--motion-danger) 20%, var(--motion-border));
   border-radius: var(--motion-radius-full);
   background: var(--motion-floating-surface);
   color: var(--motion-strong);
@@ -21,15 +21,15 @@
   animation: om-auth-toast-in 180ms var(--motion-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 .om-auth-recovery-banner[data-kind="auth_unavailable"] {
-  border-color: color-mix(in srgb, var(--motion-warning) 44%, var(--motion-border));
+  border-color: color-mix(in srgb, var(--motion-warning) 20%, var(--motion-border));
 }
 .om-auth-recovery-banner[data-kind="pending_draft"] {
-  border-color: color-mix(in srgb, var(--motion-accent) 42%, var(--motion-border));
+  border-color: color-mix(in srgb, var(--motion-accent) 20%, var(--motion-border));
 }
 .om-auth-recovery-lead {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--motion-space-10);
   min-width: 0;
 }
 .om-auth-recovery-badge {
