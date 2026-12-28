@@ -49,34 +49,9 @@
   animation: om-app-collapsed-bar-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .om-app-sidebar-slot,
-  .om-app-sidebar-slot > .om-app-sidebar,
-  .om-app-sidebar-hover-pill,
-  .om-app-sidebar-hover-icon > [data-variant='line'],
-  .om-app-sidebar-hover-icon > [data-variant='fill'],
-  .om-app-sidebar-item-icon {
-    transition: none;
-  }
-  .om-app-sidebar-drawer,
-  .om-app-collapsed-bar {
-    animation: none;
-  }
-  .om-app-sidebar-hover-pill {
-    display: none;
-  }
-}
-
-/* Sliding hover-glide highlight pill across sidebar navigation & task rows */
 .om-app-sidebar {
   position: relative;
   isolation: isolate;
-}
-
-.om-app-sidebar-primary,
-.om-app-sidebar-scroll {
-  position: relative;
-  z-index: 1;
 }
 
 .om-app-sidebar-head,
@@ -88,52 +63,298 @@
   background: inherit;
 }
 
-.om-app-sidebar-hover-pill {
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: 0;
-  pointer-events: none;
-  border-radius: var(--motion-radius-md);
-  background: var(--om-sidebar-row-hover-bg);
-  opacity: 0;
-  will-change: transform, width, height, opacity;
-  transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+/* Motionimo-style pure-CSS multi-part SVG hover micro-animations for workspace sidebar icons */
+.om-sidebar-anim-icon {
+  overflow: visible;
+  transform-origin: 50% 50%;
 }
 
-.om-app-sidebar[data-workspace-only='true'] .om-app-sidebar-hover-pill {
-  border-radius: var(--motion-radius-xl);
+.om-sidebar-anim-icon * {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
 }
 
-.om-app-sidebar-hover-pill[data-visible='true'] {
-  opacity: 1;
+.om-app-sidebar-item:hover .om-sidebar-anim-icon,
+.om-app-sidebar-item:hover .om-sidebar-anim-icon * {
+  animation-duration: 0.62s;
+  animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+  animation-fill-mode: none;
 }
 
-.om-app-sidebar-hover-pill[data-on-active='true'] {
-  opacity: 0;
+.om-app-sidebar-item:hover .om-ic-create .om-ic-star {
+  transform-origin: 12px 12px;
+  animation-name: om-ic-star-bloom;
 }
 
-.om-app-sidebar-hover-pill[data-instant='true'] {
-  transition: none;
+.om-app-sidebar-item:hover .om-ic-create .om-ic-frame,
+.om-app-sidebar-item:hover .om-ic-video {
+  transform-origin: 12px 12px;
+  animation-name: om-ic-frame-tap;
 }
 
-@media (hover: none) {
-  .om-app-sidebar-hover-pill {
-    display: none;
+.om-app-sidebar-item:hover .om-ic-explore {
+  animation-name: om-ic-globe-tilt;
+  animation-timing-function: ease-in-out;
+}
+
+.om-app-sidebar-item:hover .om-ic-explore .om-ic-meridian {
+  transform-origin: 12px 12px;
+  animation-name: om-ic-meridian-spin;
+  animation-timing-function: ease-in-out;
+}
+
+.om-app-sidebar-item:hover .om-ic-assets .om-ic-folder-front {
+  transform-origin: 12px 19.5px;
+  animation-name: om-ic-folder-open;
+  animation-timing-function: ease-in-out;
+}
+
+.om-app-sidebar-item:hover .om-ic-mcp .om-ic-plug-head {
+  transform-origin: 12px 10px;
+  animation-name: om-ic-plug-push;
+}
+
+.om-app-sidebar-item:hover .om-ic-mcp .om-ic-cord {
+  stroke-dasharray: 28 28;
+  animation-name: om-ic-cord-pulse;
+  animation-duration: 0.78s;
+  animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+.om-app-sidebar-item:hover .om-ic-game {
+  animation-name: om-ic-gamepad-rock;
+  animation-timing-function: ease-in-out;
+}
+
+.om-app-sidebar-item:hover .om-ic-game .om-ic-dpad {
+  transform-origin: 8.8px 12px;
+  animation-name: om-ic-btn-tap;
+}
+
+.om-app-sidebar-item:hover .om-ic-game .om-ic-ab-1 {
+  transform-origin: 15px 11px;
+  animation-name: om-ic-btn-pop;
+  animation-delay: 60ms;
+}
+
+.om-app-sidebar-item:hover .om-ic-game .om-ic-ab-2 {
+  transform-origin: 17.4px 13.2px;
+  animation-name: om-ic-btn-pop;
+  animation-delay: 130ms;
+}
+
+.om-app-sidebar-item:hover .om-ic-marketing {
+  transform-origin: 12px 5px;
+  animation-name: om-ic-bag-swing;
+  animation-duration: 0.78s;
+  animation-timing-function: ease-in-out;
+}
+
+.om-app-sidebar-item:hover .om-ic-marketing .om-ic-smile {
+  transform-origin: 12px 10.5px;
+  animation-name: om-ic-smile-bounce;
+}
+
+.om-app-sidebar-item:hover .om-ic-motion .om-ic-motion-star {
+  transform-origin: 18px 6.2px;
+  animation-name: om-ic-spark-twinkle;
+}
+
+.om-app-sidebar-item:hover .om-ic-motion .om-ic-motion-ticks {
+  animation-name: om-ic-film-scroll;
+  animation-timing-function: cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.om-app-sidebar-item:hover .om-ic-design .om-ic-pencil {
+  transform-origin: 5.5px 18.5px;
+  animation-name: om-ic-pencil-write;
+  animation-timing-function: ease-in-out;
+}
+
+.om-app-sidebar-item:hover .om-ic-design .om-ic-baseline {
+  transform-origin: 12.5px 19.5px;
+  animation-name: om-ic-baseline-draw;
+  animation-timing-function: ease-in-out;
+}
+
+.om-app-sidebar-item:hover .om-ic-drama .om-ic-clap-top {
+  transform-origin: 3.5px 11px;
+  animation-name: om-ic-clap;
+  animation-timing-function: ease-in-out;
+}
+
+.om-app-sidebar-item:hover .om-ic-image .om-ic-sun {
+  transform-origin: 9px 9px;
+  animation-name: om-ic-sun;
+  animation-timing-function: ease-in-out;
+}
+
+.om-app-sidebar-item:hover .om-ic-image .om-ic-hills {
+  animation-name: om-ic-hills;
+  animation-timing-function: ease-in-out;
+}
+
+.om-app-sidebar-item:hover .om-ic-video .om-ic-strip-inner {
+  animation-name: om-ic-video-scroll;
+  animation-timing-function: cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.om-app-sidebar-item:hover .om-ic-audio .om-ic-bar-1 { transform-origin: 4px 12px; animation-name: om-ic-eq-side; animation-delay: 0ms; }
+.om-app-sidebar-item:hover .om-ic-audio .om-ic-bar-2 { transform-origin: 8px 12px; animation-name: om-ic-eq-mid; animation-delay: 55ms; }
+.om-app-sidebar-item:hover .om-ic-audio .om-ic-bar-3 { transform-origin: 12px 12px; animation-name: om-ic-eq-center; animation-delay: 110ms; }
+.om-app-sidebar-item:hover .om-ic-audio .om-ic-bar-4 { transform-origin: 16px 12px; animation-name: om-ic-eq-mid; animation-delay: 165ms; }
+.om-app-sidebar-item:hover .om-ic-audio .om-ic-bar-5 { transform-origin: 20px 12px; animation-name: om-ic-eq-side; animation-delay: 220ms; }
+
+@keyframes om-ic-star-bloom {
+  0% { transform: rotate(0deg) scale(1); }
+  45% { transform: rotate(90deg) scale(1.2); }
+  100% { transform: rotate(90deg) scale(1); }
+}
+
+@keyframes om-ic-frame-tap {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(0.95); }
+}
+
+@keyframes om-ic-globe-tilt {
+  0%, 100% { transform: rotate(0deg); }
+  35% { transform: rotate(-9deg); }
+  72% { transform: rotate(3.5deg); }
+}
+
+@keyframes om-ic-meridian-spin {
+  0%, 100% { transform: scaleX(1); }
+  40% { transform: scaleX(0.35); }
+  75% { transform: scaleX(1.1); }
+}
+
+@keyframes om-ic-folder-open {
+  0%, 100% { transform: scaleY(1); }
+  38% { transform: scaleY(0.86); }
+  72% { transform: scaleY(1.03); }
+}
+
+@keyframes om-ic-plug-push {
+  0%, 100% { transform: translateY(0px); }
+  38% { transform: translateY(1.5px); }
+  72% { transform: translateY(-0.3px); }
+}
+
+@keyframes om-ic-cord-pulse {
+  0% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: -56; }
+}
+
+@keyframes om-ic-gamepad-rock {
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-8.5deg); }
+  65% { transform: rotate(4.5deg); }
+}
+
+@keyframes om-ic-btn-tap {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(0.78); }
+}
+
+@keyframes om-ic-btn-pop {
+  0%, 100% { transform: scale(1); }
+  45% { transform: scale(1.4); }
+}
+
+@keyframes om-ic-bag-swing {
+  0% { transform: rotate(0deg); }
+  22% { transform: rotate(-10deg); }
+  48% { transform: rotate(6.5deg); }
+  72% { transform: rotate(-2.5deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes om-ic-smile-bounce {
+  0%, 100% { transform: translateY(0px); }
+  40% { transform: translateY(-1.1px); }
+}
+
+@keyframes om-ic-spark-twinkle {
+  0% { transform: rotate(0deg) scale(1); }
+  45% { transform: rotate(90deg) scale(1.26); }
+  100% { transform: rotate(90deg) scale(1); }
+}
+
+@keyframes om-ic-film-scroll {
+  0% { transform: translateY(0px); }
+  100% { transform: translateY(-5px); }
+}
+
+@keyframes om-ic-pencil-write {
+  0%, 100% { transform: rotate(0deg) translate(0px, 0px); }
+  32% { transform: rotate(-11deg) translate(0.8px, -0.8px); }
+  64% { transform: rotate(4deg) translate(1.4px, 0px); }
+}
+
+@keyframes om-ic-baseline-draw {
+  0%, 100% { transform: scaleX(1); }
+  36% { transform: scaleX(0.68); }
+  72% { transform: scaleX(1.08); }
+}
+
+@keyframes om-ic-clap {
+  0% { transform: rotate(0deg); }
+  35% { animation-timing-function: cubic-bezier(0.6, 0, 1, 1); transform: rotate(-19deg); }
+  56% { animation-timing-function: ease-out; transform: rotate(2deg); }
+  74% { transform: rotate(-3.5deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes om-ic-sun {
+  0% { transform: translateY(0px) scale(1); }
+  38% { transform: translateY(-2px) scale(1.22); }
+  68% { transform: translateY(0.4px) scale(0.95); }
+  100% { transform: translateY(0px) scale(1); }
+}
+
+@keyframes om-ic-hills {
+  0%, 100% { transform: translateY(0px); }
+  38% { transform: translateY(1.3px); }
+  70% { transform: translateY(-0.3px); }
+}
+
+@keyframes om-ic-video-scroll {
+  0% { transform: translateY(0px); }
+  100% { transform: translateY(-6px); }
+}
+
+@keyframes om-ic-eq-side {
+  0%, 100% { transform: scaleY(1); }
+  40% { transform: scaleY(1.5); }
+  72% { transform: scaleY(0.72); }
+}
+
+@keyframes om-ic-eq-mid {
+  0%, 100% { transform: scaleY(1); }
+  40% { transform: scaleY(1.3); }
+  72% { transform: scaleY(0.76); }
+}
+
+@keyframes om-ic-eq-center {
+  0%, 100% { transform: scaleY(1); }
+  40% { transform: scaleY(1.18); }
+  72% { transform: scaleY(0.8); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .om-app-sidebar-slot,
+  .om-app-sidebar-slot > .om-app-sidebar,
+  .om-app-sidebar-hover-icon > [data-variant='line'],
+  .om-app-sidebar-hover-icon > [data-variant='fill'],
+  .om-app-sidebar-item-icon {
+    transition: none;
   }
-}
-
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  :root[data-motion-ui][data-motion-studio] .om-app-sidebar[data-hover-pill='true'] :is(
-    .om-app-sidebar-item:not(.om-app-sidebar-external):not(.om-app-sidebar-split-main):not([data-active='true']),
-    .om-app-sidebar-split:not([data-active='true']):not([data-open='true']),
-    .om-sa-chat-row:not([data-active]):not([data-active='true']):not(:has(> .om-sa-chat-more[data-popup-open]))
-  ):hover {
-    background: transparent;
-    background-color: transparent;
+  .om-app-sidebar-drawer,
+  .om-app-collapsed-bar {
+    animation: none;
+  }
+  .om-app-sidebar-item:hover .om-sidebar-anim-icon,
+  .om-app-sidebar-item:hover .om-sidebar-anim-icon * {
+    animation: none !important;
   }
 }
