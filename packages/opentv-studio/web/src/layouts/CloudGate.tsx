@@ -1,8 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
 import { Input } from 'open-design-ui/input';
 import { api, ApiError } from '../api/client';
-import { cloudScope, isCloudGuest, loginPath, requestHostAuth, subscribeWorkspace } from '../api/cloud';
+import { cloudScope, cloudWorkspaceReady, isCloudGuest, loginPath, requestHostAuth, subscribeWorkspace } from '../api/cloud';
 import { fromPublic } from '../../../../../shared/public-base.ts';
 import { isApiMounted } from '../api/transport';
 import { tabStorage } from '../store/preferences';
@@ -17,12 +17,11 @@ function isPrivateGuestRoute(): boolean {
 }
 
 export function CloudGate({ children }: { children: ReactNode }) {
-  const [, setScopeTick] = useState(0);
-  useEffect(() => subscribeWorkspace(() => setScopeTick((n) => n + 1)), []);
-  const scope = cloudScope()!;
+  const scope = useSyncExternalStore(subscribeWorkspace, cloudScope)!;
+  const resolved = useSyncExternalStore(subscribeWorkspace, cloudWorkspaceReady);
   const studioEmbed = isStudioEmbed();
   const t = useI18n();
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState<typeof scope>();
   const [error, setError] = useState(!scope.id && !studioEmbed);
   const [authNeeded, setAuthNeeded] = useState(false);
   const [workspace, setWorkspace] = useState(scope.id);
@@ -31,9 +30,9 @@ export function CloudGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setWorkspace(scope.id);
-    if (!scope.id && !studioEmbed) {
-      setReady(false);
-      setError(true);
+    if (!resolved) {
+      setReady(undefined);
+      setError(!studioEmbed);
       return;
     }
     let current = true;
@@ -54,7 +53,7 @@ export function CloudGate({ children }: { children: ReactNode }) {
         return;
       }
       if (!mounted) tabStorage().removeItem(key);
-      setReady(true);
+      setReady(scope);
     }).catch(reason => {
       if (!current || scope !== cloudScope()) return;
       const isAuthFailure = reason instanceof ApiError && [401, 403].includes(reason.status);
@@ -77,9 +76,9 @@ export function CloudGate({ children }: { children: ReactNode }) {
       setError(true);
     });
     return () => { current = false; };
-  }, [scope, studioEmbed, mounted, attempt]);
+  }, [scope, resolved, studioEmbed, mounted, attempt]);
 
-  if (ready) return children;
+  if (resolved && ready === scope) return children;
   if (!error) return <div aria-busy="true" />;
   return <div className="otv-app">
     <p role="alert">{scope.id || studioEmbed ? t.cloud.unavailable : t.cloud.workspace}</p>

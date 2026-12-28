@@ -93,12 +93,15 @@ test('M0: /motion-api/account/summary & /workspaces/switch sync newly invited AM
   });
 
   let teamActive = true;
+  let incompleteDirectory = false;
+  let teamReadsBeforeOmission = 0;
   const amrIdentity = new AmrIdentityClient({
     apiUrl: 'https://amr.internal.test',
     internalToken: 'internal-secret-token-for-tests',
     fetcher: async (input) => {
       const url = new URL(String(input));
       const requestedWs = url.searchParams.get('workspaceId');
+      const omitTeam = incompleteDirectory && (requestedWs !== 'ws_team_new' || teamReadsBeforeOmission-- <= 0);
       const liveDirectory = [
         {
           workspaceId: 'ws_personal_1',
@@ -107,7 +110,7 @@ test('M0: /motion-api/account/summary & /workspaces/switch sync newly invited AM
           role: 'owner',
           lifecycleState: 'active',
         },
-        ...(teamActive
+        ...(teamActive && !omitTeam
           ? [
               {
                 workspaceId: 'ws_team_new',
@@ -165,7 +168,8 @@ test('M0: /motion-api/account/summary & /workspaces/switch sync newly invited AM
   );
 
   // 1. Summary lazily projects `ws_team_new` and hides `ws_team_removed` without re-login.
-  const summaryRes = await app.request('/motion-api/account/summary?refresh=true', {
+  const summaryPath = '/motion-api/account/summary';
+  const summaryRes = await app.request(summaryPath + '?refresh=true', {
     headers: { Cookie: `${SESSION_COOKIE_NAME}=${session.token}` },
   });
   assert.equal(summaryRes.status, 200);
@@ -241,6 +245,31 @@ test('M0: /motion-api/account/summary & /workspaces/switch sync newly invited AM
   assert.equal(conflictBody.code, 'WORKSPACE_SWITCH_CONFLICT');
   assert.equal(conflictBody.activeWorkspace.id, newTeam.id);
 
+  // A directory response from an old tab must not prune another tab's
+  // current membership or switch its session back to the default.
+  incompleteDirectory = true;
+  const headers = { Cookie: `${SESSION_COOKIE_NAME}=${session.token}` };
+  const stale = await app.request(summaryPath, {
+    headers: { ...headers, 'x-openmotion-workspace-id': personal.workspace.id },
+  });
+  assert.equal(stale.status, 200);
+  assert.ok(await store.findMembership(newTeam.id, personal.user.id));
+  const selected = await store.findActiveSessionByTokenHash(session.tokenHash);
+  assert.equal(selected?.workspaceId, newTeam.id);
+  teamReadsBeforeOmission = 1;
+  const partial = await app.request(summaryPath, { headers });
+  assert.equal(partial.status, 200);
+  const body = await partial.json() as { activeWorkspace: { id: string }; workspaces: { id: string }[] };
+  assert.equal(body.activeWorkspace.id, newTeam.id);
+  assert.deepEqual(body.workspaces.map(w => w.id), [personal.workspace.id]);
+  const incomplete = await app.request(summaryPath + '?refresh=true', { headers });
+  assert.equal(incomplete.status, 403);
+  assert.equal((await store.findActiveSessionByTokenHash(session.tokenHash))?.workspaceId, newTeam.id);
+  incompleteDirectory = false;
+  const refreshed = await app.request(summaryPath, { headers });
+  assert.equal(refreshed.status, 200);
+  assert.equal((await refreshed.json() as { activeWorkspace: { id: string } }).activeWorkspace.id, newTeam.id);
+
   // 4. Now simulate the user being removed from `ws_team_new` in AMR while their session still points to it.
   teamActive = false;
 
@@ -255,7 +284,7 @@ test('M0: /motion-api/account/summary & /workspaces/switch sync newly invited AM
   assert.equal(revokedMutation.status, 404);
 
   // Safe GET requests auto-recover the browser session back to the user's personal workspace.
-  const recoveredSummaryRes = await app.request('/motion-api/account/summary?refresh=true', {
+  const recoveredSummaryRes = await app.request(summaryPath + '?refresh=true', {
     headers: { Cookie: `${SESSION_COOKIE_NAME}=${session.token}` },
   });
   assert.equal(recoveredSummaryRes.status, 200);

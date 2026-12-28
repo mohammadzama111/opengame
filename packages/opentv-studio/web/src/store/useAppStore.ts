@@ -20,7 +20,7 @@ import { createStore, useStore, type StoreApi } from 'zustand';
 import { hasConnectionContent, markConnectionChanges } from './canvasRegeneration';
 import { canvasPersistence, matchesSavedCanvas } from './canvasPersistence';
 import { recoveryFields, type CanvasDraft, type DraftKey } from './canvasDrafts';
-import { rememberCanvasBase } from './canvasBase';
+import { hasUnconfirmedNodes, rememberCanvasBase } from './canvasBase';
 import { canvasSaves as standaloneSaves, createCanvasSaves } from './canvasSaves';
 import {
   isSessionSnapshotStale,
@@ -720,9 +720,31 @@ function makeDefaultNodeData(
   return base;
 }
 
-export function useCanvasSaveStatus() {
-  const saves = useAppStore(state => state.canvasSaves);
-  return useSyncExternalStore(saves.subscribe, saves.status);
+export function canvasSaveStatus(state: AppState, key?: string) {
+  const saves = state.canvasSaves;
+  const status = key ? saves.statusFor(key) : saves.status();
+  const canvas = key ? state.canvases[key] : state.getActiveCanvas();
+  return status === 'synced' && isCloud() && canvas && hasUnconfirmedNodes(canvas) ? 'error' : status;
+}
+
+export function useCanvasSaveStatus(key?: string) {
+  const store = currentStore();
+  // Both the save queue and the visible graph can change independently.
+  useStore(store, state => key ? state.canvases[key] : state.getActiveCanvas());
+  return useSyncExternalStore(store.getState().canvasSaves.subscribe, () => canvasSaveStatus(store.getState(), key));
+}
+
+export async function retryCanvasSave(key?: string) {
+  const state = useAppStore.getState();
+  const canvas = key ? state.canvases[key] : state.getActiveCanvas();
+  const saves = state.canvasSaves;
+  if (isCloud() && canvas && hasUnconfirmedNodes(canvas) &&
+      !saves.hasUnsavedChanges(canvasKey(canvas.projectId, canvas.id))) {
+    // A UI-only edit has no pending write for flush() to retry.
+    await state.saveCanvas(canvas.projectId, canvas.id);
+  }
+  if (key) await saves.flush(key);
+  else await saves.flushAll();
 }
 
 export function confirmCanvasLeave() {

@@ -19,7 +19,7 @@ import {
   type OpenTvTraceCarrier,
 } from '../../metrics.ts';
 import { buildResolvedStitchPlan } from '../../routes/projects/stitch-plan.ts';
-import { resolveNodeOutputAssetId, writeNodeFailure, writeTake, writeTextTake, type BlobInfo, type Media } from './media.ts';
+import { MediaTargetMissing, resolveNodeOutputAssetId, writeNodeFailure, writeTake, writeTextTake, type BlobInfo, type Media } from './media.ts';
 import { orderKey, sanitizeSpokenTtsText, transaction, type Step, type StepModality } from './plan.ts';
 import { confirmedSpecFailure } from './confirmed-spec.ts';
 import { advance, channel, publishJobSnapshots, type StoredPlan, type Ticket, type Transport } from './queue.ts';
@@ -923,7 +923,7 @@ async function finish(
       throw new MediaTransferPersistError(code, transferError);
     }
   }
-  const { code: errCode, message: errMsg } = state === 'failed'
+  let { code: errCode, message: errMsg } = state === 'failed'
     ? normalizeFailure(failure)
     : { code: null, message: null };
   let updatedCanvas: { projectId: string; canvasId: string } | undefined;
@@ -935,20 +935,35 @@ async function finish(
       WHERE idempotency_key=$1 AND status IN ('submitting','running','queued','cancelling')
       AND (task_id IS NULL OR task_id=$3) RETURNING status`, [order.idempotency_key, state, task]);
     if (!result.rowCount) return false;
-    await cx.query(
-      'UPDATE tv_jobs SET status=$3, error_code=$4, error_message=$5 WHERE workspace_id=$1 AND job_id=$2',
-      [ws, job, state, errCode, errMsg],
-    );
     if (state === 'succeeded') {
       if (modality === 'text' && typeof artifact?.outputText === 'string') {
         updatedCanvas = await writeTextTake(cx, ws, job, seq, artifact.outputText);
       } else {
         const takeKind = modality === 'image' ? 'image' : modality === 'audio' ? 'audio' : 'video';
-        updatedCanvas = await writeTake(cx, ws, job, seq, blob, takeKind);
+        try {
+          updatedCanvas = await writeTake(cx, ws, job, seq, blob, takeKind);
+        } catch (error) {
+          // Inline responses have no provider task to fetch again. Keep the
+          // generated asset available for reattachment without another charge.
+          if (!(error instanceof MediaTargetMissing) || !blob || task !== `sync-${job}`) throw error;
+          const failed = await cx.query(
+            "UPDATE tv_video_orders SET status='failed' WHERE idempotency_key=$1 AND status='succeeded'",
+            [order.idempotency_key],
+          );
+          if (failed.rowCount !== 1) throw error;
+          state = 'failed';
+          errCode = 'GENERATION_PERSIST_FAILED';
+          errMsg = 'Canvas node missing. Add the generated result from project assets.';
+        }
       }
     } else if (state === 'failed') {
       updatedCanvas = await writeNodeFailure(cx, ws, job, errCode, errMsg, seq);
     }
+    const completed = await cx.query(
+      'UPDATE tv_jobs SET status=$3, error_code=$4, error_message=$5 WHERE workspace_id=$1 AND job_id=$2',
+      [ws, job, state, errCode, errMsg],
+    );
+    if (completed.rowCount !== 1) throw new Error('Job completion target no longer exists');
     return true;
   });
   if (changed) {

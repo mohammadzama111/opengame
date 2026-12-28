@@ -3875,6 +3875,32 @@ it('returns a retryable error while the winning PostgreSQL producer fails to pub
     assert.deepEqual(await f.ledger(), before);
   });
 
+it('serializes batchCount=2 image completions and safely replays a worker after an acknowledgement loss',
+  { skip: !testDatabaseUrl }, async t => {
+    const f = await postgresProduction(t, { graph: {
+      nodes: [{ id: 'shot', type: 'image', data: { batchCount: 2 } }], edges: [],
+    } });
+    await f.pool.query(`INSERT INTO tv_dag_runs (workspace_id, project_id, canvas_id, run_id, revision)
+      VALUES ('ws', 'project', 'canvas', 'batch', 1)`);
+    await f.pool.query(`INSERT INTO tv_jobs (workspace_id, job_id, run_id, node_id, amr_workspace_member_id, amr_workspace_role)
+      VALUES ('ws', 'first', 'batch', 'shot', 'member', 'editor'), ('ws', 'second', 'batch', 'shot', 'member', 'editor')`);
+    async function complete(job: string, seq: string) {
+      const client = await f.pool.connect();
+      try {
+        await writeTake(client, 'ws', job, seq, undefined, 'image');
+      } finally {
+        client.release();
+      }
+    }
+    await Promise.all([complete('first', '1'), complete('second', '2')]);
+    await complete('first', '1');
+    const { rows: [canvas] } = await f.pool.query('SELECT graph FROM tv_canvases');
+    const data = canvas.graph.nodes[0].data;
+    assert.deepEqual(data.takeHistory.map((take: { id: string }) => take.id).sort(), ['first', 'second']);
+    assert.deepEqual(data.takes, data.takeHistory);
+    assert.equal(data.outputAssets[0].id, 'second');
+  });
+
 it('replays a PostgreSQL subset after a sibling worker writes its completed take',
   { skip: !testDatabaseUrl }, async t => {
     const f = await postgresProduction(t, { graph: subsetGraph(1, false), scope: 'shot' });

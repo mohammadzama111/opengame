@@ -15,6 +15,7 @@ import { checkSize, resolvePublicUrl } from '../../../remake/url-ingest.ts';
 export interface BlobInfo {
   sha: string;
   size: number;
+  contentType?: string;
 }
 
 export interface Media {
@@ -134,7 +135,7 @@ export function media(env: NodeJS.ProcessEnv, store: Storage, request = fetch, e
         Bucket: env.S3_BUCKET, Key: blobKey(actor.workspaceId, sha), Body: createReadStream(file),
         ContentLength: size, ContentType: contentType,
       }), { abortSignal: signal });
-      return { sha, size };
+      return { sha, size, contentType };
     } finally {
       await rm(dir, { force: true, recursive: true });
     }
@@ -170,7 +171,7 @@ export function media(env: NodeJS.ProcessEnv, store: Storage, request = fetch, e
         Bucket: env.S3_BUCKET, Key: blobKey(actor.workspaceId, sha), Body: bytes,
         ContentLength: bytes.byteLength, ContentType: contentType,
       }), { abortSignal: signal });
-      return { sha, size: bytes.byteLength };
+      return { sha, size: bytes.byteLength, contentType };
     },
     async readAsset(db, workspaceId, projectId, assetId) {
       const extRe = /\.(png|jpe?g|webp|gif|mp4|webm|mov|mp3|wav|m4a|aac|ogg)$/i;
@@ -222,6 +223,8 @@ export function media(env: NodeJS.ProcessEnv, store: Storage, request = fetch, e
   };
 }
 
+export class MediaTargetMissing extends Error {}
+
 export async function writeTake(
   cx: PoolClient,
   ws: string,
@@ -233,33 +236,50 @@ export async function writeTake(
   const { rows: [row] } = await cx.query(`SELECT r.project_id, r.canvas_id, j.node_id
     FROM tv_jobs j JOIN tv_dag_runs r USING (workspace_id, run_id)
     WHERE j.workspace_id=$1 AND j.job_id=$2`, [ws, job]);
+  if (!row) throw new Error('Media completion job no longer exists');
   const { project_id: project, canvas_id: canvas, node_id: node } = row;
+  const mediaTypes = {
+    image: { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' },
+    audio: { 'audio/mpeg': '.mp3', 'audio/wav': '.wav', 'audio/mp4': '.m4a', 'audio/ogg': '.ogg' },
+    video: { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' },
+  };
+  const formats: Record<string, string> = mediaTypes[kind];
+  const type = blob?.contentType?.split(';')[0].trim().toLowerCase();
+  const mimeType = type && Object.hasOwn(formats, type) ? type : Object.keys(formats)[0];
+  const ext = formats[mimeType];
   if (blob) {
     await cx.query(`INSERT INTO tv_workspace_blobs(workspace_id,sha256,s3_key,size_bytes)
       VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [ws, blob.sha, blobKey(ws, blob.sha), blob.size]);
-    await cx.query(`INSERT INTO tv_project_assets(workspace_id,project_id,asset_id,blob_sha256)
-      VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [ws, project, job, blob.sha]);
+    const asset = await cx.query(`INSERT INTO tv_project_assets(workspace_id,project_id,asset_id,blob_sha256,generated_kind,mime_type)
+      VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (workspace_id,project_id,asset_id) DO UPDATE
+      SET generated_kind=excluded.generated_kind, mime_type=excluded.mime_type
+      WHERE tv_project_assets.blob_sha256=excluded.blob_sha256`, [ws, project, job, blob.sha, kind, mimeType]);
+    if (asset.rowCount !== 1) throw new Error('Media completion asset changed');
   }
   const createdAt = new Date().toISOString();
-  const ext = kind === 'image' ? '.png' : kind === 'audio' ? '.mp3' : '.mp4';
   const take = { id: job, createdAt, orderSeq: seq, outputAssets: [
-    { id: job, kind, name: job + ext, relativePath: job + ext, createdAt },
+    { id: job, kind, mimeType, source: 'generated', name: job + ext, relativePath: job + ext, createdAt },
   ] };
   // Patch the locked JSONB value in SQL. Do not round-trip unrelated bigint fields through JS.
-  await cx.query(`WITH target AS (
+  const updated = await cx.query(`WITH locked AS MATERIALIZED (
+    SELECT graph FROM tv_canvases WHERE workspace_id=$1 AND project_id=$2 AND canvas_id=$3 FOR UPDATE
+  ), target AS (
     SELECT (n.idx-1)::text AS idx, n.item->'data' AS data,
       COALESCE(n.item->'data'->'takes', n.item->'data'->'takeHistory', '[]'::jsonb) AS history
-    FROM tv_canvases c, jsonb_array_elements(c.graph->'nodes') WITH ORDINALITY n(item,idx)
-    WHERE workspace_id=$1 AND project_id=$2 AND canvas_id=$3 AND n.item->>'id'=$4 FOR UPDATE OF c
+    FROM locked, jsonb_array_elements(graph->'nodes') WITH ORDINALITY n(item,idx)
+    WHERE n.item->>'id'=$4 AND jsonb_typeof(n.item->'data')='object'
   )
   UPDATE tv_canvases c SET graph=jsonb_set(c.graph, ARRAY['nodes',t.idx,'data'],
+    CASE WHEN t.history @> jsonb_build_array(jsonb_build_object('id',$7::text)) THEN t.data ELSE
     (t.data - 'errorCode' - 'errorMessage') || jsonb_build_object('takes', t.history || $5::jsonb, 'takeHistory', t.history || $5::jsonb)
     || CASE WHEN $6::bigint >= COALESCE((t.data->>'activeOrderSeq')::bigint,0) THEN
        jsonb_build_object('activeOrderSeq',$6::bigint,'activeTakeIndex',jsonb_array_length(t.history),
          'outputAssets',$5::jsonb->'outputAssets','lastJobId',$7::text,'status','completed')
-       ELSE '{}'::jsonb END)
+       ELSE '{}'::jsonb END END)
     FROM target t WHERE c.workspace_id=$1 AND c.project_id=$2 AND c.canvas_id=$3`,
     [ws, project, canvas, node, take, seq, job]);
+  // Throw inside the job transaction so recovery can replay the provider result.
+  if (updated.rowCount !== 1) throw new MediaTargetMissing('Media completion target no longer exists');
   return { projectId: project, canvasId: canvas };
 }
 

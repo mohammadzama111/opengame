@@ -658,6 +658,7 @@ describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', 
           j.errorMessage = (params[4] as string | null) ?? null;
           return { rows: [], rowCount: 1 };
         }
+        if (sql.includes('INSERT INTO tv_project_assets') || sql.includes('UPDATE tv_canvases')) return { rows: [], rowCount: 1 };
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           const o = orderState.get(String(params[1]))!;
           return { rows: [{ project_id: 'p1', canvas_id: 'c1', node_id: o.nodeId }], rowCount: 1 };
@@ -935,6 +936,7 @@ describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', 
         }
         if (sql.includes('UPDATE tv_video_orders SET task_id=$2,inspect_at=')) return { rows: [], rowCount: 1 };
         if (sql.includes('UPDATE tv_video_orders SET status=$2, task_id=$3')) return { rows: [{ status: params[1] }], rowCount: 1 };
+        if (sql.includes('UPDATE tv_jobs SET status=$3') || sql.includes('INSERT INTO tv_project_assets') || sql.includes('UPDATE tv_canvases')) return { rows: [], rowCount: 1 };
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           const item = orderMap.get(String(params[1]))!;
           return { rows: [{ project_id: 'p1', canvas_id: 'c1', node_id: item.nodeId }], rowCount: 1 };
@@ -1100,11 +1102,13 @@ describe('OPEND-8361 generation recovery', () => {
     };
     const plan: Plan = { sessionHash: 'hash', steps: [{ nodeId: 'node', body: '{}', parents: [], modality }] };
     const outputs: string[] = [];
-    const canvas = { exists: true };
+    const canvas = { exists: true, committedAsset: false };
     let originalJob = { ...job };
     const client = {
       async query(sql: string, args: unknown[] = []) {
         if (sql === 'BEGIN') originalJob = { ...job };
+        if (sql.includes('INSERT INTO tv_project_assets')) canvas.committedAsset = true;
+        if (sql === 'ROLLBACK') canvas.committedAsset = false;
         if (sql === 'ROLLBACK') Object.assign(job, originalJob);
         if (sql.includes('FROM tv_video_orders o JOIN tv_jobs j') || sql.includes('WITH due AS')) {
           return { rows: [{ ...order }], rowCount: 1 };
@@ -1127,8 +1131,8 @@ describe('OPEND-8361 generation recovery', () => {
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           return { rows: [{ project_id: 'p', canvas_id: 'c', node_id: 'node' }] };
         }
+        if (sql.includes('UPDATE tv_canvases') && !canvas.exists) return { rows: [], rowCount: 0 };
         if (sql.includes("'outputText'")) {
-          if (!canvas.exists) return { rows: [], rowCount: 0 };
           outputs.push(String(args[4]));
         }
         return { rows: [], rowCount: 1 };
@@ -1140,7 +1144,7 @@ describe('OPEND-8361 generation recovery', () => {
       load: async () => plan, reserve: async () => true, release: async () => 1, enqueue: async () => {},
       client: { publish: async () => 1 },
     } as unknown as Transport;
-    const services = { bus, media: {} } as Services;
+    const services = { bus, media: { saveBytes: async () => ({ sha: 'a'.repeat(64), size: 3 }) } } as unknown as Services;
     const calls: string[] = [];
     const api = (reply: () => Response) => ({
       ...createAmr({ AMR_API_INTERNAL_URL: 'https://amr.test', AMR_INTERNAL_TOKEN: 'token' }, async input => {
@@ -1401,6 +1405,16 @@ describe('OPEND-8361 generation recovery', () => {
       assert.ok(f.job.errorMessage);
       assert.doesNotMatch(f.job.errorMessage, /private/);
     }
+  });
+
+  it('keeps the paid image in assets and fails the job when the canvas update affects zero rows', async () => {
+    const f = fixture('image');
+    f.canvas.exists = false;
+    await f.send(() => Response.json({ assets: [{ b64_json: 'YWJj' }] }));
+    assert.equal(f.canvas.committedAsset, true);
+    assert.equal(f.job.status, 'failed');
+    assert.equal(f.job.errorCode, 'GENERATION_PERSIST_FAILED');
+    assert.equal(f.calls.length, 1);
   });
 
   it('records a persistence failure if the text node vanished before completion', async () => {
@@ -2984,6 +2998,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
           j.errorMessage = (params[4] as string | null) ?? null;
           return { rows: [], rowCount: 1 };
         }
+        if (sql.includes('INSERT INTO tv_project_assets') || sql.includes('UPDATE tv_canvases')) return { rows: [], rowCount: 1 };
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           const o = orderState.get(String(params[1]))!;
           return { rows: [{ project_id: 'p1', canvas_id: 'c1', node_id: o.nodeId }], rowCount: 1 };
