@@ -326,7 +326,7 @@ describe('Asset Library UX upgrades', () => {
       await act(async () => { await copyAssetUrl?.(); });
       expect(writeText).toHaveBeenNthCalledWith(
         1,
-        `${window.location.origin}/studio/studios/tv/projects/tv-9/canvas/c1`,
+        `${window.location.origin}/studio/tv/projects/tv-9/canvas/c1`,
       );
       expect(writeText).toHaveBeenNthCalledWith(
         2,

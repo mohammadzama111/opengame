@@ -295,7 +295,7 @@ it('serves merged studio homes and redirects both legacy spellings without chang
   const root = await createMergedSiteTestRuntime();
   t.after(() => rm(root, { recursive: true, force: true }));
   const app = createMergedSiteTestApp(root, env);
-  for (const id of ['motion', 'game', 'cinema', 'design', 'sound', 'audio', 'shorts', 'marketing', 'ads', 'explainer', '3d', 'mcp']) {
+  for (const id of ['motion', 'game', 'tv', 'cinema', 'design', 'sound', 'audio', 'shorts', 'marketing', 'ads', 'explainer', '3d', 'mcp']) {
     const path = '/studio/' + id + '/';
     const page = await app.request(path, { headers });
     assert.equal(page.status, 200, path);
@@ -309,6 +309,12 @@ it('serves merged studio homes and redirects both legacy spellings without chang
       assert.equal(redirect.headers.get('location'), path + query);
     }
   }
+  const nestedTv = await app.request('/studio/tv/projects/p1/canvas/c1', { headers });
+  assert.equal(nestedTv.status, 200);
+  const nestedTvRedirect = await app.request('/studio/studios/tv/projects/p1/canvas/c1?mode=edit', { headers });
+  assert.equal(nestedTvRedirect.status, 302);
+  assert.equal(nestedTvRedirect.headers.get('cache-control'), 'no-store');
+  assert.equal(nestedTvRedirect.headers.get('location'), '/studio/tv/projects/p1/canvas/c1?mode=edit');
   for (const method of ['GET', 'POST', 'DELETE']) {
     assert.equal((await app.request('/studio/mcp', { headers, method })).status, 401);
   }
@@ -319,7 +325,7 @@ it('serves already stripped split-prefix documents only for the merged host', as
   t.after(() => rm(root, { recursive: true, force: true }));
   const app = createMergedSiteTestApp(root, { APP_MERGED_SITE_ORIGIN: MERGED_ORIGIN });
   const headers = { 'x-od-public-origin': MERGED_ORIGIN };
-  for (const id of ['shorts', 'marketing', 'ads', 'explainer', '3d', 'mcp']) {
+  for (const id of ['tv', 'shorts', 'marketing', 'ads', 'explainer', '3d', 'mcp']) {
     const path = '/' + id + '/';
     const page = await app.request(path, { headers });
     assert.equal(page.status, 200, path);
@@ -327,7 +333,66 @@ it('serves already stripped split-prefix documents only for the merged host', as
     assert.equal((await app.request(path, { method: 'HEAD', headers })).status, 200);
     assert.equal((await app.request(path)).status, 404);
   }
+  assert.equal((await app.request('/tv/projects/p1/canvas/c1', { headers })).status, 200);
   for (const method of ['GET', 'POST', 'DELETE']) {
     assert.equal((await app.request('/mcp', { method, headers })).status, 401);
   }
+});
+
+it('serves HTTP 200 SPA HTML for pricing and localized studio redirect paths while keeping invalid subpaths 404', async t => {
+  const root = await createMergedSiteTestRuntime();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const app = createMergedSiteTestApp(root);
+  for (const path of ['/pricing', '/pricing/', '/ja/pricing', '/zh/pricing', '/zh-cn/pricing', '/pt-br/pricing', '/ja/studios/game', '/zh-cn/studios/game', '/zh/studios/tv', '/en/studios/agent']) {
+    const res = await app.request(path);
+    assert.equal(res.status, 200, path);
+    assert.match(res.headers.get('content-type') ?? '', /^text\/html/);
+  }
+  for (const path of ['/pricing/extra', '/pricing/team', '/ja/pricing/extra', '/xx/pricing', '/Pricing', '/JA/pricing', '/ja/studios/unknown', '/ja/studios', '/xx/studios/game', '/JA/studios/game']) {
+    const res = await app.request(path);
+    assert.equal(res.status, 404, path);
+  }
+});
+
+it('redirects /short-drama with 302 no-store only when OpenTV Cloud is configured, respecting merged-site paths', async t => {
+  const root = await createMergedSiteTestRuntime();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const tvEnv = {
+    OPENTV_INTERNAL_BASE_URL: 'https://tv.example.test',
+    OPENTV_SUPERAGENT_SERVICE_TOKEN: 'test-tv-service-token',
+  };
+
+  // Disabled: preserves 200 SPA HTML on direct and merged hosts
+  const disabledDirect = createMergedSiteTestApp(root);
+  assert.equal((await disabledDirect.request('/short-drama?utm=1')).status, 200);
+  assert.equal((await disabledDirect.request('/short-drama/')).status, 200);
+
+  // Enabled on direct host: 302 with Cache-Control: no-store to /studios/tv preserving query string
+  const enabledDirect = createMergedSiteTestApp(root, tvEnv);
+  for (const path of ['/short-drama', '/short-drama/', '/short-drama?utm=1&a=b', '/short-drama/?utm=1&a=b']) {
+    const res = await enabledDirect.request(path);
+    const search = path.includes('?') ? path.slice(path.indexOf('?')) : '';
+    assert.equal(res.status, 302, path);
+    assert.equal(res.headers.get('cache-control'), 'no-store', path);
+    assert.equal(res.headers.get('location'), '/studios/tv' + search, path);
+  }
+
+  // Enabled on merged passthrough host: single-hop 302 to /studio/tv/ preserving query string
+  const enabledMerged = createMergedSiteTestApp(root, { ...env, ...tvEnv });
+  for (const path of ['/studio/short-drama', '/studio/short-drama/', '/studio/short-drama?utm=1&a=b', '/studio/short-drama/?utm=1']) {
+    const res = await enabledMerged.request(path, { headers });
+    const search = path.includes('?') ? path.slice(path.indexOf('?')) : '';
+    assert.equal(res.status, 302, path);
+    assert.equal(res.headers.get('cache-control'), 'no-store', path);
+    assert.equal(res.headers.get('location'), '/studio/tv/' + search, path);
+  }
+
+  // Enabled on split-prefix merged host: 302 to /studio/tv/ preserving query string
+  const enabledSplit = createMergedSiteTestApp(root, { APP_MERGED_SITE_ORIGIN: MERGED_ORIGIN, ...tvEnv });
+  const splitRes = await enabledSplit.request('/short-drama?utm=split', {
+    headers: { 'x-od-public-origin': MERGED_ORIGIN },
+  });
+  assert.equal(splitRes.status, 302);
+  assert.equal(splitRes.headers.get('cache-control'), 'no-store');
+  assert.equal(splitRes.headers.get('location'), '/studio/tv/?utm=split');
 });

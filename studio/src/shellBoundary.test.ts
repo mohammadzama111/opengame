@@ -627,6 +627,10 @@ describe("workspace route registry", () => {
       ["/zh-CN/models/nano-banana-3", ""],
       ["/zh/models/nano-banana-3", ""],
       ["/ja/models/nano-banana-3", ""],
+      ["/pricing", ""],
+      ["/ja/pricing", ""],
+      ["/ja/studios/game", ""],
+      ["/zh/studios/tv", ""],
       ["/404", ""],
       ["/nonexistent-route-404", ""],
     ];
