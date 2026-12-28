@@ -145,7 +145,7 @@ export async function warmModule(load: () => Promise<unknown>): Promise<void> {
 
 // A Vite script failure and its lazy importer share the same rejection. Keep
 // the deferred decision with that error, even during an unrelated warm import.
-const scriptReloads = new WeakMap<object, boolean | Promise<boolean>>();
+const scriptReloads = new WeakMap<object, boolean | Promise<boolean | undefined>>();
 
 export function scriptReloadFor(error: unknown) {
   return error && typeof error === 'object' ? scriptReloads.get(error) : undefined;
@@ -161,9 +161,10 @@ export function bindVitePreloadErrorReload(
     const kind = isStylesheetFailure(error) ? 'stylesheet' : 'script';
     const reload = () => attemptChunkReload(deps, () => onReloadInitiated?.(kind), kind);
     if (warming && error && typeof error === 'object') {
-      // Let the warm caller observe its own rejection before deciding.
-      const decision = new Promise<boolean>(resolve => {
-        setTimeout(() => resolve(!warmFailures.has(error) && reload()), 0);
+      // A warm import can share its promise with a required consumer. Leave
+      // that consumer's fallback available unless the reload guard ran.
+      const decision = new Promise<boolean | undefined>(resolve => {
+        setTimeout(() => resolve(warmFailures.has(error) ? undefined : reload()), 0);
       });
       if (kind === 'script') scriptReloads.set(error, decision);
       return;

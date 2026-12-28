@@ -117,6 +117,68 @@ describe('chunkReload', () => {
     }
   });
 
+  it.each(['shared', 'later', 'warm only', 'persistent'])('recovers a warmed script only on demand (%s)', async mode => {
+    vi.useFakeTimers();
+    const target = new EventTarget();
+    const reload = vi.fn();
+    const deps = { storage: memoryStorage(), reload };
+    const dispose = bindVitePreloadErrorReload(target, deps);
+    const ready = { default: () => null };
+    const fail = async (): Promise<typeof ready> => {
+      const payload = new TypeError('Failed to fetch dynamically imported module');
+      target.dispatchEvent(Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload }));
+      throw payload;
+    };
+    const request = vi.fn(async () => ready).mockImplementationOnce(fail);
+    let pending: Promise<typeof ready> | undefined;
+    const load = () => pending ??= request().catch(error => { pending = undefined; throw error; });
+    const view = preloadableLazyWithChunkReload(load, deps);
+    try {
+      const warm = warmModule(load);
+      const settled = vi.fn();
+      const shared = mode === 'shared' || mode === 'persistent';
+      if (shared) void view.preload().catch(settled);
+      await warm;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(request).toHaveBeenCalledOnce();
+      expect(reload).toHaveBeenCalledTimes(shared ? 1 : 0);
+      expect(settled).not.toHaveBeenCalled();
+      if (mode === 'warm only') return;
+      if (shared) {
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(settled).toHaveBeenCalledOnce();
+      }
+      if (mode === 'persistent') {
+        request.mockImplementationOnce(fail);
+        await expect(view.preload()).rejects.toThrow('Failed to fetch dynamically imported module');
+      } else {
+        await expect(view.preload()).resolves.toBe(ready);
+      }
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(reload).toHaveBeenCalledTimes(shared ? 1 : 0);
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('respects a reload guard refusal even if the lazy consumer could reload', async () => {
+    const target = new EventTarget();
+    const reload = vi.fn();
+    const dispose = bindVitePreloadErrorReload(target, { storage: null, reload });
+    const payload = new TypeError('Failed to fetch dynamically imported module');
+    const view = preloadableLazyWithChunkReload(async () => {
+      target.dispatchEvent(Object.assign(new Event('vite:preloadError'), { payload }));
+      throw payload;
+    }, { storage: memoryStorage(), reload });
+    try {
+      await expect(view.preload()).rejects.toBe(payload);
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
   it.each(['stylesheet', 'script'])('separates a speculative %s failure from a required import', async kind => {
     vi.useFakeTimers();
     const target = new EventTarget();

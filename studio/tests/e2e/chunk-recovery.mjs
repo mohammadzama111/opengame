@@ -10,11 +10,13 @@ const { output } = await build({
   configFile: 'studio/vite.config.ts', envDir: false, logLevel: 'error',
   plugins: [{
     name: 'fixture-view',
-    resolveId(id) {
+    enforce: 'pre',
+    resolveId(id, importer) {
+      if (id === './ExecutionTimeline' && importer?.endsWith('/executionTimelinePreload.ts')) return 'fixture-view';
       if (id === 'fixture-view' || id === 'fixture-view.css') return id;
     },
     load(id) {
-      if (id === 'fixture-view') return 'import "fixture-view.css"; export function View() { return "Loaded"; }';
+      if (id === 'fixture-view') return 'import "fixture-view.css"; export function View() { return "Loaded"; } export { View as ExecutionTimeline };';
       if (id === 'fixture-view.css') return '#root { color: rgb(123, 45, 67); }';
     },
   }],
@@ -51,7 +53,7 @@ const browser = await chromium.launch({ executablePath: resolveChromeExecutable(
 try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + server.address().port;
-  for (const scenario of ['cancel-css', 'cancel-script', 'offline', 'script', 'css', 'concurrent-css']) {
+  for (const scenario of ['shared-script', 'shared-persistent', 'cancel-css', 'cancel-script', 'offline', 'script', 'css', 'concurrent-css']) {
     const page = await browser.newPage();
     page.setDefaultTimeout(9000);
     const errors = [];
@@ -69,13 +71,14 @@ try {
       await page.addStyleTag({ url: stylesheet });
       await page.context().setOffline(true);
     }
-    const automatic = scenario === 'script' || scenario === 'css' || scenario === 'concurrent-css';
-    const loaded = scenario === 'cancel-css' || scenario === 'concurrent-css';
+    const transient = scenario === 'concurrent-css' || scenario === 'shared-script';
+    const automatic = transient || scenario === 'script' || scenario === 'css' || scenario === 'shared-persistent';
+    const loaded = scenario === 'cancel-css' || transient;
     const navigation = automatic && page.waitForEvent('load');
     await page.locator('#open').click();
     if (automatic) {
       await navigation;
-      if (scenario === 'concurrent-css') missing = null;
+      if (transient) missing = null;
       await page.locator('#open').click();
     }
     await page.getByText(loaded ? 'Loaded' : 'Retry', { exact: true }).waitFor();
