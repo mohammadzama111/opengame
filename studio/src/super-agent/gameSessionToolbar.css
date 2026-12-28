@@ -1,10 +1,12 @@
 /* Reserve the actions before fitting the game selector, with or without a feed rail. */
-.om-sa-viewer .om-sa-game-studio-bar[data-game-studio]:has(.om-session-actions) {
-  grid-template-columns: auto minmax(0, 1fr) max-content;
-}
+@container sa-viewer (min-width: 481px) {
+  .om-sa-viewer .om-sa-game-studio-bar[data-game-studio]:has(.om-session-actions) {
+    grid-template-columns: auto minmax(0, 1fr) max-content;
+  }
 
-.om-sa-viewer .om-sa-game-studio-bar[data-game-studio]:has(.om-session-actions) .om-sa-game-studio-actions {
-  grid-column: 3;
+  .om-sa-viewer .om-sa-game-studio-bar[data-game-studio]:has(.om-session-actions) .om-sa-game-studio-actions {
+    grid-column: 3;
+  }
 }
 
 /* Owned games also need space for share, publish and browser controls. */
@@ -29,5 +31,17 @@
 @container sa-viewer (max-width: 400px) {
   .om-sa-game-studio-bar .om-session-actions a[data-layout="header"] {
     display: none;
+  }
+}
+
+/* Extend the compact publish layout to account for the session controls. */
+@container sa-viewer (max-width: 540px) {
+  .om-sa-viewer .om-sa-game-studio-bar[data-game-studio]:has(.om-session-actions):has(.om-sa-publish-trigger) {
+    flex-shrink: 0;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .om-sa-viewer .om-sa-game-studio-bar[data-game-studio]:has(.om-session-actions):has(.om-sa-publish-trigger) .om-sa-game-studio-actions {
+    grid-column: 1 / -1;
   }
 }
