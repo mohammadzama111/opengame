@@ -2,6 +2,7 @@ import type { NodeLensClient } from '@powerformer/lens/node';
 import { DelayedError, type Job, type Worker } from 'bullmq';
 import { sanitizeV2UpstreamErrorCode } from '../../tracking/v2/contract.ts';
 import type { CloudTrackingHandle } from '../cloud-tracking.ts';
+import { isCloudError } from '../contracts/errors.ts';
 import { QUEUE_NAMES } from '../contracts/jobs.ts';
 import type { Database } from '../db/client.ts';
 import type { Logger } from '../infra/logger.ts';
@@ -25,6 +26,10 @@ export function buildMediaWorkerFailureLogFields(
     error instanceof GatewayError && typeof error.upstreamCode === 'string'
       ? sanitizeV2UpstreamErrorCode(error.upstreamCode)
       : undefined;
+  const quotaReason =
+    isCloudError(error) && typeof error.details?.quotaReason === 'string'
+      ? error.details.quotaReason
+      : undefined;
   return {
     queue,
     bullJobId: job?.id,
@@ -33,6 +38,7 @@ export function buildMediaWorkerFailureLogFields(
     requestId: typeof payload?.requestId === 'string' ? payload.requestId : job?.id,
     ...(typeof errorCode === 'string' ? { errorCode } : {}),
     ...(upstreamErrorCode ? { upstreamErrorCode } : {}),
+    ...(quotaReason ? { quotaReason } : {}),
     error,
   };
 }
