@@ -228,7 +228,8 @@
     "Open image": "原图新窗口打开",
     "Queued · waiting for concurrency slot...": "当前并发已满，正在逐段排队生成...",
     "Cloud busy · retrying automatically...": "云端繁忙，正在自动排队重试...",
-    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "当前受套餐/活动并发限制，视频正在逐段排队生成，无需重复提交。"
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "当前受套餐/活动并发限制，视频正在逐段排队生成，无需重复提交。",
+    "Ready": "已就绪"
   },
   "ja": {
     "24h Production Queue": "24時間制作キュー",
@@ -459,7 +460,8 @@
     "Open image": "画像を開く",
     "Queued · waiting for concurrency slot...": "同時実行枠の空きを待機中...",
     "Cloud busy · retrying automatically...": "クラウド混雑中・自動再試行中...",
-    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "同時実行枠の上限により順次生成されます。再送信は不要です。"
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "同時実行枠の上限により順次生成されます。再送信は不要です。",
+    "Ready": "準備完了"
   },
   "ko": {
     "24h Production Queue": "24시간 제작 대기열",
@@ -690,7 +692,8 @@
     "Open image": "이미지 열기",
     "Queued · waiting for concurrency slot...": "동시 실행 슬롯 대기 중...",
     "Cloud busy · retrying automatically...": "클라우드 혼잡 · 자동 재시도 중...",
-    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "동시 실행 한도로 인해 클립이 순차적으로 렌더링됩니다. 다시 제출할 필요가 없습니다."
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "동시 실행 한도로 인해 클립이 순차적으로 렌더링됩니다. 다시 제출할 필요가 없습니다.",
+    "Ready": "준비됨"
   },
   "de": {
     "24h Production Queue": "24h-Produktionswarteschlange",
@@ -921,7 +924,8 @@
     "Open image": "Bild öffnen",
     "Queued · waiting for concurrency slot...": "In Warteschlange · warte auf freien Slot...",
     "Cloud busy · retrying automatically...": "Cloud ausgelastet · automatischer Neuversuch...",
-    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Warten auf einen freien Parallelitäts-Slot — Clips werden nacheinander automatisch gerendert."
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Warten auf einen freien Parallelitäts-Slot — Clips werden nacheinander automatisch gerendert.",
+    "Ready": "Bereit"
   },
   "fr": {
     "24h Production Queue": "File de production 24h",
@@ -1152,7 +1156,8 @@
     "Open image": "Ouvrir l'image",
     "Queued · waiting for concurrency slot...": "En file · en attente d'un créneau de concurrence...",
     "Cloud busy · retrying automatically...": "Cloud occupé · nouvelle tentative automatique...",
-    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "En attente d'un créneau disponible — les clips seront générés séquentiellement sans renvoyer la demande."
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "En attente d'un créneau disponible — les clips seront générés séquentiellement sans renvoyer la demande.",
+    "Ready": "Prêt"
   },
   "ru": {
     "24h Production Queue": "Очередь производства 24ч",
@@ -1383,7 +1388,8 @@
     "Open image": "Открыть изображение",
     "Queued · waiting for concurrency slot...": "В очереди · ожидание слота параллельности...",
     "Cloud busy · retrying automatically...": "Облако занято · автоматическая повторная попытка...",
-    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Ожидание свободного слота — клипы будут рендериться по очереди, повторная отправка не требуется."
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Ожидание свободного слота — клипы будут рендериться по очереди, повторная отправка не требуется.",
+    "Ready": "Готово"
   },
   "es": {
     "24h Production Queue": "Cola de producción 24h",
@@ -1614,7 +1620,8 @@
     "Open image": "Abrir imagen",
     "Queued · waiting for concurrency slot...": "En cola · esperando cupo de concurrencia...",
     "Cloud busy · retrying automatically...": "Nube ocupada · reintentando automáticamente...",
-    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Esperando un cupo disponible — los clips se renderizarán en secuencia sin necesidad de reenviar."
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Esperando un cupo disponible — los clips se renderizarán en secuencia sin necesidad de reenviar.",
+    "Ready": "Listo"
   },
   "pt-BR": {
     "24h Production Queue": "Fila de produção 24h",
@@ -1845,7 +1852,8 @@
     "Open image": "Abrir imagem",
     "Queued · waiting for concurrency slot...": "Na fila · aguardando vaga de concorrência...",
     "Cloud busy · retrying automatically...": "Nuvem ocupada · tentando novamente automaticamente...",
-    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Aguardando uma vaga disponível — os clipes serão renderizados em sequência sem precisar reenviar."
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Aguardando uma vaga disponível — os clipes serão renderizados em sequência sem precisar reenviar.",
+    "Ready": "Pronto"
   },
   "it": {
     "24h Production Queue": "Coda di produzione 24h",
@@ -2076,7 +2084,8 @@
     "Open image": "Apri immagine",
     "Queued · waiting for concurrency slot...": "In coda · in attesa di uno slot di concorrenza...",
     "Cloud busy · retrying automatically...": "Cloud occupato · nuovo tentativo automatico...",
-    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "In attesa di uno slot disponibile — le clip verranno generate in sequenza senza dover reinviare."
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "In attesa di uno slot disponibile — le clip verranno generate in sequenza senza dover reinviare.",
+    "Ready": "Pronto"
   },
   "tr": {
     "24h Production Queue": "24s Üretim Kuyruğu",
@@ -2307,6 +2316,7 @@
     "Open image": "Görseli aç",
     "Queued · waiting for concurrency slot...": "Sırada · eşzamanlılık yuvası bekleniyor...",
     "Cloud busy · retrying automatically...": "Bulut meşgul · otomatik yeniden deneniyor...",
-    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Uygun eşzamanlılık yuvası bekleniyor — klipler yeniden göndermeye gerek kalmadan sırayla işlenecektir."
+    "Waiting for an available concurrency slot — clips will render sequentially without needing to resubmit.": "Uygun eşzamanlılık yuvası bekleniyor — klipler yeniden göndermeye gerek kalmadan sırayla işlenecektir.",
+    "Ready": "Hazır"
   }
 }

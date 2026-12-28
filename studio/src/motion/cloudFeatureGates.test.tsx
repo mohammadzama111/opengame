@@ -404,7 +404,8 @@ describe('Cloud Phase 1 feature gates', () => {
 
     const footer = container.querySelector('.om-capability-index')!;
     expect(footer.textContent).toContain('Workflows');
-    expect(footer.textContent).toContain('Ad Studio');
+    expect(footer.textContent).toContain('Marketing Studio');
+    expect(footer.textContent).not.toContain('Ad Studio');
     expect(footer.textContent).not.toContain('Design Studio');
     expect(footer.textContent).not.toContain('Game Studio');
     expect(footer.textContent).not.toContain('Brand Kit');
