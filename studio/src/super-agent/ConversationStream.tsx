@@ -113,6 +113,7 @@ import { WorkspaceBack } from '../motion/WorkspaceBack';
 import { resolvePickerStudioId } from './chatStudioId';
 import { AgentModelPicker } from './AgentModelPicker';
 import { motionComposerTracking, newMotionSelection, restoreMotionSelection, type MotionSelection, type MotionSource } from './motionComposerTracking';
+import { useMotionPreviewTracking } from './useMotionPreviewTracking';
 import { isMotionMedia, MotionMediaPicker } from './MotionMediaPicker';
 import { PromptStarterCard } from './PromptStarterCard';
 import { designModuleExamplePrompt } from './DesignModuleDeck';
@@ -2827,7 +2828,7 @@ export function ConversationStream({
         return;
       }
       const selected = all.slice(0, room).map(({ upload }) => upload.file);
-      if (trackMedia && selected.length) pendingPreview.current = { tracking: motionTracking, source: mediaSource, item: selected[0] };
+      if (trackMedia && selected.length) rememberFile(selected[0], mediaSource);
       setLocalMotionFiles(previous => [...previous, ...selected]);
       setUploadBatchItems(initialUploadReport(id, [], [], omitted, t));
       if (selected.length) {
@@ -2924,24 +2925,10 @@ export function ConversationStream({
   const inlineKeySet = new Set(inlineMentions.map(resourceKey));
   const detached = attachments.filter(item => !inlineKeySet.has(resourceKey(item)));
   const motionMedia = showMotionMedia ? detached.filter(isMotionMedia) : [];
-  const pendingPreview = useRef<{ tracking: typeof motionTracking; source: MotionSource; item: File | string } | null>(null);
-  function rememberPreview(previous: SuperAgentResourceAttachment[], next: SuperAgentResourceAttachment[], source: MotionSource) {
-    const item = next.find(a => isMotionMedia(a) && !previous.some(b => resourceKey(a) === resourceKey(b)));
-    if (item) pendingPreview.current = { tracking: motionTracking, source, item: resourceKey(item) };
-  }
-  useEffect(() => {
-    const pending = pendingPreview.current;
-    if (!pending) return;
-    pendingPreview.current = null;
-    const item = pending.item;
-    if (active && showMotionMedia && (typeof item === 'string'
-      ? motionMedia.some(a => resourceKey(a) === item) : localMotionFiles.includes(item))) {
-      pending.tracking.preview(pending.source);
-    }
+  const { rememberFile, rememberPreview } = useMotionPreviewTracking({
+    visible: showMotionMedia, active, tracking: motionTracking,
+    starters: showPromptStarters ? visibleStarters : null, media: motionMedia, localFiles: localMotionFiles,
   });
-  useEffect(() => {
-    if (showMotionMedia) motionTracking.landing(showPromptStarters ? visibleStarters : []);
-  }, [motionTracking, showMotionMedia, showPromptStarters, visibleStarters]);
   function submitComposer(behavior?: SuperAgentFollowUpMode) {
     if (signInToSend) {
       if (!startingSignIn) void startSignInToSend();
