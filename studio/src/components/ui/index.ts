@@ -1,6 +1,8 @@
 // Studio-local control exports.
 export { cn } from "./cn";
 export { IconButton } from "open-design-ui/icon-button";
+export { EmptyState } from "./EmptyState";
+export type { EmptyStateAction, EmptyStateProps } from "./EmptyState";
 export { Tab, TabPanel, Tabs, TabsList } from "./Tabs";
 export { HyperframesLoader, StatusFrame } from "./HyperframesLoader";
 export type { HyperframesLoaderProps } from "./HyperframesLoader";

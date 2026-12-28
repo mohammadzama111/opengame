@@ -7158,6 +7158,9 @@ button.om-sa-stream-title:hover:not(:disabled) {
 
 .om-sa-showcase-empty {
   grid-column: 1 / -1;
+}
+
+.om-sa-showcase-empty:not(.om-empty-state) {
   display: flex;
   flex-direction: column;
   align-items: center;
