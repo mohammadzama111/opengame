@@ -17,7 +17,7 @@ import { PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
 import { loadReportingTransport } from './reporting';
 import { trackMotion } from './tracking';
 
-vi.mock('./tracking', () => ({ trackMotion: vi.fn(async () => 'queued') }));
+vi.mock('./tracking', () => ({ trackMotion: vi.fn(async () => 'queued'), isBrowserTrackingSuppressed: () => false }));
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const storage = safeLocalStorage()!;
@@ -286,4 +286,39 @@ it.each(['cloud', 'unknown'])('pairs generic %s clicks with neutral impressions 
     expect(matches[0][1]).not.toHaveProperty('campaign_id');
     expect(matches[0][1]).not.toHaveProperty('offer_variant');
   }
+});
+
+const pricingEntryParams = () => new URL(host.querySelector<HTMLAnchorElement>('[data-campaign][data-layout="header"]')!.href).searchParams;
+
+it('keeps the Ultra plan and billing cycle on a bound Max offer, before and after a click', async () => {
+  await resolve(summary('max'));
+  const link = host.querySelector<HTMLAnchorElement>('[data-campaign="year-end"][data-layout="header"]')!;
+  link.addEventListener('click', event => event.preventDefault());
+  const expectUltra = () => {
+    const params = pricingEntryParams();
+    expect(params.get('plan')).toBe('ultra');
+    expect(params.get('interval')).toBe('yearly');
+    expect(params.get('expectedAppUserId')).toBe('one');
+    expect(params.get('expectedExternalWorkspaceId')).toBe('first');
+  };
+  expectUltra();
+  act(() => link.click());
+  expectUltra();
+});
+
+it('drops the plan and billing cycle from every link while billing is unavailable', async () => {
+  await act(async () => { closeMonetizationGate(); });
+  await act(async () => { openConcurrencyGate({ recommendedPlan: 'ultra', billingCycle: 'yearly' }); });
+  await resolve(summary('max', 'one', 'first', true));
+  expect(links()).toHaveLength(3);
+  for (const link of links()) {
+    const params = new URL(link.href).searchParams;
+    for (const key of ['plan', 'interval', 'billing_cycle', 'od_campaign_id']) expect(params.get(key)).toBeNull();
+  }
+});
+
+it('sends a signed-out guest from the gate to sign in first', async () => {
+  await resolve(Response.json({ authenticated: false }));
+  const link = [...document.querySelectorAll<HTMLAnchorElement>('[role="dialog"] a[href]')].find(item => item.href.includes('/auth/'))!;
+  expect(new URL(link.href).pathname).toMatch(/\/auth\/login$/);
 });
