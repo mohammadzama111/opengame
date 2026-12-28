@@ -717,7 +717,7 @@ it.each(['text', 'mode', 'attachment', 'template', 'unchanged'])('checks %s whil
   }
 });
 
-it.each(['confirmed', 'dismissed', 'edited', 'workspace', 'account', 'reload', 'attached', 'lost attachment', 'blocked attachment'])(
+it.each(['confirmed', 'insufficient balance', 'dismissed', 'edited', 'workspace', 'account', 'reload', 'attached', 'lost attachment', 'blocked attachment'])(
   'resumes the original Agent send only after a confirmed popup (%s)', async outcome => {
     const popup = await import('../utils/hostedPopup');
     const api = vi.spyOn(popup, 'hostedPopupApi', 'get').mockReturnValue('https://accounts.example.test');
@@ -725,6 +725,12 @@ it.each(['confirmed', 'dismissed', 'edited', 'workspace', 'account', 'reload', '
     const requests: EntitlementModalRequest[] = [];
     const unsubscribe = subscribeEntitlementModal(request => requests.push(request));
     const attachments: SuperAgentResourceAttachment[] = [{ id: 'asset', title: 'Image', kind: 'asset' }];
+    const settings = await import('../motion/AccountSettings');
+    const gates = await import('../motion/monetization/monetizationGateBus');
+    using balance = vi.spyOn(gates, 'openBalanceGate').mockImplementation(() => {});
+    using _summary = vi.spyOn(settings, 'useAccountSummary').mockReturnValue({
+      account: { state: 'signed-in', userId: 'user', activeWorkspace: { id: 'ws' }, hasBalance: outcome !== 'insufficient balance' },
+    } as ReturnType<typeof settings.useAccountSummary>);
     try {
       const attachment = outcome.includes('attach');
       render('A small garden', undefined, { key: 90, mode: null, attachments: attachment ? attachments : [] });
@@ -759,6 +765,7 @@ it.each(['confirmed', 'dismissed', 'edited', 'workspace', 'account', 'reload', '
       const { onSend } = render(undefined, undefined, options);
       await flush();
       expect(onSend).toHaveBeenCalledTimes(outcome === 'confirmed' || outcome === 'attached' ? 1 : 0);
+      expect(balance).toHaveBeenCalledTimes(outcome === 'insufficient balance' ? 1 : 0);
       if (outcome === 'attached') expect(onSend).toHaveBeenCalledWith('A small garden', expect.objectContaining({
         overrideAttachments: [expect.objectContaining({ id: 'asset' })],
       }));

@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { openEntitlementModal, subscribeEntitlementModal } from './entitlementModalBus';
 import { EmbeddedLoginModal } from './EmbeddedLoginModal';
 import { getPrivateStorageEpoch } from './swrCache';
+import { beginGuestAction, guestLoginFragment, revokeGuestAction } from './guestAction';
 import { readAuthPendingDraft } from './authRecoveryStore';
 import { trackMotion } from './tracking';
 import { trackV2ElementClicked } from './trackingV2';
@@ -141,6 +142,7 @@ it.each(['email', 'failed email', 'retry email', 'provider', 'retry', 'blocked',
     try {
       await act(async () => root.render(<EmbeddedLoginModal open mode="guest" hookId="studio_generate"
         resumeNotice="generation" onAuthSuccess={resume} onClose={() => {}} />));
+      expect(host.textContent).toContain('Draft saved. Generation will start automatically after you sign in.');
       const email = method.includes('email');
       if (email) {
         const submit = () => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -159,7 +161,13 @@ it.each(['email', 'failed email', 'retry email', 'provider', 'retry', 'blocked',
       if (method === 'cancel') await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
       expect(resume).not.toHaveBeenCalled();
       if (method === 'blocked' || method === 'mismatch') {
-        await act(async () => exchange.beforeRedirect(method === 'blocked'));
+        beginGuestAction('image', 'entry');
+        try {
+          await act(async () => exchange.beforeRedirect(method === 'blocked'));
+          expect(Boolean(guestLoginFragment('entry'))).toBe(method === 'blocked');
+        } finally {
+          revokeGuestAction();
+        }
       } else {
         const result = email ? { method: 'email' as const, ownerEpoch: getPrivateStorageEpoch() } : { method: 'provider' as const };
         await act(async () => { await exchange.complete(result); await exchange.complete(result); });

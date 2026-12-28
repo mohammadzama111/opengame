@@ -1357,7 +1357,7 @@ export function ConversationStream({
     active, cloudGuest, awaitingCloudIdentity, hasMessages: Boolean(chat?.messages.length),
     canSubmit, submittingRef, identity: guestDraftIdentity, activeModeId: activeMode?.id, gameTemplateId: modeOptionsRef.current.gameTemplate?.id,
     routeCtx, getPageHideSnapshot: () => buildGuestDraftSnapshot({ autoSend: false }),
-    onAutoSubmit: requestId => submitGuestMessage(requestId, isHomeComposer && !gameTemplate,
+    onAutoSubmit: (requestId, account) => submitGuestMessage(requestId, account, isHomeComposer && !gameTemplate,
       uploading || Boolean(pendingSampleUploadRef.current) || uploadBatchItemsRef.current.some(item => item.status !== 'uploaded'),
       () => onError(t('Check your attachments before sending. Your message was not sent.')), handleSubmit),
   });

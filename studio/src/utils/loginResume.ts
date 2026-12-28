@@ -22,18 +22,6 @@ export function canSendStudioDraft(account: CloudAccountSummary | null) {
   return Boolean(owner && ownsSend(owner));
 }
 
-// Read synchronously after guestAction has consumed and verified the permission.
-export function claimedOwner(): SendOwner | null {
-  const parts = getPrivateSwrIdentity()?.split(':');
-  if (!parts || parts.length !== 2 || !parts[0] || !parts[1]) return null;
-  try {
-    return { user: parts[0], workspace: parts[1], revision: logoutRevision(), epoch: getPrivateStorageEpoch() };
-  } catch {
-    // fail-open: An unreadable revision cannot authorize a request.
-    return null;
-  }
-}
-
 export function confirmedOwner(account: CloudAccountSummary): SendOwner | null {
   const user = account.userId;
   const workspace = account.activeWorkspace?.id;

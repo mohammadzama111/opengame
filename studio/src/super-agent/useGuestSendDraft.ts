@@ -136,7 +136,7 @@ export function useGuestSendDraftLifecycle(params: {
   gameTemplateId: string | undefined;
   routeCtx: { page: V2Page; scene?: V2PageScene; studio: V2Studio; suppressed: boolean };
   getPageHideSnapshot: () => { hasSavedDraft: boolean; serializedDraft: string };
-  onAutoSubmit: (key: string) => void | Promise<unknown>;
+  onAutoSubmit: (key: string, account: import('../motion/cloudAccountTypes').CloudAccountSummary | null) => void | Promise<unknown>;
 }) {
   const {
     active,
@@ -228,7 +228,7 @@ export function useGuestSendDraftLifecycle(params: {
         ...(autoWorkId ? { work_id: autoWorkId } : {}),
       }, { viewKey: `guest_autosend:${claimedKey}`, studio: activeModeId === 'game' ? 'game' : routeCtx.studio });
     }
-    void onAutoSubmitRef.current(claimedKey);
+    void onAutoSubmitRef.current(claimedKey, permission.account);
   }, [
     pending, permission,
     active,
