@@ -1247,8 +1247,12 @@ function createCloudMediaJobsPort(deps: {
         throwBalanceLow(context?.entrySurface ?? (auth.entry === 'mcp' ? 'mcp_assets_use' : 'studio'));
       }
     }
-    const requestedMode =
-      input.mode === 'text-to-image' || input.mode === 'text-to-video' || input.mode === 'text-to-audio' || input.mode === 'text-to-speech'
+    const rawRequestedMode =
+      input.mode === 'text-to-image'
+      || input.mode === 'text-to-video'
+      || input.mode === 'image-to-video'
+      || input.mode === 'text-to-audio'
+      || input.mode === 'text-to-speech'
         ? input.mode
         : modality === 'image' ? 'text-to-image' : modality === 'video' ? 'text-to-video' : 'text-to-audio';
     const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
@@ -1367,6 +1371,13 @@ function createCloudMediaJobsPort(deps: {
     if (grantOnly && (modality !== 'image' || editTarget || parameters.images !== undefined)) {
       throw new CloudError('INVALID_ARGUMENT', 'Signup credit requires a new image using only pinned references.', { status: 400, applied: false });
     }
+    const hasVideoImageInputs =
+      modality === 'video'
+      && (resolvedRefs.length > 0 || (Array.isArray(parameters.images) && parameters.images.length > 0));
+    const requestedMode =
+      hasVideoImageInputs && rawRequestedMode === 'text-to-video'
+        ? 'image-to-video'
+        : rawRequestedMode;
     const { requestHash, videoPolicy } = mediaGenerationIdentity({
       modality, mode: requestedMode, modelId, prompt, parameters,
       projectId: trackingWorkId ?? projectId, resolvedRefs,
@@ -1437,6 +1448,7 @@ function createCloudMediaJobsPort(deps: {
       requestedMode,
       modelId,
       matchedCatalogModel,
+      hasImageInputs: hasVideoImageInputs,
     });
     // Pre-billing library capacity gate (OPEND-8106). Replays returned above; retry_save/resume never reach here.
     // Only caller-supplied restrictions belong in the request hash. Freeze

@@ -430,7 +430,7 @@ export const OPENDESIGN_KERNEL_TOOLS: readonly KernelToolDefinition[] = [
         capabilityId: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,80}$' },
         model: { type: 'string', minLength: 1, maxLength: 300 },
         modality: { enum: ['image', 'video', 'audio'] },
-        mode: { enum: ['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'] },
+        mode: { enum: ['text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech'] },
         prompt: { type: 'string', minLength: 0, maxLength: 20000 },
         options: { type: 'object', additionalProperties: true },
         parameters: { type: 'object', additionalProperties: true },

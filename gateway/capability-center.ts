@@ -2527,14 +2527,23 @@ export async function capabilityRun(
       }
 
       if (args.mode !== undefined) {
-        if (!['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(args.mode)) {
+        if (!['text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech'].includes(args.mode)) {
           throw new ToolInputError('Unsupported generation mode', 'mode', 'invalid_enum');
         }
-        if (args.mode !== `text-to-${cap.modality}` && !(cap.modality === 'audio' && args.mode === 'text-to-speech')) {
+        if (
+          args.mode !== `text-to-${cap.modality}`
+          && !(cap.modality === 'video' && args.mode === 'image-to-video')
+          && !(cap.modality === 'audio' && args.mode === 'text-to-speech')
+        ) {
           throw new ToolInputError('Generation mode does not match modality', 'mode', 'invalid_enum');
         }
       }
-      if (['account', 'opendesign'].includes(chosen.provider) && requestedMode && requestedMode !== chosen.mode) {
+      if (
+        ['account', 'opendesign'].includes(chosen.provider)
+        && requestedMode
+        && requestedMode !== chosen.mode
+        && !(cap.modality === 'video' && requestedMode === 'image-to-video' && chosen.mode === 'text-to-video')
+      ) {
         throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Generation mode ${requestedMode} does not match the selected ${chosen.provider === 'account' ? 'account' : 'Cloud'} model`);
       }
       const resolvedModel: Model = requestedMode ? { ...chosen, mode: requestedMode } : chosen;
@@ -2598,10 +2607,14 @@ export async function capabilityRun(
       throw new ToolInputError('prompt is required when calling by raw model', 'prompt', 'missing');
     }
     if (args.mode !== undefined) {
-      if (!['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(args.mode)) {
+      if (!['text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech'].includes(args.mode)) {
         throw new ToolInputError('Unsupported generation mode', 'mode', 'invalid_enum');
       }
-      if (args.mode !== `text-to-${rawModality}` && !(rawModality === 'audio' && args.mode === 'text-to-speech')) {
+      if (
+        args.mode !== `text-to-${rawModality}`
+        && !(rawModality === 'video' && args.mode === 'image-to-video')
+        && !(rawModality === 'audio' && args.mode === 'text-to-speech')
+      ) {
         throw new ToolInputError('Generation mode does not match modality', 'mode', 'invalid_enum');
       }
     }
@@ -2646,7 +2659,12 @@ export async function capabilityRun(
           { providerId: chosen?.provider ?? requestedProvider, refreshedFromSignedInAccount },
         );
       }
-      if (['account', 'opendesign'].includes(chosen.provider) && args.mode && args.mode !== chosen.mode) {
+      if (
+        ['account', 'opendesign'].includes(chosen.provider)
+        && args.mode
+        && args.mode !== chosen.mode
+        && !(rawModality === 'video' && args.mode === 'image-to-video' && chosen.mode === 'text-to-video')
+      ) {
         throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Generation mode ${args.mode} does not match the selected ${chosen.provider === 'account' ? 'account' : 'Cloud'} model`);
       }
       if (channel === 'mcp') chosen = imageToolModel(chosen);
