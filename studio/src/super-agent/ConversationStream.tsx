@@ -183,7 +183,6 @@ import {
   consumeGuestSendDraft,
   saveGuestSendDraft,
   useGuestSendDraftLifecycle,
-  type GuestSendDraft,
 } from './useGuestSendDraft';
 import { hasEntitlementModalListeners, openEntitlementModal } from '../motion/entitlementModalBus';
 import { newTrackingId, send as sendMotionReport } from '../motion/reporting';
