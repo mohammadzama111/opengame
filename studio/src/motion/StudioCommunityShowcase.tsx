@@ -1,3 +1,4 @@
+import { showNb3LiteNotice } from './nb3Availability';
 import { NB3_LITE_MODEL, signupGrantState } from '../../../shared/signup-grant';
 import type { useMediaCatalog } from './useMediaCatalog';
 import './sceneDiscovery.css';
@@ -291,11 +292,8 @@ export function StudioCommunityShowcase({
   }, [visible, catalog, selectedHub, cases, onRemix, t]);
 
   const gateway = catalog?.status.providers.find(item => item.id === 'opendesign') ?? catalog?.status.providers[0];
-  const nb3FreeView = Boolean(
-    cloudWeb && selectedHub?.id === 'nano-banana-3' && (
-      !signedIn || account.account?.plan === 'free' || account.account?.plan === 'go' || gateway?.mediaEntitlement === 'not-included'
-    ),
-  );
+  const nb3FreeView = cloudWeb && selectedHub?.id === 'nano-banana-3'
+    && showNb3LiteNotice(signedIn, account.account?.plan, catalog);
   const grant = account.account?.signupGrant;
   const grantState = account.error || account.account?.billingUnavailable || gateway?.signupGrantState === 'unknown'
     ? 'unknown' : signupGrantState(grant);

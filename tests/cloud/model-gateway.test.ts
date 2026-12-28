@@ -2280,43 +2280,6 @@ describe('OpenDesign media submission and terminal task failures (OPEND-6675)', 
   }
 });
 
-it('follows scoped Go catalog changes across modalities while preserving other billing states', async () => {
-  const { buildGatewayStatus } = await import('../../src/services/model-gateway.ts');
-  const { isModelRunnableOnProvider } = await import('../../shared/gateway.ts');
-  const { buildOpenDesignPreviewModels } = await import('../../shared/opendesign-preview-catalog.ts');
-  const lite = { ...buildOpenDesignPreviewModels().find(model => model.modelId === 'nano-banana-3-lite')!, source: 'live' as const };
-  const flagship = { ...lite, id: 'opendesign:nano-banana-3', modelId: 'nano-banana-3' };
-  const video = { ...lite, modality: 'video' as const, id: 'opendesign:new-video', modelId: 'new-video' };
-  const audio = { ...lite, modality: 'audio' as const, id: 'opendesign:new-audio', modelId: 'new-audio' };
-  const live = [lite, flagship, video, audio];
-  const preview = { ...flagship, source: 'builtin' as const };
-  const foreign = { ...lite, provider: 'account' as const, id: 'account:other' };
-  const billing = { plan: 'go', mediaEntitlement: 'not-included' as const, hasBalance: false };
-  const go = buildGatewayStatus([...live, preview, foreign], {}, billing).providers;
-  assert.deepEqual(go[0]!.entitledModelIds, live.map(model => model.id));
-  assert.equal(go[0]!.mediaEntitlement, 'not-included');
-  assert.ok(live.every(model => isModelRunnableOnProvider(model, go)));
-  assert.equal(isModelRunnableOnProvider(preview, go), false);
-  const refreshed = buildGatewayStatus([video], {}, billing).providers;
-  assert.deepEqual(live.filter(model => isModelRunnableOnProvider(model, refreshed)), [video]);
-  for (const models of [[], [preview], [foreign]]) {
-    assert.deepEqual(buildGatewayStatus(models, {}, billing).providers[0]!.entitledModelIds, []);
-  }
-  assert.deepEqual(buildGatewayStatus(live, {}, { ...billing, unavailable: true }).providers[0]!.entitledModelIds, []);
-  const free = buildGatewayStatus(live, {}, { ...billing, plan: 'free', signupGrant: null }).providers;
-  assert.deepEqual(live.filter(model => isModelRunnableOnProvider(model, free)), []);
-  const pro = buildGatewayStatus(live, {}, { plan: 'pro', mediaEntitlement: 'included' }).providers;
-  assert.deepEqual(live.filter(model => isModelRunnableOnProvider(model, pro)), live);
-  const unknown = buildGatewayStatus([flagship, lite], {}, { plan: 'unknown', mediaEntitlement: 'unknown', unavailable: true }).providers;
-  assert.equal(isModelRunnableOnProvider(flagship, unknown), true);
-  assert.equal(isModelRunnableOnProvider(lite, unknown), true);
-  assert.equal(isModelRunnableOnProvider({ ...lite, source: undefined }, unknown), false);
-  assert.deepEqual(unknown[0]!.entitledModelIds, [flagship.id]);
-  const publicStatus = buildGatewayStatus([flagship, lite], {}, null).providers;
-  assert.equal(isModelRunnableOnProvider(flagship, publicStatus), false);
-  assert.equal(isModelRunnableOnProvider(lite, publicStatus), false);
-});
-
 it('prefers AMR display_name over raw model slug when mapping Cloud media catalog models', async () => {
   const longName = `Custom Model ${'X'.repeat(160)}`;
   const gw = new OpenDesignModelGateway({

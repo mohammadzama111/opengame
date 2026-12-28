@@ -235,3 +235,27 @@ it.each([
     window.history.replaceState(state, '', original);
   }
 });
+
+it('hides the Lite upgrade notice only while the cloud Go flagship is runnable', async () => {
+  account = { state: 'signed-in', authMode: 'oidc', plan: 'go' };
+  const flagship = {
+    ...guestMediaCatalog.models.find(model => model.modelId === 'nano-banana-3-lite')!,
+    source: 'live' as const, modelId: 'nano-banana-3', id: 'opendesign:nano-banana-3',
+  };
+  for (const entitledModelIds of [[], [flagship.id]]) {
+    const catalog: typeof guestMediaCatalog = {
+      ...guestMediaCatalog,
+      models: [flagship],
+      status: { ...guestMediaCatalog.status, providers: [{
+        id: 'opendesign', label: 'OpenDesign', credentialSource: 'environment',
+        enabled: true, verification: 'verified', reason: '',
+        available: true, configured: true, mediaEntitlement: 'not-included', plan: 'go', entitledModelIds,
+      }] },
+    };
+    await act(async () => root.render(
+      <StudioCommunityShowcase modality="image" selectedHubId="nano-banana-3" catalog={catalog}
+        onSelectHub={() => {}} onRemix={() => {}} />
+    ));
+    expect(host.textContent?.includes('Upgrade for the flagship model')).toBe(entitledModelIds.length === 0);
+  }
+});
