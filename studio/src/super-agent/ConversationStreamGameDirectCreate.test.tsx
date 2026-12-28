@@ -14,6 +14,7 @@ import { bundledCommunityItems } from '../motion/game/gameCommunityFeedData';
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { ConversationStream } from './ConversationStream';
+import { chatHeaders, createChatOwners, type ChatSubmission } from '../../../shared/chat-submission';
 
 const uploadFile = vi.hoisted(() => vi.fn());
 vi.mock('./superAgentClient', async importOriginal => ({
@@ -55,7 +56,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-type SendMeta = { hiddenInstructions?: string; contextTags?: { label: string }[]; overrideAttachments?: SuperAgentResourceAttachment[] };
+type SendMeta = { submission?: ChatSubmission; hiddenInstructions?: string; contextTags?: { label: string }[]; overrideAttachments?: SuperAgentResourceAttachment[] };
 type SendPayload = { text: string; meta?: SendMeta };
 
 type Harness = {
@@ -170,6 +171,9 @@ it.each(['success', 'failed', 'edited'])('waits for retained paste uploads when 
   const handoff = await coldDraft(prompt);
   // A failed workspace import retains the pasted files. Retrying Send adds the prompt.
   const file = new File(['sprite'], 'sprite.png', { type: 'image/png' });
+  const owners = createChatOwners();
+  owners.update('first', 'shared');
+  handoff.submission = owners.capture();
   handoff.files.push(file);
   handoff.submit = prompt;
   const attachment = { kind: 'file', id: 'sprite', title: file.name, filePath: file.name, mimeType: file.type, sizeBytes: file.size };
@@ -180,6 +184,7 @@ it.each(['success', 'failed', 'edited'])('waits for retained paste uploads when 
   const harness = renderStream([], false, 'game', handoff);
   await flush();
   expect(uploadFile).toHaveBeenCalledTimes(1);
+  owners.update('second', 'shared');
   expect(harness.sends).toHaveLength(0);
   if (outcome === 'edited') {
     await act(async () => {
@@ -192,6 +197,7 @@ it.each(['success', 'failed', 'edited'])('waits for retained paste uploads when 
     expect(harness.sends).toHaveLength(1);
     expect(harness.sends[0]?.text).toContain(prompt);
     expect(harness.sends[0]?.meta?.overrideAttachments).toEqual([attachment]);
+    expect((await chatHeaders(harness.sends[0]?.meta?.submission))['x-studio-draft-user-id']).toBe('first');
     await act(async () => { harness.releaseSend(); });
     expect(harness.sends).toHaveLength(1);
   } else {
@@ -251,7 +257,8 @@ it('uses the composer model picker on the Game Studio landing and keeps a way to
   expect(picker.getAttribute('aria-label')).toContain('GPT-5');
   const actions = container!.querySelectorAll('.om-sa-composer-send button');
   expect(actions[0]).toBe(picker);
-  expect(actions[1].classList.contains('om-sa-settings-trigger')).toBe(true);
+  expect(container!.querySelector('.om-sa-settings-trigger')).toBeNull();
+  expect(actions[1].classList.contains('om-sa-send-btn')).toBe(true);
   expect(container!.querySelector('.om-sa-composer-tools .om-sa-model-trigger')).toBeNull();
   expect(container!.querySelector('.om-sa-game-footer-controls')).toBeTruthy();
 

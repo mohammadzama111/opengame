@@ -134,7 +134,7 @@ it.each(['email', 'provider', 'cancel', 'change address', 'provider retry', 'sta
   },
 );
 
-it.each(['email', 'failed email', 'retry email', 'provider', 'retry', 'blocked', 'mismatch', 'cancel'])(
+it.each(['email', 'failed email', 'retry email', 'provider', 'retry', 'blocked', 'mismatch', 'missing workspace', 'stale workspace', 'cancel'])(
   'hands generation to the original confirmed login or blocked popup only (%s)', async method => {
     const host = document.body.appendChild(document.createElement('div'));
     const root = createRoot(host);
@@ -169,7 +169,7 @@ it.each(['email', 'failed email', 'retry email', 'provider', 'retry', 'blocked',
           revokeGuestAction();
         }
       } else {
-        const result = email ? { method: 'email' as const, ownerEpoch: getPrivateStorageEpoch() } : { method: 'provider' as const };
+        const result = email ? { method: 'email' as const, ownerEpoch: getPrivateStorageEpoch() } : { method: 'provider' as const, ownerEpoch: method === 'missing workspace' ? undefined : getPrivateStorageEpoch() + Number(method === 'stale workspace') };
         await act(async () => { await exchange.complete(result); await exchange.complete(result); });
       }
       expect(resume).toHaveBeenCalledTimes(['email', 'retry email', 'provider'].includes(method) ? 1 : 0);

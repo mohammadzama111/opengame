@@ -32,8 +32,7 @@ import {
   currentReturnToPath,
   savePersistedStudioDraft,
 } from './authRecoveryStore';
-import { canSendStudioDraft, type SendOwner } from '../utils/loginResume';
-import { trackStudioResume, submitStudioResume, useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
+import { submitGenerationBatch, studioGeneration, trackStudioResume, useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
 import { startSignupGrantLogin } from './accountLogin';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { useAccountSummary } from './AccountSettings';
@@ -439,8 +438,9 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const promptOptional = Boolean(featureRule?.promptOptional || (activeCapability && !activeCapability.input.promptRequired));
   const promptReady = Boolean(draft.prompt.trim() || promptOptional);
   const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});
-  const submit = async (autoRetry = false, owner?: SendOwner) => {
-    if (cloudWeb && !canSendStudioDraft(account)) return;
+  const generation = studioGeneration(cloudWeb, account, draft.modality);
+  const submit = async (autoRetry = false, resumed = false) => {
+    if (generation.blocked) return;
     if (exhaustedGrant) { openGrantPricing('quota_exhausted'); return; }
     if (!selected || accountNotIncluded || !promptReady || busy || uploadingReferences || invalidReferences || capabilityBlocked) return;
     // Recheck the absolute expiry at click time even when an idle tab hasn't rerendered.
@@ -516,7 +516,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       const requestIds = Array.from({ length: runCount }, () => crypto.randomUUID());
       if (!autoRetry && draft.modality === 'video') reportSeedanceRequests(requestIds, selected.modelId, sourceContext, v2Page, v2Scene, v2StudioCtx);
       if (!autoRetry && coveredByGrant && !submittedReferences.length) trackFreeGenerateClick(selected.modelId);
-      const createJob = (requestId: string) => assetRequest<{ job: GenerationJob }>({ ...baseRequest, requestId }, ...(owner ? [owner] as const : []));
+      const createJob = (requestId: string) => assetRequest<{ job: GenerationJob }>({ ...baseRequest, requestId }, ...generation.args);
       if (runCount <= 1) {
         const result = await createJob(requestIds[0]);
         trackNb3GiftJob(result.job.id, jobScope);
@@ -527,7 +527,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         }
         tracking.reportAssetGenerationSubmit(draft.modality, 'success', draft.references.length, Boolean(draft.target), studioContext, sourceContext);
       } else {
-        const settled = await Promise.allSettled(requestIds.map(createJob));
+        const settled = await submitGenerationBatch(requestIds, createJob, resumed);
         const createdJobs = settled
           .filter((item): item is PromiseFulfilledResult<{ job: GenerationJob }> => item.status === 'fulfilled')
           .map(item => item.value.job);
@@ -563,7 +563,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
           studioId: effectiveStudioId,
           modality: draft.modality,
           provider: selected.provider,
-          onRecovered: owner ? undefined : () => {
+          onRecovered: resumed ? undefined : () => {
             if (!mounted.current) return;
             return submitRef.current(true);
           },
@@ -622,10 +622,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   );
   useGuestStudioAutoSubmit({
     draftKey: autoSubmitDraftKey, snapshot: JSON.stringify([draft.target ? null : draft, mode, scene?.id, modelId, batchCount, parameterDrafts, videoMediaMode]),
-    ready: assetAutoSubmitReady,
+    ready: !generation.blocked && assetAutoSubmitReady,
     modelId: selected?.id,
     onTrack: trackStudioResume('studio', routeCtx.suppressed ? undefined : { page: v2Page, scene: v2Scene }, v2StudioCtx),
-    onSubmit: () => submitStudioResume(account, gateway?.status.providers.find(provider => provider.id === selected?.provider)?.hasBalance === false,
+    onSubmit: () => generation.resume(gateway?.status.providers.find(provider => provider.id === selected?.provider)?.hasBalance === false,
       () => openBalanceGate({ reason: 'insufficient_balance', pageName: trackingPage, studioId: effectiveStudioId, modality: draft.modality }), submit),
   });
   const showReferences = !scene && (maximumReferences > 0 || draft.references.length > 0);
@@ -1024,7 +1024,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     : exhaustedGrant ? { disabled: busy, onClick: () => openGrantPricing('quota_exhausted') }
     : hostedGuest
     ? { disabled: busy || uploadingReferences, onClick: () => void signInToGenerate() }
-    : { disabled: (cloudWeb && !canSendStudioDraft(account)) || busy || uploadingReferences || !selected || accountNotIncluded || !promptReady || invalidReferences || capabilityBlocked, onClick: () => void submit() };
+    : { disabled: generation.blocked || busy || uploadingReferences || !selected || accountNotIncluded || !promptReady || invalidReferences || capabilityBlocked, onClick: () => void submit() };
   const generateLabel = t(guestGrantSignup && hostedGuest ? 'Sign in for free images'
     : exhaustedGrant ? 'Upgrade to Plus'
     : !hostedGuest && busy ? 'Submitting your idea…' : (!hostedGuest && currentGrantModel && !draft.references.length) ? 'Free Generate' : featureRule?.actionLabel ?? kind.action);

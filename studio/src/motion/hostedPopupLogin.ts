@@ -18,9 +18,10 @@ interface Options {
   onExchanging?: () => void;
   /** Keep an active explicit send/generate/remix auto-submit intent across this login attempt. */
   preserveAutoSubmit?: boolean;
+  requireWorkspace?: boolean;
   disconnect: (providerFailed: boolean) => void;
   beforeRedirect: (blocked: boolean) => void | false;
-  complete: (result: { method: 'provider' } | { method: 'email'; ownerEpoch?: number }) => void;
+  complete: (result: { method: 'provider' | 'email'; ownerEpoch?: number }) => void;
   cancel: () => void;
 }
 
@@ -117,13 +118,12 @@ export function beginStudioLogin(options: Options) {
       if (!current()) return;
       // A confirmed login can close the dialog even if there is insufficient
       // evidence to carry a guest action into the signed-in workspace.
-      const emailOwnerEpoch = expectedEmail && confirmed.userId && typeof confirmed.user?.email === 'string'
-        && confirmed.user.email.trim().toLowerCase() === expectedEmail.trim().toLowerCase()
-        ? getPrivateStorageEpoch() : undefined;
+      const matchesEmail = expectedEmail === undefined || confirmed.user?.email?.trim().toLowerCase() === expectedEmail.trim().toLowerCase();
+      const ownerEpoch = matchesEmail && confirmed.userId && (!options.requireWorkspace || confirmed.activeWorkspace?.id) ? getPrivateStorageEpoch() : undefined;
       abort();
       if (!options.preserveAutoSubmit) cancelAuthPendingIntent();
       dispatchPrivateAccountChanged(false);
-      options.complete(expectedEmail === undefined ? { method: 'provider' } : { method: 'email', ownerEpoch: emailOwnerEpoch });
+      options.complete({ method: expectedEmail === undefined ? 'provider' : 'email', ownerEpoch });
     } catch {
       fallback();
     } finally {

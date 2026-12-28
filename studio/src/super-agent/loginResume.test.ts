@@ -3,8 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { assetRequest } from '../motion/assetClient';
 import { setPrivateSwrIdentity } from '../motion/swrCache';
 import { createSuperAgentChat } from './superAgentClient';
-import type { LoginSubmission } from './guestAgentSend';
-import { confirmedOwner } from '../utils/loginResume';
+import { bindChatAccount, confirmedSubmission } from '../motion/chatOwner';
+import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { chatConflict } from '../utils/chatConflict';
+import type { ChatSubmission } from '../../../shared/chat-submission';
+import { submitGenerationBatch } from '../motion/useGuestStudioSignIn';
 
 vi.mock('../utils/hostedPopup', async original => ({
   ...await original<typeof import('../utils/hostedPopup')>(), hostedPopupApi: 'https://accounts.example.test',
@@ -17,20 +20,23 @@ const headers = {
 };
 const turn = { requestId: 'one-click', text: 'A mountain' };
 const send = vi.fn<typeof fetch>();
-let submission: LoginSubmission;
+let submission: ChatSubmission;
 
 beforeEach(() => {
   vi.stubGlobal('fetch', send);
   setPrivateSwrIdentity({ userId: 'first', workspaceId: 'workspace' });
-  const owner = confirmedOwner({
+  setCachedCloudDisklessMode(true);
+  bindChatAccount({
     state: 'signed-in', userId: 'first',
     activeWorkspace: { id: 'workspace', name: 'Team', slug: 'team', role: 'owner' },
   });
-  expect(owner).toBeTruthy();
-  submission = { binding: { owner: owner! }, resumed: true };
+  submission = confirmedSubmission()!;
+  expect(submission.binding.owner).toEqual({ user: 'first', workspace: 'workspace' });
 });
 
 afterEach(() => {
+  bindChatAccount(null);
+  setCachedCloudDisklessMode(null);
   setPrivateSwrIdentity(null);
   vi.unstubAllGlobals();
   send.mockReset();
@@ -38,7 +44,7 @@ afterEach(() => {
 
 it.each(['image', 'audio'])('asserts both owners on %s requests and stops on conflict', async modality => {
   send.mockResolvedValueOnce(Response.json({ code: 'DRAFT_WORKSPACE_MISMATCH' }, { status: 409 }));
-  const request = () => assetRequest({ action: 'generate', modality, requestId: turn.requestId }, submission.binding.owner);
+  const request = () => assetRequest({ action: 'generate', modality, requestId: turn.requestId }, submission);
   await expect(request()).rejects.toMatchObject({ status: 409 });
   expect(send.mock.calls[0][1]?.headers).toMatchObject(headers);
   setPrivateSwrIdentity({ userId: 'first', workspaceId: 'other' });
@@ -50,8 +56,10 @@ it('carries the same binding through the compatibility turn and never retries a 
   send.mockResolvedValueOnce(Response.json({ conversation: { id: 'chat' } }));
   const current = { user: 'other', workspace: 'workspace' };
   send.mockResolvedValueOnce(Response.json({ code: 'DRAFT_OWNER_MISMATCH', current }, { status: 409 }));
-  await expect(createSuperAgentChat({ turn }, submission)).rejects.toMatchObject({ status: 409, current });
-  expect(submission.conflict).toBe(true);
+  const request = createSuperAgentChat({ turn }, submission);
+  await expect(request).rejects.toMatchObject({ status: 409, current });
+  await request.catch(error => chatConflict(error, key => key, submission));
+  expect(submission.ownerMismatch).toBeDefined();
   expect(send).toHaveBeenCalledTimes(2);
   for (const [, options] of send.mock.calls) expect(options?.headers).toMatchObject(headers);
 });
@@ -63,4 +71,14 @@ it('checks the binding again before issuing a compatibility turn', async () => {
   });
   await expect(createSuperAgentChat({ turn }, submission)).rejects.toThrow();
   expect(send).toHaveBeenCalledOnce();
+});
+
+it('keeps distinct request IDs and stops a resumed batch on the first conflict', async () => {
+  send.mockResolvedValueOnce(Response.json({ job: { id: 'one' } }));
+  send.mockResolvedValueOnce(Response.json({ code: 'DRAFT_WORKSPACE_MISMATCH' }, { status: 409 }));
+  const results = await submitGenerationBatch(['one', 'two', 'three'], requestId =>
+    assetRequest({ action: 'generate', modality: 'image', requestId }, submission), true);
+  expect(results.map(item => item.status)).toEqual(['fulfilled', 'rejected']);
+  expect(send.mock.calls.map(([, options]) => JSON.parse(String(options?.body)).arguments.requestId)).toEqual(['one', 'two']);
+  for (const [, options] of send.mock.calls) expect(options?.headers).toMatchObject(headers);
 });

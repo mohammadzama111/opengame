@@ -72,7 +72,7 @@ function isAutoResumeDraftAction(pending: EntitlementPromoModalProps['pendingRed
 }
 
 function isResumableAuthAction(props: EntitlementPromoModalProps): boolean {
-  return Boolean(props.resumeNotice) || isAutoResumeDraftAction(props.pendingRedirectDraft)
+  return isAutoResumeDraftAction(props.pendingRedirectDraft)
     || (props.hookId === 'studio_generate' && !props.pendingRedirectDraft)
     || props.hookId === 'template_use';
 }
@@ -244,7 +244,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
       const offer = latest.current.onOfferContinue;
       const attempt = beginStudioLogin({
         returnTo, hookId: props.hookId, entryId, studioId: props.attribution?.studioId, workType: props.attribution?.workType,
-        preserveAutoSubmit: isResumableAuthAction(latest.current),
+        preserveAutoSubmit: isResumableAuthAction(latest.current), requireWorkspace: automatic,
         onEmailExpired: () => setEmailExpired(true),
         onExchanging: () => setRedirecting(true),
         beforeRedirect: blocked => {
@@ -267,10 +267,10 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
           const current = latest.current;
           const owner = interactionOwner.current;
           interactionOwner.current = null;
-          const mayResume = result.method === 'provider'
-            ? owner === 'guest' && current.onAuthSuccess === originalInteraction
-            : !passwordRefused.current && owner === attempt.signal && result.ownerEpoch !== undefined
-              && current.onAuthSuccess === originalInteraction && isCurrentPrivateStorageEpoch(result.ownerEpoch);
+          const verified = result.ownerEpoch !== undefined && isCurrentPrivateStorageEpoch(result.ownerEpoch);
+          const mayResume = current.onAuthSuccess === originalInteraction && (result.method === 'provider'
+            ? owner === 'guest' && (!automatic || verified)
+            : !passwordRefused.current && owner === attempt.signal && verified);
           // Home composers provide their draft only through the save callback.
           // When mayResume is false (e.g. email switched/mismatched), disarm autoResume/autoSubmit.
           if (!mayResume) cancelAuthPendingIntent();
@@ -323,10 +323,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
     const saved = readAuthPendingDraft();
     if (!pending || !isAutoResumeDraftAction(pending)) return;
     // Preserve an unrelated authoring draft over a game like/favorite click.
-    if (isGameInteraction(pending) && saved && !isGameInteraction(saved)) {
-      cancelAuthPendingIntent();
-      return;
-    }
+    if (isGameInteraction(pending) && saved && !isGameInteraction(saved)) return;
     saveAuthPendingDraft({ ...pending, returnTo, autoResume: true });
   };
   saveForRedirect.current = () => {

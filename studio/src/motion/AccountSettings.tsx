@@ -1,8 +1,9 @@
+import { bindChatAccount } from './chatOwner';
 import { hasOneTapGuestEvidence, pauseAutomaticOneTap, probeBrowserSession, publishOneTapAccount } from './oneTapAccountCheck';
 import { normalizeAccountSummary, privateAccountIdentity } from './normalizeAccountSummary';
 import { takeBillingAccountRefresh } from './billingReturn';
 import { deferLogoutNavigation, motionLaneEnabled, redirectAfterLogout } from '../utils/motionLane';
-import type { CloudAccountSummary, CloudSummaryApiResponse } from './cloudAccountTypes';
+import type { CloudAccountSummary, CloudSummaryApiResponse, CloudSummaryEpochStamp } from './cloudAccountTypes';
 import {
   dispatchCloudSignOutAccountChanged, hasDocumentCloudAuthMeta, isCloudSignOutDispatch, isKnownCloudGuest, markInitialAccountHydrationEvent,
   resolvePendingCloudDisklessMode, setCloudAuthHint, useCloudDisklessMode, useIsKnownCloudGuest,
@@ -216,6 +217,7 @@ function advanceHostedAccount(login = false) { releaseHostedSignout(login); retu
 let pendingMergedSessionSignOut: { source: MergedSessionSource | null; consumed: boolean } | null = null;
 const hostedAccountListeners = new Set<() => void>();
 function publishHostedAccount(value: CloudAccountSummary | null, guest?: boolean) {
+  if (value) bindChatAccount(value);
   if (value !== null) pendingMergedSessionSignOut = null;
   if (value !== null) bindStudioSignoutOwner(value.state === 'signed-in' ? value.appUserId : null);
   if (value?.state === 'signed-in') {
@@ -240,12 +242,6 @@ function subscribeHostedAccount(listener: () => void) {
 }
 const CLOUD_ACCOUNT_SUMMARY_FRESH_MS = 5_000;
 const CLOUD_BILLING_SUMMARY_FRESH_MS = 10_000;
-type CloudSummaryEpochStamp = {
-  resumeOneTap?: () => void;
-  accountEpoch: number;
-  billingEpoch: number;
-  isBilling: boolean;
-};
 type PendingCloudSummaryEntry = {
   promise: Promise<CloudSummaryApiResponse>;
   accountEpoch: number;
@@ -304,6 +300,7 @@ function readFreshCloudSummary(billing: boolean): { value: CloudSummaryApiRespon
   return null;
 }
 export function resetAccountSummaryCacheForTest() {
+  bindChatAccount(null);
   invalidateCloudAccountSummary();
   invalidateCloudBillingSummary();
   pendingMergedSessionSignOut = null;

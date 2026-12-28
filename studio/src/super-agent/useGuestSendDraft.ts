@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { CARRY_GUEST_SEND_DRAFT_KEY, STUDIO_LOGOUT_REVISION } from '../../../shared/draft-carry';
 import type { GameCard } from '../../../shared/game-contract';
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
@@ -129,21 +129,23 @@ export function useGuestSendDraftLifecycle(params: {
   cloudGuest: boolean;
   awaitingCloudIdentity: boolean;
   hasMessages: boolean;
-  identity: string;
+  content: string;
+  localMotionFiles: readonly File[];
   canSubmit: boolean;
   submittingRef: MutableRefObject<boolean>;
   activeModeId: SuperAgentCreationModeId | null | undefined;
   gameTemplateId: string | undefined;
   routeCtx: { page: V2Page; scene?: V2PageScene; studio: V2Studio; suppressed: boolean };
   getPageHideSnapshot: () => { hasSavedDraft: boolean; serializedDraft: string };
-  onAutoSubmit: (key: string, account: import('../motion/cloudAccountTypes').CloudAccountSummary | null) => void | Promise<unknown>;
+  onAutoSubmit: (key: string) => void | Promise<unknown>;
 }) {
   const {
     active,
     cloudGuest,
     awaitingCloudIdentity,
     hasMessages,
-    identity,
+    content,
+    localMotionFiles,
     canSubmit,
     submittingRef,
     activeModeId,
@@ -156,12 +158,16 @@ export function useGuestSendDraftLifecycle(params: {
   const [mountRevision] = useState(() => {
     try { return readStorage('local', STUDIO_LOGOUT_REVISION); }
     catch {
-      // fail-open: Do not back up an editor whose original session cannot be identified.
+      // fail-open: Skip the backup if this editor's original session cannot be identified.
       return undefined;
     }
   });
   const [pending, setPending] = useState<string | null>(null);
-  const expected = useRef<string | null>(null);
+  // Compare the selection by reference, even for batched replacements with identical metadata.
+  const identity = useMemo(() => ({ content, localMotionFiles }), [content, localMotionFiles]);
+  const latest = useRef(identity);
+  latest.current = identity;
+  const expected = useRef<typeof identity | null>(null);
   const getPageHideSnapshotRef = useRef(getPageHideSnapshot);
   getPageHideSnapshotRef.current = getPageHideSnapshot;
   const onAutoSubmitRef = useRef(onAutoSubmit);
@@ -204,7 +210,10 @@ export function useGuestSendDraftLifecycle(params: {
 
   // One-shot idempotent auto-send after a guest signs in from an explicit Send click.
   useEffect(() => {
-    if (!pending) return;
+    if (!pending) {
+      expected.current = null;
+      return;
+    }
     expected.current ??= identity;
     if (!active || hasMessages || expected.current !== identity) {
       permission?.revoke(pending);
@@ -228,7 +237,7 @@ export function useGuestSendDraftLifecycle(params: {
         ...(autoWorkId ? { work_id: autoWorkId } : {}),
       }, { viewKey: `guest_autosend:${claimedKey}`, studio: activeModeId === 'game' ? 'game' : routeCtx.studio });
     }
-    void onAutoSubmitRef.current(claimedKey, permission.account);
+    void onAutoSubmitRef.current(claimedKey);
   }, [
     pending, permission,
     active,
@@ -267,7 +276,7 @@ export function useGuestSendDraftLifecycle(params: {
     }, { viewKey: `guest_draft_resumed:${restoredEntryId ?? restoredWorkId ?? saved.modeId ?? 'default'}`, studio: picked ? 'game' : routeCtx.studio });
   }
 
-  return { startAutoSend, clearPendingAutoSend, onGuestDraftRestored };
+  return { hosted: permission?.hosted ? permission : null, startAutoSend, clearPendingAutoSend, onGuestDraftRestored, isUnchanged: () => latest.current === identity };
 }
 
 export function prepareSignInDraft(
@@ -275,6 +284,7 @@ export function prepareSignInDraft(
   routeCtx: { page: V2Page; scene?: V2PageScene }, pickerEntryId: string | undefined, hasDraft: boolean,
   buildGuestDraftSnapshot: (options: { autoSend: boolean; idempotencyKey: string }) => ReturnType<typeof buildGuestSendDraftSnapshot>,
   extras: Pick<GuestSendDraftBuildInput, 'projectStarterId' | 'motionGallery' | 'appliedMoneyDefaultPortrait' | 'cloneUrl'>,
+  hasLocalFiles: boolean,
 ) {
   const { resolvedInstantHandoff, instantTrackingAlreadyReported, effectiveDraftText, effectiveGameTemplate, instantTemplateAttachment, effectiveModeIdForDraft, effectiveModeOptionsForDraft, hookId, entryId, studioId } = signInCtx;
   if (!pickerEntryId && !instantTrackingAlreadyReported) {
@@ -302,6 +312,6 @@ export function prepareSignInDraft(
         modeOptions: effectiveModeOptionsForDraft,
         idempotencyKey: entryId,
       })
-    : buildGuestDraftSnapshot({ autoSend: shouldAutoSend, idempotencyKey: entryId });
+    : buildGuestDraftSnapshot({ autoSend: shouldAutoSend && !hasLocalFiles, idempotencyKey: entryId });
   return { draft, hasSavedDraft, serializedDraft, shouldAutoSend };
 }

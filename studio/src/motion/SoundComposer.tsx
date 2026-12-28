@@ -1,10 +1,9 @@
-import { canSendStudioDraft, type SendOwner } from '../utils/loginResume';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { CloudEmptyModelsNotice, isCloudEmptyCatalog, isUnifiedCloudGateway } from './ProviderSetupNotice';
 import { upgradePlan, useAccountSummary } from './AccountSettings';
 import { openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
 import { clearGuestStudioAutoSubmit, savePersistedStudioDraft } from './authRecoveryStore';
-import { trackStudioResume, submitStudioResume, useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
+import { studioGeneration, trackStudioResume, useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
 import { StudioFreeGateCard } from './monetization/StudioFreeGateCard';
 import { needsUnifiedCloudMediaUpgrade } from './imageMenuModels';
 import { getStudioRandomInspirations, pickNextRandomInspiration, resolvePromptStarterStudio } from '../super-agent/studioPromptStarters';
@@ -266,8 +265,9 @@ export function SoundComposer({
   const showStarterChips = effectiveTab === 'music' || effectiveTab === 'sfx' || effectiveTab === 'speech';
 
   const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});
-  const submit = async (autoRetry = false, owner?: SendOwner) => {
-    if (cloudWeb && !canSendStudioDraft(account)) return;
+  const generation = studioGeneration(cloudWeb, account, 'audio');
+  const submit = async (autoRetry = false, resumed = false) => {
+    if (generation.blocked) return;
     if (!selected || accountNotIncluded || !promptReady || promptTooLong || !referencesReady || busy) return;
     setBusy(true);
     const studioContext = { studio: studio.destination.studio.id, scene: effectiveTab, model: selected.id, ...(activeCapability ? { capabilityId: activeCapability.id } : {}) };
@@ -301,7 +301,7 @@ export function SoundComposer({
         ...(activeCapability ? { capabilityId: activeCapability.id } : {}),
         ...(Object.keys(effectiveCapabilityOptions).length ? { capabilityOptions: effectiveCapabilityOptions } : {}),
         references: draft.references.map(item => item.reference),
-      }, ...(owner ? [owner] as const : []));
+      }, ...generation.args);
       if (mounted.current) {
         setDraft(current => current === draft ? { ...current, model: selected.id, parameters: submitParams } : current);
         onCreated(result.job);
@@ -317,7 +317,7 @@ export function SoundComposer({
           studioId,
           modality: 'audio',
           provider: selected.provider,
-          onRecovered: owner ? undefined : () => {
+          onRecovered: resumed ? undefined : () => {
             if (!mounted.current) return;
             return submitRef.current(true);
           },
@@ -333,10 +333,10 @@ export function SoundComposer({
   const soundDraftKey = studio.draftKey ?? `sound/${effectiveTab}`;
   useGuestStudioAutoSubmit({
     draftKey: soundDraftKey, snapshot: JSON.stringify([draft, effectiveTab, modelId]),
-    ready: Boolean(active && !cloudGuestSubmit && !cloudFreeUpgradeSubmit && canSubmit && selected),
+    ready: Boolean(active && !generation.blocked && !cloudGuestSubmit && !cloudFreeUpgradeSubmit && canSubmit && selected),
     modelId: selected?.id,
     onTrack: trackStudioResume('sound', { page: 'studio', scene: 'audio' }, v2SoundCtx),
-    onSubmit: () => submitStudioResume(account, accountBalanceLow,
+    onSubmit: () => generation.resume(accountBalanceLow,
       () => openBalanceGate({ reason: 'insufficient_balance', pageName: 'creative_studio', studioId, modality: 'audio' }), submit),
   });
   const { signInInFlightRef, runGuestSignIn } = useGuestStudioSignIn({
@@ -901,7 +901,7 @@ export function SoundComposer({
           variant="plain"
           className="om-button om-creation-submit-button"
           data-primary
-          disabled={!canSubmit || (cloudWeb && !cloudGuestSubmit && !canSendStudioDraft(account))}
+          disabled={!canSubmit || (!cloudGuestSubmit && generation.blocked)}
           onClick={() => void submitOrSignIn()}
         >
           <RemixIcon

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RouteViewport } from '../router/RouteViewport';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { readPersistedStudioDrafts, savePersistedStudioDraft } from './authRecoveryStore';
+import { bindChatAccount } from './chatOwner';
 import { setPrivateSwrIdentity } from './swrCache';
 import { useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { readWorkspacePage } from './workspacePageRouting';
@@ -74,6 +75,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   router.dispose();
   container.remove();
+  bindChatAccount(null);
   setPrivateSwrIdentity(null);
   setCloudAuthHint(null);
   setCachedCloudDisklessMode(null);
@@ -87,6 +89,7 @@ async function confirm(userId: string) {
   await act(async () => {
     account = userId;
     error = false;
+    bindChatAccount({ state: 'signed-in', userId, activeWorkspace: { id: 'ws' } } as Parameters<typeof bindChatAccount>[0]);
     setPrivateSwrIdentity({ userId, workspaceId: 'ws' });
     renderAccount();
   });

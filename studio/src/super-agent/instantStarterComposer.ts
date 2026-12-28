@@ -1,3 +1,4 @@
+import type { ChatSubmission } from '../../../shared/chat-submission';
 import { useEffect } from 'react';
 import type { DesignScenarioId } from '../../../shared/design-project';
 import type {
@@ -39,6 +40,7 @@ type RouteTrackingCtx = {
 };
 
 export type InstantHandoffExtras = {
+  submission?: ChatSubmission;
   extraAttachments?: SuperAgentResourceAttachment[];
   segments?: SuperAgentPromptSegment[];
 };
@@ -255,6 +257,7 @@ export function resolveInstantSignInContext(params: {
 }
 
 export async function tryRunInstantStarterSubmit<TDraft>(params: {
+  submission?: ChatSubmission;
   hasChat: boolean;
   editingQueuedId: string | null;
   attachments: readonly SuperAgentResourceAttachment[];
@@ -350,6 +353,7 @@ export async function tryRunInstantStarterSubmit<TDraft>(params: {
       clearAfterSubmit();
       markFollow();
       const ok = await onHandoffInstantStarter(handoff, {
+        submission: params.submission,
         ...(capped.length > 0 ? { extraAttachments: capped } : {}),
         ...(followUpSegments ? { segments: followUpSegments } : {}),
       });

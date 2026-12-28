@@ -2,18 +2,28 @@ import { useMemo } from 'react';
 import { beginGuestAction, claimGuestAction, revokeGuestAction } from '../motion/guestAction';
 import { studioSessionStorage } from '../motion/studioDraftSession';
 import { useAccountSummary } from '../motion/AccountSettings';
-import type { CloudAccountSummary } from '../motion/cloudAccountTypes';
+import { hostedPopupApi } from '../utils/hostedPopup';
+import { confirmedSubmission } from '../motion/chatOwner';
+import { openBalanceGate } from '../motion/monetization/monetizationGateBus';
 import { useGuestAction } from '../motion/useStudioDraftBoundary';
 
 export function canAccessGuestDraft() {
   return studioSessionStorage() !== null;
 }
 
-const actions = { begin: beginGuestAction, claim: claimGuestAction, revoke: revokeGuestAction };
+const actions = { confirmedSubmission, begin: beginGuestAction, claim: claimGuestAction, revoke: revokeGuestAction };
 
-export function useGuestSendPermission(): (typeof actions & { approved: string | null; account: CloudAccountSummary | null }) | null {
+export function useGuestSendPermission(): (typeof actions & { approved: string | null; hosted: boolean; checkBalance: () => boolean }) | null {
   const approved = useGuestAction();
   // Observe the summary verified by the login flow without starting a second account request.
   const { account } = useAccountSummary({ enabled: false });
-  return useMemo(() => ({ ...actions, approved, account }), [approved, account]);
+  return useMemo(() => ({
+    ...actions, approved, hosted: Boolean(hostedPopupApi),
+    checkBalance() {
+      if (account?.state !== 'signed-in') return false;
+      if (account.hasBalance !== false) return true;
+      openBalanceGate({ reason: 'insufficient_balance', pageName: 'explore' });
+      return false;
+    },
+  }), [approved, account]);
 }

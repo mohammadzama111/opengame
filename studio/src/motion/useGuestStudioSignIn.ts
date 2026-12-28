@@ -1,4 +1,5 @@
-import { canSendStudioDraft, confirmedOwner, usesHostedLogin, type SendOwner } from '../utils/loginResume';
+import { hostedPopupApi } from '../utils/hostedPopup';
+import { confirmedSubmission } from './chatOwner';
 import type { CloudAccountSummary } from './cloudAccountTypes';
 import { trackV2ElementViewed } from './trackingV2';
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
@@ -203,6 +204,18 @@ export function useGuestStudioAutoSubmit(params: {
   }, [approved, params.draftKey, params.ready, params.modelId, params.snapshot]);
 }
 
+// A rejected owner must stop a resumed batch before the next billable request.
+export async function submitGenerationBatch<T>(ids: string[], create: (id: string) => Promise<T>, resumed: boolean) {
+  if (!resumed) return Promise.allSettled(ids.map(create));
+  const results: PromiseSettledResult<T>[] = [];
+  for (const id of ids) {
+    const [result] = await Promise.allSettled([create(id)]);
+    results.push(result);
+    if (result.status === 'rejected') break;
+  }
+  return results;
+}
+
 export function trackStudioResume(
   source: 'studio' | 'sound',
   view: Pick<Parameters<typeof trackV2ElementViewed>[0], 'page' | 'scene'> | undefined,
@@ -215,13 +228,17 @@ export function trackStudioResume(
   };
 }
 
-export function submitStudioResume(
-  account: CloudAccountSummary | null, lowBalance: boolean, showBalance: () => void,
-  submit: (autoRetry?: boolean, owner?: SendOwner) => Promise<void>,
-) {
-  if (!usesHostedLogin()) return submit();
-  const owner = account && confirmedOwner(account);
-  if (!owner || !canSendStudioDraft(account)) return;
-  if (account?.hasBalance === false || lowBalance) return showBalance();
-  return submit(false, owner);
+export function studioGeneration(cloudWeb: boolean, account: CloudAccountSummary | null, modality: string) {
+  const hosted = cloudWeb && hostedPopupApi && !isDesktopApp() && (modality === 'image' || modality === 'audio');
+  const submission = hosted && account?.state === 'signed-in' ? confirmedSubmission() : undefined;
+  return {
+    blocked: Boolean(hosted && !submission),
+    args: submission ? [submission] as const : [] as const,
+    resume(lowBalance: boolean, showBalance: () => void, submit: (autoRetry?: boolean, resumed?: boolean) => Promise<void>) {
+      if (!hosted) return submit();
+      if (!submission) return;
+      if (account?.hasBalance === false || lowBalance) return showBalance();
+      return submit(false, true);
+    },
+  };
 }

@@ -29,7 +29,9 @@ export interface BalanceGateActionCardProps {
   resolvedStudio: ResolvedGateStudio;
   account: AccountSummary | null | undefined;
   onRotateEntryId: () => void;
-  onRecovered?: () => void | Promise<unknown>;
+  onRecovered?: (source?: 'retry') => void | Promise<unknown>;
+  onBegin?: () => void;
+  retry?: () => void;
 }
 
 /**
@@ -46,7 +48,7 @@ export function BalanceGateActionCard({
   resolvedStudio,
   account,
   onRotateEntryId,
-  onRecovered,
+  onRecovered, onBegin, retry,
 }: BalanceGateActionCardProps) {
   const { locale, t } = useI18n();
   const cloud = useCloudWebMode();
@@ -61,7 +63,12 @@ export function BalanceGateActionCard({
   const isUltra = isUltraPlanTier(signedInPlan);
   const upgradePrimary = isSignedInWithBilling && !isPaid;
   const recommendedPlan: 'plus' | 'pro' | 'max' | undefined = isPaid ? nextHigherPlanForSubscriber(signedInPlan) : 'plus';
-  const billingCycle = isPaid ? undefined : 'monthly' as const;
+  const billingCycle: 'monthly' | 'yearly' | undefined = recommendedPlan
+    ? (isPaid
+      ? (account?.billingInterval === 'month' ? 'monthly' : 'yearly')
+      : 'monthly')
+    : undefined;
+  const accountContext = account ? { account } : {};
   const showCampaignPromo = campaign && !isUltra;
 
   const balanceText = account?.state === 'signed-in' && account.balance != null
@@ -87,6 +94,7 @@ export function BalanceGateActionCard({
     studioId: resolvedStudio,
     modality: 'all',
     placementId: morePlansPlacementId,
+    ...accountContext,
     ...(recommendedPlan ? { recommendedPlan } : {}),
     ...(billingCycle ? { billingCycle } : {}),
   });
@@ -95,6 +103,7 @@ export function BalanceGateActionCard({
     studioId: resolvedStudio,
     modality: 'all',
     placementId: topUpPlacementId,
+    ...accountContext,
   });
 
   function reportClick(
@@ -128,7 +137,7 @@ export function BalanceGateActionCard({
   }
 
   const plansTarget = recommendedPlan
-    ? { tier: recommendedPlan, ...(billingCycle ? { interval: 'month' as const } : {}) }
+    ? { tier: recommendedPlan, ...(billingCycle ? { interval: billingCycle === 'monthly' ? 'month' as const : 'year' as const } : {}) }
     : undefined;
 
   const { armRecovery } = useCloudBalanceRecovery({
@@ -162,6 +171,7 @@ export function BalanceGateActionCard({
       studioId: resolvedStudio,
       modality: 'all',
       placementId: morePlansPlacementId,
+      ...accountContext,
       ...(recommendedPlan ? { recommendedPlan } : {}),
       ...(billingCycle ? { billingCycle } : {}),
       persistAuthContext: true,
@@ -195,6 +205,7 @@ export function BalanceGateActionCard({
       studioId: resolvedStudio,
       modality: 'all',
       placementId: topUpPlacementId,
+      ...accountContext,
       persistAuthContext: true,
     });
     reportClick('recharge', 'topup', clickedId);
@@ -241,8 +252,12 @@ export function BalanceGateActionCard({
     const className = isPrimary
       ? 'om-sa-deliverable-btn om-sa-action-card-btn'
       : 'om-sa-action-card-ghost om-sa-action-card-btn';
+    if (isPrimary && retry) {
+      label = t('Retry');
+      onButtonClick = retry;
+    }
     const content = isPrimary ? <span>{label}</span> : label;
-    if (cloud) {
+    if (cloud && !(isPrimary && retry)) {
       return (
         <a
           className={className}
@@ -252,8 +267,8 @@ export function BalanceGateActionCard({
           data-primary={isPrimary || undefined}
           data-cta={cta}
           aria-describedby={isPrimary ? descriptionId : undefined}
-          onClick={onAnchorClick}
-          onAuxClick={event => { if (event.button === 1) onAnchorClick(event); }}
+          onClick={event => { onBegin?.(); onAnchorClick(event); }}
+          onAuxClick={event => { if (event.button === 1) { onBegin?.(); onAnchorClick(event); } }}
         >
           {content}
         </a>
@@ -267,7 +282,7 @@ export function BalanceGateActionCard({
         data-primary={isPrimary || undefined}
         data-cta={cta}
         aria-describedby={isPrimary ? descriptionId : undefined}
-        onClick={onButtonClick}
+        onClick={() => { if (!retry) onBegin?.(); onButtonClick(); }}
       >
         {content}
       </Button>
