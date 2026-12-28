@@ -549,6 +549,9 @@ export function classifyPilotMediaFailure(
     lower.includes('reference_image_not_found') ||
     lower.includes('invalid_filename') ||
     lower.includes('parameter validation failed') ||
+    lower.includes('unpublished output profile') ||
+    lower.includes('output: does not match any allowed combination') ||
+    lower.includes('is not supported for aspect_ratio') ||
     lower.includes('capability_model_incompatible') ||
     lower.includes('does not support capability') ||
     lower.includes('is not available for capability') ||

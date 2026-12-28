@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import './transparent-background-fallback.cases.ts';
 import './video-generation.cases.ts';
-import { assertOpenDesignMediaRequestParameters, compactModelParameterSummary, compatibleImageResolutions, generationOptions, modelDefaults, resolveGenerationParameters, usesInputImageRatio, validateGenerationOptions } from '../shared/generation-options.ts';
+import { assertOpenDesignMediaRequestParameters, compactModelParameterSummary, compatibleImageResolutions, generationOptions, imageToolModel, modelDefaults, resolveGenerationParameters, usesInputImageRatio, validateGenerationOptions } from '../shared/generation-options.ts';
 import { builtinModels } from '../gateway/catalog.ts';
 import { fixture } from './fixtures.ts';
 import { gatewayFor } from '../gateway/service.ts';
@@ -468,6 +468,16 @@ test('OpenDesign Cloud and account image models derive paired profiles, complete
   assert.throws(() => resolveGenerationParameters(profiled, { aspect_ratio: '16:9', output: { aspect_ratio: '1:1', resolution: '1K' } }), /Cannot combine output with aspect_ratio or resolution/);
   assert.deepEqual(resolveGenerationParameters(profiled, { size: '1024x1024' }), { size: '1024x1024' });
 
+  const square = { aspect_ratio: '1:1', resolution: '1K' };
+  const wide = { aspect_ratio: '16:9', resolution: '2K' };
+  const saved = { ...profiled, defaults: { ...wide, size: '1024x1024', output: square } };
+  assert.deepEqual(resolveGenerationParameters(saved, { resolution: '2K' }), wide);
+  assert.deepEqual(resolveGenerationParameters(saved, { aspect_ratio: '1:1' }), { ...square, resolution: '2K' });
+  assert.deepEqual(resolveGenerationParameters(saved, { resolution: '1K' }), square);
+  assert.deepEqual(resolveGenerationParameters({ ...profiled, defaults: square }, { aspect_ratio: '16:9' }), wide);
+  assert.deepEqual(resolveGenerationParameters(saved, { size: '1024x1024' }), { size: '1024x1024' });
+  assert.deepEqual(resolveGenerationParameters(saved, { output: square }), { output: square });
+
   const sized: Model = {
     id: 'opendesign:gpt-image-1', provider: 'opendesign', modelId: 'gpt-image-1', label: 'GPT Image', modality: 'image', mode: 'text-to-image', source: 'live',
     nativeOptions: {
@@ -492,7 +502,10 @@ test('production OpenDesign image models show only the fields they honour', () =
   const profiles = { profiles: { generations: { profiles: [{ aspect_ratio: '1:1', resolution: '1K' }, { aspect_ratio: '1:1', resolution: '2K' }] } } };
   assert.deepEqual(fields(image('opendesign', 'seedream-5.5', profiles)), [['size', ['1K', '2K'], '1K']]);
   assert.deepEqual(fields(image('account', 'seedream-5.0-flash')), [['size', ['1K', '1.5K', '2K'], '1K']]);
-  assert.deepEqual(fields(image('opendesign', 'gpt-image-2.6-flare')), [['quality', ['low', 'medium', 'high'], 'low'], ['background', ['transparent'], undefined]]);
+  const flare = image('opendesign', 'gpt-image-2.6-flare');
+  assert.deepEqual(fields(flare), [['quality', ['low', 'medium', 'high'], 'low'], ['background', ['transparent'], undefined]]);
+  assert.deepEqual(fields(imageToolModel(flare)), [['background', ['transparent'], undefined]]);
+  assert.throws(() => validateGenerationOptions(imageToolModel(flare), { quality: 'high' }), /Omit parameters.quality/);
   assert.deepEqual(fields(image('account', 'gpt-image-2.6-sunburst', { quality: { values: ['low', 'high'], default: 'high' } })), [['quality', ['low', 'high'], 'high'], ['background', ['transparent'], undefined]]);
   assert.doesNotThrow(() => validateGenerationOptions(image('opendesign', 'seedream-5.0-flash'), { size: '1.5K' }));
   assert.throws(() => validateGenerationOptions(image('opendesign', 'seedream-5.5'), { size: '1.5K' }), /Invalid Resolution/);

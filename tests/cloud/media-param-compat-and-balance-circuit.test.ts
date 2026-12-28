@@ -857,3 +857,81 @@ describe('OPEND-8056 & OPEND-8135: Image param compat, preflight guidance, cross
     );
   });
 });
+
+it('MCP Flare discovery publishes executable choices and rejects cross-product pairs before queueing', async () => {
+  const model = makeCatalog().find(m => m.modelId === 'gpt-image-2.6-flare')!;
+  model.nativeOptions = {
+    ...model.nativeOptions,
+    quality: { values: ['high', 'medium', 'low'], default: 'high' },
+    profiles: {
+      generations: { profiles: [
+        { aspect_ratio: '16:9', resolution: '2K' }, { aspect_ratio: '9:16', resolution: '2K' },
+        { aspect_ratio: '3:2', resolution: '1K' }, { aspect_ratio: '3:2', resolution: '1K' },
+      ] },
+    },
+  };
+  model.supportsImageReference = true;
+  const api = createLightweightCloudApi({ catalog: [model] });
+  const call = await api.connectMcp();
+  const listing = await call(externalMediaTools[0].name, { action: 'models', query: model.modelId });
+  const { models } = listing.structuredContent as { models: Model[] };
+  assert.deepEqual(models[0].generationOptions?.fields.find(f => f.key === 'quality')?.choices?.map(c => c.value), ['low', 'medium']);
+  assert.doesNotMatch(JSON.stringify(models), /"high"/);
+  assert.partialDeepStrictEqual(models[0], {
+    reference_images: { 'text-to-image': { max: 0 }, 'shot-image': { max: 0 }, 'image-edit': { min: 1, max: 6 } },
+    supportedParameters: {
+      resolutionGroups: [
+        { aspectRatios: ['16:9', '9:16'], resolutions: ['2K'] },
+        { aspectRatios: ['3:2'], resolutions: ['1K'] },
+      ],
+      editResolutionGroups: [],
+    },
+  });
+  const generate = (parameters: Record<string, unknown>) => call(externalMediaTools[1].name, {
+    action: 'generate', model: model.id, modality: 'image', requestId: randomUUID(), prompt: 'A mug', parameters,
+  });
+  for (const [aspect_ratio, resolution, legal] of [['16:9', '1K', '2K'], ['9:16', '1K', '2K'], ['3:2', '2K', '1K'], ['3:2', '3K', '1K']]) {
+    for (const parameters of [{ aspect_ratio, resolution }, { output: { aspect_ratio, resolution } }]) {
+      const rejected = await generate(parameters);
+      assert.equal(rejected.isError, true);
+      const { error } = rejected.structuredContent as { error: { message: string; details: Record<string, unknown> } };
+      assert.match(error.message, new RegExp('Supported resolutions for ' + aspect_ratio + ': ' + legal));
+      assert.deepEqual(error.details.supportedResolutions, [legal]);
+    }
+  }
+  const badQuality = await generate({ quality: 'high' });
+  assert.equal(badQuality.isError, true);
+  assert.match(JSON.stringify(badQuality.structuredContent), /allowed: low, medium/);
+  assert.equal(api.enqueuedMedia.length, 0);
+  const accepted = await generate({ quality: 'medium', output: { aspect_ratio: '16:9', resolution: '2K' } });
+  assert.equal(accepted.isError, undefined);
+  assert.equal(api.enqueuedMedia.length, 1);
+});
+
+it('Flare preflight respects reference capabilities, missing edit profiles and explicit edit denial', () => {
+  const model = makeCatalog().find(m => m.modelId === 'gpt-image-2.6-flare')!;
+  model.supportsImageReference = true;
+  const preflight = (capabilityId: string, parameters = {}, resolvedRefs = [{ modality: 'image' }]) => runMediaGenerationPreflight({
+    modelForValidation: model, matchedCatalogModel: model, catalogModels: [model], parameters,
+    toolRequest: { capabilityId }, resolvedRefs, prompt: 'A mug',
+  });
+  assert.throws(() => preflight('image-edit', {}, []), (error: unknown) =>
+    isCloudError(error) && error.details?.errorCode === 'reference_required' && error.details.minReferences === 1);
+  assert.throws(() => preflight('image-blend'), (error: unknown) =>
+    isCloudError(error) && error.details?.errorCode === 'reference_required' && error.details.minReferences === 2);
+  assert.throws(() => preflight('text-to-image'), (error: unknown) =>
+    isCloudError(error) && error.details?.errorCode === 'reference_count_exceeded' && error.details.maxReferences === 0);
+  for (const id of ['text-to-image', 'shot-image']) assert.throws(() => preflight(id), /0\.\.0.*image-edit/);
+  assert.throws(() => preflight('image-edit', { output: { aspect_ratio: '16:9', resolution: '2K' } }), /does not support output/);
+  assert.doesNotThrow(() => preflight('image-edit'));
+  assert.throws(() => preflight('image-edit', { quality: 'high' }), /Omit parameters.quality/);
+  model.nativeOptions = {
+    quality: { values: ['medium', 'high'], default: 'high' },
+    profiles: { edits: { profiles: [{ aspect_ratio: '4:5', resolution: '1K' }] } },
+  };
+  assert.doesNotThrow(() => preflight('image-edit', { quality: 'medium', output: { aspect_ratio: '4:5', resolution: '1K' } }));
+  assert.throws(() => preflight('image-edit', { quality: 'low' }), /allowed: medium/);
+  assert.throws(() => preflight('image-edit', { output: { aspect_ratio: '4:5', resolution: '2K' } }), /Supported resolutions for 4:5: 1K/);
+  model.nativeOptions = { edits: false };
+  assert.throws(() => preflight('image-edit'), /does not accept reference images/);
+});
