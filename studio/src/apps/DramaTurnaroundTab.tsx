@@ -12,6 +12,7 @@ import { RemixIcon } from '../icons/RemixIcons';
 import {
   CAST_QUICK_CHIPS, clampPercent, fmtUsd, getRunStatusLabel, getRunStepLabel, mediaStageLabel, statusTagClass,
 } from './dramaAdHelpers';
+import { DramaResilientImage } from './DramaResilientImage';
 
 interface TurnaroundProps {
   readonly selectedRun: WorkflowAppRunRecord;
@@ -88,10 +89,11 @@ export function DramaTurnaroundTab({
 
         <div className="od-wa-cinema-viewport">
           {activeCastDisplayUrl ? (
-            <img
+            <DramaResilientImage
               src={activeCastDisplayUrl}
               alt={t('Character turnaround')}
               className="od-wa-cast-img"
+              thumbnailSpec="w960_webp"
               onClick={() => onOpenLightbox(activeCastDisplayUrl)}
             />
           ) : selectedRun.status === 'failed' || selectedRun.status === 'cancelled' ? (
