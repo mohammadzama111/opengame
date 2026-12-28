@@ -831,10 +831,9 @@ const SLIDE_REPORTER = `<script data-od-preview-slides>(function () {
     stepToSlide(idx, delta);
   });
   addEventListener('keydown', ev => {
-    if (syntheticKey || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing) return;
+    if (syntheticKey || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey || ev.isComposing || ev.keyCode === 229) return;
     const t = ev.target;
-    const tag = t && t.tagName ? String(t.tagName).toLowerCase() : '';
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) return;
+    if (t?.isContentEditable || t?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
     let delta = 0;
     if (ev.key === 'ArrowRight' || ev.key === 'PageDown') delta = 1;
     else if (ev.key === 'ArrowLeft' || ev.key === 'PageUp') delta = -1;

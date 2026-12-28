@@ -95,6 +95,16 @@ export interface CloudLocateRequest {
   seq: number;
 }
 
+function slideKeyDelta(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
+    || event.isComposing || event.keyCode === 229) return 0;
+  const target = event.target as HTMLElement | null;
+  if (target?.isContentEditable || target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return 0;
+  if (event.key === 'ArrowLeft' || event.key === 'PageUp') return -1;
+  if (event.key === 'ArrowRight' || event.key === 'PageDown') return 1;
+  return 0;
+}
+
 function pinCoordinate(value: number, extent: number) {
   // Keep the avatar and its focus ring inside the preview near an edge.
   const inset = Math.min(22, extent / 2);
@@ -232,10 +242,10 @@ export function CloudDocument(props: Props) {
     if (!zoomFramed || !hasLoadedText) return;
     const el = surfaceRef.current;
     if (!el) return;
+    const notesEl = el.querySelector<HTMLElement>('[data-testid="cloud-speaker-notes-panel"]');
     const measure = () => {
       const width = Math.round(el.clientWidth || el.getBoundingClientRect().width || 0);
       const rawHeight = Math.round(el.clientHeight || el.getBoundingClientRect().height || 0);
-      const notesEl = el.querySelector<HTMLElement>('[data-testid="cloud-speaker-notes-panel"]');
       const notesHeight = notesEl ? Math.round(notesEl.offsetHeight || notesEl.getBoundingClientRect().height || 0) : 0;
       const height = Math.max(0, rawHeight - notesHeight);
       setSurfaceSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }));
@@ -244,6 +254,7 @@ export function CloudDocument(props: Props) {
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
     observer.observe(el);
+    if (notesEl) observer.observe(notesEl);
     return () => observer.disconnect();
   }, [zoomFramed, viewport, zoom, hasLoadedText, hasSpeakerNotesPanel]);
   const composerRef = useRef<HTMLFormElement>(null);
@@ -633,19 +644,11 @@ export function CloudDocument(props: Props) {
   useEffect(() => {
     if (!showDeckSlideNav) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
-      const target = event.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
-      if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
-        event.preventDefault();
-        if (interactivePreview) stepInteractiveSlide(-1);
-        else stepStaticSlide(-1);
-      } else if (event.key === 'ArrowRight' || event.key === 'PageDown') {
-        event.preventDefault();
-        if (interactivePreview) stepInteractiveSlide(1);
-        else stepStaticSlide(1);
-      }
+      const delta = slideKeyDelta(event);
+      if (!delta) return;
+      event.preventDefault();
+      if (interactivePreview) stepInteractiveSlide(delta);
+      else stepStaticSlide(delta);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -1059,31 +1062,25 @@ export function CloudDocument(props: Props) {
   }
 
   const previewContent = visualEditing ? previewMarkup : text;
-  const isMultiSlideDeck = slideCount > 1;
+  const desktopDeck = viewport === 'desktop' && slideCount > 0;
   const targetViewportWidth = viewport === 'mobile' ? 390 : viewport === 'tablet' ? 768 : 1280;
-  const fitScale = surfaceSize.width > 0
-    ? (() => {
-        const availW = Math.max(1, surfaceSize.width - 24);
-        const scaleX = availW / targetViewportWidth;
-        if (viewport === 'desktop' && isMultiSlideDeck && surfaceSize.height > 0) {
-          const availH = Math.max(1, surfaceSize.height - 24);
-          const scaleY = availH / 720;
-          return Math.max(0.2, Math.min(1, Number(Math.min(scaleX, scaleY).toFixed(3))));
-        }
-        return Math.max(0.25, Math.min(1, Number(scaleX.toFixed(3))));
-      })()
-    : 1;
+  const deckHeight = 720;
+  const availableWidth = Math.max(1, surfaceSize.width - 24);
+  const availableHeight = Math.max(1, surfaceSize.height - 24);
+  const scaleX = availableWidth / targetViewportWidth;
+  const fitScale = surfaceSize.width <= 0 ? 1
+    : desktopDeck ? Math.min(1, scaleX, availableHeight / deckHeight)
+    : Math.max(0.25, Math.min(1, Number(scaleX.toFixed(3))));
   const effectiveScale = zoom === 'fit' ? fitScale : zoom / 100;
-  const isViewportFramed = preview && !source && (viewport !== 'desktop' || effectiveScale !== 1);
-  const stageLayoutWidth = effectiveScale !== 1 ? targetViewportWidth : undefined;
-  const stageLayoutHeight = effectiveScale !== 1
-    ? (viewport === 'desktop' && isMultiSlideDeck
-      ? 720
-      : surfaceSize.height > 0
-        ? Math.max(viewport === 'mobile' ? 844 : 720, Math.round((surfaceSize.height - 24) / Math.min(1, effectiveScale)))
-        : (viewport === 'mobile' ? 844 : viewport === 'tablet' ? 1024 : 720))
-    : undefined;
-  const stageStyle: CSSProperties | undefined = effectiveScale !== 1 && stageLayoutWidth && stageLayoutHeight
+  // At 1:1 a fitted deck still needs its authored aspect ratio instead of stretching to the pane.
+  const fixedStage = effectiveScale !== 1 || (desktopDeck && zoom === 'fit');
+  const isViewportFramed = preview && !source && (viewport !== 'desktop' || fixedStage);
+  const stageLayoutWidth = targetViewportWidth;
+  const stageLayoutHeight = desktopDeck ? deckHeight
+    : surfaceSize.height > 0
+      ? Math.max(viewport === 'mobile' ? 844 : 720, Math.round(availableHeight / Math.min(1, effectiveScale)))
+      : (viewport === 'mobile' ? 844 : viewport === 'tablet' ? 1024 : 720);
+  const stageStyle: CSSProperties | undefined = fixedStage
     ? {
         width: `${stageLayoutWidth}px`,
         height: `${stageLayoutHeight}px`,
@@ -1152,7 +1149,7 @@ export function CloudDocument(props: Props) {
             data-testid="cloud-preview-stage"
             data-viewport={viewport}
             data-zoom={String(zoom)}
-            data-zoomed={effectiveScale !== 1 ? 'true' : undefined}
+            data-zoomed={fixedStage ? 'true' : undefined}
             style={stageStyle}
           >
             {(showAnnotateControls || showStaticSlideNav) && (
@@ -2050,27 +2047,11 @@ const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function 
             onModeEscapeRef.current?.(keyEvent);
             return;
           }
-          if (
-            onStepSlideRef.current
-            && !keyEvent.metaKey
-            && !keyEvent.ctrlKey
-            && !keyEvent.altKey
-            && !keyEvent.isComposing
-          ) {
-            const target = keyEvent.target as HTMLElement | null;
-            const tag = target?.tagName?.toLowerCase();
-            if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !target?.isContentEditable) {
-              if (keyEvent.key === 'ArrowLeft' || keyEvent.key === 'PageUp') {
-                keyEvent.preventDefault();
-                onStepSlideRef.current(-1);
-                return;
-              }
-              if (keyEvent.key === 'ArrowRight' || keyEvent.key === 'PageDown') {
-                keyEvent.preventDefault();
-                onStepSlideRef.current(1);
-                return;
-              }
-            }
+          const delta = slideKeyDelta(keyEvent);
+          if (delta && onStepSlideRef.current) {
+            keyEvent.preventDefault();
+            onStepSlideRef.current(delta);
+            return;
           }
           if (!inspectRef.current || !(keyEvent.metaKey || keyEvent.ctrlKey)) return;
           const key = keyEvent.key.toLowerCase();
