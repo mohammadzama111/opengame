@@ -32,6 +32,7 @@ import { isChinesePrompt } from './interaction.ts';
 import {
   classifyChannelTurnJobFailure,
   classifyOdiOrChannelTurnFailure,
+  isExpectedPreTurnRejectionError,
   logChannelStructured,
 } from './observability.ts';
 import {
@@ -1011,7 +1012,10 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
             });
           }
           await turnJobs.completeJob?.(job.id, result);
-          await recordTurnJobSettlement({ result });
+          // Super Agent (`api.ts` `onTurnFinished`) already emits `turn_finished` for settled
+          // `run_turn` executions inside `runWithTrackingActor`; only record Prometheus turn-job
+          // metrics here so direct channel turns are never double-counted.
+          await recordTurnJobSettlement({ result, skipTrackingV2: true });
           return;
         }
         case 'upload_attachment': {
@@ -1281,7 +1285,10 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
         });
       }
       await turnJobs.failJob?.(job.id, errMsg);
-      await recordTurnJobSettlement({ error: effectiveError });
+      await recordTurnJobSettlement({
+        error: effectiveError,
+        skipTrackingV2: isExpectedPreTurnRejectionError(effectiveError, { platform: jobPlatform }),
+      });
     }
   };
 }

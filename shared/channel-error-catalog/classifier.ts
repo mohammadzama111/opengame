@@ -73,6 +73,8 @@ const EXPLICIT_CODE_ALIASES: Readonly<Record<string, ChannelErrorCode>> = {
   too_many_requests: 'RATE_LIMITED',
   concurrency_limited: 'CONCURRENCY_LIMITED',
   busy: 'CONCURRENCY_LIMITED',
+  chat_busy: 'CONCURRENCY_LIMITED',
+  project_agent_active: 'CONCURRENCY_LIMITED',
   channel_encryption_unavailable: 'CHANNEL_ENCRYPTION_UNAVAILABLE',
   encryption_unavailable: 'CHANNEL_ENCRYPTION_UNAVAILABLE',
   turn_timeout: 'TURN_TIMEOUT',

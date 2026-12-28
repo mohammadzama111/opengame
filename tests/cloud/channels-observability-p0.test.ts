@@ -8,6 +8,11 @@ import { createCloudTracking } from '../../src/cloud-tracking.ts';
 import { createTurnJobConsumerHandler } from '../../src/channels/cloud-turn-job-bridge.ts';
 import { ChannelCredentialCipher } from '../../src/channels/crypto.ts';
 import { createChannelGatewayManager } from '../../src/channels/gateway-manager.ts';
+import {
+  classifyChannelTurnJobFailure,
+  classifyOdiOrChannelTurnFailure,
+  isExpectedPreTurnRejectionError,
+} from '../../src/channels/observability.ts';
 import { createChannelRouter } from '../../src/channels/router.ts';
 import { createChannelService } from '../../src/channels/service.ts';
 import { createLocalChannelCoordinator } from '../../src/channels/stores/redis-coord.ts';
@@ -909,9 +914,12 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
     await router.handleInbound(channel, baseEvt({ senderId: 'sender-allowed' }), { adapter: fakeAdapter });
 
     // 5. External channel turn-job completion + timeout via TurnJobConsumerHandler.
+    // - `pa_start_async` owns the single Odi `turn_finished` deferred by `runtime.ts`.
+    // - `run_turn` skips duplicate `turn_finished` on Super Agent settlement (keeps Prometheus metrics).
+    // - `TURN_POLL_TIMEOUT` emits `turn_finished(outcome='failure', failure_code='timeout')`.
     const turnJobs = createInMemoryCloudTurnJobPort();
-    const completedJob = await turnJobs.submit({
-      idempotencyKey: 'bridge-ok-1',
+    const completedDirectJob = await turnJobs.submit({
+      idempotencyKey: 'bridge-direct-ok-1',
       workspaceId: channel.workspaceId,
       channelId: channel.id,
       originSenderId: 'sender-allowed',
@@ -920,13 +928,36 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
         owner: { workspaceId: channel.workspaceId, ownerId: channel.ownerId, appUserId: 'amr-ch-user-1' },
         input: {
           channelId: channel.id,
-          title: 'Feishu build',
+          title: 'Feishu direct build',
           text: 'build a card',
-          requestId: 'req-bridge-ok-1',
+          requestId: 'req-bridge-direct-ok-1',
           inboundContext: {
             platform: 'feishu',
             chatId: 'c1',
             threadKey: 't1',
+            senderId: 'sender-allowed',
+            chatType: 'dm',
+          },
+        },
+      },
+    });
+    const completedPaAsyncJob = await turnJobs.submit({
+      idempotencyKey: 'bridge-pa-ok-1',
+      workspaceId: channel.workspaceId,
+      channelId: channel.id,
+      originSenderId: 'sender-allowed',
+      payload: {
+        kind: 'pa_start_async',
+        owner: { workspaceId: channel.workspaceId, ownerId: channel.ownerId, appUserId: 'amr-ch-user-1' },
+        input: {
+          channelId: channel.id,
+          title: 'Feishu Odi build',
+          text: 'build an Odi card',
+          requestId: 'req-bridge-pa-ok-1',
+          inboundContext: {
+            platform: 'feishu',
+            chatId: 'c1b',
+            threadKey: 't1b',
             senderId: 'sender-allowed',
             chatType: 'dm',
           },
@@ -982,7 +1013,8 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
       cloudTracking: tracking,
     });
 
-    await consumer((await turnJobs.claimNextJob!()) ?? completedJob);
+    await consumer((await turnJobs.claimNextJob!()) ?? completedDirectJob);
+    await consumer((await turnJobs.claimNextJob!()) ?? completedPaAsyncJob);
     runnerShouldTimeout = true;
     await consumer((await turnJobs.claimNextJob!()) ?? timeoutJob);
 
@@ -990,7 +1022,11 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
 
     assert.equal(dropped.length, 0, `unexpected dropped tracking v2 events: ${JSON.stringify(dropped)}`);
     const events = batches.flatMap((b) => b.batch).map((item) => item.properties as Record<string, unknown>);
-    assert.equal(events.length, 5, 'expected exactly 5 turn_finished events (3 Odi Web + 2 TurnJob, 0 pre-turn rejections)');
+    assert.equal(
+      events.length,
+      5,
+      'expected exactly 5 turn_finished events (3 Odi Web + 1 pa_start_async + 1 timeout; 0 duplicate run_turn; 0 pre-turn rejections)',
+    );
     for (const ev of events) {
       assert.equal(ev.event_name, 'turn_finished');
       assert.equal(ev.studio, 'odi');
@@ -1019,13 +1055,417 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
       1,
     );
 
-    // Verify channel inbound / pairing / turnjob counters.
+    // Verify channel inbound / pairing / turnjob counters (run_turn + pa_start_async = 2 completed on feishu).
     assert.equal(await getMetricValue('opengame_channel_inbound_total', { platform: 'feishu', outcome: 'rejected', reason: 'pairing_required' }), 1);
     assert.equal(await getMetricValue('opengame_channel_pairing_total', { platform: 'feishu', outcome: 'requested' }), 1);
     assert.equal(await getMetricValue('opengame_channel_inbound_total', { platform: 'feishu', outcome: 'rejected', reason: 'attachment_unsupported' }), 1);
     assert.equal(await getMetricValue('opengame_channel_inbound_total', { platform: 'feishu', outcome: 'unauthorized', reason: 'access_denied' }), 1);
-    assert.equal(await getMetricValue('opengame_channel_turnjob_terminal_total', { platform: 'feishu', outcome: 'completed', failure_code: 'none' }), 1);
+    assert.equal(await getMetricValue('opengame_channel_turnjob_terminal_total', { platform: 'feishu', outcome: 'completed', failure_code: 'none' }), 2);
     assert.equal(await getMetricValue('opengame_channel_turnjob_terminal_total', { platform: 'discord', outcome: 'timeout', failure_code: 'timeout' }), 1);
+  });
+
+  it('prevents double-emission on sync direct router turns and Odi post-dispatch fallback/fatal throws (P0-1)', async () => {
+    const { tracking, batches, dropped } = createTestCloudTracking();
+    const channel = makeChannel({
+      id: '44444444-4444-4444-8444-444444444444',
+      platform: 'feishu',
+      config: normalizeChannelConfig('feishu', {
+        accessPolicy: 'open',
+        routingMode: 'direct_session',
+      }),
+    });
+    const chStore = createMinimalChannelStore([channel]);
+    const coordinator = createLocalChannelCoordinator();
+    const syncRunner: ChannelSuperAgentRunner = {
+      runTurn: async () => ({
+        chatId: 'sa-sync-1',
+        state: 'idle',
+        assistantText: 'Direct settled by Super Agent',
+        artifacts: [],
+        approvals: [],
+      }),
+      stopTurn: async () => {},
+      answerApproval: async () => ({ chatId: 'sa-sync-1', state: 'idle', assistantText: '', artifacts: [], approvals: [] }),
+      getChat: async () => null,
+    };
+    const router = createChannelRouter({
+      store: chStore,
+      coordinator,
+      runner: syncRunner,
+      publicOrigin: 'https://cloud.opendesign.local',
+      cloudTracking: tracking,
+    });
+    const fakeAdapter = {
+      platform: 'feishu' as const,
+      testConnection: async () => ({ ok: true }),
+      sendMessage: async () => ({ messageId: 'm-sync' }),
+    };
+
+    // 1. Synchronous direct channel turn settled by runner -> 0 duplicate turn_finished from router.
+    await router.handleInbound(
+      channel,
+      {
+        channelId: channel.id,
+        platform: 'feishu',
+        eventId: 'ev-sync-direct-1',
+        chatId: 'chat-sync-1',
+        threadKey: 'thread-sync-1',
+        senderId: 'sender-open',
+        chatType: 'dm',
+        isMentioned: true,
+        text: 'build me a landing page',
+      },
+      { adapter: fakeAdapter },
+    );
+
+    // 2. Odi cloud channel turn dispatches pa_start_async then fails non-fatally ->
+    // fallback outcome sets dispatchedBackground: true and emits 0 turn_finished (bridge owns it).
+    const owner: PersonalAgentOwner = {
+      workspaceId: channel.workspaceId,
+      ownerId: channel.ownerId,
+      appUserId: 'amr-u-postdispatch',
+    };
+    const asyncSessions: PersonalAgentSessionsPort = {
+      ...createNoopSessionsPort(),
+      startAsyncSession: async () => ({ chatId: 'sa-bg-1', state: 'running' }),
+    };
+    let brainThrowKind: 'non_fatal' | 'fatal' = 'non_fatal';
+    const postDispatchBrain: PersonalAgentBrainPort = {
+      runTurn: async (req) => {
+        await req.executeTool('sessions_dispatch', { mode: 'new', prompt: 'build game', title: 'Game' });
+        if (brainThrowKind === 'fatal') {
+          throw new CloudError('SERVICE_UNAVAILABLE', 'Upstream failed after dispatch', { status: 503 });
+        }
+        throw new Error('Transient parse failure after worker dispatch');
+      },
+    };
+    const odiRuntime = createPersonalAgentRuntime({
+      store: createInMemoryPersonalAgentStore(),
+      sessions: asyncSessions,
+      publicOrigin: 'https://cloud.opendesign.local',
+      brain: postDispatchBrain,
+      cloudMode: true,
+      schedulerSupported: false,
+      cloudTracking: tracking,
+    });
+
+    const fallbackRes = await odiRuntime.handleTurn(
+      owner,
+      { text: 'Build a game' },
+      { kind: 'channel', platform: 'feishu', channelId: channel.id },
+      { waitForResult: false, requestId: 'odi-ch-nonfatal-1' },
+    );
+    assert.equal(fallbackRes.dispatchedBackground, true);
+
+    // 3. Odi cloud channel turn dispatches worker then throws fatal CloudError ->
+    // catch block skips turn_finished because bridge owns the dispatched async job.
+    brainThrowKind = 'fatal';
+    await assert.rejects(() =>
+      odiRuntime.handleTurn(
+        owner,
+        { text: 'Build another game' },
+        { kind: 'channel', platform: 'feishu', channelId: channel.id },
+        { waitForResult: false, requestId: 'odi-ch-fatal-1' },
+      ),
+    );
+
+    await tracking.shutdown({ timeoutMs: 2000 });
+    assert.equal(dropped.length, 0);
+    const events = batches.flatMap((b) => b.batch);
+    assert.equal(events.length, 0, 'none of sync direct turn or post-dispatch channel throws should emit duplicate turn_finished');
+  });
+
+  it('classifies 409 CHAT_BUSY and 403 authz errors as policy/user rejections without polluting NS-1 or ch-turnjob-fail-rate (P1-2)', async () => {
+    const busyErr = new CloudError('PROJECT_AGENT_ACTIVE', 'This task is still running.', {
+      status: 409,
+      applied: false,
+      details: { errorCode: 'CHAT_BUSY', chatId: 'chat-busy-1', state: 'running' },
+    });
+    assert.equal(isExpectedPreTurnRejectionError(busyErr, { platform: 'feishu' }), true);
+    assert.deepEqual(classifyChannelTurnJobFailure(busyErr, { platform: 'feishu' }), {
+      outcome: 'failed',
+      failureCode: 'policy_blocked',
+      errorCode: 'CONCURRENCY_LIMITED',
+    });
+    const busyV2 = classifyOdiOrChannelTurnFailure(busyErr, { platform: 'feishu' });
+    assert.equal(busyV2.code, 'rate_limited');
+    assert.equal(busyV2.category, 'user');
+
+    const writeForbiddenErr = new CloudError('FORBIDDEN', 'Workspace write forbidden', {
+      status: 403,
+      details: { errorCode: 'WORKSPACE_WRITE_FORBIDDEN' },
+    });
+    assert.equal(isExpectedPreTurnRejectionError(writeForbiddenErr), true);
+    assert.deepEqual(classifyOdiOrChannelTurnFailure(writeForbiddenErr), {
+      stage: 'model',
+      code: 'policy_blocked',
+      category: 'policy',
+      errorCode: 'WORKSPACE_WRITE_FORBIDDEN',
+    });
+
+    const deployOwnerErr = new CloudError('FORBIDDEN', 'Only owner can deploy', {
+      status: 403,
+      details: { errorCode: 'DEPLOY_OWNER_ONLY' },
+    });
+    assert.equal(isExpectedPreTurnRejectionError(deployOwnerErr), true);
+    assert.deepEqual(classifyOdiOrChannelTurnFailure(deployOwnerErr), {
+      stage: 'model',
+      code: 'policy_blocked',
+      category: 'policy',
+      errorCode: 'DEPLOY_OWNER_ONLY',
+    });
+
+    // End-to-end consumer check: 409 CHAT_BUSY records policy_blocked (excluded by ch-turnjob-fail-rate)
+    // and emits 0 turn_finished events.
+    const { tracking, batches } = createTestCloudTracking();
+    const channel = makeChannel({
+      id: '55555555-5555-4555-8555-555555555555',
+      platform: 'slack',
+      config: normalizeChannelConfig('slack', { accessPolicy: 'open' }),
+    });
+    const chStore = createMinimalChannelStore([channel]);
+    const turnJobs = createInMemoryCloudTurnJobPort();
+    const job = await turnJobs.submit({
+      idempotencyKey: 'busy-job-1',
+      workspaceId: channel.workspaceId,
+      channelId: channel.id,
+      payload: {
+        kind: 'run_turn',
+        owner: { workspaceId: channel.workspaceId, ownerId: channel.ownerId, appUserId: 'amr-u-busy' },
+        input: {
+          channelId: channel.id,
+          title: 'Busy follow-up',
+          text: 'another prompt',
+          requestId: 'req-busy-1',
+          inboundContext: {
+            platform: 'slack',
+            chatId: 'c-busy',
+            threadKey: 't-busy',
+            senderId: 'u-busy',
+            chatType: 'dm',
+          },
+        },
+      },
+    });
+    const consumer = createTurnJobConsumerHandler({
+      turnJobs,
+      routerDeps: {
+        store: chStore,
+        coordinator: createLocalChannelCoordinator(),
+        runner: {
+          runTurn: async () => { throw busyErr; },
+          stopTurn: async () => {},
+          answerApproval: async () => ({ chatId: 'c', state: 'idle', assistantText: '', artifacts: [], approvals: [] }),
+          getChat: async () => null,
+        },
+        publicOrigin: 'https://cloud.opendesign.local',
+      },
+      runner: {
+        runTurn: async () => { throw busyErr; },
+        stopTurn: async () => {},
+        answerApproval: async () => ({ chatId: 'c', state: 'idle', assistantText: '', artifacts: [], approvals: [] }),
+        getChat: async () => null,
+      },
+      sessions: createNoopSessionsPort(),
+      cloudTracking: tracking,
+    });
+    await consumer((await turnJobs.claimNextJob!()) ?? job);
+    await tracking.shutdown({ timeoutMs: 2000 });
+
+    assert.equal(batches.flatMap((b) => b.batch).length, 0, '409 CHAT_BUSY must not emit turn_finished');
+    assert.equal(
+      await getMetricValue('opengame_channel_turnjob_terminal_total', { platform: 'slack', outcome: 'failed', failure_code: 'policy_blocked' }),
+      1,
+    );
+    assert.equal(
+      await getMetricValue('opengame_channel_turnjob_terminal_total', { platform: 'slack', outcome: 'failed', failure_code: 'internal_error' }),
+      0,
+    );
+  });
+
+  it('persists Redis callback platform, records crash-reclaim DLQ exhaustion, and prevents stale-lease double-counting (P1-3)', async () => {
+    // 1. Redis CB_ENQUEUE_LUA persists platform + CB_CLAIM_LUA returns failed hash on crash exhaustion ->
+    // claimPendingCallbacks records CB_DLQ_KEY + max_attempts metric.
+    const hashes = new Map<string, Map<string, string>>();
+    const zsets = new Map<string, Map<string, number>>();
+    const redisMock = {
+      status: 'ready',
+      async hgetall(key: string) {
+        const h = hashes.get(key);
+        return h ? Object.fromEntries(h.entries()) : {};
+      },
+      async zadd(key: string, score: number, member: string) {
+        const z = zsets.get(key) ?? new Map<string, number>();
+        z.set(member, score);
+        zsets.set(key, z);
+        return 1;
+      },
+      async zremrangebyscore() {
+        return 0;
+      },
+      async expire() {
+        return 1;
+      },
+      async zcard(key: string) {
+        return zsets.get(key)?.size ?? 0;
+      },
+      async zrangebyscore(key: string, _min: string | number, max: string | number) {
+        const z = zsets.get(key);
+        if (!z) return [];
+        return [...z.entries()]
+          .filter(([, score]) => score <= Number(max))
+          .sort((a, b) => a[1] - b[1])
+          .map(([member]) => member);
+      },
+      async eval(script: string, numKeys: number, ...rest: (string | number)[]) {
+        const keys = rest.slice(0, numKeys).map(String);
+        const argv = rest.slice(numKeys).map(String);
+        const toFlat = (h: Map<string, string>) => {
+          const out: string[] = [];
+          for (const [k, v] of h.entries()) out.push(k, v);
+          return out;
+        };
+        if (script.includes('-- CB_ENQUEUE_LUA')) {
+          const [itemKey, dueKey] = keys as [string, string];
+          const [deliveryId, jobId, channelId, originSenderId, maxAttempts, nowMsRaw, nowIso, payloadJson, _ttl, platform] = argv;
+          const h = new Map<string, string>([
+            ['deliveryId', deliveryId!],
+            ['jobId', jobId!],
+            ['channelId', channelId!],
+            ['status', 'pending'],
+            ['attempts', '0'],
+            ['maxAttempts', maxAttempts!],
+            ['payload', payloadJson!],
+            ['updatedAt', nowIso!],
+          ]);
+          if (originSenderId) h.set('originSenderId', originSenderId);
+          if (platform) h.set('platform', platform);
+          hashes.set(itemKey, h);
+          const z = zsets.get(dueKey) ?? new Map<string, number>();
+          z.set(deliveryId!, Number(nowMsRaw));
+          zsets.set(dueKey, z);
+          return toFlat(h);
+        }
+        if (script.includes('-- CB_CLAIM_LUA')) {
+          const [itemKey, dueKey] = keys as [string, string];
+          const [deliveryId, nowMsRaw, nowIso, lockTtlRaw, leaseToken] = argv;
+          const h = hashes.get(itemKey);
+          if (!h) return null;
+          const st = h.get('status');
+          if (st === 'delivered' || st === 'failed') {
+            zsets.get(dueKey)?.delete(deliveryId!);
+            return null;
+          }
+          const attempts = Number(h.get('attempts') ?? '0');
+          const maxAttempts = Number(h.get('maxAttempts') ?? '2');
+          if (attempts >= maxAttempts) {
+            h.delete('payload');
+            h.delete('nextAttemptAtMs');
+            h.delete('leaseToken');
+            h.delete('leaseExpiresAtMs');
+            h.set('status', 'failed');
+            h.set('error', 'callback_lease_attempts_exhausted');
+            h.set('updatedAt', nowIso!);
+            zsets.get(dueKey)?.delete(deliveryId!);
+            return toFlat(h);
+          }
+          const leaseExpMs = Number(nowMsRaw) + Number(lockTtlRaw);
+          h.set('attempts', String(attempts + 1));
+          h.set('status', 'delivering');
+          h.set('leaseToken', leaseToken!);
+          h.set('leaseExpiresAtMs', String(leaseExpMs));
+          h.set('updatedAt', nowIso!);
+          const z = zsets.get(dueKey) ?? new Map<string, number>();
+          z.set(deliveryId!, leaseExpMs);
+          zsets.set(dueKey, z);
+          return toFlat(h);
+        }
+        return null;
+      },
+    } as unknown as Redis;
+
+    const redisPort = createRedisCloudTurnJobPort(redisMock, { claimLockTtlMs: 500, maxCallbackAttempts: 1 });
+    // Webhook callback without contextMeta.channelPlatform relies on explicit input.platform persisted in Redis hash.
+    const enqueued = await redisPort.enqueueCallback!({
+      deliveryId: 'cb-crash-redis-1',
+      jobId: 'job-crash-1',
+      channelId: 'ch-crash-1',
+      platform: 'discord',
+      payload: { deliveryUrl: 'https://hook.example.test/cb', text: 'hello' },
+    });
+    assert.equal(enqueued.platform, 'discord');
+    const itemKey = `${TURN_JOB_REDIS_KEYS.CB_ITEM_PREFIX}cb-crash-redis-1`;
+    assert.equal(hashes.get(itemKey)?.get('platform'), 'discord');
+
+    // Attempt 1 claimed -> simulated worker crash (lease expires).
+    const [claimed1] = await redisPort.claimPendingCallbacks!(5);
+    assert.equal(claimed1?.attempts, 1);
+    assert.equal(claimed1?.platform, 'discord');
+    hashes.get(itemKey)!.set('leaseExpiresAtMs', String(Date.now() - 10));
+    zsets.get(TURN_JOB_REDIS_KEYS.CB_DUE_KEY)!.set('cb-crash-redis-1', Date.now() - 10);
+
+    // Reclaim hits maxAttempts=1 -> transitions to failed, populates CB_DLQ_KEY, increments failed/max_attempts on discord.
+    const claimed2 = await redisPort.claimPendingCallbacks!(5);
+    assert.deepEqual(claimed2, []);
+    assert.equal(zsets.get(TURN_JOB_REDIS_KEYS.CB_DLQ_KEY)?.has('cb-crash-redis-1'), true);
+    assert.equal(
+      await getMetricValue('opengame_channel_callback_deliveries_total', {
+        platform: 'discord',
+        outcome: 'failed',
+        reason: 'max_attempts',
+      }),
+      1,
+    );
+
+    // 2. Stale-lease CAS fencing in deliverChannelCallback must NOT increment delivered/retrying/failed metrics.
+    const channel = makeChannel({
+      id: '66666666-6666-4666-8666-666666666666',
+      platform: 'feishu',
+      config: normalizeChannelConfig('feishu', { accessPolicy: 'allowlist', allowedSenders: ['u-ok'] }),
+    });
+    const store = createMinimalChannelStore([channel]);
+    const fencedTurnJobs = {
+      markCallbackDelivered: async () => null,
+      markCallbackFailed: async () => null,
+      scheduleCallbackRetry: async () => null,
+    };
+
+    const staleCb = {
+      deliveryId: 'cb-stale-1',
+      jobId: 'job-stale-1',
+      channelId: channel.id,
+      platform: 'feishu' as const,
+      status: 'delivering' as const,
+      attempts: 1,
+      leaseToken: 'expired-token',
+      payload: { deliveryUrl: 'https://hook.example.test/ok', text: 'hi' },
+      updatedAt: new Date().toISOString(),
+    };
+
+    // Stale delivered
+    await deliverChannelCallback(staleCb, {
+      turnJobs: fencedTurnJobs,
+      store,
+      workerId: 'w-stale',
+      fetchImpl: async () => new Response('ok', { status: 200 }),
+    });
+    // Stale failed/retry
+    await deliverChannelCallback(staleCb, {
+      turnJobs: fencedTurnJobs,
+      store,
+      workerId: 'w-stale',
+      fetchImpl: async () => new Response('err', { status: 500 }),
+    });
+    // Stale revoked
+    await deliverChannelCallback(
+      { ...staleCb, originSenderId: 'u-revoked', payload: { chatId: 'c1', text: 'hi' } },
+      { turnJobs: fencedTurnJobs, store, workerId: 'w-stale' },
+    );
+
+    assert.equal(await getMetricValue('opengame_channel_callback_deliveries_total', { platform: 'feishu', outcome: 'delivered', reason: 'none' }), 0);
+    assert.equal(await getMetricValue('opengame_channel_callback_deliveries_total', { platform: 'feishu', outcome: 'retrying', reason: 'http_error' }), 0);
+    assert.equal(await getMetricValue('opengame_channel_callback_deliveries_total', { platform: 'feishu', outcome: 'failed', reason: 'max_attempts' }), 0);
+    assert.equal(await getMetricValue('opengame_channel_callback_deliveries_total', { platform: 'feishu', outcome: 'revoked', reason: 'access_revoked' }), 0);
   });
 
   it('records callback delivery metrics (delivered, retrying, failed max_attempts, revoked) and bot test/service metrics', async () => {

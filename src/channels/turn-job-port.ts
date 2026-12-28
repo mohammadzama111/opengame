@@ -5,8 +5,10 @@ import {
   decodeCallbackMediaPayload,
   encodeCallbackMediaPayload,
 } from './codecs/turn-job-media.ts';
+import { logChannelStructured } from './observability.ts';
 import {
   normalizeChannelMetricPlatform,
+  recordChannelCallbackDelivery,
   type ChannelMetricPlatform,
   type ChannelsTurnJobMetricsSnapshot,
 } from '../observability/metrics.ts';
@@ -472,11 +474,29 @@ export function createInMemoryCloudTurnJobPort(
           if (rec.attempts >= maxAttempts) {
             rec.status = 'failed';
             rec.error = 'callback_lease_attempts_exhausted';
+            rec.deadLetter = true;
             rec.payload = undefined;
             delete rec.nextAttemptAt;
             delete rec.leaseToken;
             delete rec.leaseExpiresAt;
             rec.updatedAt = new Date(now).toISOString();
+            const exhaustedPlatform = rec.platform ?? inferCallbackPlatform(undefined);
+            recordChannelCallbackDelivery({
+              platform: exhaustedPlatform,
+              outcome: 'failed',
+              reason: 'max_attempts',
+            });
+            logChannelStructured('error', {
+              component: 'worker-channels',
+              event: 'channel_callback_dlq',
+              platform: exhaustedPlatform,
+              channel_id: rec.channelId,
+              job_id: rec.jobId,
+              delivery_id: rec.deliveryId,
+              attempts: rec.attempts,
+              error_code: 'CALLBACK_LEASE_ATTEMPTS_EXHAUSTED',
+              reason: 'max_attempts',
+            });
             continue;
           }
           rec.status = 'delivering';
@@ -846,6 +866,9 @@ redis.call("HSET", KEYS[1],
 if ARGV[4] ~= "" then
   redis.call("HSET", KEYS[1], "originSenderId", ARGV[4])
 end
+if ARGV[10] and ARGV[10] ~= "" then
+  redis.call("HSET", KEYS[1], "platform", ARGV[10])
+end
 redis.call("EXPIRE", KEYS[1], tonumber(ARGV[9]))
 redis.call("ZADD", KEYS[2], tonumber(ARGV[6]), ARGV[1])
 return redis.call("HGETALL", KEYS[1])
@@ -886,7 +909,7 @@ if attempts >= maxAttempts then
   )
   redis.call("EXPIRE", KEYS[1], tonumber(ARGV[6]))
   redis.call("ZREM", KEYS[2], ARGV[1])
-  return nil
+  return redis.call("HGETALL", KEYS[1])
 end
 local leaseExpMs = nowMs + tonumber(ARGV[4])
 redis.call("HINCRBY", KEYS[1], "attempts", 1)
@@ -1279,6 +1302,7 @@ export function createRedisCloudTurnJobPort(
     async enqueueCallback(input) {
       const deliveryId = input.deliveryId ?? randomUUID();
       const encodedPayload = encodeCallbackMediaPayload(input.payload);
+      const resolvedPlatform = inferCallbackPlatform(input.payload, input.platform);
       const nowMs = Date.now();
       const raw = await redis.eval(
         CB_ENQUEUE_LUA,
@@ -1294,6 +1318,7 @@ export function createRedisCloudTurnJobPort(
         new Date(nowMs).toISOString(),
         JSON.stringify(encodedPayload),
         String(CALLBACK_RECEIPT_TTL_SEC),
+        resolvedPlatform,
       );
       const rec = parseCallbackHash(raw);
       if (!rec) {
@@ -1327,6 +1352,27 @@ export function createRedisCloudTurnJobPort(
         );
         const rec = parseCallbackHash(raw);
         if (!rec) continue;
+        if (rec.status === 'failed') {
+          await recordDlqBestEffort(deliveryId, true, nowMs);
+          const exhaustedPlatform = rec.platform ?? inferCallbackPlatform(undefined);
+          recordChannelCallbackDelivery({
+            platform: exhaustedPlatform,
+            outcome: 'failed',
+            reason: 'max_attempts',
+          });
+          logChannelStructured('error', {
+            component: 'worker-channels',
+            event: 'channel_callback_dlq',
+            platform: exhaustedPlatform,
+            channel_id: rec.channelId,
+            job_id: rec.jobId,
+            delivery_id: rec.deliveryId,
+            attempts: rec.attempts,
+            error_code: 'CALLBACK_LEASE_ATTEMPTS_EXHAUSTED',
+            reason: 'max_attempts',
+          });
+          continue;
+        }
         try {
           claimed.push(cloneCallbackReceipt(rec));
         } catch (error) {

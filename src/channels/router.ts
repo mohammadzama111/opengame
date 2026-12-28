@@ -14,6 +14,7 @@ import { channelMessages, formatChannelTemplate } from './i18n.ts';
 import { createChannelInteraction, isChinesePrompt } from './interaction.ts';
 import {
   classifyOdiOrChannelTurnFailure,
+  isExpectedPreTurnRejectionError,
   logChannelStructured,
 } from './observability.ts';
 import {
@@ -844,73 +845,17 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
         return { handled: true, superAgentChatId: result.chatId, replies: [] };
       }
 
-      if (deps.cloudTracking) {
-        const actor = await resolveDirectActor();
-        const durationMs = Math.max(0, Date.now() - directTurnStartedMs);
-        const trackedChatIdForV2 = sanitizeV2EntityId(result.chatId) ?? `ch:${channel.id}`;
-        if (result.state === 'failed') {
-          const failure = classifyOdiOrChannelTurnFailure(result.error ?? 'Direct channel turn failed', {
-            platform: channel.platform,
-          });
-          deps.cloudTracking.trackTurnFinished(actor, {
-            turn_id: directTurnId,
-            chat_id: trackedChatIdForV2,
-            turn_index: 1,
-            outcome: 'failure',
-            failure_stage: failure.stage,
-            failure_code: failure.code,
-            failure_category: failure.category,
-            is_work_modified: false,
-            is_usable_after_turn: false,
-            is_work_usable_before_turn: false,
-            duration_ms: durationMs,
-            tool_call_count: 0,
-            tool_failure_count: 0,
-            attachment_count: uploadedAttachments.length,
-            ...(directAttachmentKinds ? { attachment_kinds: directAttachmentKinds } : {}),
-            model_id: directModelId,
-          });
-        } else if (result.state === 'cancelled') {
-          deps.cloudTracking.trackTurnFinished(actor, {
-            turn_id: directTurnId,
-            chat_id: trackedChatIdForV2,
-            turn_index: 1,
-            outcome: 'cancelled',
-            is_work_modified: false,
-            is_usable_after_turn: false,
-            is_work_usable_before_turn: false,
-            duration_ms: durationMs,
-            tool_call_count: 0,
-            tool_failure_count: 0,
-            attachment_count: uploadedAttachments.length,
-            ...(directAttachmentKinds ? { attachment_kinds: directAttachmentKinds } : {}),
-            model_id: directModelId,
-          });
-        } else {
-          deps.cloudTracking.trackTurnFinished(actor, {
-            turn_id: directTurnId,
-            chat_id: trackedChatIdForV2,
-            turn_index: 1,
-            outcome: 'success',
-            is_work_modified: result.artifacts.length > 0,
-            is_usable_after_turn: result.artifacts.length > 0,
-            is_work_usable_before_turn: false,
-            duration_ms: durationMs,
-            tool_call_count: 0,
-            tool_failure_count: 0,
-            attachment_count: uploadedAttachments.length,
-            ...(directAttachmentKinds ? { attachment_kinds: directAttachmentKinds } : {}),
-            model_id: directModelId,
-          });
-        }
-      }
-
+      // Synchronous direct turns execute through Super Agent, which already emits `turn_finished`
+      // via `api.ts` `onTurnFinished`; avoid emitting a duplicate `turn_finished` here on settlement.
       const outbound = await formatDirectTurnResult(deps, owner, event, result, dryRun);
       const tone = result.state === 'failed' ? 'error' : result.state === 'waiting' ? 'approval' : 'done';
       await directInteraction.finish(outbound, { tone });
       return { handled: true, superAgentChatId: result.chatId, replies: [toSimulateReply(outbound)] };
     } catch (error) {
-      if (deps.cloudTracking) {
+      if (
+        deps.cloudTracking
+        && !isExpectedPreTurnRejectionError(error, { platform: channel.platform })
+      ) {
         const actor = await resolveDirectActor();
         const durationMs = Math.max(0, Date.now() - directTurnStartedMs);
         const failure = classifyOdiOrChannelTurnFailure(error, { platform: channel.platform });

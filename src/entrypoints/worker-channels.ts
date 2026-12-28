@@ -398,23 +398,23 @@ export async function deliverChannelCallback(
         );
         if (failed !== null) {
           await recordAudit('failed', 'channel_access_revoked');
+          recordChannelCallbackDelivery({
+            platform: resolvedPlatform,
+            outcome: 'revoked',
+            reason: 'access_revoked',
+          });
+          logChannelStructured('warn', {
+            component: 'worker-channels',
+            event: 'channel_callback_revoked',
+            platform: resolvedPlatform,
+            channel_id: cb.channelId,
+            workspace_id: resolvedWorkspaceId,
+            job_id: cb.jobId,
+            delivery_id: cb.deliveryId,
+            error_code: 'CHANNEL_ACCESS_REVOKED',
+            reason: 'access_revoked',
+          });
         }
-        recordChannelCallbackDelivery({
-          platform: resolvedPlatform,
-          outcome: 'revoked',
-          reason: 'access_revoked',
-        });
-        logChannelStructured('warn', {
-          component: 'worker-channels',
-          event: 'channel_callback_revoked',
-          platform: resolvedPlatform,
-          channel_id: cb.channelId,
-          workspace_id: resolvedWorkspaceId,
-          job_id: cb.jobId,
-          delivery_id: cb.deliveryId,
-          error_code: 'CHANNEL_ACCESS_REVOKED',
-          reason: 'access_revoked',
-        });
         return 'failed';
       }
       const adapter = getChannelAdapter(channel.platform);
@@ -448,12 +448,12 @@ export async function deliverChannelCallback(
     const marked = await deps.turnJobs.markCallbackDelivered?.(cb.deliveryId, cb.leaseToken);
     if (marked !== null) {
       await recordAudit('sent');
+      recordChannelCallbackDelivery({
+        platform: resolvedPlatform,
+        outcome: 'delivered',
+        reason: 'none',
+      });
     }
-    recordChannelCallbackDelivery({
-      platform: resolvedPlatform,
-      outcome: 'delivered',
-      reason: 'none',
-    });
     return 'delivered';
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
@@ -470,7 +470,11 @@ export async function deliverChannelCallback(
         },
         cb.leaseToken,
       );
-      if (updated?.status === 'pending') {
+      if (updated === null) {
+        // Stale lease fenced by another replica; skip metrics and DLQ log to prevent double-counting.
+        return 'failed';
+      }
+      if (updated.status === 'pending') {
         recordChannelCallbackDelivery({
           platform: resolvedPlatform,
           outcome: 'retrying',
@@ -490,13 +494,37 @@ export async function deliverChannelCallback(
         });
         return 'retrying';
       }
-      if (updated?.status === 'failed') {
+      if (updated.status === 'failed') {
+        await recordAudit('failed', errMsg);
+        recordChannelCallbackDelivery({
+          platform: resolvedPlatform,
+          outcome: 'failed',
+          reason: 'max_attempts',
+        });
+        logChannelStructured('error', {
+          component: 'worker-channels',
+          event: 'channel_callback_dlq',
+          platform: resolvedPlatform,
+          channel_id: cb.channelId,
+          workspace_id: resolvedWorkspaceId,
+          job_id: cb.jobId,
+          delivery_id: cb.deliveryId,
+          attempts: updated.attempts,
+          error_code: 'CALLBACK_MAX_ATTEMPTS',
+          reason: 'max_attempts',
+        });
+      }
+      return 'failed';
+    }
+    const failed = await deps.turnJobs.markCallbackFailed?.(cb.deliveryId, errMsg, cb.leaseToken);
+    if (failed !== null) {
+      if (failed?.status === 'failed') {
         await recordAudit('failed', errMsg);
       }
       recordChannelCallbackDelivery({
         platform: resolvedPlatform,
         outcome: 'failed',
-        reason: 'max_attempts',
+        reason: transportReason,
       });
       logChannelStructured('error', {
         component: 'worker-channels',
@@ -506,33 +534,11 @@ export async function deliverChannelCallback(
         workspace_id: resolvedWorkspaceId,
         job_id: cb.jobId,
         delivery_id: cb.deliveryId,
-        attempts: updated?.attempts ?? cb.attempts,
-        error_code: 'CALLBACK_MAX_ATTEMPTS',
-        reason: 'max_attempts',
+        attempts: failed?.attempts ?? cb.attempts,
+        error_code: transportReason === 'http_error' ? 'CALLBACK_HTTP_ERROR' : 'CALLBACK_ADAPTER_ERROR',
+        reason: transportReason,
       });
-      return 'failed';
     }
-    const failed = await deps.turnJobs.markCallbackFailed?.(cb.deliveryId, errMsg, cb.leaseToken);
-    if (failed?.status === 'failed') {
-      await recordAudit('failed', errMsg);
-    }
-    recordChannelCallbackDelivery({
-      platform: resolvedPlatform,
-      outcome: 'failed',
-      reason: transportReason,
-    });
-    logChannelStructured('error', {
-      component: 'worker-channels',
-      event: 'channel_callback_dlq',
-      platform: resolvedPlatform,
-      channel_id: cb.channelId,
-      workspace_id: resolvedWorkspaceId,
-      job_id: cb.jobId,
-      delivery_id: cb.deliveryId,
-      attempts: failed?.attempts ?? cb.attempts,
-      error_code: transportReason === 'http_error' ? 'CALLBACK_HTTP_ERROR' : 'CALLBACK_ADAPTER_ERROR',
-      reason: transportReason,
-    });
     return 'failed';
   }
 }

@@ -116,6 +116,43 @@ export interface ClassifiedOdiTurnFailure {
   readonly errorCode: string;
 }
 
+const EXPECTED_PRETURN_REJECTION_CODES = new Set([
+  'CHAT_BUSY',
+  'PROJECT_AGENT_ACTIVE',
+  'CONCURRENCY_LIMITED',
+  'WORKSPACE_WRITE_FORBIDDEN',
+  'DEPLOY_OWNER_ONLY',
+  'PAIRING_REQUIRED',
+  'PAIRING_EXPIRED',
+  'ATTACHMENT_UNSUPPORTED_IN_PHASE1',
+  'CHANNEL_ACCESS_REVOKED',
+]);
+
+/**
+ * Returns true for expected pre-turn rejections (concurrency conflict, access denied,
+ * pairing required, unsupported attachment, access revoked) that must NOT pollute
+ * Tracking v2 `turn_finished(outcome='failure')` / Shield NS-1.
+ */
+export function isExpectedPreTurnRejectionError(
+  error: unknown,
+  options?: { platform?: string },
+): boolean {
+  const info = extractRawErrorInfo(error);
+  for (const raw of [info.detailCode, info.billingCode, info.code]) {
+    if (raw && EXPECTED_PRETURN_REJECTION_CODES.has(raw.trim().toUpperCase())) {
+      return true;
+    }
+  }
+  const classified = classifyChannelError({
+    code: info.detailCode ?? info.billingCode ?? info.code,
+    httpStatus: info.httpStatus,
+    platform: options?.platform,
+    rawMessage: info.message,
+    error,
+  });
+  return EXPECTED_PRETURN_REJECTION_CODES.has(classified.code);
+}
+
 /**
  * Classifies an Odi or external-channel turn failure into the closed Tracking v2
  * `turn_finished` taxonomy (`failure_stage`, `failure_code`, `failure_category`).
@@ -155,6 +192,8 @@ export function classifyOdiOrChannelTurnFailure(
         errorCode: classified.code,
       };
     case 'BILLING_DAILY_LIMIT_EXCEEDED':
+    case 'WORKSPACE_WRITE_FORBIDDEN':
+    case 'DEPLOY_OWNER_ONLY':
       return {
         stage: 'model',
         code: 'policy_blocked',
@@ -293,6 +332,7 @@ export function classifyChannelTurnJobFailure(
     case 'MODEL_NOT_ENTITLED':
     case 'WORKSPACE_WRITE_FORBIDDEN':
     case 'DEPLOY_OWNER_ONLY':
+    case 'CONCURRENCY_LIMITED':
       return { outcome: 'failed', failureCode: 'policy_blocked', errorCode: classified.code };
     case 'TURN_TIMEOUT':
       return { outcome: 'timeout', failureCode: 'timeout', errorCode: classified.code };
@@ -302,7 +342,6 @@ export function classifyChannelTurnJobFailure(
     case 'BILLING_SERVICE_UNAUTHENTICATED':
     case 'AMR_SESSION_REQUIRED':
     case 'RATE_LIMITED':
-    case 'CONCURRENCY_LIMITED':
     case 'CONTEXT_OVERFLOW':
       return { outcome: 'failed', failureCode: 'upstream_error', errorCode: classified.code };
     default:

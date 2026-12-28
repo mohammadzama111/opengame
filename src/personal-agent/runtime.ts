@@ -356,6 +356,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
     const attachments = channelOpts?.attachments ?? [];
     const attachmentKinds = buildOdiAttachmentKinds(attachments);
     const modelId = sanitizeOdiModelId(input.model);
+    let brainDispatchedWorker = false;
 
     const resolveActor = async (): Promise<V2ServerActorContext> => {
       const resolved = deps.resolveTrackingActor
@@ -462,7 +463,6 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
       };
       const isExplicitSlash = Boolean(channelOpts?.command) || Boolean(parseSlash(text));
       let outcome: Awaited<ReturnType<typeof executeIntent>> | null = null;
-      let brainDispatchedWorker = false;
 
       if (!isExplicitSlash && deps.brain) {
         try {
@@ -546,6 +546,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
             links: [],
             actions: [],
             activeWorkerChatId: liveProfile.activeWorkerChatId,
+            dispatchedBackground: true,
           };
         } else {
           const liveProfile = await deps.store.getProfile(owner);
@@ -710,7 +711,8 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
         failure_code: isCancelled ? 'user_cancelled' : failure.code,
         duration_ms: durationMs,
       });
-      if (deps.cloudTracking) {
+      const deferToDurableChannelJob = Boolean(cloudMode && source.kind === 'channel' && brainDispatchedWorker);
+      if (deps.cloudTracking && !deferToDurableChannelJob) {
         const actor = await resolveActor();
         if (isCancelled) {
           deps.cloudTracking.trackTurnFinished(actor, {
