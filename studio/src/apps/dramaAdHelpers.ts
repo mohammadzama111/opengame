@@ -105,9 +105,9 @@ type TimedClip = { readonly durationSec: number };
 function clipLengths(model: Model): string | undefined {
   const lengths = dramaDurations(model);
   if (!lengths) return undefined;
-  if ('fixed' in lengths) return String(lengths.fixed);
   if ('choices' in lengths) return lengths.choices.join(', ');
   const { min, max, step } = lengths;
+  if (!Number.isFinite(max)) return undefined;
   if (min === max) return String(min);
   if (step === 1) return `${min}–${max}`;
   const count = Math.floor((max - min) / step) + 1;

@@ -146,7 +146,7 @@ export function fitCommerceSchedule(schedule: CommerceSchedule, model: Model): C
   if (issue === undefined) return schedule;
   if (issue === 0 || timeline.timingMode !== 'smart' || timeline.requestedSec !== undefined || timeline.canUseOriginal) return;
   const durationChoicesSec = [4, 5, 6, 7, 8, 9, 10].filter(sec =>
-    snapVideoDurationToModel(sec, model, true).effectiveSec === sec);
+    snapVideoDurationToModel(sec, model, true)?.effectiveSec === sec);
   const fitted = fitDramaTimeline(timeline, durationChoicesSec);
   if (fitted && fitted !== timeline) return { ...schedule, timeline: fitted, durationChoicesSec };
 }

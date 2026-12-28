@@ -80,7 +80,7 @@ export async function advanceDramaShots(
       currentPlan.timingVersion ?? 1,
     );
     const duration = snapVideoDurationToModel(targetSec, matchedVideoModel, turnaroundRef.length > 0);
-    if (currentPlan.sourceTimeline && duration.effectiveSec !== targetSec) {
+    if (!duration || (currentPlan.sourceTimeline && duration.effectiveSec !== targetSec)) {
       throw new Error(`The selected model cannot render shot ${shot.index} at ${targetSec}s. Choose a model supporting the script timing.`);
     }
     const references = product && !currentPlan.templateId

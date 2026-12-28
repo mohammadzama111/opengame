@@ -43,6 +43,24 @@ it('respects a switch from original to smart timing and quotes the short-model s
   expect(draftRunItem(preview, input.title, short.modelId).adaptedDurationsSec).toEqual([4, 4]);
 });
 
+it('uses the active catalog across tier changes without carrying short clips into a full-duration account', () => {
+  const full = { ...short, nativeOptions: { durations: [5, 4, 6, 7, 8, 9, 10, 11, 12] } };
+  const input = { id: 'intake', title: 'Library', selected: true, script: [
+    '馆员：您带来的这些旧书保存得真好，我们一起把它们整理起来吧。',
+    '读者：这几本都是我小时候最喜欢的故事书，想捐给有需要的小朋友。',
+    '馆员：我们会给它们留一个专门的书架，让更多孩子可以看到。',
+  ].join('\n') };
+  const base = analyzeDraft(input);
+  const preview = (model: Model) => analyzeDraftsForVideoModel([input], [base], model)[0];
+  expect(base.plan.shots.some(clip => clip.durationSec > 5)).toBe(true);
+  expect(preview(short).plan.shots.every(clip => clip.durationSec <= 5)).toBe(true);
+  expect(preview(full)).toBe(base);
+  const original = analyzeDraft({ ...input, script: '(1) 9s\n馆员：欢迎光临！' });
+  expect(incompatibleDramaClip(short, original.plan.shots)).toBe(9);
+  expect(incompatibleDramaClip(full, original.plan.shots)).toBeUndefined();
+  expect(analyzeDraftsForVideoModel([original], [original], full)[0].plan.shots.map(s => s.durationSec)).toEqual([9]);
+});
+
 it('adapts untimed drafts to a 5s tier/model duration cap and formats concurrency queue stages distinctly', () => {
   expect(maxDramaClipSeconds(short, true)).toBe(5);
   expect(maxDramaClipSeconds(long, true)).toBe(10);

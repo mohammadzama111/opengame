@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import type { DramaRetrySplit } from '../../shared/drama-ad-video.ts';
+import { validDramaRetryCut, type DramaRetrySplit } from '../../shared/drama-ad-video.ts';
 import { planDramaScript } from '../../shared/drama-ad-timeline.ts';
 import {
   DRAMA_AD_MODEL_PRESETS,
@@ -336,7 +336,7 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
         const requested = body.retrySplits;
         if (!retryAllFailed || !videoModel || !expectedFailedClips || !Array.isArray(requested) ||
             !requested.length || requested.length > 6 || !requested.every(s =>
-              s && Number.isInteger(s.index) && [4, 5].includes(s.firstSec))) {
+              s && Number.isInteger(s.index) && validDramaRetryCut(s.firstSec))) {
           throw new CloudError('INVALID_ARGUMENT', 'Invalid split retry request', { status: 400 });
         }
         const slug = c.req.param('slug');

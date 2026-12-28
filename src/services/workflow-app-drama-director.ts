@@ -4,6 +4,7 @@ import { speechUnits } from '../../shared/drama-ad-speech.ts';
 import { fitDramaTimeline } from '../../shared/drama-ad-duration-fit.ts';
 import { commerceSampleScript, commerceSchedule, templateTimeline } from '../../shared/drama-ad-template.ts';
 import legacyCommerce from '../../shared/drama-ad-example.json' with { type: 'json' };
+import { validDramaRetryCut } from '../../shared/drama-ad-video.ts';
 import { maxDramaClipSeconds, supportsDramaReference } from '../../shared/drama-ad-video-options.ts';
 export { snapVideoDurationToModel } from '../../shared/drama-ad-video-options.ts';
 import {
@@ -652,8 +653,7 @@ export function verifyDramaSourceTimeline(
     const second = shots[expected.length + 1]?.retryPart;
     const restSec = source.durationSec - next.firstSec;
     if (next.sourceIndex !== i + 1 || next.part !== 1 || second?.sourceIndex !== i + 1 ||
-        second.part !== 2 || next.firstSec !== second.firstSec || ![4, 5].includes(next.firstSec) ||
-        ![4, 5].includes(restSec)) {
+        second.part !== 2 || next.firstSec !== second.firstSec || !validDramaRetryCut(next.firstSec, source.durationSec)) {
       throw new Error('Invalid retry clip pair. Please recheck the storyboard.');
     }
     const [a, b] = splitDramaDialogue(source.lines, source.durationSec, next.firstSec);

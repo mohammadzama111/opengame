@@ -44,6 +44,12 @@ export function supportsDramaProductReference(
 
 export type DramaRetrySplit = { index: number; firstSec: number };
 
+/** A saved source clip is at most 10s. Both parts need at least 4s on the template timeline. */
+export function validDramaRetryCut(firstSec: number, totalSec = 10): boolean {
+  return Number.isInteger(totalSec) && totalSec <= 10 && Number.isInteger(firstSec) &&
+    firstSec >= 4 && totalSec - firstSec >= 4;
+}
+
 /** Only offer a paid split if every failed clip can keep its exact duration with the selected model. */
 export function retryDramaSplits(run: WorkflowAppRunRecord, model: Model | undefined): DramaRetrySplit[] | undefined {
   if (run.state.plan?.templateId) return undefined;
@@ -52,15 +58,17 @@ export function retryDramaSplits(run: WorkflowAppRunRecord, model: Model | undef
       !run.state.plan?.sourceTimeline || incompatibleDramaClip(model, []) !== undefined ||
       (run.input.productReference && !supportsDramaProductReference(model))) return undefined;
 
-  const supports = (durationSec: number) => snapVideoDurationToModel(durationSec, model, true).effectiveSec === durationSec;
+  const supports = (durationSec: number) => snapVideoDurationToModel(durationSec, model, true)?.effectiveSec === durationSec;
   const splits: DramaRetrySplit[] = [];
   for (const shot of shots) {
     if (shot.status === 'succeeded') continue;
     if (shot.status !== 'failed') return undefined;
     if (supports(shot.durationSec)) continue;
-    if (shot.retryPart || !Number.isInteger(shot.durationSec) || shot.durationSec < 8 || shot.durationSec > 10) return undefined;
-    const firstSec = Math.floor(shot.durationSec / 2);
-    if (!supports(firstSec) || !supports(shot.durationSec - firstSec)) return undefined;
+    if (shot.retryPart) return undefined;
+    let firstSec = Math.floor(shot.durationSec / 2);
+    while (validDramaRetryCut(firstSec, shot.durationSec) &&
+           (!supports(firstSec) || !supports(shot.durationSec - firstSec))) firstSec--;
+    if (!validDramaRetryCut(firstSec, shot.durationSec)) return undefined;
     splits.push({ index: shot.index, firstSec });
   }
   return splits.length > 0 && shots.length + splits.length <= 12 ? splits : undefined;
@@ -75,7 +83,7 @@ export function incompatibleDramaClip(
   if (!model) return undefined;
   if (!supportsDramaFrame(model, aspectRatio)) return 0;
   for (const sec of new Set(shots.map(shot => shot.durationSec))) {
-    if (snapVideoDurationToModel(sec, model, true).effectiveSec !== sec) return sec;
+    if (snapVideoDurationToModel(sec, model, true)?.effectiveSec !== sec) return sec;
   }
   return undefined;
 }

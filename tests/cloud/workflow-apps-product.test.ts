@@ -93,6 +93,36 @@ function setup(failFirstBatch = false, llm?: WorkflowAppLlmPort) {
 }
 
 describe('Drama ad product photos', () => {
+  it('prefers balanced retry cuts, falls back to 4+6 for sparse models and keeps supported clips whole', async () => {
+    const { post, runner, read, settings, jobs } = setup(true);
+    const original = [8, 10, 9, 10, 6].map((d, i) => `(${i + 1}) ${d}s\nHost: Show the bag.\nGuest: Pass it here!`).join('\n');
+    const response = await post('', { mode: 'auto', items: [{ ...item, script: original, timingMode: 'original' }] });
+    const { runs } = await response.json() as { runs: WorkflowAppRunRecord[] };
+    const id = runs[0].runId;
+    for (let i = 0; i < 4; i++) await runner.tickOnce();
+    const before = (await read(id))!;
+    const model = (durations: number[]): Model => ({ ...video, id: 'opendesign:sparse', modelId: 'sparse',
+      nativeOptions: { durations, ratios: ['9:16'] } });
+    assert.equal(retryDramaSplits(before, model([4])), undefined);
+    assert.deepEqual(retryDramaSplits(before, model([4, 6, 10])), [{ index: 1, firstSec: 4 }]);
+    const balanced = retryDramaSplits(before, model([4, 5, 6]));
+    assert.deepEqual(balanced?.map(s => s.firstSec), [4, 5, 5]);
+    const sparse = model([6, 4]);
+    settings.models.push(sparse);
+    const path = '/' + id + '/shots/1/reroll';
+    const payload = { videoModel: sparse.modelId, retryAllFailed: true, expectedFailedClips: failedClipKeys(before) };
+    assert.equal((await post(path, { ...payload, retrySplits: balanced })).status, 409);
+    assert.equal(jobs.length, 6);
+    assert.equal((await post(path, { ...payload, retrySplits: retryDramaSplits(before, sparse) })).status, 200);
+    for (let i = 0; i < 4; i++) await runner.tickOnce();
+    const final = (await read(id))!;
+    assert.equal(final.status, 'succeeded', final.errorMessage ?? undefined);
+    assert.deepEqual(final.state.shots!.map(s => s.durationSec), [4, 4, 4, 6, 9, 4, 6, 6]);
+    const words = (run: WorkflowAppRunRecord) => run.state.shots!.flatMap(s => s.lines?.map(line => line.text)).join('');
+    assert.equal(words(final), words(before));
+    assert.equal(jobs.length, 13);
+  });
+
   it('retries only the missing part of a saved timeline as eight approved short clips, preserving the original third clip', async () => {
     const { post, runner, read, settings, jobs, paidPlans } = setup(true);
     const durations = [8, 10, 9, 9, 10];

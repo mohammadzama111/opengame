@@ -1,4 +1,5 @@
 import { splitDramaDialogue } from '../../shared/drama-ad-timeline.ts';
+import { validDramaRetryCut } from '../../shared/drama-ad-video.ts';
 import type { WorkflowAppShotState } from '../../shared/workflow-apps.ts';
 import { CloudError } from '../contracts/errors.ts';
 import { detectDramaScriptLanguage, dialogueFromBeatLines, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
@@ -75,8 +76,8 @@ export function expandRetryShots(
     }
     const firstSec = cuts.get(shot.index)!;
     const durations = [firstSec, shot.durationSec - firstSec];
-    if (!Number.isInteger(shot.durationSec) || !durations.every(sec => sec === 4 || sec === 5)) {
-      throw new CloudError('INVALID_ARGUMENT', 'Each retry segment must last 4 or 5 seconds.', { status: 400 });
+    if (!validDramaRetryCut(firstSec, shot.durationSec)) {
+      throw new CloudError('INVALID_ARGUMENT', 'Invalid retry clip durations.', { status: 400 });
     }
     if (shot.retryPart || shot.status !== 'pending' || shot.stage === 'recovery_only' || shot.mediaJobId ||
         shot.assetId || shot.versionId || shot.url || slots.has(shot.slot + '_a') || slots.has(shot.slot + '_b')) {
