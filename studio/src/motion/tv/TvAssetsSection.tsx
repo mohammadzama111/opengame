@@ -9,10 +9,9 @@ import { useCloudFeatureEnabled } from '../../utils/cloudFeatures';
 import { isKnownCloudGuest } from '../../utils/cloudRuntime';
 import { initializeWorkspaceHistory, workspaceHistoryIndex, writeWorkspaceHistory } from '../../utils/workspaceHistory';
 import { browserRequest } from '../diagnosticRequests';
-import { resolveStudioEntryPatch } from '../workspacePageRouting';
+import { TvProjectsEmptyState } from '../studioAssetsEmptyState';
 import {
   formatRelativeTime,
-  navigateToStudioEntry,
   ProjectSkeletonGrid,
   useWorkspaceScopeVersion,
   type AssetCardSize,
@@ -525,32 +524,12 @@ export function TvAssetsGrid({
 
   if (shownProjects.length === 0) {
     return (
-      <div className="om-empty om-asset-empty">
-        <RiMovieLine size={36} />
-        <h2 className="om-subtitle">
-          {query.trim() || visibilityFilter !== 'all'
-            ? t('No matching Short Drama projects')
-            : t('No Short Drama projects yet')}
-        </h2>
-        {!query.trim() && visibilityFilter === 'all' && (
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => navigateToStudioEntry(
-              resolveStudioEntryPatch('tv', {
-                cloudDiskless: false,
-                designStudioEnabled: false,
-                opendesignCloudEnabled: false,
-                gameStudioEnabled: false,
-                opentvCloudEnabled,
-                openAdsEnabled: false,
-              }),
-            )}
-          >
-            {t('Create in Short Drama Studio')}
-          </Button>
-        )}
-      </div>
+      <TvProjectsEmptyState
+        icon={<RiMovieLine size={36} />}
+        filtered={Boolean(query.trim() || visibilityFilter !== 'all')}
+        opentvCloudEnabled={opentvCloudEnabled}
+        t={t}
+      />
     );
   }
 

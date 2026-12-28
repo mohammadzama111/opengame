@@ -6455,15 +6455,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
       const opendesignCloudPreload = designStudioEnabled && externalOpenDesignConfigured(config);
       const routePreloadManifest = notFoundRoute ? null : await loadRoutePreloadManifest(studioBuildDir);
       const routePreloadHints = renderRoutePreloadHints(
-        routePreloadManifest,
-        notFoundRoute ? null : routePreloadKeyForPath(pathname, requestUrl.searchParams, { opendesignCloud: opendesignCloudPreload }),
-        renderedHtml,
-        {
-          acceptLanguage: c.req.header('accept-language'),
-          pathname: notFoundRoute ? undefined : pathname,
-          query: notFoundRoute ? undefined : requestUrl.searchParams,
-          opendesignCloud: opendesignCloudPreload,
-        },
+        routePreloadManifest, notFoundRoute ? null : routePreloadKeyForPath(pathname, requestUrl.searchParams, { opendesignCloud: opendesignCloudPreload }),
+        renderedHtml, { acceptLanguage: c.req.header('accept-language'), pathname: notFoundRoute ? undefined : pathname, query: notFoundRoute ? undefined : requestUrl.searchParams, opendesignCloud: opendesignCloudPreload },
       );
       const productScript = runtimeProductTag(runtimeProductId);
       const studioHtml = renderedHtml.replace('</head>',

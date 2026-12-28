@@ -1437,9 +1437,7 @@ it('hides the games row without games and offers Game Studio from the empty cate
   expect(container.textContent).toContain('No games yet');
   await click('Go to Game Studio');
   const url = new URL(location.href);
-  expect(url.pathname).toBe('/studios/game');
-  expect(url.searchParams.has('game')).toBe(false);
-  expect(workspaceSelectedAgentMode()).toBe('game');
+  expect(url.pathname).toBe('/studios/game'); expect(url.searchParams.has('game')).toBe(false); expect(workspaceSelectedAgentMode()).toBe('game');
 });
 
 it('keeps the empty studio canvas model aligned with composer selection on Codex-only text-to-image and multi-ref drafts', async () => {

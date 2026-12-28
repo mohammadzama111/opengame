@@ -39,7 +39,8 @@ import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useCheckoutReturnRefresh } from '../motion/entitlementAttribution';
 import { WorkspaceBreadcrumb, isSeedanceFromCreate } from '../motion/WorkspaceBreadcrumb';
 import type { WorkspaceChrome } from '../motion/WorkspaceChromeContext';
-import { motionStudioEntry, resolveAgentModeRoutePatch, resolveStudioEntryPatch, type ExploreFilters, type SettingsSection, type StudioRouteFlags, type WorkspacePage, type WorkspacePagePatch } from '../motion/workspacePageRouting';
+import { motionStudioEntry, type ExploreFilters, type SettingsSection, type StudioRouteFlags, type WorkspacePage, type WorkspacePagePatch } from '../motion/workspacePageRouting';
+import { resolveGameStudioLaunchPatch, resolveViewportBackStudioName, resolveViewportChatIdChangePatch, resolveViewportModeChange } from './routeViewportRouting';
 import { gameShellEnabled } from '../utils/gameShell';
 import type { ProviderSetupEntry } from '../../../shared/workspace-url';
 import type { FableAgentSelectionMatch } from '../motion/model-hubs/fableCollection';
@@ -176,25 +177,9 @@ export function RouteViewport({
   const opendesignCloudFeatureEnabled = useCloudFeatureEnabled('opendesignCloud');
   const opendesignCloudEnabled = cloudDiskless && opendesignCloudFeatureEnabled;
   const brandKitEnabled = useCloudFeatureEnabled('brandKit');
-  const studioRouteFlags: StudioRouteFlags = {
-    cloudDiskless,
-    designStudioEnabled,
-    opendesignCloudEnabled,
-    gameStudioEnabled,
-    opentvCloudEnabled,
-    openAdsEnabled,
-    gameShellEnabled: gameShellEnabled(),
-  };
+  const studioRouteFlags: StudioRouteFlags = { cloudDiskless, designStudioEnabled, opendesignCloudEnabled, gameStudioEnabled, opentvCloudEnabled, openAdsEnabled, gameShellEnabled: gameShellEnabled() };
   const { t, locale } = useI18n();
-  const backToStudioName = fromSuperAgentStudio === 'design'
-    ? t('Design Studio')
-    : fromSuperAgentStudio === 'motion'
-      ? t('Motion Studio')
-      : fromSuperAgentStudio === 'game'
-        ? t('Game Studio')
-        : fromSuperAgentStudio === 'tv'
-          ? t('Short Drama Studio')
-          : null;
+  const backToStudioName = resolveViewportBackStudioName(fromSuperAgentStudio, t);
   const { account } = useAccountSummary({ eager: false });
   const activeTvWorkspaceId = readValidTvWorkspaceId(
     account?.activeWorkspace?.externalWorkspaceId ?? account?.activeWorkspace?.id ?? null,
@@ -390,14 +375,7 @@ export function RouteViewport({
                   autoSend: true,
                 });
               }
-              const target = resolveStudioEntryPatch('game', studioRouteFlags, {
-                explicit: true,
-                preserveDocumentState: Boolean(trimmed),
-                exploreFilters: lastExplore,
-              });
-              navigatePage(
-                target ?? { superAgent: true, superAgentChat: null, superAgentMode: 'game', selectedAgentMode: 'game', templates: false },
-              );
+              navigatePage(resolveGameStudioLaunchPatch(studioRouteFlags, lastExplore, Boolean(trimmed)));
             }}
             filters={lastExplore}
             onChooseStudio={studio => chooseStudio(studio, undefined, 'from-page')}
@@ -560,30 +538,12 @@ export function RouteViewport({
               }
               onPlayGame={game => openGameStudioDetail(game.id)}
               onBuildGame={preferredSelection => {
-                setExternalSelectionSeed({
-                  id: ++remixSeedSeqRef.current,
-                  preferredSelection,
-                  targetLabel: 'Claude Fable 5.2',
-                });
-                const target = resolveStudioEntryPatch('game', studioRouteFlags, {
-                  explicit: true,
-                  preserveDocumentState: true,
-                  exploreFilters: lastExplore,
-                });
-                navigatePage(
-                  target ?? { superAgent: true, superAgentChat: null, superAgentMode: 'game', selectedAgentMode: 'game', templates: false },
-                );
+                setExternalSelectionSeed({ id: ++remixSeedSeqRef.current, preferredSelection, targetLabel: 'Claude Fable 5.2' });
+                navigatePage(resolveGameStudioLaunchPatch(studioRouteFlags, lastExplore, true));
               }}
               onRemixGame={game => {
                 setExternalGameRemixSeed({ id: ++remixSeedSeqRef.current, game });
-                const target = resolveStudioEntryPatch('game', studioRouteFlags, {
-                  explicit: true,
-                  preserveDocumentState: true,
-                  exploreFilters: lastExplore,
-                });
-                navigatePage(
-                  target ?? { superAgent: true, superAgentChat: null, superAgentMode: 'game', selectedAgentMode: 'game', templates: false },
-                );
+                navigatePage(resolveGameStudioLaunchPatch(studioRouteFlags, lastExplore, true));
               }}
             />
           </RouteSurface>
@@ -790,48 +750,12 @@ export function RouteViewport({
             browseGameNews={page.gameNews}
             isGameStudioRoute={gameStudioActive}
             onChangeRequestedMode={(mode, designModule) => {
-              const isSpecialtyLanding = gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive;
-              const nextDesignModule = mode === 'design'
-                ? (designModule !== undefined ? designModule : (page.superAgentDesignModule ?? null))
-                : null;
-              navigatePage(
-                resolveAgentModeRoutePatch(mode, studioRouteFlags, {
-                  designModule: nextDesignModule,
-                  chatId: isSpecialtyLanding ? null : page.superAgentChat,
-                  explicit: true,
-                  exploreFilters: lastExplore,
-                }),
-                !isSpecialtyLanding && mode === null,
-              );
+              const { patch, replace } = resolveViewportModeChange({ mode, designModule, page, studioRouteFlags, isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive, lastExplore });
+              navigatePage(patch, replace);
             }}
             onChatIdChange={(chat, replace, mode) => {
-              if (chat) {
-                navigatePage(
-                  {
-                    superAgent: true,
-                    superAgentChat: chat,
-                    superAgentMode: null,
-                    superAgentDesignModule: null,
-                    templates: false,
-                  },
-                  replace,
-                );
-                return;
-              }
-              const isSpecialtyLanding = gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive;
-              const targetMode = mode !== undefined
-                ? mode
-                : (isSpecialtyLanding ? null : (page.superAgentMode ?? null));
-              const targetDesignModule = mode !== undefined
-                ? null
-                : (targetMode === 'design' ? (page.superAgentDesignModule ?? null) : null);
               navigatePage(
-                resolveAgentModeRoutePatch(targetMode, studioRouteFlags, {
-                  designModule: targetDesignModule,
-                  explicit: false,
-                  preserveDocumentState: true,
-                  exploreFilters: lastExplore,
-                }),
+                resolveViewportChatIdChangePatch({ chat, mode, page, studioRouteFlags, isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive, lastExplore }),
                 replace,
               );
             }}

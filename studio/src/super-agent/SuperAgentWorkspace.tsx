@@ -28,6 +28,7 @@ import { motionApi } from '../motion/useWorkspace';
 import { detectGameAssetPreview } from '../../../shared/game-asset-preview';
 import { selectedGameRevision } from '../../../shared/taptap-publish';
 import { modeChatIntent, assetKindForModality, isMediaArtifact, mediaArtifactAttachment, presentChatArtifacts, presentedAssetIds } from './assetPresentation';
+import { createCompanionOpenGuard, resolveExternalSelectionOutcome } from './companionOpenGuard';
 import { isVisualMediaArtifact } from './imagePreviewReadiness';
 import {
   buildArtifactSnapshotTracking,
@@ -145,7 +146,7 @@ import { buildWaitTitleFrom, findBuildWaitArtifact, finishedBuildPhase, readBuil
 import { gatewayRequest } from '../motion/gatewayClient';
 import { notifyRuntimesChanged, openAgentRuntimesSettings, useAgentRuntimes } from '../motion/useAgentRuntimes';
 import { notifyAgentsChanged, useLocalAgents } from '../motion/useLocalAgents';
-import { resolveFableAgentSelection, type FableAgentSelectionMatch } from '../motion/model-hubs/fableCollection';
+import type { FableAgentSelectionMatch } from '../motion/model-hubs/fableCollection';
 import { preloadableLazyWithChunkReload } from '../utils/chunkReload';
 import { loadLastCloudModel, saveLastCloudModel, savedPermissionMode, savePermissionMode, useFollowUpBehavior } from '../utils/superAgentPreferences';
 import { useBackgroundTasksPolling, useOptionalAgentTasks } from './AgentTasksContext';
@@ -903,10 +904,7 @@ export function SuperAgentWorkspace({
   useEffect(() => {
     if (!active || !externalGameRemixSeed || appliedExternalRemixIdRef.current === externalGameRemixSeed.id) return;
     appliedExternalRemixIdRef.current = externalGameRemixSeed.id;
-    setGameTemplateSeed({
-      id: ++handoffSeqRef.current,
-      game: externalGameRemixSeed.game,
-    });
+    setGameTemplateSeed({ id: ++handoffSeqRef.current, game: externalGameRemixSeed.game });
   }, [active, externalGameRemixSeed]);
   const [pendingAutoSends, setPendingAutoSends] = useState<QueuedAutoSendHandoff[]>([]);
   const pendingAutoSend = pendingAutoSends.find(entry => !entry.inFlight);
@@ -938,30 +936,14 @@ export function SuperAgentWorkspace({
   const appliedExternalSelectionIdRef = useRef<number | null>(null);
   useEffect(() => {
     if (!active || !externalSelectionSeed || appliedExternalSelectionIdRef.current === externalSelectionSeed.id) return;
-    const resolved = externalSelectionSeed.preferredSelection ?? resolveFableAgentSelection(agents);
-    if (!resolved) {
-      if (!agentDir) return;
-      appliedExternalSelectionIdRef.current = externalSelectionSeed.id;
-      const target = externalSelectionSeed.targetLabel ?? 'Claude Fable 5.2';
-      showToast(t('Choose or configure {target} in the model picker below.', { target }), 'info', 'feedback');
-      return;
-    }
+    const outcome = resolveExternalSelectionOutcome({ ...externalSelectionSeed, agents, agentDirReady: Boolean(agentDir), t });
+    if (outcome.status === 'pending') return;
     appliedExternalSelectionIdRef.current = externalSelectionSeed.id;
-    userPickedEngineRef.current = true;
-    setSelection(prev => ({
-      ...prev,
-      engine: resolved.engine,
-      model: resolved.model,
-      reasoning: 'default',
-    }));
-    const target = externalSelectionSeed.targetLabel ?? 'Claude Fable 5.2';
-    showToast(
-      resolved.exactFable
-        ? t('Switched model to {model}', { model: resolved.label })
-        : t('Switched to {agent} for {target}', { agent: resolved.label, target }),
-      'info',
-      'feedback',
-    );
+    if (outcome.status === 'apply') {
+      userPickedEngineRef.current = true;
+      setSelection(prev => ({ ...prev, engine: outcome.engine, model: outcome.model, reasoning: 'default' }));
+    }
+    showToast(outcome.message, 'info', 'feedback');
   }, [active, externalSelectionSeed, agentDir, agents, showToast, t]);
   const preflightCheckedRef = useRef(false);
   const [permissionMode, setPermissionMode] = useState<SuperAgentPermissionMode>(() => savedPermissionMode());
@@ -2800,13 +2782,7 @@ export function SuperAgentWorkspace({
     const projectId = targetProjectId.trim();
     if (!projectId) return;
     if (openingDesignProjectRef.current === projectId) return;
-    const scopeKeyAtStart = composerScopeRef.current.key;
-    const chatIdAtStart = routedChatIdRef.current;
-    const isStale = () =>
-      !composerScopeRef.current.active
-      || composerScopeRef.current.key !== scopeKeyAtStart
-      || routedChatIdRef.current !== chatIdAtStart
-      || (replace && requestedDesignProjectIdRef.current !== projectId);
+    const isStale = createCompanionOpenGuard({ composerScopeRef, routedChatIdRef, requestedTargetRef: requestedDesignProjectIdRef, targetKey: projectId, replace });
     openingDesignProjectRef.current = projectId;
     void ArtifactBrowserPane.preload().catch(() => {});
 
@@ -2964,12 +2940,9 @@ export function SuperAgentWorkspace({
     void openDesignProjectInAgent(requestedDesignProjectId, true);
   }, [active, requestedDesignProjectId, openDesignProjectInAgent]);
 
-  const requestedTvCanvasKeyRef = useRef<string | null>(
-    requestedTvCanvas && requestedTvCanvas.projectId.trim() ? tvTargetKey(requestedTvCanvas) : null,
-  );
-  requestedTvCanvasKeyRef.current = requestedTvCanvas && requestedTvCanvas.projectId.trim()
-    ? tvTargetKey(requestedTvCanvas)
-    : null;
+  const nextTvCanvasKey = requestedTvCanvas?.projectId.trim() ? tvTargetKey(requestedTvCanvas) : null;
+  const requestedTvCanvasKeyRef = useRef<string | null>(nextTvCanvasKey);
+  requestedTvCanvasKeyRef.current = nextTvCanvasKey;
   const openingTvCanvasRef = useRef<string | null>(null);
   const openedTvCanvasRef = useRef<{ key: string; projectId: string } | null>(null);
   const handedOffTvCanvasRef = useRef<string | null>(null);
@@ -3015,13 +2988,7 @@ export function SuperAgentWorkspace({
     const requestedMode = target.mode;
     const targetKey = tvTargetKey(target);
     if (openingTvCanvasRef.current === targetKey) return;
-    const scopeKeyAtStart = composerScopeRef.current.key;
-    const chatIdAtStart = routedChatIdRef.current;
-    const isStale = () =>
-      !composerScopeRef.current.active
-      || composerScopeRef.current.key !== scopeKeyAtStart
-      || routedChatIdRef.current !== chatIdAtStart
-      || (replace && requestedTvCanvasKeyRef.current !== targetKey);
+    const isStale = createCompanionOpenGuard({ composerScopeRef, routedChatIdRef, requestedTargetRef: requestedTvCanvasKeyRef, targetKey, replace });
     openingTvCanvasRef.current = targetKey;
     setFailedTvCanvasKey(null);
     setOpeningTvCompanion(true);

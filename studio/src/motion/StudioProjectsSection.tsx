@@ -11,7 +11,9 @@ import { useI18n, type Translate } from '../i18n/I18n';
 import { Skeleton } from '../components/ui/Skeleton';
 import { isKnownCloudGuest, useCloudDisklessMode } from '../utils/cloudRuntime';
 import { initializeWorkspaceHistory, workspaceHistoryIndex, writeWorkspaceHistory } from '../utils/workspaceHistory';
-import { motionStudioEntry, resolveStudioEntryPatch, workspacePageHref, type WorkspacePagePatch } from './workspacePageRouting';
+import { motionStudioEntry, resolveStudioEntryPatch } from './studioEntryRouting';
+import { navigateToStudioEntry, TvProjectsEmptyState } from './studioAssetsEmptyState';
+import { workspacePageHref } from './workspacePageRouting';
 import { projectHref } from './workspaceRouting';
 import { getPrivateSwrIdentity, subscribePrivateCacheInvalidation } from './swrCache';
 import { motionApi, type ProjectCatalog, type SavedProject } from './useWorkspace';
@@ -149,18 +151,6 @@ function openTvProject(project: Pick<TvProjectSummary, 'id' | 'activeCanvasId'>)
   initializeWorkspaceHistory();
   const index = workspaceHistoryIndex();
   writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
-}
-
-export function navigateToStudioEntry(patch: WorkspacePagePatch | null) {
-  if (!patch) return;
-  const target = new URL(workspacePageHref(location.href, patch), location.href);
-  initializeWorkspaceHistory();
-  const index = workspaceHistoryIndex();
-  writeWorkspaceHistory(target, false, {
-    page: index === null ? null : { href: location.href, index },
-    settings: null,
-    selectedAgentMode: patch.selectedAgentMode ?? null,
-  });
 }
 
 export function useWorkspaceScopeVersion(workspaceKey: string): number {
@@ -1275,32 +1265,12 @@ export function TvProjectsGrid({
   if (!data.projects) return <ProjectSkeletonGrid />;
   if (shown.length === 0) {
     return (
-      <div className="om-empty om-asset-empty">
-        <RiClapperboardLine size={36} />
-        <h2 className="om-subtitle">
-          {query.trim() || visibilityFilter !== 'all'
-            ? t('No matching Short Drama projects')
-            : t('No Short Drama projects yet')}
-        </h2>
-        {!query.trim() && visibilityFilter === 'all' && (
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => navigateToStudioEntry(
-              resolveStudioEntryPatch('tv', {
-                cloudDiskless: false,
-                designStudioEnabled: false,
-                opendesignCloudEnabled: false,
-                gameStudioEnabled: false,
-                opentvCloudEnabled,
-                openAdsEnabled: false,
-              }),
-            )}
-          >
-            {t('Create in Short Drama Studio')}
-          </Button>
-        )}
-      </div>
+      <TvProjectsEmptyState
+        icon={<RiClapperboardLine size={36} />}
+        filtered={Boolean(query.trim() || visibilityFilter !== 'all')}
+        opentvCloudEnabled={opentvCloudEnabled}
+        t={t}
+      />
     );
   }
 
