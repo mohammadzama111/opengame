@@ -4,7 +4,7 @@ import type { AssetThumbnailSpec } from '../../../shared/asset-library';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 
-const ASSET_FILE_URL_RE = /^((?:\/[^/?#]+)?\/motion-api\/assets\/[^/?#]+\/versions\/[^/?#]+)\/file(?:[?#].*)?$/;
+const ASSET_FILE_URL_RE = /^((?:\/[^/?#]+)*\/motion-api\/assets\/[^/?#]+\/versions\/[^/?#]+)\/file(?:[?#].*)?$/;
 
 interface ImageAttempt {
   readonly url: string;
@@ -58,6 +58,7 @@ interface DramaResilientImageProps {
   readonly thumbnailSpec?: AssetThumbnailSpec;
   readonly compact?: boolean;
   readonly onClick?: () => void;
+  readonly onLoadChange?: (loaded: boolean) => void;
 }
 
 /**
@@ -72,6 +73,7 @@ export function DramaResilientImage({
   thumbnailSpec,
   compact = false,
   onClick,
+  onLoadChange,
 }: DramaResilientImageProps) {
   const { t } = useI18n();
   const [state, setState] = useState<{
@@ -120,6 +122,7 @@ export function DramaResilientImage({
   const currentAttempt = attempts[Math.min(active.stepIndex, attempts.length - 1)];
 
   const handleError = () => {
+    onLoadChange?.(false);
     setState((prev) => {
       const current =
         prev.src === src && prev.thumbnailSpec === thumbnailSpec
@@ -209,6 +212,7 @@ export function DramaResilientImage({
       className={className}
       decoding="async"
       onClick={onClick}
+      onLoad={() => onLoadChange?.(true)}
       onError={handleError}
     />
   );

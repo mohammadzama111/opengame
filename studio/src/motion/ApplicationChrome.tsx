@@ -31,12 +31,21 @@ import { StudioToastViewport } from '../components/StudioToastViewport';
 import { isSigningOut, useSigningOut } from './hostedSignout';
 import { mergedSignoutEnabled } from './odSessionChannel';
 import { StartEntry } from './StartEntry';
-import { AccountAvatar, BalanceMenuItem, YearEndAccountMenuItem, planLabel, quotaShare } from './BalanceEntry';
+import {
+  AccountAvatar,
+  BalanceMenuItem,
+  UltraLowBalanceTopUpMenuItem,
+  YearEndAccountMenuItem,
+  planLabel,
+  quotaShare,
+  resolveHeaderBalanceStatus,
+} from './BalanceEntry';
 import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import balanceStyles from './BalanceEntry.module.css';
-import { useBlackFridayActive } from './campaignAttribution';
+import { newCampaignEntryId, useBlackFridayActive } from './campaignAttribution';
 import { useCheckoutReturnRefresh } from './entitlementAttribution';
-import { useCloudWebMode } from './entitlementModalBus';
+import { markExternalCheckoutPending, useCloudWebMode } from './entitlementModalBus';
+import { openPlansDialogWith } from './upgradeRouting';
 import { isUltraPlanTier, normalizePlanTier } from './yearEndFlagships';
 import { notifyProvidersChanged } from './useProviderDirectory';
 import {
@@ -424,11 +433,17 @@ export function ApplicationAccountMenu({
   };
   const balance = signedIn && !account.billingUnavailable && account.balance != null ? account.balance : null;
   const quota = signedIn ? account.quota : undefined, share = quotaShare(quota);
+  const balanceStatus = signedIn && !account.billingUnavailable
+    ? resolveHeaderBalanceStatus({ balance, quota, plan: account.plan })
+    : null;
   const planText = signedIn && account.plan && !account.billingUnavailable ? planLabel(account.plan, t) : null;
   const campaignActive = useBlackFridayActive();
   const billingAvailable = signedIn && !account.billingUnavailable;
   const isTeamNonOwner = signedIn && resolveWorkspaceBillingNotice(account).isTeamNonOwner;
-  const showYearEndMenuItem = !isTeamNonOwner && campaignActive && billingAvailable && !isUltraPlanTier(account.plan);
+  const isUltra = billingAvailable && isUltraPlanTier(account.plan);
+  const lowBalanceUrgency = Boolean(balanceStatus?.low);
+  const showYearEndMenuItem = !isTeamNonOwner && billingAvailable && !isUltra && (campaignActive || lowBalanceUrgency);
+  const showUltraLowTopUp = !isTeamNonOwner && isUltra && lowBalanceUrgency;
   // Touchpoint 06 outcome: the menu row is gone by the time the visitor returns from checkout, so the chrome listens.
   // Cloud Web has no local account refresh: the hosted checkout return is followed through markExternalCheckoutPending.
   const markYearEndCheckoutReturn = useCheckoutReturnRefresh(trackingPage ?? 'explore', 'header_pricing',
@@ -461,12 +476,16 @@ export function ApplicationAccountMenu({
         openSettings('subscription');
       }}><span className="om-menu-label"><RiUser3Line size={16} /><span className={balanceStyles.identity}><strong data-clarity-mask="true">{userName}</strong>{planText && <span className={balanceStyles.plan}>{planText}</span>}</span><RiArrowRightSLine className="om-menu-external" size={14} /></span></MenuItem>
       {canUpgrade && <MenuItem className="om-account-upgrade" onClick={() => {
-        trackV2ElementClicked({ ...v2RouteFields, area: 'user_menu', element: 'upgrade', hook_id: 'plan_tier_gate', nav_target: 'account' });
-        if (trackingPage) send('ui_click', { page_name: trackingPage, area: 'header', element: 'open_upgrade' });
-        openSettings('subscription');
+        const entryId = newCampaignEntryId();
+        trackV2ElementClicked({ ...v2RouteFields, area: 'user_menu', element: 'upgrade', hook_id: 'plan_tier_gate', nav_target: 'pricing', entry_id: entryId });
+        if (trackingPage) send('ui_click', { page_name: trackingPage, area: 'header', element: 'open_upgrade', entry_id: entryId });
+        if (cloudWeb) markExternalCheckoutPending('header_pricing', entryId, { studioId: 'account_menu' });
+        void openPlansDialogWith({ hookId: 'header_pricing', entryId, studioId: 'account_menu', modality: 'all', billing: 'plan' })
+          .catch(() => openSettings('subscription'));
       }}><span className="om-menu-label"><RiSparklingLine size={16} />{t('Upgrade')}</span></MenuItem>}
-      {(balance !== null || share !== null) && <BalanceMenuItem balance={balance} quota={quota} trackingPage={trackingPage} openUsage={() => openSettings('subscription')} />}
-      {showYearEndMenuItem && <YearEndAccountMenuItem plan={account.plan} billingInterval={account.billingInterval} share={share} trackingPage={trackingPage} onCheckout={markYearEndCheckoutReturn} />}
+      {(balance !== null || share !== null) && <BalanceMenuItem balance={balance} quota={quota} plan={account?.plan} trackingPage={trackingPage} openUsage={() => openSettings('subscription')} />}
+      {showYearEndMenuItem && <YearEndAccountMenuItem plan={account.plan} billingInterval={account.billingInterval} share={share} balance={balance} trackingPage={trackingPage} onCheckout={markYearEndCheckoutReturn} />}
+      {showUltraLowTopUp && <UltraLowBalanceTopUpMenuItem trackingPage={trackingPage} />}
       <MenuSeparator />
       <MenuItem
         render={<a href={`${siteOrigin()}/cloud/api-keys`} target="_blank" rel="noopener noreferrer" />}
@@ -626,7 +645,14 @@ export function ApplicationAccountMenu({
   );
 
   const avatarGlyph = signedIn ? (
-    <AccountAvatar initial={userName} seed={avatarSeed} avatarUrl={avatarUrl} share={share} />
+    <AccountAvatar
+      initial={userName}
+      seed={avatarSeed}
+      avatarUrl={avatarUrl}
+      share={balanceStatus ? balanceStatus.ringShare : share}
+      low={balanceStatus?.low}
+      depleted={balanceStatus?.depleted}
+    />
   ) : silentSignInPending ? (
     <span className="ui-skeleton om-avatar-skeleton" data-testid="od-silent-signin-avatar" />
   ) : (
@@ -738,7 +764,7 @@ export function ApplicationAccountMenu({
     : t('Account menu');
   return <>
     <StudioToastViewport {...toast} />
-    <Menu tooltip={headerTooltip} modal={false} side="bottom" align="end" onOpenChange={trackUserMenuCollabViewed} aria-label={t('Account menu')} className="om-account-menu om-selection-panel om-menu-panel" trigger={<Button variant="plain" type="button" className="om-nav-item om-account-trigger" aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined} aria-label={t('Account menu')} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')}><span className="om-avatar" aria-hidden="true" data-round={signedIn || silentSignInPending || undefined}>{avatarGlyph}</span></Button>}>
+    <Menu tooltip={headerTooltip} modal={false} side="bottom" align="end" onOpenChange={trackUserMenuCollabViewed} aria-label={t('Account menu')} className="om-account-menu om-selection-panel om-menu-panel" trigger={<Button variant="plain" type="button" className="om-nav-item om-account-trigger" data-low={balanceStatus?.low ? 'true' : undefined} aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined} aria-label={t('Account menu')} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')}><span className="om-avatar" aria-hidden="true" data-round={signedIn || silentSignInPending || undefined}>{avatarGlyph}</span></Button>}>
       {menuBody}
     </Menu>
   </>;

@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
@@ -63,13 +64,66 @@ class CaptionSyncTests(unittest.TestCase):
             ('今天我们给大家送一元购福利活动，先来看看吧。', ['一元购']),
             ('超级幸运儿还能1分钱不花，免费送到家。', ['1分钱不花']),
             ('每一位顾客都能免费试用A+B套装，限时优惠。', ['A+B', '[', '(.*)']),
+            ('来甲乙丙丁戊己庚辛壬癸子丑再看一眼', ['甲乙丙丁戊己庚辛壬癸子丑']),
+            ('Grab two new Sun Cafe mugs today for $19.99 with your order.', ['Sun Cafe']),
+            ('Trouvez votre Lune + Ciel ici dès 29,95€.', ['Lune + Ciel']),
+            ('أهلاً وسهلاً بكم في متجر الورد الجديد', ['متجر الورد']),
         ]:
             with self.subTest(text=text):
-                rows = adapter._protected_chunks(text, terms)
+                rows = adapter.template._chunks(text, terms)
                 self.assertTrue(any(terms[0] in row for row in rows))
                 self.assertTrue(all(row[0] not in adapter.template.PUNCT for row in rows))
                 self.assertTrue(all(adapter.template._units(row) <= 12.3 for row in rows))
                 self.assertEqual(re.sub(r'\W', '', ''.join(rows)), re.sub(r'\W', '', text))
+
+    def test_amounts_and_complex_characters_survive_without_director_terms(self):
+        for token in ('￥1,299.90元', '39块9', '29,95€', '25%', '👩🏽‍💻', 'e\u0301'):
+            for pad in range(6, 13):
+                with self.subTest(token=token, pad=pad):
+                    text = '哈' * pad + token + '再多写几个字'
+                    rows = adapter.template._chunks(text)
+                    self.assertEqual(''.join(rows), text)
+                    self.assertTrue(any(token in row for row in rows))
+
+    def test_overwide_terms_can_wrap_without_losing_text(self):
+        name = '长名字' * 12
+        rows = adapter.template._chunks(name, [name])
+        self.assertEqual(''.join(rows), name)
+        self.assertTrue(all(adapter.template._units(row) <= 12.3 for row in rows))
+
+    def test_worker_passes_keywords_without_changing_line_windows_or_samples(self):
+        name = '五彩玻璃旋转台灯'
+        text = '我们今天新发售的' + name + '特别适合你'
+        scene = {'lines': [{'start': .25, 'text': text}, {'start': 4, 'text': '好呀'}]}
+        with TemporaryDirectory() as folder:
+            def render(terms):
+                cues = []
+                samples = adapter._studio_audio(Path(folder), 1, scene, None, 5, False, 8,
+                                                cues, lambda _: None, terms)
+                self.assertEqual(cues[0][0], 8.25)
+                self.assertEqual(cues[-2][1], 12)
+                self.assertEqual(cues[-1], (12, 13, '好呀'))
+                self.assertEqual(''.join(row[2] for row in cues[:-1]), text)
+                return samples, [row[2] for row in cues]
+
+            baseline, _ = render([])
+            samples, phrases = render([name])
+            np.testing.assert_array_equal(samples, baseline)
+            self.assertTrue(any(name in phrase for phrase in phrases))
+
+    def test_only_the_current_plan_supplies_literal_highlights(self):
+        text = '山药片和A+B礼盒'
+        with TemporaryDirectory() as folder:
+            def render(plan):
+                path = Path(folder)
+                adapter.template._captions(path, [(0.08, 2, text)], plan)
+                self.assertIn(text, (path / 'subs.srt').read_text(encoding='utf8'))
+                return (path / 'captions.ass').read_text(encoding='utf8')
+
+            marker = r'{\1c&H42DDFF&}'
+            self.assertNotIn(marker, render({}))
+            self.assertIn(marker + 'A+B礼盒' + r'{\r}', render({'keywords': ['A+B', 'A+B礼盒', '(.*)']}))
+            self.assertIn(marker + '山药片' + r'{\r}', render({'keywords': ['山药片']}))
 
 
 if __name__ == '__main__':

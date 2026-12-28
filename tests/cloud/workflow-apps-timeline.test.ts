@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { templateTimeline } from '../../shared/drama-ad-template.ts';
 import {
   dramaSpeakerName,
   isDramaVoiceOnly,
@@ -72,10 +73,49 @@ describe('Dialogue in paired provider clips', () => {
 });
 
 describe('Drama ad dialogue timeline', () => {
+  it('locks the original words in both planners even when the cue has no identifiable subject', () => {
+    const rows = [
+      ['前厅深处，跑得上气不接下气的小伙喘着气', '你先等等，咱们是不是忘记带车钥匙了？'],
+      ['声音从远处接近'.repeat(12), '我来告诉你：它就在门口的收纳盒里！'],
+      ['(V.O.)', 'It says: we will arrive by 18:30.'],
+      ['（画外音）', '请大家带好随身物品（温馨提示：别落东西）'],
+      ['店员（语气：轻声）', '柜台旁有把雨伞，也请带上吧。'],
+      ['甲', '今天下午要下雨，带上雨伞挺好的。'],
+    ];
+    const script = ['【门厅（白天）】', '镜头：两人走到门口。', ...rows.map(([cue, text]) => cue + '：' + text)].join('\n');
+    for (const plan of [templateTimeline(script), planDramaScript(script), planDramaScript(script, 6, 'smart', 5)]) {
+      assert.ok(plan);
+      assert.equal(plan.turns, rows.length);
+      assert.equal(dialogue(plan), rows.map(r => r[1]).join(''));
+      assert.deepEqual(plan.roles, ['店员', '甲']);
+      const lines = plan.shots.flatMap(s => s.lines);
+      assert.notEqual(lines[0].speaker, lines.find(l => l.text.startsWith('我来告诉你'))?.speaker);
+      assert.equal(lines.filter(l => l.offscreen).map(l => l.text).join(''), rows[2][1] + rows[3][1]);
+    }
+    for (const mode of ['legacy', 'smart-v1'] as const) assert.deepEqual(planDramaScript(script, 6, mode).shots, []);
+  });
+
+  it('distinguishes top-level separators from times, links, nested cues and spoken colons', () => {
+    const plan = planDramaScript([
+      '(1) 8s', '09:30 门口传来声音：到了！', '售货员1：19块9，今天的口令是“快看：优惠来了”。',
+      '(2) 6s', '[VO]: Visit https://example.org:8443/demo.', '甲（手写“注意：保密”）：真的？',
+    ].join('\n'), 6, 'original');
+    assert.deepEqual(plan.shots.map(s => s.durationSec), [8, 6]);
+    assert.equal(dialogue(plan), '到了！19块9，今天的口令是“快看：优惠来了”。Visit https://example.org:8443/demo.真的？');
+    assert.equal(plan.shots[1].lines[0].offscreen, true);
+    for (const free of ['09:30 大厅集合', 'https://example.org:8443/demo', '窗外的灯光渐渐暗下去。']) {
+      assert.deepEqual(planDramaScript(free).shots, []);
+      assert.equal(templateTimeline(free), undefined);
+    }
+  });
+
   it('extracts the speaking subject without clothing, stage directions or listeners', () => {
-    assert.equal(dramaSpeakerName('女记者西装，背着包在公园拿着话筒大喊道'), '女记者');
-    assert.equal(dramaSpeakerName('男生路人蓝色外套从侧面跑向女记者问道'), '男生');
+    assert.equal(dramaSpeakerName('女记者（西装）大喊道'), '女记者');
+    assert.equal(dramaSpeakerName('男生路人（蓝色外套）问道'), '男生路人');
+    assert.equal(dramaSpeakerName('小蓝色调'), '小蓝色调');
     assert.equal(dramaSpeakerName('女记者看向镜头说道'), '女记者');
+    assert.equal(dramaSpeakerName('女主角，穿着西装，看向镜头说道'), '女主角');
+    assert.equal(dramaSpeakerName('周琳，手持书本，接着说'), '周琳');
     assert.equal(dramaSpeakerName('女记者笑着说'), '女记者');
     assert.equal(dramaSpeakerName('女记者说到'), '女记者');
     assert.equal(dramaSpeakerName('外婆对大灰狼和小红帽说'), '外婆');
@@ -125,6 +165,28 @@ describe('Drama ad dialogue timeline', () => {
     assert.deepEqual(saved.shots.map(s => s.sectionIndex), [1, 1, 2, 2, 3]);
     assert.deepEqual(saved.warnings, ['dense']);
     assert.equal(dialogue(saved), dialogue(plan));
+  });
+
+  it('counts a group greeting and voice-over as turns while excluding scene and audio labels from the cast', () => {
+    const script = [
+      '年夜饭桌上，朋友聚会2女1男，3人一起举杯：新年快乐！',
+      '小李说：要不要一起拍张合照？', '小周：等我一下。', '小吴：好啊。',
+      '（画外音）：大家看镜头！',
+    ].join('\n');
+    for (const cap of [5, 10]) {
+      const plan = planDramaScript(script, 6, 'smart', cap);
+      const lines = plan.shots.flatMap(s => s.lines);
+      assert.deepEqual(plan.roles, ['小李', '小周', '小吴']);
+      assert.equal(plan.turns, 5);
+      assert.equal(lines[0].speaker, '齐声');
+      assert.equal(lines.at(-1)?.offscreen, true);
+      assert.equal(dialogue(plan), '新年快乐！要不要一起拍张合照？等我一下。好啊。大家看镜头！');
+    }
+    const named = planDramaScript('小李、小周、小吴，三人一起挥手：再见！\n(VO): Goodbye!');
+    assert.deepEqual(named.roles, ['小李', '小周', '小吴']);
+    assert.equal(named.turns, 2);
+    assert.equal(named.shots.at(-1)?.lines.at(-1)?.offscreen, true);
+    assert.equal(dialogue(planDramaScript('（画外音）：出发（现在）')), '出发（现在）');
   });
 
   it('uses a standalone total or numbered sections, without treating spoken durations as instructions', () => {

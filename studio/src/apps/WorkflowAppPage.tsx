@@ -6,6 +6,7 @@ import { RemixIcon } from '../icons/RemixIcons';
 import '../motion/assets.css';
 import { DramaAdIntakePanel } from './DramaAdIntakePanel';
 import { DramaAdModals } from './DramaAdModals';
+import { TurnaroundReview } from './TurnaroundImage';
 import { DramaAdQueuePanel } from './DramaAdQueuePanel';
 import { DramaAdStagePanel } from './DramaAdStagePanel';
 import { SchemaWorkflowAppMain } from './SchemaWorkflowAppMain';
@@ -96,6 +97,7 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
       <StudioToastViewport {...wb.toast} />
 
       {wb.activeApp.uiMode === 'drama_ad_workbench' ? (
+        <TurnaroundReview runs={wb.runs}>
         <main className="od-wa-workbench" data-queue={wb.queueOpen} data-stage={wb.stageOpen}>
           <DramaAdIntakePanel
             drafts={wb.drafts}
@@ -130,6 +132,8 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
             onUpdateActiveDraft={wb.updateActiveDraft}
             onRemoveActiveDraft={wb.removeActiveDraft}
             onFilesSelected={(files) => void wb.handleFilesSelected(files)}
+            scene={wb.scene}
+            onSceneUpload={files => void wb.handleProductPhoto(files, 'scenePhoto')}
             onProductPhotoChange={(files) => void wb.handleProductPhoto(files)}
             onPreviewProductPhoto={wb.setLightboxUrl}
             onRunModeChange={wb.setRunMode}
@@ -174,6 +178,8 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
               selectedRunPreset={wb.selectedRunPreset}
               selectedRunCastUsd={wb.selectedRunCastUsd}
               rerollPreset={wb.rerollPreset}
+              modelCheckWarning={wb.modelCheckWarning}
+              alternativeVideoModels={wb.alternativeVideoModels}
               selectedVideoModel={wb.selectedVideoModel}
               stageTab={wb.stageTab}
               deliverMode={wb.deliverMode}
@@ -185,7 +191,7 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
               onCastAdjustNoteChange={wb.setCastAdjustNote}
               onViewingCastVersionChange={wb.setViewingCastVersion}
               onOpenLightbox={wb.setLightboxUrl}
-              onOpenClone={() => wb.setCloneModalOpen(true)}
+              onOpenClone={() => { wb.setCloneScenes([]); wb.setClonePersonas([]); wb.setCloneModalOpen(true); }}
               onOpenExport={() => wb.setExportModalOpen(true)}
               onCloseStage={() => {
                 wb.setStageOpen(false);
@@ -193,9 +199,7 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
               }}
               onConfirmRun={(run) => void wb.handleConfirmRun(run)}
               onRerollCast={(run) => void wb.handleRerollCast(run)}
-              onRerollShot={(run, shotIndex, retryAllFailed) =>
-                void wb.handleRerollShot(run, shotIndex, retryAllFailed)
-              }
+              onRerollShot={wb.handleRerollShot}
               onRetryStitch={(run) => void wb.handleRetryStitch(run)}
               recoveringClips={wb.recoveringClips}
               retryingClips={wb.retryingClips}
@@ -204,6 +208,7 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
             />
           )}
         </main>
+        </TurnaroundReview>
       ) : (
         <SchemaWorkflowAppMain
           activeSlug={wb.activeSlug}
