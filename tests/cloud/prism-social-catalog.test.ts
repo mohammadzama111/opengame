@@ -17,10 +17,11 @@ import type { AuthContext } from '../../src/contracts/auth.ts';
 import type { McpDomainPorts } from '../../src/mcp/tool-dispatcher.ts';
 
 const publicationId = 'fd2cbc4f-39c5-44d4-8bd5-01de5c9e65b1';
+const testDevOrigin = 'https://r.cms-test.example';
 const publicCover = 'https://r.open-design.ai/files/' + 'a'.repeat(64);
 const publicVideo = 'https://r.open-design.ai/files/' + 'b'.repeat(64);
-const devCover = 'https://r-internal.powerformer.net/files/' + 'c'.repeat(64);
-const devVideo = 'https://r-internal.powerformer.net/files/' + 'd'.repeat(64);
+const devCover = 'https://r-internal.cms-test.example/files/' + 'c'.repeat(64);
+const devVideo = 'https://r-internal.cms-test.example/files/' + 'd'.repeat(64);
 const secretMarker = 'SECRET_RECIPE_DO_NOT_LEAK_TO_BROWSER';
 
 function makeSocialItem(overrides: Record<string, unknown> = {}) {
@@ -177,7 +178,7 @@ function makeCatalog(environment: PrismEnvironment = 'dev') {
   const errors: unknown[] = [];
 
   const catalog = new PrismSocialCatalog(environment, {
-    publicOrigin: environment === 'dev' ? 'https://r.powerformer.net' : undefined,
+    publicOrigin: environment === 'dev' ? testDevOrigin : undefined,
     now: () => now,
     ttlMs: 100,
     retryMs: 10,
@@ -204,7 +205,7 @@ function makeCatalog(environment: PrismEnvironment = 'dev') {
 }
 
 test('filters ops-skills strictly to published visible social-viral video templates and enforces prod media allowlist', () => {
-  const devSnap = parsePrismSocialPublication(makePublication('dev'), 'dev');
+  const devSnap = parsePrismSocialPublication(makePublication('dev'), 'dev', { publicOrigin: testDevOrigin });
   const devZh = devSnap.byLocale.get('zh-CN')!;
   assert.deepEqual(devZh.map(x => x.id), ['santa-drop', 'surprise-unboxing']);
 
@@ -216,7 +217,7 @@ test('filters ops-skills strictly to published visible social-viral video templa
     ['surprise-unboxing', 'Surprise Unboxing'],
   ]);
 
-  // Prod strictly excludes any item referencing internal r-internal.powerformer.net / r.powerformer.net media URLs.
+  // Prod strictly excludes any item referencing non-public dev/internal media URLs.
   const prodSnap = parsePrismSocialPublication(makePublication('prod'), 'prod');
   const prodZh = prodSnap.byLocale.get('zh-CN')!;
   assert.deepEqual(prodZh.map(x => x.id), ['surprise-unboxing']);

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { CloudError } from '../contracts/errors.ts';
 import { rankSearchResults } from '../../shared/fuzzy-search.ts';
 import { isSha256Hex, isUuid } from '../../shared/project-validation.ts';
+import { prismPublicOrigin } from '../../shared/prism-publication.ts';
 import { boundedMediaBody } from '../../shared/repository-media.ts';
 import type {
   SocialTemplateCard,
@@ -53,6 +54,22 @@ const maxPublicationBytes = 32 * 1024 * 1024;
 const maxLocaleEnvelopeOverheadBytes = 16 * 1024;
 const localeName = z.string().max(63).regex(/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/);
 const slugIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/);
+const PUBLIC_MEDIA_HOST = 'r.open-design.ai';
+
+function buildAllowedDevMediaHosts(publicOrigin?: string): ReadonlySet<string> {
+  const hosts = new Set<string>([PUBLIC_MEDIA_HOST]);
+  const origins = [publicOrigin, prismPublicOrigin('dev')].filter((value): value is string => Boolean(value));
+  for (const origin of origins) {
+    const parsed = URL.parse(origin);
+    if (!parsed) continue;
+    hosts.add(parsed.hostname);
+    if (parsed.hostname.startsWith('r.')) {
+      hosts.add(`r-internal.${parsed.hostname.slice(2)}`);
+    }
+  }
+  return hosts;
+}
+
 const prismFileUrlSchema = z.string().refine(value => {
   const parsed = URL.parse(value);
   return Boolean(
@@ -62,11 +79,6 @@ const prismFileUrlSchema = z.string().refine(value => {
     && !parsed.password
     && !parsed.search
     && !parsed.hash
-    && (
-      parsed.hostname === 'r.open-design.ai'
-      || parsed.hostname === 'r.powerformer.net'
-      || parsed.hostname === 'r-internal.powerformer.net'
-    )
     && /^\/files\/[0-9a-f]{64}$/.test(parsed.pathname),
   );
 }, 'Expected an immutable Prism CDN file URL');
@@ -218,20 +230,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isMediaAllowedForEnvironment(url: string, environment: PrismEnvironment): boolean {
+function isMediaAllowedForEnvironment(
+  url: string,
+  environment: PrismEnvironment,
+  allowedDevHosts: ReadonlySet<string>,
+): boolean {
   const parsed = URL.parse(url);
   if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) {
     return false;
   }
   if (!/^\/files\/[0-9a-f]{64}$/.test(parsed.pathname)) return false;
   if (environment === 'prod') {
-    return parsed.hostname === 'r.open-design.ai';
+    return parsed.hostname === PUBLIC_MEDIA_HOST;
   }
-  return (
-    parsed.hostname === 'r.open-design.ai'
-    || parsed.hostname === 'r.powerformer.net'
-    || parsed.hostname === 'r-internal.powerformer.net'
-  );
+  return allowedDevHosts.has(parsed.hostname);
 }
 
 function isEligibleSocialViralCandidate(raw: unknown): raw is Record<string, unknown> {
@@ -311,14 +323,15 @@ function compareSocialRecords(a: SocialTemplateRecipeRecord, b: SocialTemplateRe
  *
  * Non-matching entries in the shared `ops-skills` resource (other skills, drafts, archived items)
  * are ignored so unrelated editorial entries never interfere with social-viral availability.
- * In `prod`, any template whose preview media points to an internal host (`r-internal.powerformer.net` or `r.powerformer.net`) is excluded.
+ * In `prod`, any template whose preview media does not point to the public CDN host is excluded.
  */
 export function parsePrismSocialPublication(
   value: unknown,
   environment: PrismEnvironment,
-  options: { resourceId?: string } = {},
+  options: { resourceId?: string; publicOrigin?: string } = {},
 ): SocialTemplateSnapshot {
   const expectedResourceId = options.resourceId ?? SOCIAL_TEMPLATES_RESOURCE_ID;
+  const allowedDevHosts = buildAllowedDevMediaHosts(options.publicOrigin);
   const pubSchema = createIdentitySchema(expectedResourceId).extend({
     mainVersion: z.literal('v2').optional(),
     content: z.record(localeName, localeCollectionSchema),
@@ -341,8 +354,8 @@ export function parsePrismSocialPublication(
       if (allowedIds && (typeof rawItem.id !== 'string' || !allowedIds.has(rawItem.id))) continue;
       const parsed = socialSkillItemSchema.parse(rawItem);
       assert(!map.has(parsed.id), `Duplicate social template ${parsed.id} in ${locale}`);
-      if (!isMediaAllowedForEnvironment(parsed.preview.coverImageUrl, environment)) continue;
-      if (parsed.preview.previewVideoUrl && !isMediaAllowedForEnvironment(parsed.preview.previewVideoUrl, environment)) {
+      if (!isMediaAllowedForEnvironment(parsed.preview.coverImageUrl, environment, allowedDevHosts)) continue;
+      if (parsed.preview.previewVideoUrl && !isMediaAllowedForEnvironment(parsed.preview.previewVideoUrl, environment, allowedDevHosts)) {
         continue;
       }
       map.set(parsed.id, projectToRecord(parsed, { catalogVersion, locale, defaultLocale: data.defaultLocale }));
@@ -471,7 +484,7 @@ async function readPublication(
       }
     }
     await Promise.all(Array.from({ length: Math.min(4, manifest.contents.length) }, readLocales));
-    return parsePrismSocialPublication({ ...manifest, content }, environment, { resourceId });
+    return parsePrismSocialPublication({ ...manifest, content }, environment, { resourceId, publicOrigin: origin });
   } finally {
     controller.abort();
   }
