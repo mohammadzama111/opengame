@@ -57,7 +57,7 @@ export interface GatewaySubmitInput {
   readonly preserveVideoParameters?: true;
   readonly jobId: string;
   readonly modality: Modality;
-  readonly mode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+  readonly mode: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
   readonly modelId: string; // Unprefixed OpenDesign model ID, e.g. 'wan-2.7'
   readonly prompt: string;
   readonly parameters: Record<string, unknown>;

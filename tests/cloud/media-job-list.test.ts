@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { resolveGenerationModeAndModel, serializeJob, serializeListedJob } from '../../src/entrypoints/media-job-response.ts';
+import { parseMediaGenerationInput } from '../../src/workers/media-claim-lifecycle.ts';
 
 const web = { entry: 'web', workspaceId: 'workspace', userId: 'local-id', appUserId: 'account-id' } as const;
 const failure: Parameters<typeof serializeJob>[0] = {
@@ -78,4 +79,12 @@ test('OPEND-8654: video generation promotes text-to-video mode to image-to-video
   });
   assert.equal(serialized.mode, 'image-to-video');
   assert.equal((serialized.model as { mode: string }).mode, 'image-to-video');
+
+  const parsed = parseMediaGenerationInput({
+    modality: 'video',
+    mode: withFirstFrame.mode,
+    modelId: catalogSeedance.modelId,
+    prompt: 'first frame test',
+  });
+  assert.equal(parsed.mode, 'image-to-video');
 });
