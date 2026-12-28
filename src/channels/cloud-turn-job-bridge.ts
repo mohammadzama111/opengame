@@ -19,7 +19,7 @@ import {
   encodeTurnJobBytes,
   MAX_TURN_JOB_MEDIA_BYTES,
 } from './codecs/turn-job-media.ts';
-import { buildChannelErrorOutbound } from './error-presenter.ts';
+import { buildChannelErrorOutbound, resolveChannelWorkspaceName } from './error-presenter.ts';
 import { isChinesePrompt } from './interaction.ts';
 import {
   formatDirectTurnResult,
@@ -484,6 +484,7 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
         const reason = authz.reason ?? 'forbidden';
         await turnJobs.failJob?.(job.id, reason);
         if (isCallbackEligible && inboundCtx) {
+          const workspaceName = await resolveChannelWorkspaceName(routerDeps.store, job.channelId);
           const forbiddenOutbound: OutboundChannelMessage = attachCallbackInteractionMeta(
             ensureOdiWorkspaceLink(buildChannelErrorOutbound({
               platform: inboundCtx.platform,
@@ -492,6 +493,7 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
               replyToMessageId: inboundCtx.messageId,
               isZh: isChinesePrompt(promptText),
               publicOrigin: routerDeps.publicOrigin,
+              workspaceName,
               code: reason === 'owner_only' ? 'DEPLOY_OWNER_ONLY' : 'WORKSPACE_WRITE_FORBIDDEN',
               httpStatus: 403,
               contextMeta: inboundCtx.contextMeta,
@@ -715,6 +717,7 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
                 // fail-open: detached failure cleanup must never create an unhandled rejection.
               });
               if (inboundCtx) {
+                const workspaceName = await resolveChannelWorkspaceName(routerDeps.store, job.channelId);
                 const failOutbound = attachCallbackInteractionMeta(
                   ensureOdiWorkspaceLink(buildChannelErrorOutbound({
                     platform: inboundCtx.platform,
@@ -723,6 +726,7 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
                     replyToMessageId: inboundCtx.messageId,
                     isZh: isChinesePrompt(promptText),
                     publicOrigin: routerDeps.publicOrigin,
+                    workspaceName,
                     error,
                     contextMeta: inboundCtx.contextMeta,
                   })),
@@ -769,6 +773,7 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
       logger?.warn('Turn job execution failed', { jobId: job.id, kind: payload.kind, error: errMsg });
       await turnJobs.failJob?.(job.id, errMsg);
       if (isCallbackEligible && inboundCtx) {
+        const workspaceName = await resolveChannelWorkspaceName(routerDeps.store, job.channelId);
         const failOutbound: OutboundChannelMessage = attachCallbackInteractionMeta(
           ensureOdiWorkspaceLink(buildChannelErrorOutbound({
             platform: inboundCtx.platform,
@@ -777,6 +782,7 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
             replyToMessageId: inboundCtx.messageId,
             isZh: isChinesePrompt(promptText),
             publicOrigin: routerDeps.publicOrigin,
+            workspaceName,
             error,
             contextMeta: inboundCtx.contextMeta,
           })),
