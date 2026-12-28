@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { planMediaEntitlement } from '../../../shared/account-plan';
-import { isModelRunnableOnProvider, type GatewayStatus, type Modality, type Model } from '../../../shared/gateway';
+import { isCloudGoProvider, isModelRunnableOnProvider, type GatewayStatus, type Modality, type Model } from '../../../shared/gateway';
 import { isUnifiedCloudGateway } from '../../../shared/monetization-gate';
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import { RemixIcon } from '../icons/RemixIcons';
@@ -73,7 +73,7 @@ export function useComposerMonetizationGates({
   const prevModelMenuOpenRef = useRef(false);
   const isModelMenuOpen = openMenu === 'image-model' || openMenu === 'video-model' || openMenu === 'audio-model';
 
-  const isModelFreeEntitled = useCallback((model: Model): boolean => {
+  const isModelEntitled = useCallback((model: Model): boolean => {
     if (!isModelRunnableOnProvider(model, providers)) return false;
     const provider = providers.find(item => item.id === model.provider);
     if (!provider) return false;
@@ -96,19 +96,20 @@ export function useComposerMonetizationGates({
         return imageTier === 'pro' ? { kind: 'pro', label: 'Pro / Max', locked: true } : { kind: 'none', locked: false };
       }
       if (isFreePlanUser) {
-        const freeEntitled = isModelFreeEntitled(model);
-        if (imageTier === 'free' && freeTrialActive && freeEntitled) return { kind: 'free', label: 'Free', locked: false };
-        if (freeEntitled) return { kind: 'none', locked: false };
+        const entitled = isModelEntitled(model);
+        const cloudGo = model.provider === 'opendesign' && providers.some(isCloudGoProvider);
+        if (!cloudGo && imageTier === 'free' && freeTrialActive && entitled) return { kind: 'free', label: 'Free', locked: false };
+        if (entitled) return { kind: 'none', locked: false };
         return imageTier === 'pro'
           ? { kind: 'pro', label: 'Pro / Max', locked: true }
           : { kind: 'plus', label: 'Plus', locked: true };
       }
     }
-    if (signedInAccount && isFreePlanUser && accountBilled && !isModelFreeEntitled(model)) {
+    if (signedInAccount && isFreePlanUser && accountBilled && !isModelEntitled(model)) {
       return { kind: 'plus', label: 'Plus', locked: true };
     }
     return { kind: 'none', locked: false };
-  }, [cloudGuest, freeTrialActive, isFreePlanUser, isModelFreeEntitled, isPlusPlanUser, isProOrAbove, signedInAccount, unifiedCloud]);
+  }, [cloudGuest, freeTrialActive, isFreePlanUser, isModelEntitled, isPlusPlanUser, isProOrAbove, providers, signedInAccount, unifiedCloud]);
 
   const activeModelMenuModality: Modality | null =
     openMenu === 'image-model' ? 'image'

@@ -1,7 +1,7 @@
 import { signupGrantImageModel, type SignupGrantOffer, NB3_FLAGSHIP_MODEL } from '../../../shared/signup-grant';
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { Button } from 'open-design-ui-studio/button';
-import { isModelRunnableOnProvider, type Model, type ProviderState } from '../../../shared/gateway';
+import { isCloudGoProvider, isModelRunnableOnProvider, type Model, type ProviderState } from '../../../shared/gateway';
 import { isUnifiedCloudGateway } from '../../../shared/monetization-gate';
 import type { AccountSummary } from '../../../shared/provider-directory';
 import { rankSearchResults } from '../../../shared/fuzzy-search';
@@ -194,7 +194,7 @@ export function CreationModelPicker({ runnableModels, signupOffer, models, provi
     | { kind: 'none'; locked: false };
 
   const lockedLabel = accountPrompt ? t(accountPrompt === 'sign-in' ? 'Plus and above' : 'Requires upgrade to Plus') : undefined;
-  const isModelFreeEntitled = (model: Model): boolean => {
+  const isModelEntitled = (model: Model): boolean => {
     if (!isModelRunnableOnProvider(model, providers)) return false;
     const provider = providers.find(item => item.id === model.provider);
     if (!provider) return false;
@@ -219,9 +219,10 @@ export function CreationModelPicker({ runnableModels, signupOffer, models, provi
         return { kind: 'none', locked: false };
       }
       if (isFreePlanUser) {
-        const freeEntitled = isModelFreeEntitled(model);
-        if (imageTier === 'free' && freeTrialActive && freeEntitled) return { kind: 'free', label: 'Free', locked: false };
-        if (freeEntitled) return { kind: 'none', locked: false };
+        const entitled = isModelEntitled(model);
+        const cloudGo = model.provider === 'opendesign' && providers.some(isCloudGoProvider);
+        if (!cloudGo && imageTier === 'free' && freeTrialActive && entitled) return { kind: 'free', label: 'Free', locked: false };
+        if (entitled) return { kind: 'none', locked: false };
         if (imageTier === 'pro') return { kind: 'pro', label: 'Pro / Max', locked: true };
         return { kind: 'plus', label: 'Plus', locked: true };
       }

@@ -1,5 +1,5 @@
 import { aspectRatioLabel } from './showcaseAspectRatio';
-import { NB3_LITE_MODEL, signupGrantState } from '../../../shared/signup-grant';
+import { NB3_FLAGSHIP_MODEL, NB3_LITE_MODEL, signupGrantState } from '../../../shared/signup-grant';
 import '../../../packages/design-system/studio/discovery.css';
 import './sceneDiscovery.css';
 import { createPortal } from 'react-dom';
@@ -22,7 +22,7 @@ import { yearEndFields } from './yearEndTracking';
 import { mediaLabels, sceneDestination, type StudioDestination } from './creativeStudios';
 import { hasOpenDesignPreviewForHub, selectModelForHub } from './creationModels';
 import type { GameCard } from '../../../shared/game-contract';
-import { isModelRunnableOnProvider } from '../../../shared/gateway';
+import { isCloudGoProvider, isModelRunnableOnProvider } from '../../../shared/gateway';
 import { isOpenDesignProvider } from './imageMenuModels';
 import type { AssetDraft } from './AssetComposer';
 import { FableModelHubView } from './FableModelHubView';
@@ -464,7 +464,9 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   };
 
   const eyebrowText = t(hub.eyebrow);
-  const nb3FreeView = cloudWeb && hub.id === 'nano-banana-3' && (
+  const goFlagshipAvailable = signedIn && gateway && isCloudGoProvider(gateway)
+    && served.some(model => model.modelId === NB3_FLAGSHIP_MODEL && isModelRunnableOnProvider(model, providers));
+  const nb3FreeView = cloudWeb && hub.id === 'nano-banana-3' && !goFlagshipAvailable && (
     !signedIn || account.account?.plan === 'free' || account.account?.plan === 'go' || gateway?.mediaEntitlement === 'not-included'
   );
   const grant = account.account?.signupGrant;

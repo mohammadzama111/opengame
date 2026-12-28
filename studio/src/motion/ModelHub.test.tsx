@@ -752,6 +752,7 @@ it('prefers Lite for a Free hub draft, never substitutes another model, and pref
   expect(isModelRunnableOnProvider(lite, [{ ...free, signupGrantExpiresAt: '2020-01-01T00:00:00Z' }])).toBe(false);
   expect(resolve([flagship, lite], { ...free, plan: undefined, mediaEntitlement: 'unknown',
     signupGrantState: 'unknown', entitledModelIds: [flagship.id] }).selected?.id).toBe(lite.id);
+  expect(resolve([flagship], { ...free, plan: 'go', entitledModelIds: [flagship.id] }).selected?.id).toBe(flagship.id);
   expect(resolve([lite, flagship], { ...free, plan: 'plus', mediaEntitlement: 'included' }).selected?.id).toBe(flagship.id);
 });
 

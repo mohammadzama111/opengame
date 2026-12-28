@@ -54,7 +54,7 @@ export type AccountMediaEntitlement = {
   mediaEntitlement: 'included' | 'not-included' | 'unknown';
   plan?: string;
   hasBalance?: boolean;
-  /** Live account model IDs explicitly returned by the server's per-user catalog on a `not-included` plan (e.g. Go-entitled MAGI-2). */
+  /** Runnable live model IDs from the scoped catalog. Availability does not imply free usage. */
   entitledModelIds?: string[];
   /** Advisory status of the current workspace's AMR signup gift (no balance amounts). */
   signupGrantState?: SignupGrantState;
@@ -130,6 +130,10 @@ export type GenerationJob = { id: string; projectId?: string; library?: LibraryG
   lastFailurePhase?: MediaGenerationFailurePhase;
   trackingHost?: { host_agent: string; host_agent_source: string; mcp_client_name?: string; mcp_client_version?: string } };
 
+export function isCloudGoProvider(provider: Pick<ProviderState, 'id'> & Partial<Pick<ProviderState, 'credentialSource' | 'plan'>>): boolean {
+  return provider.id === 'opendesign' && provider.credentialSource === 'environment' && provider.plan === 'go';
+}
+
 /**
  * True when a model is runnable on its provider's live status.
  * Signed-in Free/Go accounts (`mediaEntitlement === 'not-included'`) still run specific
@@ -142,6 +146,9 @@ export function isModelRunnableOnProvider(
 ): boolean {
   const provider = providers.find(item => item.id === model.provider);
   if (!provider?.available) return false;
+  if (isCloudGoProvider(provider)) {
+    return model.source === 'live' && Boolean(provider.entitledModelIds?.includes(model.id));
+  }
   if (model.provider === 'opendesign' && provider.credentialSource === 'environment'
       && (model.id === `opendesign:${NB3_LITE_MODEL}` || model.id === `opendesign:${NB3_FLAGSHIP_MODEL}`)) {
     // Preview descriptions are never evidence of scoped authorization.
@@ -152,12 +159,12 @@ export function isModelRunnableOnProvider(
     if (model.id === `opendesign:${NB3_LITE_MODEL}` && provider.signupGrantState === 'unknown') {
       return model.source === 'live';
     }
-    if (provider.mediaEntitlement === 'not-included' || provider.plan === 'free' || provider.plan === 'go') {
+    if (provider.mediaEntitlement === 'not-included' || provider.plan === 'free') {
       if (model.id !== `opendesign:${NB3_LITE_MODEL}` || !provider.entitledModelIds?.includes(model.id)) return false;
-      return provider.plan === 'go' || (provider.plan === 'free'
+      return provider.plan === 'free'
         && provider.signupGrantState === 'active'
         // Active grants without a deadline omit this field. Reject malformed explicit dates.
-        && (provider.signupGrantExpiresAt === undefined || Date.parse(provider.signupGrantExpiresAt) > Date.now()));
+        && (provider.signupGrantExpiresAt === undefined || Date.parse(provider.signupGrantExpiresAt) > Date.now());
     }
     if (provider.mediaEntitlement === 'unknown' || provider.signupGrantState === 'unknown') {
       return model.id === `opendesign:${NB3_FLAGSHIP_MODEL}` && Boolean(provider.entitledModelIds?.includes(model.id));
