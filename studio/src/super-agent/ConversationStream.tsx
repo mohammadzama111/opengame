@@ -1321,9 +1321,8 @@ export function ConversationStream({
   const cloudGuestRef = useRef(cloudGuest); cloudGuestRef.current = cloudGuest;
   const guestSignInIntentRef = useRef<string | null>(null);
   const trackSend = (method: 'send_button' | 'send_enter') => {
-    if (canSubmit || (signInToSend && hasDraft && !startingSignIn)) {
-      entries.send(method, modeOptions.designFormat === 'image' ? 'image' : modeOptions.designScenario ?? 'prototype');
-    }
+    if (!canSubmit && !(signInToSend && hasDraft && !startingSignIn)) return;
+    entries.send(method, modeOptions.designFormat === 'image' ? 'image' : modeOptions.designScenario ?? 'prototype');
   };
   const guestDraftIdentity = chat?.messages.length ? '' : JSON.stringify([
     effectiveScopeKey, text, activeMode?.id, modeOptions, selectedStarter, starterTemplate?.id, cloneUrl, permissionMode,
