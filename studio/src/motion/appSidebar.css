@@ -609,7 +609,7 @@ button.om-app-brand {
   align-items: flex-start;
   gap: var(--motion-space-4);
   padding: var(--motion-space-8);
-  background: inherit;
+  background: var(--design-shell);
 }
 
 .om-app-sidebar-foot-account {
