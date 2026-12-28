@@ -12,6 +12,8 @@ import { mergeSeededOptionTags } from './mergeSeededOptionTags';
 import { ComposerHandoff, useComposerHandoff } from './ComposerHandoff';
 import { gameOptionsDifferFrom } from './gameRemixOptions';
 import { createPortal } from 'react-dom';
+import { hasUnsentDraft, type HomeStarter } from './composerDraftTypes';
+import { useUnsentContent } from '../motion/unsentContent';
 import { useGameDraftGuard, useGameDraftReady, useGameSessionRetry } from '../gameHostBoundary/availability';
 import { gameFetch } from '../gameHostBoundary/api';
 import { getGameRoot } from '../gameHostBoundary/chrome';
@@ -1139,11 +1141,6 @@ export function ConversationStream({
     firstSend: typeof firstSendRef.current;
   }>());
   const previousDraft = useRef({ draftStudio, draftOwner, effectiveScopeKey, attachments });
-  type HomeStarter = {
-    mode: SuperAgentCreationModeId;
-    designModule?: SuperAgentDesignModuleId | null;
-    options?: Partial<ModeComposerOptions>;
-  };
   const pendingStarter = useRef<HomeStarter | null>(null);
   const applyHomeStarter = ({ mode, designModule, options }: HomeStarter) => {
     enterMode(mode, designModule, options, [
@@ -1307,6 +1304,9 @@ export function ConversationStream({
   const cloneUrl = activeMode?.id === 'design' ? designReferenceUrl(modeOptions) : '';
   const hasMotionMedia = motionTabs && (localMotionFiles.length > 0 || attachments.some(isMotionMedia));
   const hasDraft = Boolean(text.trim() || cloneUrl || hasMotionMedia) || inlineMentions.length > 0 || hasBrowserAnnotation || hasGameStudioBrief;
+  useUnsentContent(() => uploading || hasBrowserAnnotation || localMotionFiles.length > 0
+    || hasUnsentDraft(captureComposerDraft({ text, segments, mentions: inlineMentions }, attachments))
+    || Array.from(studioDrafts.current.values()).some(hasUnsentDraft));
   useGameDraftGuard(hasDraft || attachments.length > 0 || uploading);
   const waitingForBriefRuntime = Boolean(pendingGameBrief.current && selection.runtimeId !== PILOT_RUNTIME_ID);
   const isInstantPreviewMode = isInstantStarterChat(chat);

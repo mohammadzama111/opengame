@@ -1,5 +1,6 @@
 import { Badge } from 'open-design-ui-studio/badge';
 import { RiAddLine, RiDeleteBinLine, RiFolderOpenLine, RiLoginBoxLine, RiUpload2Line } from 'open-design-ui-studio/icons';
+import { useUnsentContent } from './unsentContent';
 import { useHubModelMatch } from './useHubModelMatch';
 import { hasUnseenJobOutput } from './unseenJobOutput';
 import { communityDraftSource } from './seedanceTracking';
@@ -435,7 +436,10 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     }).catch(error => { if (!cancelled && request === assetReadRequest.current) onError(error.message); });
     return () => { cancelled = true; };
   }, [active, selected?.id, revision, onError, closePreview, refresh]);
+  const referenceUploadPending = useRef(false);
+  useUnsentContent(() => uploading && referenceUploadPending.current);
   const importFiles = async (files: File[], newVersion = false, entry: 'library_button' | 'library_drop' | 'library_new_version' | 'other' = newVersion ? 'library_new_version' : 'library_button', onImported?: (asset: LibraryAsset) => void, shouldContinue?: () => boolean) => {
+    if (!uploadingRef.current) referenceUploadPending.current = Boolean(onImported);
     const targetId = newVersion ? selected?.id : undefined, parentVersionId = newVersion ? versionId : undefined, request = selectionRequest.current;
     if (newVersion && !targetId) return;
     if (uploadingRef.current || !files.length) return;
@@ -707,12 +711,8 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const validateLibraryReference = (asset: LibraryAsset, chosenVersionId: string, enforceSizeLimit = enforceOpenDesignLimits): string | undefined => {
     const itemVersion = assetVersion(asset, chosenVersionId);
     if (!itemVersion) return t('A referenced version is no longer available.');
-    if (soundWorkbench) {
-      if (asset.modality !== 'audio' && asset.modality !== 'video') {
-        return t('Choose an audio or video asset.');
-      }
-      return undefined;
-    }
+    if (soundWorkbench) return asset.modality === 'audio' || asset.modality === 'video'
+      ? undefined : t('Choose an audio or video asset.');
     if (!isSupportedReferenceMime(itemVersion.mimeType, itemVersion.filename)) {
       return t('OpenDesign does not accept this reference image format.');
     }
@@ -725,7 +725,6 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   useLayoutEffect(() => {
     draftContextRef.current = { draftKey: draftKeyState, taskEpoch, sceneId: studioForm?.destination.scene.id, attachLimit: studioAttachableReferences, references: draft.references };
   }, [draftKeyState, taskEpoch, studioForm?.destination.scene.id, studioAttachableReferences, draft.references]);
-  const uploadingReferences = uploading;
   const mergeDraftReference = (
     current: AssetDraft['references'],
     item: AssetDraft['references'][number],
@@ -784,6 +783,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
         || (targetRole === 'last_frame' && live.references.some(r => r.reference.role === 'last_frame'));
       if (!hasExistingSlot && live.references.length >= live.attachLimit) { onError(t('Reference limit reached.')); return; }
     }
+    referenceUploadPending.current = true;
     const skippedNonImage = imageFiles.length < picked.length;
     const uploadDraftKey = live.draftKey;
     const uploadEpoch = live.taskEpoch;
@@ -1008,7 +1008,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       startDraft(mode === 'agent' ? draft : { modality: draft.modality, prompt: '', references: [] }, mode);
     }} onChatChanged={chatChanged}
     onChatStarted={id => setTaskIds(current => ({ ...current, agent: id }))}
-    onCancel={cancelJob} onRetrySave={retrySave} onResume={resumeJob} onRetryJob={retryFailedJob} onView={viewJob} uploadingReferences={uploadingReferences} onUploadReference={studioForm ? () => { if (hostedGuest) openEntitlementModal({ mode: 'guest', hookId: 'studio_generate' }); else referenceUpload.current?.click(); } : undefined} onUploadFiles={studioForm ? (files, source, framesTarget) => { void uploadReferenceFiles(files, source === 'paste' ? 'other' : 'library_drop', undefined, framesTarget); } : undefined} onReference={openReferencePicker} onCreated={job => {
+    onCancel={cancelJob} onRetrySave={retrySave} onResume={resumeJob} onRetryJob={retryFailedJob} onView={viewJob} uploadingReferences={uploading} onUploadReference={studioForm ? () => { if (hostedGuest) openEntitlementModal({ mode: 'guest', hookId: 'studio_generate' }); else referenceUpload.current?.click(); } : undefined} onUploadFiles={studioForm ? (files, source, framesTarget) => { void uploadReferenceFiles(files, source === 'paste' ? 'other' : 'library_drop', undefined, framesTarget); } : undefined} onReference={openReferencePicker} onCreated={job => {
       if (!studio) clearPersistedStudioDraft('assets/create');
       registerGeneratedJob(job);
     }} onError={onError} onInfo={onInfo} onClose={() => {
@@ -1346,7 +1346,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
         maxSelect={multiPickReferences ? remainingSlots : undefined}
         attachedVersionKeys={!isFrameSlot && studioForm && mode === 'direct' ? attachedReferenceVersionKeys : undefined}
         multiConfirmLabel={multiPickReferences ? 'Use selected ({count})' : undefined}
-        uploading={uploadingReferences}
+        uploading={uploading}
         onUploadFiles={studioForm && mode === 'direct' ? files => {
           const session = pickerSession.current;
           void uploadReferenceFiles(files, 'library_button', pickerRole).then(() => {

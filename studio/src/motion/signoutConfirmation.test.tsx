@@ -1,0 +1,282 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../i18n/I18n';
+import { preloadAllWorkspacePages } from '../router/lazyPages';
+import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
+import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
+import { claimHostedPopup } from '../utils/hostedPopup';
+import { isDesktopApp } from '../utils/platformHost';
+import { savePersistedStudioDraft } from './authRecoveryStore';
+import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
+import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
+import { getHostedAccountState, markHostedAccountSignedOut, resetAccountSummaryCacheForTest } from './AccountSettings';
+import { MotionApp } from './MotionApp';
+import * as lane from './odSilentSignIn';
+import { setPrivateSwrIdentity } from './swrCache';
+import { mockDraftUpload, uploadDraftAttachment } from './workspaceDraftTestHelpers';
+
+type RemoteListener = Parameters<typeof import('./swrCache').subscribeRemoteAccountChange>[0];
+const remoteListeners = vi.hoisted(() => new Set<RemoteListener>());
+vi.mock('./swrCache', async original => ({
+  ...await original<typeof import('./swrCache')>(),
+  subscribeRemoteAccountChange(listener: RemoteListener) {
+    remoteListeners.add(listener);
+    return () => remoteListeners.delete(listener);
+  },
+}));
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const chat = {
+  id: '22222222-2222-4222-8222-222222222222', title: 'Logo animation', state: 'idle',
+  createdAt: 1000, updatedAt: 2000, artifacts: [], approvals: [],
+  messages: [{ id: 'one', role: 'user', text: 'Already sent', status: 'completed', createdAt: 1001 }],
+};
+const editors = [
+  ['/explore', '.om-home-agent-input'],
+  ['/agent', '.om-sa-composer-editor'],
+  ['/agent/' + chat.id, '.om-sa-composer-editor'],
+  ['/create/text-to-image', '.om-media-prompt'],
+  ['/create/text-to-video', '.om-media-prompt'],
+  ['/audio/music', '.om-sound-prompt-block textarea'],
+] as const;
+let root: Root, host: HTMLDivElement, pending: AbortController;
+const logout = vi.fn(() => Response.json({ ok: true }));
+const account = { authenticated: true, user: { id: 'ada', name: 'Ada' }, activeWorkspace: { id: 'ws' } };
+const api = vi.fn(async (input: string, init?: RequestInit) => {
+  const { pathname } = new URL(input, location.origin);
+  if (pathname.endsWith('/account/summary') || pathname === '/auth/session') return Response.json(account);
+  if (pathname === '/auth/logout' && init?.method === 'POST') return logout();
+  if (pathname.endsWith('/models/status')) return Response.json({ providers: [{ id: 'opendesign', available: true }], routes: {} });
+  if (pathname.endsWith('/models/catalog')) return Response.json({ models: [{
+    id: 'opendesign:image', provider: 'opendesign', modelId: 'image', label: 'Image', modality: 'image',
+    source: 'live', mode: 'text-to-image', supportsImageReference: true, maxInputImages: 3,
+  }] });
+  if (pathname.endsWith('/chats/' + chat.id)) return Response.json({ conversation: chat });
+  return Response.json({ items: [], total: 0, counts: {}, projects: [], sessions: [], agents: [], runtimes: [],
+    providers: [], models: [], defaults: {}, conversations: [chat], games: [], jobs: [], preferences: {} });
+});
+beforeAll(() => preloadAllWorkspacePages());
+beforeEach(() => {
+  // Show the standard Explore composer outside the seasonal takeover.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2027-02-01T12:00:00Z'));
+  safeSessionStorage()?.clear();
+  safeLocalStorage()?.clear();
+  setPrivateSwrIdentity(null);
+  resetAccountSummaryCacheForTest();
+  setCachedCloudDisklessMode(true);
+  setCloudFeatureOverridesForTest({ gameStudio: true });
+  setCloudAuthHint('authenticated');
+  vi.stubGlobal('fetch', api);
+  vi.spyOn(location, 'replace').mockImplementation(() => {});
+  vi.spyOn(lane, 'beginLaneLogout');
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  pending = new AbortController();
+});
+afterEach(() => {
+  pending.abort();
+  act(() => root.unmount());
+  host.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  setCloudAuthHint(null);
+  setCachedCloudDisklessMode(null);
+  setCloudFeatureOverridesForTest(null);
+  history.replaceState(null, '', '/');
+});
+
+async function waitFor<T>(get: () => T | null | undefined, name: string) {
+  for (let i = 0; i < 100; i++) {
+    const value = get();
+    if (value) return value;
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)); });
+  }
+  throw new Error('Missing ' + name + ' on ' + location.pathname + ': ' + document.body.textContent?.slice(-350));
+}
+async function mount([path, selector]: typeof editors[number], desktop = false) {
+  if (desktop) vi.stubGlobal('__OPENMOTION_HOST__', {
+    info: async () => ({ platform: 'darwin' }), capabilities: async () => ({}),
+    invoke: async () => ({}), subscribe: () => () => {},
+  });
+  expect(isDesktopApp()).toBe(desktop);
+  history.replaceState(null, '', path);
+  await act(async () => root.render(<I18nProvider initialLocale="en"><MotionApp /></I18nProvider>));
+  if (path.endsWith(chat.id)) await waitFor(() => host.textContent?.includes('Already sent'), 'existing chat');
+  return waitFor(() => host.querySelector<HTMLElement>(selector), selector);
+}
+async function type(editor: HTMLElement, value = 'Work in progress') {
+  if (editor instanceof HTMLTextAreaElement) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, value);
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  } else {
+    await act(async () => {
+      getNearestEditorFromDOMNode(editor)!.update(() => { $getRoot().selectEnd().insertText(value); });
+    });
+  }
+  expect(editor instanceof HTMLTextAreaElement ? editor.value : editor.textContent).toBe(value);
+}
+const find = (selector: string, text: string) => waitFor(() =>
+  [...document.querySelectorAll<HTMLElement>(selector)].find(node => node.textContent?.trim() === text), text);
+const click = (element: HTMLElement) => act(async () => { element.click(); });
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"].om-dialog');
+async function entry(settings: boolean) {
+  const avatar = await waitFor(() => host.querySelector<HTMLElement>('.om-account-trigger'), 'avatar');
+  await click(avatar);
+  const item = await find('.om-account-menu [role="menuitem"]', settings ? 'Settings' : 'Sign out');
+  if (!settings) return { trigger: avatar, action: item };
+  await click(item);
+  await click(await find('.om-settings-sections button', 'Account'));
+  const action = await find('.om-account-summary button', 'Sign out');
+  return { trigger: action, action };
+}
+
+const routes = editors.flatMap(editor => [false, true].flatMap(desktop =>
+  [false, true].map(settings => ({ editor, path: editor[0], desktop, settings }))));
+it.each(routes)('guards $path (desktop=$desktop, settings=$settings)', async ({ editor, settings, desktop }) => {
+  const input = await mount(editor, desktop);
+  await type(input);
+  const { action, trigger } = await entry(settings);
+  const cancelPopup = vi.fn();
+  const stillPending = claimHostedPopup(cancelPopup, pending.signal);
+  await act(async () => { action.click(); action.click(); });
+  expect(document.querySelectorAll('[role="dialog"].om-dialog')).toHaveLength(1);
+  expect(dialog()?.textContent).toContain('Sign out with unsent content?');
+  await click(await find('.om-dialog button', 'Cancel'));
+  await waitFor(() => document.activeElement === trigger, 'restored focus');
+  expect(dialog()).toBeNull();
+  expect(getHostedAccountState()).toBe('signed-in');
+  expect(cancelPopup).not.toHaveBeenCalled();
+  expect(stillPending()).toBe(true);
+  expect(lane.beginLaneLogout).not.toHaveBeenCalled();
+  expect(logout).not.toHaveBeenCalled();
+  if (settings) await click(await find('.om-settings-heading button', 'Go back'));
+  const restored = await waitFor(() => host.querySelector<HTMLElement>(editor[1]), 'restored composer');
+  expect(restored instanceof HTMLTextAreaElement ? restored.value : restored.textContent).toBe('Work in progress');
+});
+
+it.each([false, true])('runs the original logout once after confirmation (settings=%s)', async settings => {
+  await type(await mount(editors[0], settings));
+  const { action } = await entry(settings);
+  await click(action);
+  expect(logout).not.toHaveBeenCalled();
+  const confirm = await find('.om-dialog button', 'Sign out');
+  await act(async () => { confirm.click(); confirm.click(); });
+  expect(lane.beginLaneLogout).toHaveBeenCalledTimes(1);
+  expect(logout).toHaveBeenCalledTimes(1);
+  expect(getHostedAccountState()).toBe('signed-out');
+});
+
+it.each(editors)('signs out directly with an empty composer on %s', async (path, selector) => {
+  await mount([path, selector] as typeof editors[number]);
+  await click((await entry(false)).action);
+  expect(dialog()).toBeNull();
+  expect(logout).toHaveBeenCalledTimes(1);
+});
+
+it.each(['Escape', 'outside'])('keeps an attachment-only draft on %s', async dismissal => {
+  await mount(editors[1]);
+  const fetcher = vi.fn(api);
+  mockDraftUpload(fetcher);
+  vi.stubGlobal('fetch', fetcher);
+  await uploadDraftAttachment(host);
+  const attachment = await waitFor(() => host.querySelector('.om-sa-inline-mention'), 'upload');
+  const { action, trigger } = await entry(false);
+  await click(action);
+  expect(dialog()).toBeTruthy();
+  await act(async () => {
+    if (dismissal === 'Escape') {
+      dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    } else {
+      const backdrop = document.querySelector<HTMLElement>('.om-settings-backdrop')!;
+      backdrop.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }));
+      backdrop.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      backdrop.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      backdrop.click();
+    }
+  });
+  await waitFor(() => document.activeElement === trigger, 'restored focus');
+  expect(dialog()).toBeNull();
+  expect(attachment.isConnected).toBe(true);
+  expect(attachment.textContent).toContain('notes.txt');
+  expect(logout).not.toHaveBeenCalled();
+});
+
+it('keeps an in-flight upload alive and lets the attachment finish after Cancel', async () => {
+  await mount(editors[1], true);
+  const upload = Promise.withResolvers<Response>();
+  let signal: AbortSignal | null | undefined;
+  vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+    if (!String(input).includes('/super-agent/uploads')) return api(input, init);
+    signal = init?.signal;
+    return upload.promise;
+  });
+  await uploadDraftAttachment(host);
+  expect(signal?.aborted).toBe(false);
+  await click((await entry(false)).action);
+  await click(await find('.om-dialog button', 'Cancel'));
+  expect(signal?.aborted).toBe(false);
+  await act(async () => upload.resolve(Response.json({ attachment: {
+    id: 'file', kind: 'file', title: 'notes.txt', rootKey: 'upload', filePath: 'notes.txt',
+  } })));
+  expect(host.querySelector('.om-sa-inline-mention')?.textContent).toContain('notes.txt');
+  expect(logout).not.toHaveBeenCalled();
+});
+
+it('remembers a reference without prompt text in Settings, and stops asking after removal', async () => {
+  setPrivateSwrIdentity({ userId: 'ada', workspaceId: 'ws' });
+  savePersistedStudioDraft('design/text-to-image', {
+    modality: 'image', prompt: '', references: [{ reference: { assetId: 'asset', versionId: 'one' }, name: 'Lake' }],
+  });
+  await mount(editors[3]);
+  const remove = () => host.querySelector<HTMLButtonElement>('[aria-label="Remove reference: Lake"]');
+  await waitFor(remove, 'reference');
+  await click((await entry(true)).action);
+  await click(await find('.om-dialog button', 'Cancel'));
+  expect(logout).not.toHaveBeenCalled();
+  await click(await find('.om-settings-heading button', 'Go back'));
+  await click(await waitFor(remove, 'restored reference'));
+  await click((await entry(false)).action);
+  expect(logout).toHaveBeenCalledTimes(1);
+});
+
+it('ignores cleared text and whitespace when signing out through Settings', async () => {
+  const input = await mount(editors[3]);
+  await type(input);
+  await type(input, '  ');
+  await click((await entry(true)).action);
+  expect(dialog()).toBeNull();
+  expect(logout).toHaveBeenCalledTimes(1);
+});
+
+it.each(['remote logout', 'expiry', 'account switch'])('does not ask for %s', async reason => {
+  await type(await mount(editors[1], true));
+  await act(async () => {
+    if (reason === 'expiry') return markHostedAccountSignedOut();
+    if (reason === 'account switch') {
+      setPrivateSwrIdentity({ userId: 'other', workspaceId: 'other' });
+      return;
+    }
+    for (const notify of remoteListeners) notify('signed-out');
+  });
+  if (reason === 'remote logout') expect(getHostedAccountState()).toBe('signed-out');
+  expect(dialog()).toBeNull();
+  expect(logout).not.toHaveBeenCalled();
+  expect(lane.beginLaneLogout).not.toHaveBeenCalled();
+});
+
+it('dismisses a pending confirmation when the account changes', async () => {
+  await type(await mount(editors[1]));
+  await click((await entry(false)).action);
+  expect(dialog()).toBeTruthy();
+  await act(async () => { setPrivateSwrIdentity({ userId: 'other', workspaceId: 'other' }); });
+  expect(dialog()).toBeNull();
+  expect(logout).not.toHaveBeenCalled();
+});
