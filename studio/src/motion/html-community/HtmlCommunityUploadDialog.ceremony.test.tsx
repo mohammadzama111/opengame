@@ -29,8 +29,8 @@ function makeDeployedItem(): HtmlCommunityItem {
     authorName: 'Creator',
     authorHandle: '@creator',
     authorAvatar: null,
-    visibility: 'public',
-    moderationStatus: 'pending',
+    visibility: 'unlisted',
+    moderationStatus: 'none',
     moderationReason: null,
     reviewedAt: null,
     allowRemix: true,
@@ -296,11 +296,37 @@ describe('HtmlCommunityUploadDialog ceremony and launch choreography', () => {
     expect(container.querySelector('.om-html-share-momentum')?.textContent).toContain(feedback);
   });
 
+  it.each(['public', 'unlisted'] as const)('waits for server approval before showing %s links or previews', async visibility => {
+    const item = { ...makeDeployedItem(), visibility, moderationStatus: 'pending' as const };
+    vi.spyOn(htmlCommunityClient, 'uploadAndDeploy').mockResolvedValue({
+      item, submission: item, deployment: null, notice: 'Live share link is active now.',
+    });
+    const onNotify = vi.fn();
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<I18nProvider initialLocale="zh-CN">
+        <HtmlCommunityUploadDialog open initialHtml="<!doctype html><title>Sample</title><main>Example</main>"
+          onNotify={onNotify} onClose={() => {}} onUploaded={() => {}} onOpenProfile={() => {}} />
+      </I18nProvider>);
+    });
+    for (const label of ['下一步', '一键发布并拿链接']) {
+      await act(async () => {
+        Array.from(document.querySelectorAll('button')).find(b => b.textContent === label)!.click();
+        await new Promise(resolve => setTimeout(resolve, 400));
+      });
+    }
+    const panel = document.querySelector('.om-html-upload-popup[data-step="3"]')!;
+    expect(panel.textContent).toContain('审核通过后才能访问');
+    expect(panel.textContent).not.toMatch(/已上线|立即体验|复制链接|撒花分享/);
+    expect(panel.querySelector('iframe, a, .om-html-qr-card, .om-html-live-beacon')).toBeNull();
+    expect(onNotify).not.toHaveBeenCalled();
+  });
+
   it('animates step connector, launches full-viewport confetti, and activates share momentum on Copy link', async () => {
     vi.spyOn(htmlCommunityClient, 'uploadAndDeploy').mockResolvedValue({
       item: makeDeployedItem(),
       deployment: null,
-      notice: 'Deployed to cloud. Live share link is active now; community listing is pending moderation review.',
+      notice: 'Deployed to cloud. Live share link is active now.',
     });
 
     const originalMatchMedia = window.matchMedia;
@@ -413,7 +439,7 @@ describe('HtmlCommunityUploadDialog ceremony and launch choreography', () => {
     const uploadSpy = vi.spyOn(htmlCommunityClient, 'uploadAndDeploy').mockResolvedValue({
       item: makeDeployedItem(),
       deployment: null,
-      notice: 'Deployed to cloud. Live share link is active now; community listing is pending moderation review.',
+      notice: 'Deployed to cloud. Live share link is active now.',
     });
 
     const originalMatchMedia = window.matchMedia;

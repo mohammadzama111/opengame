@@ -323,14 +323,10 @@ export function HtmlUploadResultPanel({
               )}
               <span
                 className="om-html-status-pill shrink-0"
-                data-tone={item.moderationStatus === 'pending' ? 'warning' : 'success'}
+                data-tone="success"
               >
                 {item.deploymentMode === 'cloud' && <span className="om-html-live-beacon" aria-hidden="true" />}
-                {item.moderationStatus === 'pending'
-                  ? t('Pending community review')
-                  : item.deploymentMode === 'cloud'
-                    ? t('Live on Cloud')
-                    : t('Local preview ready')}
+                {item.deploymentMode === 'cloud' ? t('Live on Cloud') : t('Local preview ready')}
               </span>
             </div>
             <span className="truncate text-xs text-text-muted">

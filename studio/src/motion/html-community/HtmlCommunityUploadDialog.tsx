@@ -418,9 +418,9 @@ export function HtmlCommunityUploadDialog({
       setResult({ item: deployedItem, notice });
       setStep(3);
       setCoverTab('desktop');
-      fireConfetti('celebrate');
+      if (deployedItem.moderationStatus !== 'pending') fireConfetti('celebrate');
       onUploaded({ item: deployedItem, notice });
-      onNotify?.(t(notice), 'info');
+      if (notice && deployedItem.moderationStatus !== 'pending') onNotify?.(t(notice), 'info');
     } catch (err) {
       if (err instanceof HtmlCommunityApiError && (err.status === 401 || err.code === 'AUTH_REQUIRED')) {
         setNeedsSignInPrompt(true);
@@ -437,10 +437,11 @@ export function HtmlCommunityUploadDialog({
   if (!open) return null;
 
   const nextVersionNum = updatingItem ? (updatingItem.webPublish?.version ?? 1) + 1 : null;
+  const pendingReview = step === 3 && result?.item.moderationStatus === 'pending';
   const steps: Array<{ id: UploadStep; label: string }> = [
     { id: 1, label: t('Pick work') },
     { id: 2, label: t('Details & Publish') },
-    { id: 3, label: t('Share!') },
+    { id: 3, label: pendingReview ? t('Pending review') : t('Share!') },
   ];
 
   return (
@@ -453,14 +454,14 @@ export function HtmlCommunityUploadDialog({
               <div className="grid min-w-0 gap-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <Dialog.Title className="m-0 text-base font-bold text-text-0">
-                    {updatingItem ? t('Update Published Version') : t('Share Your Creation')}
+                    {pendingReview ? t('Pending review') : updatingItem ? t('Update Published Version') : t('Share Your Creation')}
                   </Dialog.Title>
-                  <span className="om-html-status-pill" data-tone="success">
+                  {!pendingReview && <span className="om-html-status-pill" data-tone="success">
                     {updatingItem && nextVersionNum ? t('Keeps live link · v{version}', { version: nextVersionNum }) : t('Free cloud hosting')}
-                  </span>
+                  </span>}
                 </div>
                 <Dialog.Description className="m-0 text-xs text-text-muted">
-                  {updatingItem
+                  {pendingReview ? t('Your page will be available after approval.') : updatingItem
                     ? t('Replace the bundle or HTML below without changing your live share URL.')
                     : t('Turn any webpage into a shareable link in seconds')}
                 </Dialog.Description>
@@ -494,6 +495,13 @@ export function HtmlCommunityUploadDialog({
           <div className="om-html-upload-body">
             {submitting ? (
               <HtmlPublishingStage title={draft.title} category={draft.category} draftPreview={draftPreview} publishStage={publishStage} />
+            ) : pendingReview && result ? (
+              <div className="om-html-celebrate-hero" role="status">
+                <div className="om-html-celebrate-hero-main">
+                  <RemixIcon name="time-line" size={20} />
+                  <strong className="min-w-0 truncate">{result.item.title}</strong>
+                </div>
+              </div>
             ) : step === 3 && result ? (
               <HtmlUploadResultPanel
                 item={result.item} updatingItem={updatingItem} nextVersionNum={nextVersionNum}
