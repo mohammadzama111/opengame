@@ -1,3 +1,4 @@
+import { toPublic } from '../../../../../../shared/public-base.ts';
 import { ComposerSources } from './ComposerSources';
 import { adaptationInput, detectReference, isScript } from './homeAdapt';
 import { validateVideo } from '../remake/adapt-input';
@@ -1605,7 +1606,7 @@ export function HomeView() {
         {isStudioEmbed() && (
           <div className="otv-projects-heading">
             <strong>{t.home.recentProjects}</strong>
-            <a href="/assets?tab=tv&view=projects" target="_parent">{t.home.viewAllProjects} ›</a>
+            <a href={toPublic('/assets?tab=tv&view=projects')} target="_parent">{t.home.viewAllProjects} ›</a>
           </div>
         )}
         <Button
