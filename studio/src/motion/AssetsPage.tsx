@@ -271,7 +271,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       bannerArrivalHandledRef.current = true;
       const hubPreferred = `hub:${pendingHub}`;
       if (studio.destination.model || draft.model || draft.preferredModel !== hubPreferred) {
-        setDraft(current => ({ ...current, preferredModel: hubPreferred, model: undefined, parameters: undefined }));
+        setDraft(current => ({ ...current, preferredModel: hubPreferred, model: undefined, parameters: undefined, chosenParameterKeys: undefined }));
         if (studio.destination.model) studio.chooseModel(null, true);
       }
       return;
@@ -284,7 +284,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     bannerArrivalHandledRef.current = true;
     const currentModelId = studio.destination.model ?? draft.model;
     if (currentModelId !== matchedModelId) {
-      setDraft(current => ({ ...current, model: matchedModelId, parameters: undefined }));
+      setDraft(current => ({ ...current, model: matchedModelId, parameters: undefined, chosenParameterKeys: undefined }));
       studio.chooseModel(matchedModelId, true);
     }
   }, [hasCommunity, communityView, communityHub, studio, cloudWeb, draft.model, draft.preferredModel, matchHubModelId]);
@@ -305,7 +305,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const [extendingVideoId, setExtendingVideoId] = useState<string | null>(null);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const refresh = useCallback(() => setRevision(v => v + 1), []), onError = useCallback((message: string) => toast.showToast(message), [toast.showToast]), onInfo = useCallback((message: string) => toast.showToast(message, 'info'), [toast.showToast]);
-  const referenceUploadPending = useAssetDraftContent(draft, creating && (!studio || Boolean(draft.target)), uploading);
+  const referenceUploadPending = useAssetDraftContent(draft, creating && (!studioForm || Boolean(draft.target)), uploading);
   const missingVersion = t('Asset version unavailable');
   const clearPreview = useCallback(() => {
     selectionRequest.current++; assetReadRequest.current++; selectedAsset.current = undefined;
@@ -608,7 +608,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
           if (!assetVersion(asset, job.library.parentVersionId)) throw new Error(t('A referenced version is no longer available.'));
           target = { asset, versionId: job.library.parentVersionId };
         }
-        nextDraft = { modality: job.modality, prompt: job.prompt, model: job.model.id, parameters: job.parameters, references, target };
+        nextDraft = asPrefilled({ modality: job.modality, prompt: job.prompt, model: job.model.id, parameters: job.parameters, references, target });
       }
       if (request !== selectionRequest.current) return;
       setDraft(nextDraft); setMode(task.mode); if (task.mode === 'agent') setAgentReferences([]); setTaskIds(current => ({ ...current, [task.mode]: task.id }));
@@ -903,22 +903,14 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       };
       if (studio?.destination.scene.modality === 'video') {
         if (selected) closePreview();
-        setDraft(current => ({
-          ...current,
-          modality: 'video',
-          references: [firstFrameItem],
-        }));
+        setDraft(current => asPrefilled({ ...current, modality: 'video', references: [firstFrameItem] }));
         setMobileView('create');
       } else if (studio?.useAsFirstFrame) {
         if (selected) closePreview();
         studio.useAsFirstFrame({ reference: { assetId: uploaded.id, versionId: uploaded.currentVersionId }, name: uploaded.name });
       } else {
         if (selected) closePreview();
-        startDraft({
-          modality: 'video',
-          prompt: targetVersion.prompt ?? '',
-          references: [firstFrameItem],
-        });
+        startDraft(asPrefilled({ modality: 'video', prompt: targetVersion.prompt ?? '', references: [firstFrameItem] }));
       }
       toast.showToast(t('Last frame loaded as first frame'), 'info');
     } catch (error) {
@@ -1033,13 +1025,9 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     tracking.reportAssetsClick('asset_detail', 'edit_version', { modality: selected.modality });
     const classified = classifyAudioTrackTab(version.model, detailModels, version.source, version.audioKind);
     const targetTab = classified === 'upload' ? (studio.soundTab === 'sfx' || studio.soundTab === 'speech' ? studio.soundTab : 'music') : classified;
-    const nextDraft: AssetDraft = {
-      modality: 'audio',
-      prompt: version.prompt ?? '',
-      model: version.model,
-      parameters: version.parameters,
-      references: [],
-    };
+    const nextDraft = asPrefilled({
+      modality: 'audio', prompt: version.prompt ?? '', model: version.model, parameters: version.parameters, references: [],
+    });
     closePreview();
     if (studio.selectSoundTab) {
       if (targetTab === (studio.soundTab ?? (studio.destination.scene.id === 'speech' ? 'speech' : 'music'))) setDraft(nextDraft);

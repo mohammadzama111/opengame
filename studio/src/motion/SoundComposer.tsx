@@ -656,7 +656,7 @@ export function SoundComposer({
                 suppressCampaign
                 disabled={busy}
                 onChoose={model => {
-                  setDraft(current => ({ ...current, chosenModel: model }));
+                  setDraft(current => ({ ...current, chosenModel: model, chosenParameterKeys: [] }));
                   studio.chooseModel(model);
                 }}
                 onLockedModelClick={() => {

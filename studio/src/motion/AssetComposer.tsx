@@ -1575,7 +1575,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
             {!scene && <Tabs variant="sliding" size="small" value={draft.modality} onValueChange={value => {
               const item = creationKinds.find(kind => kind.id === value);
               if (!item || item.id === draft.modality || draft.target) return;
-              setDraft({ ...draft, modality: item.id, model: undefined, parameters: undefined, ...(item.id === 'audio' ? { references: [] } : {}) });
+              setDraft({ ...draft, modality: item.id, model: undefined, parameters: undefined, chosenParameterKeys: undefined, ...(item.id === 'audio' ? { references: [] } : {}) });
             }}>
               <TabsList activateOnFocus className="om-creation-types" aria-label={t('Media type')}>
                 {creationKinds.map(item => <Tab key={item.id} value={item.id} className="min-w-0 flex-1" disabled={Boolean(draft.target) && item.id !== draft.modality}>

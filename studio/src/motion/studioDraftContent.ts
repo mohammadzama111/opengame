@@ -1,6 +1,7 @@
 import { useRef, type Dispatch, type SetStateAction } from 'react';
 import { hashMessageKey } from '../../../shared/message-key';
 import type { GenerationJob } from '../../../shared/gateway';
+import type { SkillParameters } from './skillCatalog';
 import type { AssetDraft } from './AssetComposer';
 import { readPersistedStudioDrafts } from './authRecoveryStore';
 import { useUnsentContent } from './unsentContent';
@@ -33,6 +34,10 @@ function isUnsent(draft: AssetDraft) {
 /** Content filled in by the app. It counts as unsent only after an edit. */
 export function asPrefilled(draft: AssetDraft): AssetDraft {
   return { ...draft, submittedContentKey: contentKey(draft) };
+}
+
+export function hasSkillBriefContent(brief: SkillParameters) {
+  return Boolean(brief.subject.trim() || brief.style.trim() || brief.reference);
 }
 
 export function hasUnsentStudioDrafts(drafts: Map<string, AssetDraft>, libraryMounted: boolean) {

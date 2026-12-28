@@ -10,7 +10,7 @@ import { findScenarioRouting } from '../motion/routingMeta';
 import { useI18n } from '../i18n/I18n';
 import { DeferredHomeTemplateGallery } from './DeferredHomeTemplateGallery';
 import type { AssetDraft } from '../motion/AssetComposer';
-import { hasUnsentStudioDrafts } from '../motion/studioDraftContent';
+import { hasSkillBriefContent, hasUnsentStudioDrafts } from '../motion/studioDraftContent';
 import { useUnsentContent } from '../motion/unsentContent';
 import type { LibraryAssetTab } from '../motion/AssetsPage';
 import { mediaEditorDestination, motionStudio, type StudioDestination } from '../motion/studioDestinations';
@@ -218,6 +218,7 @@ export function RouteViewport({
   const adsDraft = useMemo<AdsStudioDraft>(() => ({
     brief: { current: null }, template: { current: null },
   }), [accountEpoch]);
+  useUnsentContent(() => Boolean(adsDraft.brief.current?.heroUrl.trim()) || [...skillBriefs.current.values()].some(hasSkillBriefContent));
   const unifiedSuperAgentActive = superAgentActive || gameStudioActive;
   const designWorkflowEntry = page.scenarioEntry === 'design';
   const mcpPage = settings === 'mcp' && (

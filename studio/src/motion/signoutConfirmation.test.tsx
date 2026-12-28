@@ -20,6 +20,12 @@ import * as lane from './odSilentSignIn';
 import { setPrivateSwrIdentity } from './swrCache';
 import { mockDraftUpload, uploadDraftAttachment } from './workspaceDraftTestHelpers';
 
+vi.mock('./videoLastFrame', () => ({ captureVideoLastFrame: async () => new File(['frame'], 'frame.png') }));
+vi.mock('./assetClient', async original => ({
+  ...await original<typeof import('./assetClient')>(),
+  uploadLibraryAsset: async () => ({ id: 'frame', currentVersionId: 'v1', name: 'Last frame' }),
+}));
+
 type RemoteListener = Parameters<typeof import('./swrCache').subscribeRemoteAccountChange>[0];
 const remoteListeners = vi.hoisted(() => new Set<RemoteListener>());
 vi.mock('./swrCache', async original => ({
@@ -63,18 +69,29 @@ function generation(args: GenerationInput, state: string) {
   };
 }
 const generate = vi.fn((args: GenerationInput) => generation(args, 'completed'));
-const jobs = vi.fn((): ReturnType<typeof generation>[] => []);
+const jobs = vi.fn((): (ReturnType<typeof generation> & { saveToLibrary?: boolean })[] => []);
 const api = vi.fn(async (input: string, init?: RequestInit) => {
   const { pathname } = new URL(input, location.origin);
   if (pathname.endsWith('/account/summary') || pathname === '/auth/session') return Response.json(account);
   if (pathname === '/auth/logout' && init?.method === 'POST') return logout();
+  if (pathname.endsWith('/settings/account')) return Response.json({ state: 'signed-in', userId: 'ada', authMode: 'oidc', name: 'Ada' });
   if (pathname.endsWith('/models/status')) return Response.json({ providers: [{ id: 'opendesign', available: true }], routes: {} });
-  if (pathname.endsWith('/models/catalog')) return Response.json({ models });
+  if (pathname.endsWith('/models/catalog')) return Response.json({ models: [...models,
+    { ...models[2], id: 'opendesign:second', modelId: 'second', label: 'Second' },
+  ] });
   if (pathname.endsWith('/phase1/call')) {
     const args = JSON.parse(String(init?.body)).arguments;
     if (args?.action === 'generate') return Response.json({ job: generate(args) });
     if (args?.action === 'jobs') return Response.json({ jobs: jobs() });
-    if (args?.action === 'list' && (location.pathname === '/assets' || location.pathname === '/create/text-to-image')) return Response.json({ total: 1, nextOffset: null, assets: [{
+    if (args?.action === 'list' && ['/audio/music', '/create/text-to-video'].includes(location.pathname)) {
+      const audio = location.pathname === '/audio/music';
+      return Response.json({ total: 1, nextOffset: null, assets: [{
+        id: 'recording', name: 'Recording', currentVersionId: 'v1', modality: audio ? 'audio' : 'video', createdAt: 1, updatedAt: 1,
+        versions: [{ id: 'v1', source: 'generate', filename: audio ? 'sound.mp3' : 'clip.mp4', bytes: 1024, duration: 5,
+          mimeType: audio ? 'audio/mpeg' : 'video/mp4', references: [], prompt: 'Old idea', model: audio ? models[2].id : models[1].id }],
+      }] });
+    }
+    if (args?.action === 'list' && ['/assets', '/create/text-to-image', '/studios/3d'].includes(location.pathname)) return Response.json({ total: 1, nextOffset: null, assets: [{
       id: 'lake', name: 'Lake', currentVersionId: 'v1', modality: 'image', createdAt: 1, updatedAt: 1,
       versions: [{ id: 'v1', source: 'upload', filename: 'lake.png', mimeType: 'image/png', bytes: 1024, references: [] }],
     }] });
@@ -109,6 +126,7 @@ afterEach(() => {
   host.remove();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  jobs.mockReset();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   setCloudAuthHint(null);
@@ -523,4 +541,172 @@ it.each([false, true])('guards an edited new version of an existing asset only a
   const prompt = await waitFor(() => host.querySelector<HTMLElement>('.om-media-prompt, .om-creation-prompt textarea'), 'version prompt');
   if (edited) await type(prompt);
   await expectSignout(false, edited);
+});
+
+const createInputs = [
+  ['/motion', '.om-studio-prompt textarea'],
+  ['/design/prototype', '.om-design-composer-input'],
+  ['/apps/drama-ad', '.od-wa-editor-body'],
+  ['/apps/drama-ad', '.od-wa-editor-title'],
+  ['/skills/manim', '.om-skill-form textarea'],
+  ['/studios/3d?skill=three-js', '.om-skill-form textarea'],
+  ['/studios/ads', '.om-sume-composer-input'],
+] as const;
+
+it.each(createInputs)('guards user text in %s %s from the avatar', async (path, selector) => {
+  setCloudFeatureOverridesForTest({ designStudio: true });
+  await type(await mount([path, selector]));
+  await expectSignout(false, true);
+});
+
+it.each(createInputs)('ignores blank text and defaults in %s %s', async (path, selector) => {
+  setCloudFeatureOverridesForTest({ designStudio: true });
+  await type(await mount([path, selector]), '   ');
+  await expectSignout(false, false);
+});
+
+it.each(createInputs.slice(5))('guards retained %s text from Settings', async (path, selector) => {
+  await type(await mount([path, selector]));
+  await expectSignout(true, true);
+  await click(await find('.om-dialog button', 'Cancel'));
+  await click(await find('.om-settings-heading button', 'Go back'));
+  expect((await element(selector) as HTMLTextAreaElement).value).toBe('Work in progress');
+});
+
+function element(selector: string) {
+  return waitFor(() => document.querySelector<HTMLElement>(selector), selector);
+}
+
+it('ignores a Design example before editing', async () => {
+  setCloudFeatureOverridesForTest({ designStudio: true });
+  const input = await mount(createInputs[1]) as HTMLTextAreaElement;
+  await click(await element('.om-design-example-chip'));
+  expect(input.value.trim()).toBeTruthy();
+  await expectSignout(false, false);
+});
+
+async function openAssetConversation() {
+  setCachedCloudDisklessMode(false);
+  await click(await mount(['/assets', '.om-assets-heading [data-primary]']));
+  await click(await element('[aria-label="Agent conversation"]'));
+}
+
+it('ignores the unedited asset conversation suggestion', async () => {
+  await openAssetConversation();
+  await click(await element('.om-creation-suggestion'));
+  expect((await element('.om-creation-chat-input textarea') as HTMLTextAreaElement).value.trim()).toBeTruthy();
+  await expectSignout(false, false);
+});
+
+it.each([false, true])('guards a local asset conversation (settings=%s)', async settings => {
+  await openAssetConversation();
+  await type(await element('.om-creation-chat-input textarea'));
+  await expectSignout(settings, true);
+});
+
+it.each([false, true])('guards a local conversation reference without text (settings=%s)', async settings => {
+  await openAssetConversation();
+  await click(await find('.om-creation-chat-input button', 'Reference asset'));
+  await click(await element('.om-asset-picker [aria-label="Lake"]'));
+  await click(await element('.om-asset-picker-selection [data-primary]'));
+  await element('.om-creation-chat-input [aria-label="Remove reference: Lake"]');
+  await expectSignout(settings, true);
+});
+
+it('guards Use as reference inside Studio asset details', async () => {
+  await mount(editors[3]);
+  await click(await element('[aria-label="Lake"], [data-asset-id="lake"] button'));
+  await click(await find('button', 'Asset details'));
+  await click(await find('button', 'Use as reference'));
+  await element('[aria-label="Remove reference: Lake"]');
+  await expectSignout(false, true);
+});
+
+const changeCases = [false, true].flatMap(settings => [false, true].map(edited => ({ settings, edited })));
+it.each(changeCases)('checks a selected task (edited=$edited, settings=$settings)', async ({ settings, edited }) => {
+  jobs.mockReturnValue([{ ...generation({ modality: 'image', prompt: 'Old idea' }, 'completed'), saveToLibrary: true }]);
+  await click(await mount(['/assets', '.om-assets-heading [data-primary]']));
+  await type(await element('.om-creation-prompt textarea'));
+  await click(await element('[aria-label="Select task"]'));
+  await click(await element('.om-task-item'));
+  const input = await element('.om-creation-prompt textarea') as HTMLTextAreaElement;
+  expect(input.value).toBe('Old idea');
+  if (edited) await type(input);
+  await expectSignout(settings, edited);
+});
+
+it.each(changeCases.flatMap(test => [true, false].map(detail => ({ ...test, detail }))))(
+  'checks recreated audio (detail=$detail, edited=$edited, settings=$settings)', async ({ detail, settings, edited }) => {
+    await type(await mount(editors[5]));
+    if (detail) {
+      await click(await element('.om-sound-row-info-btn'));
+      await click(await find('button', 'Recreate'));
+    } else {
+      await click(await element('.om-sound-row-actions [aria-label="Recreate"]'));
+    }
+    const input = await element(editors[5][1]) as HTMLTextAreaElement;
+    expect(input.value).toBe('Old idea');
+    if (edited) await type(input);
+    await expectSignout(settings, edited);
+  },
+);
+
+it.each(changeCases)('checks an extracted last frame (edited=$edited, settings=$settings)', async ({ edited, settings }) => {
+  const input = await mount(editors[4]);
+  await click(await find('button', 'Generations'));
+  await click(await element('[aria-label="Continue from last frame"]'));
+  await waitFor(() => readPersistedStudioDrafts<{ references: unknown[] }>()['cinema/text-to-video']?.references.length, 'first frame');
+  if (edited) await type(input);
+  await expectSignout(settings, edited);
+});
+
+it.each([false, true])('clears explicit keys with unavailable model parameters (settings=%s)', async settings => {
+  setPrivateSwrIdentity({ userId: 'ada', workspaceId: 'ws' });
+  const key = 'cinema/text-to-video';
+  const model = 'opendesign:doubao-seedance-2-6-261215';
+  savePersistedStudioDraft(key, { modality: 'video', prompt: 'Pending', model, references: [],
+    parameters: { duration: 8 }, chosenParameterKeys: ['duration'] });
+  await mount(['/create/text-to-video?model=' + encodeURIComponent(model), editors[4][1]]);
+  await waitFor(() => readPersistedStudioDrafts()[key]?.preferredModel === 'hub:seedance-2-6', 'model fallback');
+  const draft = readPersistedStudioDrafts()[key];
+  expect(draft.parameters).toBeUndefined();
+  expect(draft.chosenParameterKeys).toBeUndefined();
+  await expectSignout(settings, true);
+});
+
+it.each([false, true])('accepts audio submitted immediately after switching models (settings=%s)', async settings => {
+  setPrivateSwrIdentity({ userId: 'ada', workspaceId: 'ws' });
+  savePersistedStudioDraft('sound/music', { modality: 'audio', prompt: 'My track', references: [],
+    model: models[2].id, parameters: { duration: 8 }, chosenParameterKeys: ['duration'] });
+  const input = await mount(editors[5]) as HTMLTextAreaElement;
+  expect(input.value).toBe('My track');
+  await click(await element('button[aria-label="Generation model"]'));
+  await click(await element('.om-picker-option[aria-selected="false"]'));
+  await generateDraft();
+  expect(generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'opendesign:second', prompt: 'My track', parameters: {} }));
+  expect(readPersistedStudioDrafts()['sound/music']).toMatchObject({ model: 'opendesign:second', parameters: {} });
+  await expectSignout(settings, false);
+});
+
+it('guards a note without a script in the drama workbench', async () => {
+  await click(await mount(['/apps/drama-ad', '.od-wa-note-toggle']));
+  await type(await element('.od-wa-textarea-sm'));
+  await expectSignout(false, true);
+});
+
+it('guards a product photo without an ad brief', async () => {
+  const input = await mount(['/studios/ads', '.om-sume-composer input[type=file]']);
+  Object.defineProperty(input, 'files', { value: [new File(['photo'], 'photo.png', { type: 'image/png' })] });
+  await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+  await element('.om-sume-file-chip');
+  await expectSignout(false, true);
+});
+
+it.each([false, true])('guards a skill reference alone (settings=%s)', async settings => {
+  await mount(createInputs[5]);
+  await click(await find('button', 'Choose an asset'));
+  await click(await element('.om-asset-picker [aria-label="Lake"]'));
+  await click(await element('.om-asset-picker-selection [data-primary]'));
+  await element('[aria-label="Remove reference: Lake · V1"]');
+  await expectSignout(settings, true);
 });
