@@ -11,7 +11,7 @@ import { send } from './reporting';
 import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './trackingV2';
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import type { V2Page, V2PageScene, V2Studio, V2WorkType } from '../../../tracking/v2/enums.ts';
-import { signupUsageState, signupGrantImageModel, signupGrantSupportsImage, signupImageParameters, SIGNUP_GRANT_LOW_BALANCE_USD } from '../../../shared/signup-grant';
+import { signupUsageState, signupGrantImageModel, signupGrantSupportsImage, signupImageParameterAllowed, SIGNUP_GRANT_LOW_BALANCE_USD } from '../../../shared/signup-grant';
 
 type ComposerGrantOptions = Pick<ReturnType<typeof useCreationModels>, 'grant' | 'activeGrant'> & {
   account: ReturnType<typeof useAccountSummary>['account'];
@@ -37,9 +37,6 @@ export function useComposerGrant({
   const eligibleGrantModel = (model?: Model) => model?.provider === 'opendesign' && model.source === 'live'
     ? signupGrantImageModel(activeGrant, model.modelId) : undefined;
   const currentGrantModel = eligibleGrantModel(model);
-  const grantLimit = currentGrantModel?.imageToImage
-    ? signupGrantSupportsImage(currentGrantModel, 1) ? 1 : 0
-    : Infinity;
   const hasGrantModel = available.some(model => Boolean(eligibleGrantModel(model)));
   const imageGrantState = grant && signupUsageState(grant);
   // Ineligible workspaces have an empty grant catalog. Only a runnable model
@@ -66,7 +63,7 @@ export function useComposerGrant({
     void openExternalUrl(url).catch(error => onError((error as Error).message));
   };
   const isLockedGrantParameter = (field: string, value: string) => Boolean(
-    currentGrantModel && !signupImageParameters(currentGrantModel, { [field]: value }, false, referenceCount),
+    currentGrantModel && !signupImageParameterAllowed(currentGrantModel, field, value),
   );
   const showGrantWarning = Boolean(currentGrantModel && activeGrant && Number(activeGrant.balanceUsd) > 0 && Number(activeGrant.balanceUsd) < SIGNUP_GRANT_LOW_BALANCE_USD);
   useEffect(() => {
@@ -124,6 +121,6 @@ export function useComposerGrant({
   };
 
   return {
-    currentGrantModel, grantLimit, hasGrantModel, imageGrantState, exhaustedGrant, openGrantPricing, isLockedGrantParameter, showGrantWarning, trackFreeGenerateClick,
+    currentGrantModel, hasGrantModel, imageGrantState, exhaustedGrant, openGrantPricing, isLockedGrantParameter, showGrantWarning, trackFreeGenerateClick,
   };
 }

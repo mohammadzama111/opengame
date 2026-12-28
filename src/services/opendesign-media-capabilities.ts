@@ -19,14 +19,16 @@ function normalizeNativeCapabilities(row: Record<string, unknown>): Partial<Mode
 
   const max =
     typeof capabilities.max_input_images === 'number' &&
-    Number.isInteger(capabilities.max_input_images) &&
+    Number.isSafeInteger(capabilities.max_input_images) &&
     capabilities.max_input_images > 0
       ? capabilities.max_input_images
       : undefined;
 
   const grant = row.signup_grant_options;
   const grantReference = grant && typeof grant === 'object' && 'image_to_image' in grant
-    && grant.image_to_image === true && 'max_input_images' in grant && grant.max_input_images === 1 && max === 1;
+    && grant.image_to_image === true && 'max_input_images' in grant
+    && typeof grant.max_input_images === 'number' && Number.isSafeInteger(grant.max_input_images)
+    && grant.max_input_images >= 1 && (capabilities.max_input_images === undefined || max !== undefined);
   if (row.kind === 'image' && grantReference && capabilities.edits !== true) {
     return { nativeOptions: capabilities, supportsImageReference: false, supportsSignupGrantReference: true };
   }

@@ -206,7 +206,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const prevModelSwitchRef = useRef<{ sceneId?: string; refCount: number; modelId?: string; modelLabel?: string; modelLimit: number } | undefined>(undefined);
   const selectedTask = history.tasks.find(task => task.key === history.selectedKey);
   const switching = busy || agentSending || selectingTask;
-  const { available, selected, choices, compatible, preferred, accountPrompt } = resolvedModels;
+  const { available, selected, choices, compatible, preferred, accountPrompt, grantOnly, grantLimit } = resolvedModels;
   const unifiedCloudOnly = isUnifiedCloudGateway(gateway?.status.providers);
   const cloudFeatureUnavailable = featureMode && unifiedCloudOnly && !available.length;
   const nb3Hub = draft.preferredModel === 'hub:nano-banana-3';
@@ -230,7 +230,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const nb3GrantMessage = nb3Blocked && !nb3FlagshipLocked
     ? nanoBananaAvailabilityMessage(grantState, nb3LiteCatalogUnavailable, giftDoesNotCoverLite) : undefined;
   const nb3SingleImage = (hostedGuest && nb3Hub) || (nb3FreeContext && selected?.imageAccess !== 'catalog' && grantState === 'active');
-  const { currentGrantModel, grantLimit, hasGrantModel, imageGrantState, exhaustedGrant, openGrantPricing, isLockedGrantParameter, showGrantWarning, trackFreeGenerateClick } = useComposerGrant({
+  const { currentGrantModel, hasGrantModel, imageGrantState, exhaustedGrant, openGrantPricing, isLockedGrantParameter, showGrantWarning, trackFreeGenerateClick } = useComposerGrant({
     grant, activeGrant, account, model: selected ?? preferred, referenceCount: draft.references.length, available, locale, trackingPage, effectiveStudioId, onError, selectedModelKey: selected?.id, v2Page, v2Scene,
     freeGenerateVisible: active && !(isDock && dockCollapsed) && !hostedGuest && Boolean(selected) && !draft.references.length && !routeCtx.suppressed, v2Studio: v2StudioCtx.studio, v2WorkType: v2StudioCtx.workType,
   });
@@ -267,7 +267,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const referenceModel = selected ?? lockedPreview;
   const referenceLimit = Math.min(grantLimit, referenceModel ? modelReferenceLimit(referenceModel) : 0, featureRule?.maxReferences ?? Infinity, capabilityMaxReferences ?? Infinity);
   const maximumReferences = selected ? referenceLimit : 0;
-  const attachableReferences = scene ? Math.min(grantLimit, attachableReferenceLimit(resolvedModels, scene, runtimeCapabilities)) : maximumReferences;
+  const attachableReferences = scene ? attachableReferenceLimit(resolvedModels, scene, runtimeCapabilities) : maximumReferences;
   const showReferenceSection = Boolean(scene && (needsImage(scene) || ((scene.modality === 'image' || scene.modality === 'video' || Boolean(videoFeature)) && maximumReferences > 0)));
   const gridReferences = Boolean(isDock || (mediaWorkspace && attachableReferences > 1));
   const [videoMediaMode, setVideoMediaMode] = useState<'reference' | 'frames'>(() => {
@@ -460,13 +460,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       const outputRecord = parsed.output && typeof parsed.output === 'object' && !Array.isArray(parsed.output)
         ? parsed.output as { resolution?: unknown }
         : undefined;
-      const effectiveResolution = typeof parsed.resolution === 'string'
-        ? parsed.resolution
-        : typeof outputRecord?.resolution === 'string'
-          ? outputRecord.resolution
-          : undefined;
-      if (effectiveResolution && isLockedHighRes(effectiveResolution)) {
-        const resField = ((draft.references.length > 0 ? generationOptions(selected, true) : undefined) ?? selected.generationOptions)?.fields.find(field => field.key === 'resolution');
+      const effectiveResolution = [parsed.resolution, outputRecord?.resolution, selected.modality === 'image' ? parsed.size : undefined]
+        .find((value): value is string => typeof value === 'string' && isLockedHighRes(value));
+      if (effectiveResolution) {
+        const resField = ((draft.references.length > 0 ? generationOptions(selected, true) : undefined) ?? selected.generationOptions)?.fields.find(field => field.key === 'resolution' || field.key === 'size');
         const resLabel = formatResolutionLabel(resField?.choices?.find(choice => choice.value === effectiveResolution)?.label ?? effectiveResolution);
         openResolutionGate({ resolutionLabel: resLabel, pageName: trackingPage, studioId: effectiveStudioId, modality: draft.modality });
         return;
@@ -489,9 +486,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         throw new Error(t('One or more attached reference images are unavailable. Please re-attach and try again.'));
       }
       // Match MCP funding on the final request, including restored drafts and nested output resolution.
-      const coveredByGrant = currentGrantModel && !draft.target
-        && Boolean(signupImageParameters(currentGrantModel, submittedParameters, false, submittedReferences.length));
-      if (currentGrantModel && !coveredByGrant) {
+      const coveredByGrant = !draft.target && (currentGrantModel
+        ? Boolean(signupImageParameters(currentGrantModel, submittedParameters, false, submittedReferences.length))
+        : grantOnly && !submittedReferences.length);
+      if ((grantOnly || currentGrantModel) && !coveredByGrant) {
         openGrantPricing('plan_locked');
         return;
       }
@@ -499,7 +497,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       validateGenerationOptions(selected, resolvedSubmitParams, submittedReferences.length > 0);
       assertOpenDesignMediaRequestParameters(selected, resolvedSubmitParams, prompt);
       const nativeCountField = ((draft.references.length > 0 ? generationOptions(selected, true) : undefined) ?? selected.generationOptions)?.fields.find(field => field.presentation === 'count');
-      const runCount = !currentGrantModel && !nb3SingleImage && !nativeCountField && !draft.target && (isDock || isVideoSidebar)
+      const runCount = !coveredByGrant && !nb3SingleImage && !nativeCountField && !draft.target && (isDock || isVideoSidebar)
         ? Math.max(1, Math.min(4, batchCount))
         : 1;
       const baseRequest = {

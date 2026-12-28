@@ -534,7 +534,7 @@ it.each(['free', 'go', 'pro'] as const)('keeps the Seedance 2.6 ratio for one re
   }
 });
 
-it('uses the account model override when a user re-clicks a preselected locked 2K option', async () => {
+it.each(['resolution', 'size'])('enforces account resolution limits for a preselected %s field', async key => {
   const { mediaEditorDestination } = await import('./creativeStudios');
   const { generationOptions } = await import('../../../shared/generation-options');
   const { closeMonetizationGate, getMonetizationGateSnapshot } = await import('./monetization/monetizationGateBus');
@@ -561,7 +561,12 @@ it('uses the account model override when a user re-clicks a preselected locked 2
       },
     },
   };
-  const gptImage2: Model = { ...gptImage2Base, generationOptions: generationOptions(gptImage2Base) };
+  const settings = generationOptions(gptImage2Base)!;
+  const gptImage2: Model = key === 'size'
+    ? { ...gptImage2Base, nativeOptions: { sizes: { values: ['1024x1024', '2048x2048'], default: '2048x2048' } },
+      generationOptions: { ...settings, fields: [{ key: 'size', label: 'Resolution', kind: 'choice', default: '2048x2048',
+        choices: ['1024x1024', '2048x2048'].map(value => ({ value, label: value })) }] } }
+    : { ...gptImage2Base, generationOptions: settings };
   const plusCatalog = {
     models: [gptImage2],
     status: {
@@ -572,7 +577,7 @@ it('uses the account model override when a user re-clicks a preselected locked 2
 
   await act(async () => root.render(<AssetComposer
     {...props}
-    draft={{ modality: 'image', model: gptImage2.id, prompt: 'Porcelain cup', references: [] }}
+    draft={{ modality: 'image', model: gptImage2.id, prompt: 'Porcelain cup', references: [], parameters: key === 'size' ? { size: '2048x2048' } : {} }}
     studio={{
       catalog: { catalog: plusCatalog, failed: false, retry: vi.fn() },
       chooseModel: vi.fn(),
@@ -582,12 +587,16 @@ it('uses the account model override when a user re-clicks a preselected locked 2
   />));
 
   await openImageSettings();
-  const locked2k = imageOptions('Resolution').find(el => el.textContent?.includes('2K'))!;
+  const locked2k = imageOptions('Resolution').find(el => /2K|2048/.test(el.textContent ?? ''))!;
   expect(locked2k).toBeTruthy();
   expect(locked2k.dataset.locked).toBe('true');
   await act(async () => locked2k.click());
 
-  expect(getMonetizationGateSnapshot()).toMatchObject({ kind: 'resolution', resolutionLabel: '2K' });
+  expect(getMonetizationGateSnapshot()).toMatchObject({ kind: 'resolution' });
+  if (key === 'resolution') expect(getMonetizationGateSnapshot()).toMatchObject({ resolutionLabel: '2K' });
+  closeMonetizationGate();
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
+  expect(getMonetizationGateSnapshot()).toMatchObject({ kind: 'resolution' });
   expect(document.querySelector('.om-image-settings-popover')).toBeNull();
   expect(generate).not.toHaveBeenCalled();
   closeMonetizationGate();
@@ -697,5 +706,50 @@ it('emits deduplicated V2 element_viewed and paired element_clicked for Free Gen
     clickedSpy.mockRestore();
     resetAccountSummaryCacheForTest();
     setCachedCloudDisklessMode(null);
+  }
+});
+
+it.each(['text-only', 'reference-only', 'one-reference'] as const)('guards %s signup drafts independently of paid editing', async mode => {
+  const { resetAccountSummaryCacheForTest } = await import('./AccountSettings');
+  const { setCachedCloudDisklessMode } = await import('../utils/cloudRuntime');
+  const { generationOptions } = await import('../../../shared/generation-options');
+  const { creationModels, attachableReferenceLimit } = await import('./creationModels');
+  const base: Model = {
+    id: 'opendesign:signup-image', provider: 'opendesign', modelId: 'signup-image', imageAccess: 'grant',
+    label: 'Trial image', source: 'live', modality: 'image', mode: 'text-to-image',
+    supportsImageReference: true, maxInputImages: 8,
+    nativeOptions: { edits: true, quality: { values: ['low', 'medium', 'high'], default: 'medium' } },
+  };
+  const destination = studioDestination(findMediaStudio('design')!, 'text-to-image', base.id);
+  const usage = { ...hostedSignupOffer, status: 'active', balanceUsd: '0.2', expiresAt: null,
+    models: [{ ...hostedSignupOffer.models[0], requestKind: 'image_generations', textToImage: mode !== 'reference-only',
+      imageToImage: mode !== 'text-only', maxInputImages: 3, maxOutputImages: 1 }] } as const;
+  const catalog = { mode: 'opendesign' as const, models: [{ ...base, generationOptions: generationOptions(base) }],
+    status: { routes: {}, providers: [{ ...unifiedCloudProvider, mediaEntitlement: 'not-included' as const,
+      signupGrantState: 'active' as const, entitledModelIds: [base.id] }], capabilities: [], agents: [] } };
+  setCachedCloudDisklessMode(true);
+  resetAccountSummaryCacheForTest();
+  gatewayRequest.mockResolvedValue({ authenticated: true, user: { id: 'trial-user' }, billing: {
+    plan: 'free', balanceUsd: '15', hasBalance: true, signupGrantUsage: usage,
+  } });
+  try {
+    const references = mode === 'text-only' ? [reference('a')] : mode === 'one-reference' ? [reference('a'), reference('b')] : [];
+    await act(async () => root.render(<AssetComposer {...props}
+      draft={{ modality: 'image', model: base.id, prompt: 'Restore draft', references }}
+      studio={{ destination, remember: vi.fn(), chooseModel: vi.fn(), catalog: { catalog, failed: false, retry: vi.fn() } }} />));
+    if (mode === 'reference-only') {
+      await openImageSettings();
+      const quality = imageOptions('Quality');
+      expect(quality.find(el => el.textContent === 'medium')).toBeTruthy();
+      expect(quality.find(el => el.textContent === 'medium')?.dataset.locked).not.toBe('true');
+      expect(quality.find(el => el.textContent === 'high')?.dataset.locked).toBe('true');
+    }
+    await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
+    expect(generate).not.toHaveBeenCalled();
+    const resolved = creationModels(catalog, 'image', base.id, destination, 0, undefined, { ...usage, models: [...usage.models] });
+    expect(attachableReferenceLimit(resolved, destination.scene)).toBe(mode === 'text-only' ? 0 : 1);
+  } finally {
+    resetAccountSummaryCacheForTest();
+    setCachedCloudDisklessMode(false);
   }
 });

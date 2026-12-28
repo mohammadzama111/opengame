@@ -1,4 +1,4 @@
-import { activeSignupGrant, defaultSignupGrantImageModel, signupGrantImageModel, type SignupGrantOffer, type SignupGrantUsage } from '../../../shared/signup-grant';
+import { activeSignupGrant, defaultSignupGrantImageModel, signupGrantImageModel, signupGrantSupportsImage, type SignupGrantOffer, type SignupGrantUsage } from '../../../shared/signup-grant';
 import { capabilitySupportsModel, findCapability, type CapabilityDefinition } from '../../../shared/capability-registry';
 import { requiresImageSignupGrant, isModelRunnableOnProvider, modelReferenceLimit, type Modality, type Model, type ProviderState } from '../../../shared/gateway';
 import { imageFeatures } from '../../../shared/image-features';
@@ -186,7 +186,12 @@ export function creationModels(
   const preferred = pinned ?? (modelId && !featureScene ? undefined : automatic);
   const selected = available.find(model => model.id === preferred?.id);
   const choices = scene ? compatible : available;
-  return { available, selected, choices, compatible, preferred, automatic, accountPrompt };
+  // Funding is a model property even if attaching a reference filtered out its text-only offer.
+  const image = preferred?.provider === 'opendesign' && preferred.source === 'live' && preferred.modality === 'image' ? preferred : undefined;
+  const grantOnly = Boolean(image && (image.imageAccess === 'grant' || (hosted && requiresImageSignupGrant(image, hosted))));
+  const rule = image && signupGrantImageModel(grant, image.modelId);
+  const grantLimit = rule?.imageToImage ? (signupGrantSupportsImage(rule, 1) ? 1 : 0) : grantOnly ? 0 : Infinity;
+  return { available, selected, choices, compatible, preferred, automatic, accountPrompt, grantOnly, grantLimit };
 }
 
 /**
@@ -205,7 +210,7 @@ export function attachableReferenceLimit(
   const featureMax = feature ? imageFeatures[feature].maxReferences : undefined;
   const capMax = scene?.id === 'text-to-video' ? undefined : activeCap?.input.maxReferences;
   const ceiling = Math.min(
-    featureMax ?? Infinity,
+    resolved.grantLimit, featureMax ?? Infinity,
     capMax ?? Infinity,
   );
   if (isFeatureScene(scene)) {

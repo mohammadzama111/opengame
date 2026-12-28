@@ -167,6 +167,14 @@ export function signupImageSizeAllowed(rule: SignupGrantModel, selected: unknown
   return !size || (typeof selected === 'string' && size.allowedValues.some(value => value.toLowerCase() === selected.toLowerCase()));
 }
 
+// Option locks must not depend on whether a draft already has the required reference.
+export function signupImageParameterAllowed(rule: SignupGrantModel, field: string, value: string): boolean {
+  if (field === 'size' || field === 'resolution') return signupImageSizeAllowed(rule, value);
+  if (field === 'quality') return rule.parameters?.quality?.allowedValues.includes(value) ?? true;
+  if (field === 'n' || field === 'num_images') return value === '1';
+  return true;
+}
+
 // Match the billing service's quality and size limits before pinning a job.
 // Never replace a caller's explicit choice with a cheaper setting.
 export function signupImageParameters(
