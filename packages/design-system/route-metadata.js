@@ -13,7 +13,11 @@ const ROUTE_ALIASES = Object.freeze({
   '/studios/tv': '/short-drama',
   '/tv': '/short-drama',
   '/open-tv': '/short-drama',
+  '/mcp': '/mcp-setup',
+  '/settings/mcp': '/mcp-setup',
+  '/account': '/settings/general',
   '/settings': '/settings/general',
+  '/audio': '/sound',
 });
 
 export const studioRouteMetadata = Object.freeze({
@@ -34,8 +38,8 @@ export function resolveStudioRouteKey(pathname) {
   if (studioRouteMetadata[lower]) return lower;
   if (lower.startsWith('/agent/')) return '/agent';
   if (lower.startsWith('/explore/')) return '/explore';
-  if (lower.startsWith('/design/')) return '/design';
-  if (lower.startsWith('/motion/')) return '/motion';
+  if (lower.startsWith('/design/') || lower.startsWith('/studios/design/')) return '/design';
+  if (lower.startsWith('/motion/') || lower.startsWith('/studios/motion/')) return '/motion';
   if (lower.startsWith('/game/') || lower.startsWith('/studios/game/')) return '/game';
   if (lower.startsWith('/short-drama/') || lower.startsWith('/studios/tv/')) return '/short-drama';
   if (lower.startsWith('/cinema/')) return '/cinema';
@@ -44,6 +48,8 @@ export function resolveStudioRouteKey(pathname) {
   if (lower.startsWith('/marketing/') || lower.startsWith('/studios/marketing/')) return '/marketing';
   if (lower.startsWith('/explainer/') || lower.startsWith('/studios/explainer/')) return '/explainer';
   if (lower.startsWith('/3d/') || lower.startsWith('/studios/3d/')) return '/3d';
-  if (lower.startsWith('/settings/')) return '/settings/general';
+  if (lower.startsWith('/assets/')) return '/assets';
+  if (lower.startsWith('/mcp/') || lower.startsWith('/mcp-setup/') || lower.startsWith('/settings/mcp/')) return '/mcp-setup';
+  if (lower.startsWith('/account/') || lower.startsWith('/settings/')) return '/settings/general';
   return '/';
 }

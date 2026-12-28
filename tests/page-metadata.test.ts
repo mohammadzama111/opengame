@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { pageMetadata, renderPageMetadata, socialImage } from '../packages/design-system/metadata.js';
+import { pageMetadata, renderPageMetadata, resolveStudioRouteKey, socialImage } from '../packages/design-system/metadata.js';
 import { designTokens } from '../scripts/design-tokens.ts';
 
 test('generated entry heads contain one complete metadata set before JavaScript runs', async () => {
@@ -60,4 +60,22 @@ test('bookmark assets retain the product symbol and correctly sized PNG fallback
     assert.equal(png.readUInt32BE(16), size);
     assert.equal(png.readUInt32BE(20), size);
   }
+});
+
+test('Studio route metadata resolves MCP, account settings, and nested compat paths', () => {
+  for (const path of ['/mcp', '/studio/mcp', '/studio/mcp/', '/studio/mcp-setup', '/studio/mcp-setup/claude', '/studio/settings/mcp']) {
+    assert.equal(resolveStudioRouteKey(path), '/mcp-setup', path);
+    const meta = pageMetadata('en', true, path);
+    assert.equal(meta.title, 'MCP Setup — Connect Coding Agents | OpenDesign', path);
+    assert.equal(meta.property['og:title'], 'MCP Setup — Connect Coding Agents | OpenDesign', path);
+  }
+  for (const path of ['/account', '/studio/account', '/studio/account/general', '/studio/account/subscription', '/studio/settings/general']) {
+    assert.equal(resolveStudioRouteKey(path), '/settings/general', path);
+    const meta = pageMetadata('en', true, path);
+    assert.equal(meta.title, 'Workspace Settings | OpenDesign', path);
+    assert.equal(meta.property['og:title'], 'Workspace Settings | OpenDesign', path);
+  }
+  assert.equal(resolveStudioRouteKey('/studio/assets/asset-1'), '/assets');
+  assert.equal(resolveStudioRouteKey('/studio/studios/tv'), '/short-drama');
+  assert.equal(resolveStudioRouteKey('/studio/audio'), '/sound');
 });
