@@ -54,7 +54,7 @@ function buildFeishuTokenCacheKey(
   appId: string,
   appSecret: string,
 ): string {
-  const secretHash = createHash('sha256').update(appSecret).digest('hex').slice(0, 16);
+  const secretHash = createHash('sha256').update(appSecret).digest('hex');
   const workspaceId = channel.workspaceId ?? '';
   const ownerId = channel.ownerId ?? '';
   const channelId = channel.id ?? '';

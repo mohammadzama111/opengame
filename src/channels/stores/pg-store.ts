@@ -385,13 +385,23 @@ export function createPgChannelStore(db: Database, cipher: ChannelCredentialCiph
     },
 
     async updatePairingStatus(channelId: string, pairingId: string, status) {
+      const now = new Date();
+      const conditions = [
+        eq(channelPairings.channelId, channelId),
+        eq(channelPairings.id, pairingId),
+      ];
+      if (status === 'approved' || status === 'rejected' || status === 'used') {
+        conditions.push(
+          eq(channelPairings.status, 'pending'),
+          gt(channelPairings.expiresAt, now),
+        );
+      } else if (status === 'expired') {
+        conditions.push(eq(channelPairings.status, 'pending'));
+      }
       const [row] = await db
         .update(channelPairings)
-        .set(asUpdate(channelPairings, { status, updatedAt: new Date() }))
-        .where(and(
-          eq(channelPairings.channelId, channelId),
-          eq(channelPairings.id, pairingId),
-        ))
+        .set(asUpdate(channelPairings, { status, updatedAt: now }))
+        .where(and(...conditions))
         .returning();
       return row ? toPairingRecord(row) : null;
     },

@@ -310,8 +310,10 @@ export async function deliverChannelCallback(
       const channel = await deps.store.getByIdPublic(cb.channelId);
       const originSenderId = extractCallbackOriginSenderId(cb);
       if (!isChannelCallbackAuthorized(channel, originSenderId)) {
-        await deps.turnJobs.markCallbackFailed?.(cb.deliveryId, 'channel_access_revoked', cb.leaseToken);
-        await recordAudit('failed', 'channel_access_revoked');
+        const failed = await deps.turnJobs.markCallbackFailed?.(cb.deliveryId, 'channel_access_revoked', cb.leaseToken);
+        if (failed !== null) {
+          await recordAudit('failed', 'channel_access_revoked');
+        }
         return 'failed';
       }
       const adapter = getChannelAdapter(channel.platform);
@@ -426,8 +428,10 @@ export async function bootstrapChannelsWorkerFromEnv(
   const coordinator = createRedisChannelCoordinator(redis, eventBus, env.CHANNELS_WORKER_INSTANCE_ID || undefined);
   const channelRateLimiter = createRedisChannelRateLimiter(redis);
   const sessionConcurrency = createRedisChannelSessionConcurrency(redis);
+  const callbackMaxAttempts = parsePositiveIntEnv(env.CHANNELS_CALLBACK_MAX_ATTEMPTS, DEFAULT_CALLBACK_MAX_ATTEMPTS);
   const turnJobs = createRedisCloudTurnJobPort(redis, {
     claimLockTtlMs: parsePositiveIntEnv(env.CHANNELS_CALLBACK_LOCK_TTL_MS, 30_000),
+    maxCallbackAttempts: callbackMaxAttempts,
   });
 
   const internalToken = resolveWorkerInternalToken(env);
@@ -519,7 +523,6 @@ export async function bootstrapChannelsWorkerFromEnv(
 
   const callbackWebhookUrl = env.CHANNELS_CALLBACK_WEBHOOK_URL?.trim();
   const callbackPollMs = parsePositiveIntEnv(env.CHANNELS_CALLBACK_POLL_MS, 1_000);
-  const callbackMaxAttempts = parsePositiveIntEnv(env.CHANNELS_CALLBACK_MAX_ATTEMPTS, DEFAULT_CALLBACK_MAX_ATTEMPTS);
   const callbackRetryBaseMs = parsePositiveIntEnv(env.CHANNELS_CALLBACK_RETRY_BASE_MS, DEFAULT_CALLBACK_RETRY_BASE_MS);
   const callbackRetryMaxMs = parsePositiveIntEnv(env.CHANNELS_CALLBACK_RETRY_MAX_MS, DEFAULT_CALLBACK_RETRY_MAX_MS);
   let drainingCallbacks = false;

@@ -105,7 +105,9 @@ export function createRuntimeMutations(deps: RuntimeMutationsDeps) {
           approvalId: input.approvalId,
         });
         toolCalls = [res.toolCall];
-        title = input.action === 'approve' ? 'Approval granted' : 'Approval rejected';
+        title = res.data.ok
+          ? (input.action === 'approve' ? 'Approval granted' : 'Approval rejected')
+          : 'Approval check';
         text = res.data.turnResult?.assistantText
           ? `${res.data.message}\n\n${res.data.turnResult.assistantText}`
           : res.data.message;

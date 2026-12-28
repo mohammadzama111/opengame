@@ -404,7 +404,13 @@ export function createChannelService(deps: ChannelServiceDeps) {
           workspaceId: owner.workspaceId,
         });
       } else if (removedSenders.length > 0 || tightenedFromOpen) {
-        if (removedSenders.length > 0) {
+        if (tightenedFromOpen) {
+          await coordinator.publishSync({
+            channelId: updated.id,
+            action: 'revoke',
+            workspaceId: owner.workspaceId,
+          });
+        } else {
           for (const principal of removedSenders) {
             await coordinator.publishSync({
               channelId: updated.id,
@@ -413,12 +419,6 @@ export function createChannelService(deps: ChannelServiceDeps) {
               principal,
             });
           }
-        } else {
-          await coordinator.publishSync({
-            channelId: updated.id,
-            action: 'revoke',
-            workspaceId: owner.workspaceId,
-          });
         }
         if (updated.enabled) {
           await coordinator.publishSync({
@@ -604,20 +604,56 @@ export function createChannelService(deps: ChannelServiceDeps) {
       }
       const nextStatus = approved ? 'approved' : 'rejected';
       const updatedPairing = await store.updatePairingStatus(id, pairingId, nextStatus);
+      if (!updatedPairing) {
+        const latest = await store.findPairingById(id, pairingId).catch(() => {
+          // fail-open: fall back to conflict response if post-race re-read fails.
+          return null;
+        });
+        const latestExpiresAtMs = latest ? Date.parse(latest.expiresAt) : Number.NaN;
+        if (
+          latest
+          && latest.status === 'pending'
+          && (!Number.isFinite(latestExpiresAtMs) || latestExpiresAtMs <= Date.now())
+        ) {
+          await store.updatePairingStatus(id, pairingId, 'expired').catch(() => {
+            // fail-open: still reject the expired pairing even if status persistence fails.
+          });
+          throw new CloudError(
+            'PAIRING_EXPIRED',
+            'Pairing request has expired.',
+            {
+              status: 410,
+              applied: false,
+              details: { errorCode: 'PAIRING_EXPIRED', pairingId: pairing.id, expiresAt: latest.expiresAt },
+            },
+          );
+        }
+        const latestStatus = latest?.status ?? 'decided';
+        throw new CloudError(
+          'REVISION_CONFLICT',
+          `Pairing request has already been ${latestStatus}.`,
+          {
+            status: 409,
+            applied: false,
+            details: { errorCode: 'PAIRING_ALREADY_DECIDED', pairingId: pairing.id, status: latestStatus },
+          },
+        );
+      }
       let updatedChannel = channel;
       if (approved && pairing.externalSenderId) {
-        const currentCollaborators = channel.config.collaboratorSenders ?? [];
-        const hasExistingOwner = hasBoundChannelOwner(channel.config);
-        const isExistingSenderOwner = isBoundChannelOwner(channel.config, pairing.externalSenderId);
+        const latestChannel = (await store.getByOwner(owner, id)) ?? channel;
+        const currentCollaborators = latestChannel.config.collaboratorSenders ?? [];
+        const hasExistingOwner = hasBoundChannelOwner(latestChannel.config);
+        const isExistingSenderOwner = isBoundChannelOwner(latestChannel.config, pairing.externalSenderId);
         const promoteToOwner = pairing.role === 'owner'
           || (pairing.kind === 'pairing_request' && !hasExistingOwner);
-        const nextAllowed = [...new Set([...channel.config.allowedSenders, pairing.externalSenderId])];
+        const nextAllowed = [...new Set([...latestChannel.config.allowedSenders, pairing.externalSenderId])];
         const nextCollaborators = promoteToOwner || isExistingSenderOwner
           ? currentCollaborators.filter((senderId) => senderId !== pairing.externalSenderId)
           : [...new Set([...currentCollaborators, pairing.externalSenderId])];
         const saved = await store.update(owner, id, {
           config: {
-            ...channel.config,
+            ...latestChannel.config,
             allowedSenders: nextAllowed,
             collaboratorSenders: nextCollaborators,
           },
@@ -629,7 +665,7 @@ export function createChannelService(deps: ChannelServiceDeps) {
       }
       const ownerClaim = await findActiveOwnerClaimCode(updatedChannel);
       return {
-        pairing: updatedPairing ?? { ...pairing, status: nextStatus },
+        pairing: updatedPairing,
         channel: summarizeChannel(updatedChannel, ownerClaim),
       };
     },

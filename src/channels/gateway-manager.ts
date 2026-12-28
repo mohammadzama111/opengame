@@ -82,6 +82,7 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
   const running = new Map<string, RunningEntry>();
   const pendingStarts = new Map<string, PendingStartEntry>();
   const channelGeneration = new Map<string, number>();
+  const latestIntent = new Map<string, 'start' | 'stop'>();
   const inboundWindows = new Map<string, number[]>();
   const activeChats = new Map<string, number>();
   let lastReconcileAt: string | null = null;
@@ -185,7 +186,8 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
 
   const stopEntry = async (channelId: string, releaseLease = true) => {
     // Advance generation immediately so any in-flight startChannel discards its transport on resolve.
-    nextGeneration(channelId);
+    const stopGen = nextGeneration(channelId);
+    latestIntent.set(channelId, 'stop');
     const pending = pendingStarts.get(channelId);
     if (pending) {
       pendingStarts.delete(channelId);
@@ -194,7 +196,9 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
     }
     const entry = running.get(channelId);
     if (!entry) {
-      if (releaseLease) await coordinator.releaseLease(channelId);
+      if (releaseLease && channelGeneration.get(channelId) === stopGen) {
+        await coordinator.releaseLease(channelId);
+      }
       return;
     }
     running.delete(channelId);
@@ -203,7 +207,9 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
     await entry.transport.stop().catch(() => {
       // fail-open: best-effort transport shutdown during entry stop.
     });
-    if (releaseLease) await coordinator.releaseLease(channelId);
+    if (releaseLease && channelGeneration.get(channelId) === stopGen) {
+      await coordinator.releaseLease(channelId);
+    }
   };
 
   const startChannel = async (channel: DecryptedChannel) => {
@@ -219,11 +225,12 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
     }
 
     const gen = nextGeneration(channel.id);
+    latestIntent.set(channel.id, 'start');
     const leased = await coordinator.acquireLease(channel.id, leaseTtlMs);
     if (!leased) return;
 
     if (closed || channelGeneration.get(channel.id) !== gen) {
-      if (channelGeneration.get(channel.id) === gen || (!pendingStarts.has(channel.id) && !running.has(channel.id))) {
+      if (channelGeneration.get(channel.id) === gen || latestIntent.get(channel.id) === 'stop') {
         await coordinator.releaseLease(channel.id);
       }
       return;
@@ -315,8 +322,8 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
         await transport.stop().catch(() => {
           // fail-open: best-effort transport shutdown when start became stale in flight.
         });
-        // Only release the lease if no newer generation is active or pending.
-        if (channelGeneration.get(channel.id) === gen || (!pendingStarts.has(channel.id) && !running.has(channel.id))) {
+        // Only release the lease if no newer start generation has taken over.
+        if (channelGeneration.get(channel.id) === gen || latestIntent.get(channel.id) === 'stop') {
           await coordinator.releaseLease(channel.id);
         }
         return;
@@ -396,12 +403,12 @@ export function createChannelGatewayManager(deps: ChannelGatewayManagerDeps) {
         if (msg.action === 'stop') {
           void stopEntry(msg.channelId, true);
         } else if (msg.action === 'revoke') {
-          // Revoke is deliberately stronger than reload: immediately abort in-flight turns, flush caches/grants, and stop transport.
           router.abortChannelTurns?.(msg.channelId, { workspaceId: msg.workspaceId, principal: msg.principal });
           void Promise.resolve(deps.onRevoke?.(msg)).catch(() => {
             // fail-open: revoke hook failure must not block transport shutdown.
           });
-          if (msg.channelId !== '*') {
+          // Principal-scoped revokes abort only that principal's active turns so the channel stays connected.
+          if (msg.channelId !== '*' && !msg.principal) {
             void stopEntry(msg.channelId, true);
           }
         } else {

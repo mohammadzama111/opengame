@@ -80,6 +80,7 @@ export type CloudTurnJobPortOptions = {
   claimLockTtlMs?: number;
   jobLeaseTtlMs?: number;
   maxJobAttempts?: number;
+  maxCallbackAttempts?: number;
 };
 
 export interface CloudTurnJobPort {
@@ -200,6 +201,7 @@ export function createInMemoryCloudTurnJobPort(
   const claimLockTtlMs = Math.max(10, options?.claimLockTtlMs ?? 30_000);
   const jobLeaseTtlMs = Math.max(10, options?.jobLeaseTtlMs ?? DEFAULT_JOB_LEASE_TTL_MS);
   const maxJobAttempts = Math.max(1, options?.maxJobAttempts ?? DEFAULT_JOB_MAX_ATTEMPTS);
+  const maxCallbackAttempts = Math.max(1, options?.maxCallbackAttempts ?? DEFAULT_CALLBACK_MAX_ATTEMPTS);
 
   const jobs = new Map<string, CloudTurnJob>();
   const jobQueue: string[] = [];
@@ -294,10 +296,9 @@ export function createInMemoryCloudTurnJobPort(
     },
     async heartbeat(id) {
       const job = jobs.get(id);
-      if (!job || job.status === 'cancelled' || job.status === 'completed' || job.status === 'failed') return false;
+      if (!job || job.status !== 'running') return false;
       const nowMs = Date.now();
       const leaseExpMs = nowMs + jobLeaseTtlMs;
-      job.status = 'running';
       job.lastHeartbeatAt = new Date(nowMs).toISOString();
       job.leaseExpiresAt = new Date(leaseExpMs).toISOString();
       processingLeases.set(id, leaseExpMs);
@@ -377,7 +378,7 @@ export function createInMemoryCloudTurnJobPort(
         ...(input.originSenderId ? { originSenderId: input.originSenderId } : {}),
         status: 'pending',
         attempts: 0,
-        maxAttempts: DEFAULT_CALLBACK_MAX_ATTEMPTS,
+        maxAttempts: maxCallbackAttempts,
         payload: encodedPayload,
         updatedAt: new Date().toISOString(),
       };
@@ -394,6 +395,17 @@ export function createInMemoryCloudTurnJobPort(
         const leaseExpMs = rec.leaseExpiresAt ? Date.parse(rec.leaseExpiresAt) : Date.parse(rec.updatedAt) + claimLockTtlMs;
         const isStaleDelivering = rec.status === 'delivering' && leaseExpMs <= now;
         if (isPendingDue || isStaleDelivering) {
+          const maxAttempts = Math.max(1, rec.maxAttempts ?? maxCallbackAttempts);
+          if (rec.attempts >= maxAttempts) {
+            rec.status = 'failed';
+            rec.error = 'callback_lease_attempts_exhausted';
+            rec.payload = undefined;
+            delete rec.nextAttemptAt;
+            delete rec.leaseToken;
+            delete rec.leaseExpiresAt;
+            rec.updatedAt = new Date(now).toISOString();
+            continue;
+          }
           rec.status = 'delivering';
           rec.attempts += 1;
           rec.leaseToken = randomUUID();
@@ -604,11 +616,10 @@ if redis.call("EXISTS", KEYS[1]) == 0 then
   return 0
 end
 local status = redis.call("HGET", KEYS[1], "status")
-if status == "cancelled" or status == "completed" or status == "failed" then
+if status ~= "running" then
   return 0
 end
 redis.call("HSET", KEYS[1],
-  "status", "running",
   "lastHeartbeatAt", ARGV[2],
   "leaseExpiresAt", ARGV[4]
 )
@@ -716,6 +727,20 @@ elseif status == "delivering" then
   eligible = leaseExp <= nowMs
 end
 if not eligible then
+  return nil
+end
+local attempts = tonumber(redis.call("HGET", KEYS[1], "attempts") or "0") or 0
+local storedMax = tonumber(redis.call("HGET", KEYS[1], "maxAttempts") or "")
+local maxAttempts = math.max(1, storedMax or tonumber(ARGV[7]) or 5)
+if attempts >= maxAttempts then
+  redis.call("HDEL", KEYS[1], "payload", "nextAttemptAtMs", "leaseToken", "leaseExpiresAtMs")
+  redis.call("HSET", KEYS[1],
+    "status", "failed",
+    "error", "callback_lease_attempts_exhausted",
+    "updatedAt", ARGV[3]
+  )
+  redis.call("EXPIRE", KEYS[1], tonumber(ARGV[6]))
+  redis.call("ZREM", KEYS[2], ARGV[1])
   return nil
 end
 local leaseExpMs = nowMs + tonumber(ARGV[4])
@@ -909,6 +934,7 @@ export function createRedisCloudTurnJobPort(
   const claimLockTtlMs = Math.max(250, options?.claimLockTtlMs ?? 30_000);
   const jobLeaseTtlMs = Math.max(250, options?.jobLeaseTtlMs ?? DEFAULT_JOB_LEASE_TTL_MS);
   const maxJobAttempts = Math.max(1, options?.maxJobAttempts ?? DEFAULT_JOB_MAX_ATTEMPTS);
+  const maxCallbackAttempts = Math.max(1, options?.maxCallbackAttempts ?? DEFAULT_CALLBACK_MAX_ATTEMPTS);
 
   const readJob = async (id: string): Promise<CloudTurnJob | null> => {
     const raw = await redis.hgetall(`${JOB_PREFIX}${id}`);
@@ -1089,7 +1115,7 @@ export function createRedisCloudTurnJobPort(
         input.jobId,
         input.channelId,
         input.originSenderId ?? '',
-        String(DEFAULT_CALLBACK_MAX_ATTEMPTS),
+        String(maxCallbackAttempts),
         String(nowMs),
         new Date(nowMs).toISOString(),
         JSON.stringify(encodedPayload),
@@ -1123,6 +1149,7 @@ export function createRedisCloudTurnJobPort(
           String(claimLockTtlMs),
           leaseToken,
           String(CALLBACK_RECEIPT_TTL_SEC),
+          String(maxCallbackAttempts),
         );
         const rec = parseCallbackHash(raw);
         if (!rec) continue;

@@ -197,7 +197,13 @@ export function watchAsyncTurnJob(
 
 export async function submitAndAwaitTurnJob<T>(
   turnJobs: CloudTurnJobPort,
-  input: { idempotencyKey: string; workspaceId: string; channelId: string; payload: TurnJobPayload },
+  input: {
+    idempotencyKey: string;
+    workspaceId: string;
+    channelId: string;
+    originSenderId?: string;
+    payload: TurnJobPayload;
+  },
   timeoutMs = SYNC_JOB_TIMEOUT_MS,
 ): Promise<T> {
   const job = await turnJobs.submit(input);

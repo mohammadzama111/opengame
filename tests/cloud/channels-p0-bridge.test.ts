@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Redis } from 'ioredis';
 import { uuidForRequest } from '../../gateway/request-uuid.ts';
 import { normalizeChannelConfig, type ChannelPairingRecord } from '../../shared/channels.ts';
+import { getChannelAdapter } from '../../src/channels/adapters/index.ts';
 import { createCloudChannelBridgeMethods } from '../../src/channels/cloud-bridge-turn.ts';
 import {
   createTurnJobConsumerHandler,
@@ -10,8 +13,11 @@ import {
   runWithChannelInboundContext,
 } from '../../src/channels/cloud-turn-job-bridge.ts';
 import { requiredActionForJob } from '../../src/channels/cloud-turn-job-types.ts';
+import { ChannelCredentialCipher } from '../../src/channels/crypto.ts';
 import { buildChannelErrorOutbound } from '../../src/channels/error-presenter.ts';
+import { createChannelGatewayManager } from '../../src/channels/gateway-manager.ts';
 import { createChannelService } from '../../src/channels/service.ts';
+import { createPgChannelStore } from '../../src/channels/stores/pg-store.ts';
 import { createLocalChannelCoordinator } from '../../src/channels/stores/redis-coord.ts';
 import {
   CALLBACK_RECEIPT_TTL_SEC,
@@ -21,13 +27,17 @@ import {
   TURN_JOB_REDIS_KEYS,
 } from '../../src/channels/turn-job-port.ts';
 import type {
+  ActiveChannelTransport,
+  ChannelCoordinatorPort,
   ChannelOwner,
   ChannelSyncMessage,
   DecryptedChannel,
   OutboundChannelMessage,
 } from '../../src/channels/types.ts';
 import { CloudError, isCloudError } from '../../src/contracts/errors.ts';
+import { createChannelsAndOdiWiring } from '../../src/entrypoints/channels-odi-wiring.ts';
 import { deliverChannelCallback } from '../../src/entrypoints/worker-channels.ts';
+import { createRuntimeMutations } from '../../src/personal-agent/runtime-mutations.ts';
 
 type FakeRedisInspection = {
   redis: Redis;
@@ -248,9 +258,7 @@ function createFakeTurnJobRedis(): FakeRedisInspection {
         const [jobId, nowIso, leaseScoreRaw, leaseExpIso, ttlRaw] = argv;
         const h = getHash(jobKey);
         if (!h) return 0;
-        const st = h.get('status');
-        if (st === 'cancelled' || st === 'completed' || st === 'failed') return 0;
-        h.set('status', 'running');
+        if (h.get('status') !== 'running') return 0;
         h.set('lastHeartbeatAt', nowIso!);
         h.set('leaseExpiresAt', leaseExpIso!);
         expireHash(jobKey, Number(ttlRaw));
@@ -318,7 +326,7 @@ function createFakeTurnJobRedis(): FakeRedisInspection {
 
       if (script.includes('-- CB_CLAIM_LUA')) {
         const [itemKey, dueKey] = keys as [string, string];
-        const [deliveryId, nowMsRaw, nowIso, lockTtlRaw, leaseToken, ttlRaw] = argv;
+        const [deliveryId, nowMsRaw, nowIso, lockTtlRaw, leaseToken, ttlRaw, defaultMaxRaw] = argv;
         const h = getHash(itemKey);
         if (!h) {
           zremSet(dueKey, deliveryId!);
@@ -337,8 +345,26 @@ function createFakeTurnJobRedis(): FakeRedisInspection {
           eligible = Number(h.get('leaseExpiresAtMs') ?? '0') <= nowMs;
         }
         if (!eligible) return null;
+        const attempts = Number(h.get('attempts') ?? '0') || 0;
+        const storedMax = Number(h.get('maxAttempts') ?? '');
+        const maxAttempts = Math.max(
+          1,
+          Number.isFinite(storedMax) && storedMax > 0 ? storedMax : (Number(defaultMaxRaw) || 5),
+        );
+        if (attempts >= maxAttempts) {
+          h.delete('payload');
+          h.delete('nextAttemptAtMs');
+          h.delete('leaseToken');
+          h.delete('leaseExpiresAtMs');
+          h.set('status', 'failed');
+          h.set('error', 'callback_lease_attempts_exhausted');
+          h.set('updatedAt', nowIso!);
+          expireHash(itemKey, Number(ttlRaw));
+          zremSet(dueKey, deliveryId!);
+          return null;
+        }
         const leaseExpMs = nowMs + Number(lockTtlRaw);
-        h.set('attempts', String(Number(h.get('attempts') ?? '0') + 1));
+        h.set('attempts', String(attempts + 1));
         h.delete('nextAttemptAtMs');
         h.set('status', 'delivering');
         h.set('leaseToken', leaseToken!);
@@ -1670,6 +1696,12 @@ test('B6: service.decidePairing rejects rejected, approved, used, and expired pa
       updatePairingStatus: async (_chId: string, pairingId: string, status: ChannelPairingRecord['status']) => {
         const rec = pairings.get(pairingId);
         if (!rec) return null;
+        if ((status === 'approved' || status === 'rejected' || status === 'used') && (rec.status !== 'pending' || Date.parse(rec.expiresAt) <= Date.now())) {
+          return null;
+        }
+        if (status === 'expired' && rec.status !== 'pending') {
+          return null;
+        }
         const updated = { ...rec, status };
         pairings.set(pairingId, updated);
         return updated;
@@ -1715,4 +1747,862 @@ test('B6: service.decidePairing rejects rejected, approved, used, and expired pa
     () => service.decidePairing(owner, channel.id, 'p-valid', true),
     (err: unknown) => isCloudError(err) && err.status === 409,
   );
+});
+
+// =========================================================================
+// P0 #1: Keep job lease alive via interval heartbeats during blocking Pilot calls
+// =========================================================================
+test('P0 #1: run_turn and blocking approval/session jobs renew job leases while Pilot calls are in flight and stop after completion', async () => {
+  const basePort = createInMemoryCloudTurnJobPort({ jobLeaseTtlMs: 60_000 });
+  const heartbeatTimestamps = new Map<string, number[]>();
+  const port: typeof basePort = {
+    ...basePort,
+    async heartbeat(id: string) {
+      const list = heartbeatTimestamps.get(id) ?? [];
+      list.push(Date.now());
+      heartbeatTimestamps.set(id, list);
+      return basePort.heartbeat(id);
+    },
+  };
+
+  let runTurnResolvedAt = 0;
+  let approvalResolvedAt = 0;
+  let paCreateResolvedAt = 0;
+  let paSendResolvedAt = 0;
+  let paApproveResolvedAt = 0;
+
+  const handler = createTurnJobConsumerHandler({
+    turnJobs: port,
+    heartbeatIntervalMs: 20,
+    routerDeps: {
+      store: { upsertSession: async () => ({}) as never } as never,
+      coordinator: createLocalChannelCoordinator(),
+      runner: {} as never,
+      publicOrigin: 'https://cloud.example.test',
+    },
+    runner: {
+      runTurn: async () => {
+        await new Promise((r) => setTimeout(r, 75));
+        runTurnResolvedAt = Date.now();
+        return { chatId: 'chat-hb-direct', state: 'idle', assistantText: 'Done', artifacts: [], approvals: [] };
+      },
+      stopTurn: async () => {},
+      answerApproval: async () => {
+        await new Promise((r) => setTimeout(r, 65));
+        approvalResolvedAt = Date.now();
+        return { chatId: 'chat-hb-appr', state: 'idle', assistantText: 'Approved', artifacts: [], approvals: [] };
+      },
+      getChat: async () => null,
+    },
+    sessions: {
+      listSessions: async () => [],
+      inspectSession: async () => null,
+      searchSessions: async () => [],
+      createAndRunSession: async () => {
+        await new Promise((r) => setTimeout(r, 65));
+        paCreateResolvedAt = Date.now();
+        return { chatId: 'chat-hb-pa-create', state: 'idle', assistantText: 'Created', artifacts: [], approvals: [] };
+      },
+      sendToSession: async () => {
+        await new Promise((r) => setTimeout(r, 65));
+        paSendResolvedAt = Date.now();
+        return { chatId: 'chat-hb-pa-send', state: 'idle', assistantText: 'Sent', artifacts: [], approvals: [] };
+      },
+      stopSession: async () => {},
+      answerSessionApproval: async () => {
+        await new Promise((r) => setTimeout(r, 65));
+        paApproveResolvedAt = Date.now();
+        return { chatId: 'chat-hb-pa-appr', state: 'idle', assistantText: 'PA Approved', artifacts: [], approvals: [] };
+      },
+      renameSession: async () => true,
+    },
+  });
+
+  const owner: ChannelOwner = { workspaceId: 'ws-hb', ownerId: 'owner-hb' };
+
+  // 1. Slow blocking runner.runTurn must receive multiple heartbeats BEFORE resolving
+  const directJob = await port.submit({
+    idempotencyKey: 'hb-direct-1',
+    workspaceId: owner.workspaceId,
+    channelId: 'ch-hb',
+    payload: {
+      kind: 'run_turn',
+      owner,
+      input: {
+        channelId: 'ch-hb',
+        title: 'Slow direct turn',
+        text: 'Build a game',
+        requestId: 'hb-direct-1',
+      },
+    },
+  });
+  await handler((await port.claimNextJob!())!);
+  const directHbsBeforeResolve = (heartbeatTimestamps.get(directJob.id) ?? []).filter((ts) => ts <= runTurnResolvedAt);
+  assert.ok(
+    directHbsBeforeResolve.length >= 2,
+    `Expected >= 2 heartbeats before runner.runTurn resolved, got ${directHbsBeforeResolve.length}`,
+  );
+  const directCountAtEnd = (heartbeatTimestamps.get(directJob.id) ?? []).length;
+  await new Promise((r) => setTimeout(r, 55));
+  assert.equal(
+    (heartbeatTimestamps.get(directJob.id) ?? []).length,
+    directCountAtEnd,
+    'Heartbeat interval must be cleared once run_turn completes',
+  );
+
+  // 2. Blocking answer_approval, pa_create_and_run, pa_send_to_session, and pa_answer_approval also keep leases alive
+  const blockingJobs: Array<{ key: string; payload: unknown; resolvedAt: () => number }> = [
+    {
+      key: 'hb-answer-approval',
+      payload: { kind: 'answer_approval', owner, chatId: 'chat-hb-appr', approvalId: 'a1', approved: true },
+      resolvedAt: () => approvalResolvedAt,
+    },
+    {
+      key: 'hb-pa-create',
+      payload: { kind: 'pa_create_and_run', owner, input: { title: 't', text: 'x', requestId: 'r1' } },
+      resolvedAt: () => paCreateResolvedAt,
+    },
+    {
+      key: 'hb-pa-send',
+      payload: { kind: 'pa_send_to_session', owner, input: { chatId: 'c1', text: 'x', requestId: 'r2' } },
+      resolvedAt: () => paSendResolvedAt,
+    },
+    {
+      key: 'hb-pa-appr',
+      payload: { kind: 'pa_answer_approval', owner, chatId: 'c1', approvalId: 'a2', accepted: true },
+      resolvedAt: () => paApproveResolvedAt,
+    },
+  ];
+
+  for (const spec of blockingJobs) {
+    const submitted = await port.submit({
+      idempotencyKey: spec.key,
+      workspaceId: owner.workspaceId,
+      channelId: 'odi',
+      payload: spec.payload,
+    });
+    await handler((await port.claimNextJob!())!);
+    const hits = (heartbeatTimestamps.get(submitted.id) ?? []).filter((ts) => ts <= spec.resolvedAt());
+    assert.ok(hits.length >= 2, `Expected >= 2 heartbeats during ${spec.key}, got ${hits.length}`);
+  }
+});
+
+// =========================================================================
+// P0 #2: pa_start_async awaited inline + isClosing wired through channels-odi-wiring
+// =========================================================================
+test('P0 #2: pa_start_async is awaited inline inside consumer activeJobs so stop() waits for graceful requeue on shutdown', async () => {
+  const basePort = createInMemoryCloudTurnJobPort();
+  let requeueFinished = false;
+  let requeueStarted = false;
+  const port: typeof basePort = {
+    ...basePort,
+    async requeueJob(id, opts) {
+      requeueStarted = true;
+      await new Promise((r) => setTimeout(r, 40));
+      const res = await basePort.requeueJob!(id, opts);
+      requeueFinished = true;
+      return res;
+    },
+  };
+
+  let closing = false;
+  let enteredWait = false;
+  const job = await port.submit({
+    idempotencyKey: 'pa:async:p0-2-inline',
+    workspaceId: 'ws-p0-2',
+    channelId: 'ch-p0-2',
+    payload: {
+      kind: 'pa_start_async',
+      owner: { workspaceId: 'ws-p0-2', ownerId: 'owner-p0-2' },
+      input: {
+        title: 'Long async Odi',
+        text: 'Build a level',
+        requestId: 'p0-2-inline',
+        channelId: 'ch-p0-2',
+      },
+    },
+  });
+
+  const consumer = port.startConsumer!(
+    createTurnJobConsumerHandler({
+      turnJobs: port,
+      isClosing: () => closing,
+      asyncPollIntervalMs: 10,
+      routerDeps: {
+        store: { upsertSession: async () => ({}) as never } as never,
+        coordinator: createLocalChannelCoordinator(),
+        runner: {} as never,
+        publicOrigin: 'https://cloud.example.test',
+      },
+      runner: {
+        runTurn: async () => { throw new Error('unused'); },
+        stopTurn: async () => {},
+        answerApproval: async () => { throw new Error('unused'); },
+        getChat: async (_o, chatId) => {
+          enteredWait = true;
+          return { chatId, state: 'running', assistantText: '', artifacts: [], approvals: [] };
+        },
+      },
+      sessions: {
+        listSessions: async () => [],
+        inspectSession: async () => null,
+        searchSessions: async () => [],
+        createAndRunSession: async () => ({
+          chatId: 'pilot-inline-1',
+          state: 'running',
+          assistantText: '',
+          artifacts: [],
+          approvals: [],
+        }),
+        sendToSession: async () => { throw new Error('unused'); },
+        stopSession: async () => {},
+        answerSessionApproval: async () => { throw new Error('unused'); },
+        renameSession: async () => true,
+      },
+    }),
+    { pollIntervalMs: 10, concurrency: 1 },
+  );
+
+  for (let i = 0; i < 40 && !enteredWait; i += 1) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(enteredWait, true, 'Expected pa_start_async to enter waitForTerminalTurn');
+
+  // Trigger shutdown: consumer.stop() MUST wait until requeueJob finishes before resolving!
+  closing = true;
+  await consumer.stop();
+  assert.equal(requeueStarted, true);
+  assert.equal(requeueFinished, true, 'consumer.stop() must await inline pa_start_async requeueJob before resolving');
+  const requeued = await basePort.getJob!(job.id);
+  assert.equal(requeued?.status, 'queued');
+  assert.equal((requeued?.payload as { resumeChatId?: string } | undefined)?.resumeChatId, 'pilot-inline-1');
+
+  // Also verify createChannelsAndOdiWiring wires isShuttingDown and close() into turnJobConsumer
+  const wiringPort = createInMemoryCloudTurnJobPort();
+  let shuttingDown = false;
+  let wiringEnteredPoll = false;
+  const wiring = createChannelsAndOdiWiring({
+    deps: {
+      channelTurnJobPort: wiringPort,
+      channelTurnJobPollMs: 10,
+      channelStore: {
+        upsertSession: async () => ({}) as never,
+        getByIdPublic: async () => null,
+      } as never,
+      channelCoordinator: createLocalChannelCoordinator(),
+      channelRunner: {
+        runTurn: async () => ({ chatId: 'pilot-wiring-1', state: 'running', assistantText: '', artifacts: [], approvals: [] }),
+        stopTurn: async () => {},
+        answerApproval: async () => { throw new Error('unused'); },
+        getChat: async (_o, chatId) => {
+          wiringEnteredPoll = true;
+          return { chatId, state: 'running', assistantText: '', artifacts: [], approvals: [] };
+        },
+      },
+      personalAgentStore: {} as never,
+      personalAgentBrain: {} as never,
+    },
+    config: {
+      AUTH_MODE: 'dev',
+      ALLOW_INSECURE_DEV_AUTH: true,
+      NODE_ENV: 'test',
+      CHANNEL_CREDENTIAL_ENCRYPTION_KEY: 'v1:' + 'k'.repeat(32),
+    },
+    db: {} as never,
+    eventBus: {},
+    defaultFetch: fetch,
+    cloudBridgeEnabled: false,
+    loadBridge: async () => { throw new Error('unused'); },
+    authStore: { findMembership: async () => ({ role: 'owner' } as never) },
+    assets: { openAssetVersionFile: async () => { throw new Error('unused'); } },
+    publishApprovals: {} as never,
+    appOrigin: 'https://cloud.example.test',
+    isShuttingDown: () => shuttingDown,
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  });
+
+  const wiringJob = await wiringPort.submit({
+    idempotencyKey: 'wiring-shutdown-job',
+    workspaceId: 'ws-wiring',
+    channelId: 'odi',
+    payload: {
+      kind: 'run_turn',
+      owner: { workspaceId: 'ws-wiring', ownerId: 'owner-wiring' },
+      input: { channelId: 'odi', title: 'Wiring', text: 'Work', requestId: 'wiring-shutdown-job' },
+    },
+  });
+  for (let i = 0; i < 40 && !wiringEnteredPoll; i += 1) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(wiringEnteredPoll, true);
+  shuttingDown = true;
+  await wiring.close();
+  const afterWiringClose = await wiringPort.getJob!(wiringJob.id);
+  assert.equal(afterWiringClose?.status, 'queued', 'channels-odi-wiring close() must trigger isClosing and requeue active turn');
+  assert.equal((afterWiringClose?.payload as { resumeChatId?: string } | undefined)?.resumeChatId, 'pilot-wiring-1');
+});
+
+// =========================================================================
+// P1 #4: Cap attempts >= maxAttempts on stale delivering callback reclaims
+// =========================================================================
+test('P1 #4: CB_CLAIM_LUA and in-memory port fail exhausted stale delivering callbacks at maxAttempts instead of looping forever', async () => {
+  // 1. Redis port (CB_CLAIM_LUA)
+  const fake = createFakeTurnJobRedis();
+  const redisPort = createRedisCloudTurnJobPort(fake.redis, { claimLockTtlMs: 250, maxCallbackAttempts: 2 });
+  await redisPort.enqueueCallback!({
+    deliveryId: 'cb-poison-redis',
+    jobId: 'job-poison-1',
+    channelId: 'ch-poison-1',
+    payload: { text: 'poison media payload' },
+  });
+
+  const itemKey = `${TURN_JOB_REDIS_KEYS.CB_ITEM_PREFIX}cb-poison-redis`;
+  // Attempt 1 -> worker crashes before finalizing
+  const [c1] = await redisPort.claimPendingCallbacks!(5);
+  assert.equal(c1?.attempts, 1);
+  fake.hashes.get(itemKey)!.fields.set('leaseExpiresAtMs', String(Date.now() - 10));
+  fake.zsets.get(TURN_JOB_REDIS_KEYS.CB_DUE_KEY)!.set('cb-poison-redis', Date.now() - 10);
+
+  // Attempt 2 (reaches maxAttempts=2) -> worker crashes again
+  const [c2] = await redisPort.claimPendingCallbacks!(5);
+  assert.equal(c2?.attempts, 2);
+  fake.hashes.get(itemKey)!.fields.set('leaseExpiresAtMs', String(Date.now() - 10));
+  fake.zsets.get(TURN_JOB_REDIS_KEYS.CB_DUE_KEY)!.set('cb-poison-redis', Date.now() - 10);
+
+  // Next claim must transition to terminal failed, strip payload/lease fields, EXPIRE 86400, ZREM, and return []
+  const c3 = await redisPort.claimPendingCallbacks!(5);
+  assert.deepEqual(c3, []);
+  const failedRedis = await redisPort.getCallback!('cb-poison-redis');
+  assert.equal(failedRedis?.status, 'failed');
+  assert.equal(failedRedis?.error, 'callback_lease_attempts_exhausted');
+  assert.equal(failedRedis?.payload, undefined);
+  assert.equal(failedRedis?.leaseToken, undefined);
+  assert.equal(failedRedis?.leaseExpiresAt, undefined);
+  assert.equal(failedRedis?.nextAttemptAt, undefined);
+  assert.equal(fake.hashes.get(itemKey)?.fields.has('payload'), false);
+  assert.equal(fake.hashes.get(itemKey)?.lastTtlSec, CALLBACK_RECEIPT_TTL_SEC);
+  assert.equal(fake.zsets.get(TURN_JOB_REDIS_KEYS.CB_DUE_KEY)?.has('cb-poison-redis'), false);
+
+  // 2. In-memory port parity
+  const memPort = createInMemoryCloudTurnJobPort({ claimLockTtlMs: 20, maxCallbackAttempts: 2 });
+  await memPort.enqueueCallback!({
+    deliveryId: 'cb-poison-mem',
+    jobId: 'job-poison-2',
+    channelId: 'ch-poison-2',
+    payload: { text: 'poison mem payload' },
+  });
+  const [m1] = await memPort.claimPendingCallbacks!(5);
+  assert.equal(m1?.attempts, 1);
+  await new Promise((r) => setTimeout(r, 30));
+  const [m2] = await memPort.claimPendingCallbacks!(5);
+  assert.equal(m2?.attempts, 2);
+  await new Promise((r) => setTimeout(r, 30));
+  const m3 = await memPort.claimPendingCallbacks!(5);
+  assert.deepEqual(m3, []);
+  const failedMem = await memPort.getCallback!('cb-poison-mem');
+  assert.equal(failedMem?.status, 'failed');
+  assert.equal(failedMem?.error, 'callback_lease_attempts_exhausted');
+  assert.equal(failedMem?.payload, undefined);
+  assert.equal(failedMem?.leaseToken, undefined);
+  assert.equal(failedMem?.leaseExpiresAt, undefined);
+});
+
+// =========================================================================
+// P1 #5: tightenedFromOpen wildcard revoke + gateway-manager lease race guard
+// =========================================================================
+test('P1 #5: service.update emits wildcard revoke on tightenedFromOpen even with removedSenders, and gateway-manager protects leases across principal revoke & reload races', async () => {
+  // 1. service.update: tightenedFromOpen + removedSenders -> wildcard revoke (no principal) + reload
+  const syncCoordinator = createLocalChannelCoordinator();
+  const syncEvents: ChannelSyncMessage[] = [];
+  await syncCoordinator.subscribeSync((msg) => syncEvents.push(msg));
+
+  let openChannel = makeTestChannel({
+    id: 'ch-open-tighten',
+    enabled: true,
+    config: normalizeChannelConfig('feishu', {
+      domain: 'feishu',
+      accessPolicy: 'open',
+      allowedSenders: ['ou_old_1', 'ou_keep_1'],
+    }),
+  });
+  const owner: ChannelOwner = { workspaceId: openChannel.workspaceId, ownerId: openChannel.ownerId };
+  const service = createChannelService({
+    store: {
+      getByOwner: async () => openChannel,
+      update: async (_o: ChannelOwner, _id: string, patch: Partial<DecryptedChannel>) => {
+        openChannel = { ...openChannel, ...patch, config: patch.config ?? openChannel.config };
+        return openChannel;
+      },
+      listPairings: async () => [],
+    } as never,
+    coordinator: syncCoordinator,
+    router: {
+      handleInbound: async () => ({ handled: false, replies: [] }),
+      handleConcurrencyLimited: async () => {},
+      abortChannelTurns: () => 0,
+    },
+    publicOrigin: 'https://cloud.example.test',
+  });
+
+  await service.update(owner, openChannel.id, {
+    config: { accessPolicy: 'allowlist', allowedSenders: ['ou_keep_1'] },
+  });
+  assert.deepEqual(syncEvents, [
+    { channelId: openChannel.id, action: 'revoke', workspaceId: owner.workspaceId },
+    { channelId: openChannel.id, action: 'reload', workspaceId: owner.workspaceId },
+  ]);
+
+  // 2. gateway-manager: principal-scoped revoke does NOT stop transport; late wildcard stopEntry does NOT release newer reload lease
+  const gmChannel = makeTestChannel({ id: 'ch-gm-race', enabled: true });
+  const listeners: Array<(msg: ChannelSyncMessage) => void> = [];
+  let leaseHeld = false;
+  let leaseAcquireCount = 0;
+  let leaseReleaseCount = 0;
+  const gmCoordinator: ChannelCoordinatorPort = {
+    instanceId: 'worker-gm-race',
+    async acquireLease() {
+      if (leaseHeld) return false;
+      leaseHeld = true;
+      leaseAcquireCount += 1;
+      return true;
+    },
+    async renewLease() {
+      return leaseHeld;
+    },
+    async releaseLease() {
+      leaseHeld = false;
+      leaseReleaseCount += 1;
+    },
+    async claimEventDedup() {
+      return true;
+    },
+    async publishSync(msg) {
+      for (const fn of listeners) fn(msg);
+    },
+    async subscribeSync(handler) {
+      listeners.push(handler);
+      return async () => {};
+    },
+  };
+
+  const adapter = getChannelAdapter('feishu');
+  const origStart = adapter.startTransport;
+  const firstStopGate: { release?: () => void } = {};
+  let transportStarts = 0;
+  let transportStops = 0;
+  const abortCalls: Array<{ channelId: string; principal?: string }> = [];
+
+  adapter.startTransport = async (): Promise<ActiveChannelTransport> => {
+    transportStarts += 1;
+    const idx = transportStarts;
+    return {
+      stop: async () => {
+        transportStops += 1;
+        if (idx === 1) {
+          await new Promise<void>((resolve) => {
+            firstStopGate.release = resolve;
+          });
+        }
+      },
+    };
+  };
+
+  const gm = createChannelGatewayManager({
+    store: {
+      listEnabledPersistent: async () => [gmChannel],
+      getByIdPublic: async () => gmChannel,
+      updateRuntimeState: async () => {},
+    } as never,
+    coordinator: gmCoordinator,
+    router: {
+      handleInbound: async () => ({ handled: true, replies: [] }),
+      handleConcurrencyLimited: async () => {},
+      abortChannelTurns: (channelId, filter) => {
+        abortCalls.push({ channelId, principal: filter?.principal });
+        return 1;
+      },
+    },
+    reconcileIntervalMs: 60_000,
+  });
+
+  try {
+    await gm.start();
+    assert.equal(gm.activeCount(), 1);
+    assert.equal(leaseHeld, true);
+    assert.equal(transportStarts, 1);
+
+    // 2a. Principal-scoped revoke aborts only that principal's turns and leaves transport + lease untouched
+    await gmCoordinator.publishSync({
+      channelId: gmChannel.id,
+      action: 'revoke',
+      workspaceId: gmChannel.workspaceId,
+      principal: 'ou_removed',
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(abortCalls, [{ channelId: gmChannel.id, principal: 'ou_removed' }]);
+    assert.equal(transportStops, 0, 'Principal-scoped revoke must NOT stop the channel transport');
+    assert.equal(gm.activeCount(), 1);
+    assert.equal(leaseHeld, true);
+
+    // 2b. Channel-wide wildcard revoke (slow transport.stop()) followed immediately by reload ->
+    //     reload acquires a fresh lease; when slow transport #1 finishes stopping, it MUST NOT drop reload's lease!
+    await gmCoordinator.publishSync({
+      channelId: gmChannel.id,
+      action: 'revoke',
+      workspaceId: gmChannel.workspaceId,
+    });
+    await gmCoordinator.publishSync({
+      channelId: gmChannel.id,
+      action: 'reload',
+      workspaceId: gmChannel.workspaceId,
+    });
+
+    for (let i = 0; i < 40 && transportStarts < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(transportStarts, 2, 'Reload should have started transport #2');
+    assert.equal(gm.activeCount(), 1);
+    assert.equal(leaseHeld, true);
+    const releasesBeforeLateStop = leaseReleaseCount;
+
+    // Now let transport #1's slow stop() finish
+    assert.ok(firstStopGate.release, 'Transport #1 stop should have been invoked');
+    firstStopGate.release();
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(leaseHeld, true, 'Late stopEntry must NOT release a lease owned by a newer reload generation');
+    assert.equal(leaseReleaseCount, releasesBeforeLateStop, 'Late stopEntry must not call releaseLease');
+    assert.equal(leaseAcquireCount, 2);
+  } finally {
+    firstStopGate.release?.();
+    await gm.close();
+    adapter.startTransport = origStart;
+  }
+});
+
+// =========================================================================
+// P1 #6: Atomic decidePairing transition prevents concurrent double-decision
+// =========================================================================
+test('P1 #6: concurrent decidePairing calls are serialized atomically without overwriting status or double-mutating allowedSenders', async () => {
+  let channel = makeTestChannel({
+    id: 'ch-pair-race',
+    config: normalizeChannelConfig('feishu', {
+      accessPolicy: 'pairing',
+      allowedSenders: [],
+    }),
+  });
+  const owner: ChannelOwner = { workspaceId: channel.workspaceId, ownerId: channel.ownerId };
+  const now = Date.now();
+  const pairings = new Map<string, ChannelPairingRecord>([
+    [
+      'p-race-1',
+      {
+        id: 'p-race-1',
+        channelId: channel.id,
+        kind: 'pairing_request',
+        code: 'RACE0001',
+        externalSenderId: 'ou_race_1',
+        externalSenderName: 'Race User 1',
+        role: 'owner',
+        status: 'pending',
+        expiresAt: new Date(now + 3600_000).toISOString(),
+        createdAt: new Date(now - 10_000).toISOString(),
+        updatedAt: new Date(now - 10_000).toISOString(),
+      },
+    ],
+    [
+      'p-race-2',
+      {
+        id: 'p-race-2',
+        channelId: channel.id,
+        kind: 'pairing_request',
+        code: 'RACE0002',
+        externalSenderId: 'ou_race_2',
+        externalSenderName: 'Race User 2',
+        role: 'collaborator',
+        status: 'pending',
+        expiresAt: new Date(now + 3600_000).toISOString(),
+        createdAt: new Date(now - 10_000).toISOString(),
+        updatedAt: new Date(now - 10_000).toISOString(),
+      },
+    ],
+  ]);
+
+  let storeUpdateCalls = 0;
+  let findCallsForRace1 = 0;
+  let releaseBothReaders: (() => void) | null = null;
+  const bothReadersReady = new Promise<void>((resolve) => {
+    releaseBothReaders = resolve;
+  });
+
+  const service = createChannelService({
+    store: {
+      getByOwner: async () => channel,
+      findPairingById: async (_chId: string, pairingId: string) => {
+        const snap = pairings.get(pairingId);
+        if (pairingId === 'p-race-1' && snap?.status === 'pending') {
+          findCallsForRace1 += 1;
+          if (findCallsForRace1 === 2) releaseBothReaders?.();
+          await bothReadersReady;
+        }
+        return snap ? { ...snap } : null;
+      },
+      updatePairingStatus: async (_chId: string, pairingId: string, status: ChannelPairingRecord['status']) => {
+        // Atomic compare-and-swap matching pg-store WHERE status = 'pending' AND expires_at > NOW()
+        const rec = pairings.get(pairingId);
+        if (!rec) return null;
+        if (
+          (status === 'approved' || status === 'rejected' || status === 'used')
+          && (rec.status !== 'pending' || Date.parse(rec.expiresAt) <= Date.now())
+        ) {
+          return null;
+        }
+        const updated = { ...rec, status };
+        pairings.set(pairingId, updated);
+        return { ...updated };
+      },
+      update: async (_o: ChannelOwner, _id: string, patch: Partial<DecryptedChannel>) => {
+        storeUpdateCalls += 1;
+        channel = { ...channel, ...patch, config: patch.config ?? channel.config };
+        return channel;
+      },
+      listPairings: async () => [...pairings.values()],
+    } as never,
+    coordinator: createLocalChannelCoordinator(),
+    router: {
+      handleInbound: async () => ({ handled: false, replies: [] }),
+      handleConcurrencyLimited: async () => {},
+      abortChannelTurns: () => 0,
+    },
+    publicOrigin: 'https://cloud.example.test',
+  });
+
+  // 1. Concurrent approve vs reject on the exact same pending pairing: only one wins; loser throws 409 without clobbering!
+  const [approveRes, rejectRes] = await Promise.allSettled([
+    service.decidePairing(owner, channel.id, 'p-race-1', true),
+    service.decidePairing(owner, channel.id, 'p-race-1', false),
+  ]);
+  assert.equal(approveRes.status, 'fulfilled');
+  assert.equal(rejectRes.status, 'rejected');
+  assert.ok(isCloudError(rejectRes.reason) && rejectRes.reason.status === 409 && rejectRes.reason.details?.errorCode === 'PAIRING_ALREADY_DECIDED');
+  assert.equal(pairings.get('p-race-1')?.status, 'approved');
+  assert.equal(storeUpdateCalls, 1);
+  assert.deepEqual(channel.config.allowedSenders, ['ou_race_1']);
+
+  // 2. Concurrent expiry between findPairingById and atomic updatePairingStatus throws 410 PAIRING_EXPIRED without mutating allowedSenders
+  const prevFind = pairings.get('p-race-2')!;
+  const expiringService = createChannelService({
+    store: {
+      getByOwner: async () => channel,
+      findPairingById: async () => ({ ...pairings.get('p-race-2')! }),
+      updatePairingStatus: async (_chId: string, _pairingId: string, status: ChannelPairingRecord['status']) => {
+        if (status === 'approved') {
+          // Simulate TTL ticking past expiresAt right before the atomic UPDATE runs
+          pairings.set('p-race-2', { ...prevFind, expiresAt: new Date(Date.now() - 1000).toISOString() });
+          return null;
+        }
+        const expired = { ...pairings.get('p-race-2')!, status };
+        pairings.set('p-race-2', expired);
+        return expired;
+      },
+      update: async () => {
+        storeUpdateCalls += 1;
+        return channel;
+      },
+      listPairings: async () => [],
+    } as never,
+    coordinator: createLocalChannelCoordinator(),
+    router: {
+      handleInbound: async () => ({ handled: false, replies: [] }),
+      handleConcurrencyLimited: async () => {},
+      abortChannelTurns: () => 0,
+    },
+    publicOrigin: 'https://cloud.example.test',
+  });
+  await assert.rejects(
+    () => expiringService.decidePairing(owner, channel.id, 'p-race-2', true),
+    (err: unknown) => isCloudError(err) && err.code === 'PAIRING_EXPIRED' && err.status === 410,
+  );
+  assert.equal(storeUpdateCalls, 1, 'Expired atomic transition must not mutate channel allowedSenders');
+
+  // 3. Verify pg-store.updatePairingStatus compiles atomic WHERE status = 'pending' AND expires_at > now
+  const pgDialect = new PgDialect();
+  const capturedWheres: Array<{ sql: string; params: unknown[] }> = [];
+  const fakeDb = {
+    update: () => ({
+      set: () => ({
+        where: (cond: SQL) => {
+          capturedWheres.push(pgDialect.sqlToQuery(cond));
+          return { returning: async () => [] };
+        },
+      }),
+    }),
+  };
+  const pgStore = createPgChannelStore(
+    fakeDb as never,
+    new ChannelCredentialCipher({
+      AUTH_MODE: 'dev',
+      ALLOW_INSECURE_DEV_AUTH: true,
+      NODE_ENV: 'test',
+      CHANNEL_CREDENTIAL_ENCRYPTION_KEY: 'v1:' + 'k'.repeat(32),
+    }),
+  );
+  assert.equal(await pgStore.updatePairingStatus('ch-1', 'pair-1', 'approved'), null);
+  assert.equal(await pgStore.updatePairingStatus('ch-1', 'pair-1', 'rejected'), null);
+  assert.equal(await pgStore.updatePairingStatus('ch-1', 'pair-1', 'expired'), null);
+  assert.equal(capturedWheres.length, 3);
+  for (const decisionWhere of [capturedWheres[0]!, capturedWheres[1]!]) {
+    assert.match(decisionWhere.sql, /"channel_id" = \$/i);
+    assert.match(decisionWhere.sql, /"id" = \$/i);
+    assert.match(decisionWhere.sql, /"status" = \$/i);
+    assert.match(decisionWhere.sql, /"expires_at" > \$/i);
+    assert.ok(decisionWhere.params.includes('pending'));
+  }
+  assert.match(capturedWheres[2]!.sql, /"status" = \$/i);
+  assert.doesNotMatch(capturedWheres[2]!.sql, /"expires_at" > \$/i);
+  assert.ok(capturedWheres[2]!.params.includes('pending'));
+});
+
+// =========================================================================
+// P1 #7: heartbeat rejects non-running (queued/cancelled/completed/failed) jobs
+// =========================================================================
+test('P1 #7: heartbeat rejects queued jobs in both Redis JOB_HEARTBEAT_LUA and in-memory port so stalled replicas cannot resurrect reaped jobs', async () => {
+  // 1. Redis port
+  const fake = createFakeTurnJobRedis();
+  const redisPort = createRedisCloudTurnJobPort(fake.redis, { jobLeaseTtlMs: 250, maxJobAttempts: 3 });
+  const queued = await redisPort.submit({
+    idempotencyKey: 'hb-reject-queued-redis',
+    workspaceId: 'ws-hb7',
+    channelId: 'ch-hb7',
+    payload: { kind: 'run_turn' },
+  });
+
+  // Queued job must reject heartbeat and stay queued with no lease entry
+  assert.equal(await redisPort.heartbeat(queued.id), false);
+  assert.equal((await redisPort.getJob!(queued.id))?.status, 'queued');
+  assert.equal(fake.zsets.get(TURN_JOB_REDIS_KEYS.JOB_LEASES_KEY)?.has(queued.id) ?? false, false);
+
+  // Claim -> running accepts heartbeat
+  const claimed = await redisPort.claimNextJob!();
+  assert.equal(claimed?.id, queued.id);
+  assert.equal(await redisPort.heartbeat(queued.id), true);
+
+  // Requeue (back to queued) -> stale replica heartbeat MUST be rejected!
+  await redisPort.requeueJob!(queued.id);
+  assert.equal((await redisPort.getJob!(queued.id))?.status, 'queued');
+  assert.equal(await redisPort.heartbeat(queued.id), false);
+  assert.equal((await redisPort.getJob!(queued.id))?.status, 'queued');
+  assert.equal(fake.zsets.get(TURN_JOB_REDIS_KEYS.JOB_LEASES_KEY)?.has(queued.id) ?? false, false);
+
+  // Completed / cancelled / failed also reject heartbeat
+  await redisPort.claimNextJob!();
+  await redisPort.completeJob!(queued.id, { ok: true });
+  assert.equal(await redisPort.heartbeat(queued.id), false);
+
+  // 2. In-memory port parity
+  const memPort = createInMemoryCloudTurnJobPort({ jobLeaseTtlMs: 50, maxJobAttempts: 3 });
+  const memJob = await memPort.submit({
+    idempotencyKey: 'hb-reject-queued-mem',
+    workspaceId: 'ws-hb7',
+    channelId: 'ch-hb7',
+    payload: { kind: 'run_turn' },
+  });
+  assert.equal(await memPort.heartbeat(memJob.id), false);
+  assert.equal((await memPort.getJob!(memJob.id))?.status, 'queued');
+  await memPort.claimNextJob!();
+  assert.equal(await memPort.heartbeat(memJob.id), true);
+  await memPort.requeueJob!(memJob.id);
+  assert.equal(await memPort.heartbeat(memJob.id), false);
+  assert.equal((await memPort.getJob!(memJob.id))?.status, 'queued');
+});
+
+// =========================================================================
+// Polish: fenced revocation audit skip & stale approval title parity
+// =========================================================================
+test('Polish: deliverChannelCallback skips duplicate revocation audit when markCallbackFailed returns null, and runtime-mutations uses Approval check when ok is false', async () => {
+  // 1. worker-channels: fenced markCallbackFailed -> null skips recordMessage audit
+  let auditCalls = 0;
+  const outcome = await deliverChannelCallback(
+    {
+      deliveryId: 'cb-stale-revoke',
+      jobId: 'job-stale-revoke',
+      channelId: 'ch-revoked',
+      originSenderId: 'ou_removed',
+      status: 'delivering',
+      attempts: 1,
+      leaseToken: 'stale-token',
+      payload: { chatId: 'oc_1', text: 'hello' },
+      updatedAt: new Date().toISOString(),
+    },
+    {
+      turnJobs: {
+        markCallbackDelivered: async () => null,
+        markCallbackFailed: async () => null,
+        scheduleCallbackRetry: async () => null,
+      },
+      store: {
+        getByIdPublic: async () => makeTestChannel({ id: 'ch-revoked', enabled: false }),
+        recordMessage: async () => {
+          auditCalls += 1;
+          return {} as never;
+        },
+      },
+      workerId: 'w-stale',
+    },
+  );
+  assert.equal(outcome, 'failed');
+  assert.equal(auditCalls, 0, 'Must not emit duplicate revocation audit when markCallbackFailed is fenced off');
+
+  // 2. runtime-mutations: stale approval returns 'Approval check' title when res.data.ok === false
+  const appended: Array<{ title?: string; text: string }> = [];
+  const mockPaStore = {
+    getProfile: async () => ({ activeWorkerChatId: 'chat-stale' }),
+    appendMessage: async (_owner: unknown, msg: { title?: string; text: string }) => {
+      appended.push(msg);
+    },
+    upsertActivity: async () => ({}),
+  } as never;
+  const mockPaSessions = {
+    listSessions: async () => [],
+    inspectSession: async () => ({
+      chatId: 'chat-stale',
+      title: 'Stale',
+      state: 'idle' as const,
+      digest: '',
+      messageCount: 1,
+      artifactCount: 0,
+      artifacts: [],
+      approvals: [],
+      pendingApprovalCount: 0,
+      updatedAt: new Date().toISOString(),
+    }),
+    searchSessions: async () => [],
+    createAndRunSession: async () => { throw new Error('unused'); },
+    sendToSession: async () => { throw new Error('unused'); },
+    stopSession: async () => {},
+    answerSessionApproval: async () => { throw new Error('unused'); },
+    renameSession: async () => true,
+  };
+  const mutations = createRuntimeMutations({
+    store: mockPaStore,
+    sessions: mockPaSessions,
+    publicOrigin: 'https://cloud.example.test',
+    ctxFor: (owner) => ({
+      owner,
+      store: mockPaStore,
+      sessions: mockPaSessions,
+      publicOrigin: 'https://cloud.example.test',
+    }),
+    withOwnerTurnLock: async (_o, fn) => fn(),
+    buildState: async () => ({} as never),
+    appendAuditBestEffort: async () => null,
+  });
+
+  await mutations.runSessionAction(
+    { workspaceId: 'ws-1', ownerId: 'u-1' },
+    'chat-stale',
+    { action: 'approve', approvalId: 'stale-approval-id' },
+  );
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0]?.title, 'Approval check');
 });

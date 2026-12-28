@@ -140,6 +140,7 @@ export type CreateChannelsAndOdiWiringInput = {
   publication?: CloudPublicationPort;
   designPublication?: CloudPublicationPort;
   motionPublication?: CloudPublicationPort;
+  isShuttingDown?: () => boolean;
   logger: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
@@ -322,6 +323,7 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
   const channelRouter = createChannelRouter(routerDeps);
 
   // Consume durable turn jobs dispatched by standalone `worker-channels` replicas.
+  let closing = false;
   let turnJobConsumer: TurnJobConsumerHandle | null = null;
   if (channelTurnJobPort.startConsumer && (deps.channelRedis || deps.channelTurnJobPort)) {
     const handler = createTurnJobConsumerHandler({
@@ -331,6 +333,7 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
       deploy: cloudChannelAdapters.channelDeploy,
       sessions: cloudChannelAdapters.personalAgentSessions,
       authorizeActor,
+      isClosing: () => closing || Boolean(input.isShuttingDown?.()),
       logger: {
         warn: (msg, meta) => logger.warn(msg, meta),
         error: (msg, meta) => logger.error(msg, meta),
@@ -338,6 +341,7 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
     });
     turnJobConsumer = channelTurnJobPort.startConsumer(handler, {
       pollIntervalMs: deps.channelTurnJobPollMs ?? 150,
+      concurrency: 12,
       onError: (err, job) => {
         logger.warn('Channel turn-job consumer error', {
           jobId: job?.id,
@@ -348,6 +352,7 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
   }
 
   const close = async (): Promise<void> => {
+    closing = true;
     if (turnJobConsumer) {
       const active = turnJobConsumer;
       turnJobConsumer = null;

@@ -3819,7 +3819,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
   const channelsOdi = createChannelsAndOdiWiring({
     deps, config, internalServiceToken, amrIdentity, db, eventBus, defaultFetch: lens.createFetch({ spanNamePrefix: 'channels-odi' }),
     cloudBridgeEnabled: isCloudBridgeEnabled(config), loadBridge: () => loadCloudBridge(config, authStore, authCache, db),
-    authStore, assets, publishApprovals, appOrigin: appOriginUrl.origin, publication, designPublication, motionPublication, logger,
+    authStore, assets, publishApprovals, appOrigin: appOriginUrl.origin, publication, designPublication, motionPublication,
+    isShuttingDown: deps.isShuttingDown, logger,
   });
 
   const services: ApiAppServices = {
