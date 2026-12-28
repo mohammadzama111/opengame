@@ -17,20 +17,19 @@ def run(request):
         roles = {}
         for scene in scenes:
             for line in scene['lines']:
-                name = line.pop('actor')
                 voice = line.pop('offscreen')
-                role = roles.setdefault(name, dict(name=name, cues=[], voice_only=True))
-                if line['speaker'] not in role['cues']:
-                    role['cues'].append(line['speaker'])
-                if not voice:
-                    role['voice_only'] = False
+                for name in line.pop('actors'):
+                    role = roles.setdefault(name, dict(name=name, cues=[], voice_only=True))
+                    if line['speaker'] not in role['cues']:
+                        role['cues'].append(line['speaker'])
+                    if not voice:
+                        role['voice_only'] = False
         roster = list(roles.values())
-    else:
+    elif request.get('example'):
         roster = director.role_roster(text)
-        if request.get('example'):
-            plan = director.example('\n'.join(a+'：'+b for a,b in director.source_rows(text)))
-        else:
-            scenes = director.timeline(text)
+        plan = director.example('\n'.join(a+'：'+b for a,b in director.source_rows(text)))
+    else:
+        raise ValueError('Missing script timeline.')
     if not request.get('example'):
         if 'answer' not in request:
             req = director.planner_input(text, direction, scenes, roster)

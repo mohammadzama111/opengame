@@ -488,10 +488,12 @@ export function parseMediaJobPayload(raw: Record<string, unknown>): ParsedMediaJ
   const stage = outcomeUnknown ? 'request_state_unknown' : state === 'queued' || state === 'running' ? rawStage : state;
   let assetId = typeof job.assetId === 'string' && job.assetId ? job.assetId : undefined;
   let versionId = typeof job.versionId === 'string' && job.versionId ? job.versionId : undefined;
-  if ((!assetId || !versionId) && Array.isArray(job.libraryAssets) && job.libraryAssets.length > 0) {
-    const first = job.libraryAssets[0] as Record<string, unknown>;
-    if (typeof first.assetId === 'string') assetId = first.assetId;
-    if (typeof first.versionId === 'string') versionId = first.versionId;
+  if ((!assetId?.trim() || !versionId?.trim()) && Array.isArray(job.libraryAssets)) {
+    // A version belongs to its own asset; never combine two partial receipts.
+    const first = job.libraryAssets.find(entry =>
+      typeof entry?.assetId === 'string' && entry.assetId.trim() &&
+      typeof entry.versionId === 'string' && entry.versionId.trim());
+    if (first) ({ assetId, versionId } = first);
   }
   const error =
     typeof job.error === 'string' && job.error
@@ -500,6 +502,24 @@ export function parseMediaJobPayload(raw: Record<string, unknown>): ParsedMediaJ
         ? job.errorMessage
         : undefined;
   return { jobId, state, progress, stage, assetId, versionId, error };
+}
+
+export function parseTurnaroundJob(
+  raw: Record<string, unknown>, previous?: WorkflowAppRunState['turnaround'],
+): ParsedMediaJobResult {
+  const job = parseMediaJobPayload(raw);
+  if (job.state === 'failed' || job.state === 'cancelled') return job;
+  if (job.state === 'completed' && job.assetId?.trim() && job.versionId?.trim()) return job;
+  const receipt = previous?.mediaJobId || job.jobId.trim();
+  // A completed job may precede its library receipt. Only recheck the original order once.
+  if (receipt && previous?.stage !== 'awaiting_confirmation') {
+    if (job.state !== 'completed') return job;
+    return { ...job, state: 'running', stage: 'awaiting_confirmation', progress: 99 };
+  }
+  return {
+    ...job, state: 'failed', stage: 'failed', progress: 0,
+    error: 'The turnaround image is unavailable. No video was submitted.',
+  };
 }
 
 export function upsertStep(

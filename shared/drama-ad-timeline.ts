@@ -1,4 +1,5 @@
 import { pauseSeconds, speechUnits, type SpeechUnit as Unit } from './drama-ad-speech.ts';
+import { dialogueSubject, dramaCastMembers, isDramaDirection } from './drama-ad-cues.ts';
 
 /** Deterministic dialogue timing shared by the Studio preview and AMR planner. */
 type Line = { speaker: string; text: string; startSec: number; offscreen?: true };
@@ -24,7 +25,6 @@ const SECTION = /^(?:[（(]\s*\d+\s*[)）]|第\s*\d+\s*段)\s*(\d+(?:\.\d+)?)\s*
 // Accept an explicit total when there are no numbered sections. Only whole
 // header lines qualify, so a price or duration mentioned in speech is untouched.
 const TOTAL = /^(?:(?:预估|预计|建议)?(?:总|视频|成片|脚本)?时长|(?:total\s+)?duration)\s*[:：]?\s*约?\s*(\d+(?:\.\d+)?)\s*(?:秒|s|sec(?:onds?)?)$/iu;
-const META = /^(?:画面(?:描述)?|场景|镜头|动作|音效|字幕|背景音乐|标题|脚本|时间|scene|camera|sfx|music|title|action)\s*\d*$/iu;
 const SPEECH_CUE = /(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$/u;
 const ACTION = /(?<=.)(?:身穿|穿着|西装|手持|拿着|看向|望向|面向|转向|跑向|走向|走进|从侧面|[红黄蓝绿白黑紫灰橙棕粉]色|[，,])/u;
 
@@ -43,7 +43,7 @@ export function isDramaVoiceOnly(prefix: string): boolean {
 /** Extract the subject of a speech cue, never the person being addressed. */
 export function dramaSpeakerName(prefix: string): string {
   const cue = prefix.trim();
-  const subject = speakerSubject(cue);
+  const subject = dialogueSubject(cue, speakerSubject);
   // A narrator with a direction or a speech verb is still the entire subject.
   if (VOICE_OVER.test(subject) || !OFFSCREEN_PREFIX.test(cue)) return subject;
   return speakerSubject(cue.replace(OFFSCREEN_PREFIX, ''));
@@ -52,7 +52,7 @@ export function dramaSpeakerName(prefix: string): string {
 function speakerSubject(prefix: string): string {
   const label = prefix.trim().replace(/^[【[]|[】\]]$/gu, '').replace(/[（(][^（）()]*[）)]/gu, '').trim();
   if (VOICE_OVER.test(label)) return label;
-  if (META.test(label) || /^(?:https?|[0-9]+)$/iu.test(label)) return '';
+  if (isDramaDirection(label) || /^(?:https?|[0-9]+)$/iu.test(label)) return '';
   const subject = label.replace(SPEECH_CUE, '').replace(/\s+(?:says?|said|asks?|asked)(?:\s+to\s+.+)?$/iu, '');
   let name = subject.split(ACTION, 1)[0];
   if (subject !== label) name = name.replace(/(?<=.)(?:对着?|跟|向着?|冲着).+$/u, '');
@@ -246,7 +246,7 @@ export function planDramaScript(
       continue;
     }
     const match = /^([^：:]{1,64})[:：]\s*(.+)$/u.exec(line);
-    if (match && META.test(match[1].trim())) {
+    if (match && isDramaDirection(match[1])) {
       if (section) section.visual = true;
       continue;
     }
@@ -259,8 +259,8 @@ export function planDramaScript(
     if (!words.length) unparsed = true;
     plan.turns++;
     const offscreen = smart ? isDramaVoiceOnly(match[1]) : OFFSCREEN_CUE.test(match[1]) || VOICE_OVER.test(speaker);
-    if (!offscreen && !plan.roles.includes(speaker)) {
-      plan.roles.push(speaker);
+    if (!offscreen) {
+      for (const name of dramaCastMembers(speaker)) if (!plan.roles.includes(name)) plan.roles.push(name);
     }
     const previous = (section?.units ?? units).at(-1);
     if (smart && previous && previous.speaker !== speaker) {

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { commerceSchedule, isTemplateExample } from '../../shared/drama-ad-template.ts';
 import { isDramaVoiceOnly } from '../../shared/drama-ad-timeline.ts';
+import { dramaCastMembers } from '../../shared/drama-ad-cues.ts';
 import type { WorkflowAppDramaPlan } from '../../shared/workflow-apps.ts';
 import { dialogueFromBeatLines, estimateDramaSpeechSeconds, loadDramaAdDirectorSkill } from './workflow-app-drama-director.ts';
 import { buildSrtFromBeats, type WorkflowAppLlmPlanInput } from './workflow-app-runner-helpers.ts';
@@ -128,13 +129,13 @@ function guidePacing(shots: Schedule['timeline']['shots']): string[] {
 export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
   const schedule = input.commerce;
   if (!schedule || schedule.templateId === 'commerce-dialogue/yam-v1') return undefined;
-  const locked = schedule.templateId === 'commerce-dialogue/locked' ? schedule.timeline.shots.map(shot => ({
+  const locked = schedule.timeline.shots.map(shot => ({
     duration: shot.durationSec,
     lines: shot.lines.map(line => ({
-      actor: line.speaker, offscreen: Boolean(line.offscreen), text: line.text, start: line.startSec,
+      actors: dramaCastMembers(line.speaker), offscreen: Boolean(line.offscreen), text: line.text, start: line.startSec,
       speaker: line.offscreen && !isDramaVoiceOnly(line.speaker) ? loadDramaAdDirectorSkill().meta.zh.offscreenPrefix + line.speaker : line.speaker,
     })),
-  })) : undefined;
+  }));
   const source = { script: input.script, direction: input.adaptationNote, locked };
   const request = await invoke<{ model: string; instructions: string; text: string }>(source);
   const meta = loadDramaAdDirectorSkill().meta.zh.pacing;

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { supportsDramaFrame } from '../../../shared/drama-ad-video';
-import type { Model } from '../../../shared/gateway';
+import { isModelRunnableOnProvider, type Model } from '../../../shared/gateway';
 import { usesInputImageRatio } from '../../../shared/generation-options';
 import { activeSignupGrant } from '../../../shared/signup-grant';
 import {
@@ -21,7 +21,7 @@ import {
   openDesignImageModelTier,
 } from '../motion/imageMenuModels';
 import { openBalanceGate } from '../motion/monetization/monetizationGateBus';
-import { useMediaCatalog } from '../motion/useMediaCatalog';
+import { useVerifiedDramaCatalog } from './useVerifiedDramaCatalog';
 import {
   buildPricingComparisonRows,
   fmtUsd,
@@ -36,11 +36,11 @@ export function useDramaAdModels(
   clips: readonly { readonly durationSec: number }[],
 ) {
   const { t } = useI18n();
-  const { catalog } = useMediaCatalog(true, true);
   const [modelPresetId, setModelPresetId] = useState<string>(DRAMA_AD_MODEL_PRESETS[0].id);
   const [selectedImageModelId, setSelectedImageModelId] = useState<string | null>(null);
   const [selectedVideoModelId, setSelectedVideoModelId] = useState<string | null>(null);
 
+  const { catalog, checking, unavailable } = useVerifiedDramaCatalog(selectedVideoModelId, clips);
   const catalogProviders = useMemo(() => catalog?.status.providers ?? [], [catalog]);
   const unifiedCloudOnly = useMemo(() => isUnifiedCloudGateway(catalogProviders), [catalogProviders]);
   const accountPrompt = useMemo(() => generationAccountPrompt(catalogProviders), [catalogProviders]);
@@ -92,9 +92,22 @@ export function useDramaAdModels(
     [pickerImageModels, catalogProviders, selectedImageModelId],
   );
   const selectedVideoModel = useMemo(
-    () => pickPreferredCatalogModel(pickerVideoModels, catalogProviders, PREFERRED_VIDEO_MODEL_IDS, selectedVideoModelId, clips),
+    () => selectedVideoModelId
+      ? pickerVideoModels.find(m => m.id === selectedVideoModelId || m.modelId === selectedVideoModelId)
+      : pickPreferredCatalogModel(pickerVideoModels, catalogProviders, PREFERRED_VIDEO_MODEL_IDS, null, clips),
     [pickerVideoModels, catalogProviders, selectedVideoModelId, clips],
   );
+
+  // A restored account can briefly receive the public catalogue before its live session is ready.
+  const unverifiedAccount = account?.state === 'signed-in' && !previewCatalogNeeded &&
+    (!selectedVideoModel || (selectedVideoModel.provider === 'opendesign' && selectedVideoModel.source === 'builtin'));
+  const modelCheckWarning = checking
+    ? t('Checking video model capabilities...')
+    : unavailable || unverifiedAccount || (selectedVideoModelId && !selectedVideoModel)
+      ? t('Video model unavailable. Refresh or choose another model.')
+      : undefined;
+  const alternativeVideoModels = useMemo(() => liveVideoModels.filter(model =>
+    model.source !== 'builtin' && isModelRunnableOnProvider(model, catalogProviders)), [liveVideoModels, catalogProviders]);
 
   const openLockedModelGate = useCallback((lockedModel: Model, modality: 'image' | 'video') => {
     openBalanceGate({
@@ -155,6 +168,8 @@ export function useDramaAdModels(
     setModelPresetId,
     setSelectedImageModelId,
     setSelectedVideoModelId,
+    modelCheckWarning,
+    alternativeVideoModels,
     catalogProviders,
     unifiedCloudOnly,
     accountPrompt,

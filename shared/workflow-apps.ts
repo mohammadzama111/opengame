@@ -9,6 +9,7 @@
  */
 
 import { dramaSpeakerName } from './drama-ad-timeline.ts';
+import { dramaCastMembers } from './drama-ad-cues.ts';
 
 const WORKFLOW_APPS_API_SEGMENTS = ['motion-api', 'apps'] as const;
 const WORKFLOW_ASSETS_API_SEGMENTS = ['motion-api', 'assets'] as const;
@@ -682,7 +683,7 @@ export function extractDramaScriptSpeakers(rawPrefix: string): string[] {
   const address = /^(?:对着?|跟|向着?)(.+?)(?:说道|说到|喊道|问道|回答道|说|问|喊)$/u.exec(
     rawPrefix.trim().slice(primary.length),
   );
-  if (!address) return [primary];
+  if (!address) return dramaCastMembers(primary);
   const others = address[1].split(/[和与跟、，,]+/u)
     .map(dramaSpeakerName)
     .filter((name) => name && !/^(?:镜头|摄像机|画面|观众|大家)$/u.test(name));

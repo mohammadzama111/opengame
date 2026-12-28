@@ -1,6 +1,6 @@
 import { dramaSpeakerName, isDramaVoiceOnly, planDramaScript } from '../../shared/drama-ad-timeline.ts';
 import { commercePlanner } from './workflow-app-drama-template.ts';
-import { setTimeout as delay } from 'node:timers/promises';
+import { formatPilotFailureMessage, runStoryboardTurn } from './workflow-app-pilot-turn.ts';
 import type {
   WorkflowAppDramaAdConfig,
   WorkflowAppDramaPlan,
@@ -34,17 +34,7 @@ interface PilotListedModel {
   readonly default?: boolean;
 }
 
-interface PilotHistoryItem {
-  readonly type?: string;
-  readonly text?: string;
-}
-
-export class WorkflowAppLeaseLostError extends Error {
-  constructor() {
-    super('Workflow run lease lost or run cancelled during LLM script planning');
-    this.name = 'WorkflowAppLeaseLostError';
-  }
-}
+export { WorkflowAppLeaseLostError } from './workflow-app-pilot-turn.ts';
 
 export interface PilotWorkflowAppLlmDeps {
   readonly config: Pick<AppConfig, 'PILOT_URLS'> & Parameters<typeof amrPilotAuthFromConfig>[0];
@@ -282,6 +272,7 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
   const text = [
     'Analyze the following script and return ONLY one valid JSON object matching the schema below (no markdown fences, no extra prose).',
     langDirective,
+    'Separate people from settings, actions, and production notes. Apply visual notes to the scene and wardrobe, never as dialogue. Keep a shared utterance as one line spoken together by the named participants.',
     timingDirection,
     '',
     'Input metadata JSON:',
@@ -358,24 +349,6 @@ function buildDramaPlannerPrompts(input: WorkflowAppLlmPlanInput) {
   return { instructions, text };
 }
 
-function formatPilotFailureMessage(code: string | undefined, fallback: string): string {
-  switch (code) {
-    case 'quota_exceeded':
-    case 'insufficient_balance':
-      return 'Insufficient balance to analyze the script with LLM. Please top up credits and retry.';
-    case 'model_not_entitled':
-      return 'Current workspace plan does not include an eligible text LLM model for script planning.';
-    case 'unauthorized':
-    case 'workspace_forbidden':
-    case 'ticket_expired':
-      return 'Workspace authorization failed while calling text LLM for script planning.';
-    case 'rate_limited':
-      return 'Text LLM is temporarily rate-limited. Please retry in a moment.';
-    default:
-      return fallback;
-  }
-}
-
 async function resolveAmrIdentityForActor(
   amrPilotAuth: Pick<AmrPilotAuthClient, 'resolveIdentity'>,
   actor: AuthContext | undefined,
@@ -407,11 +380,6 @@ export function createPilotWorkflowAppLlmPort(deps: PilotWorkflowAppLlmDeps): Wo
   }
 
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const pollInitialMs = deps.pollInitialMs ?? 400;
-  const pollMaxMs = deps.pollMaxMs ?? 2_000;
-  const heartbeatIntervalMs = deps.heartbeatIntervalMs ?? 5_000;
-  const timeoutMs = deps.timeoutMs ?? 90_000;
-
   async function cancelPilotTurn(baseUrl: string, sessionId: string, token: string, requestId: string): Promise<void> {
     await pilotJson(baseUrl, `/v1/sessions/${encodeURIComponent(sessionId)}/cancel`, token, {
       method: 'POST',
@@ -459,6 +427,7 @@ export function createPilotWorkflowAppLlmPort(deps: PilotWorkflowAppLlmDeps): Wo
       err.code = response.status === 402 ? 'quota_exceeded' : code;
       throw err;
     }
+    if (!parsed && !init?.body) throw new Error('Invalid Pilot response');
     return (parsed ?? {}) as T;
   }
 
@@ -513,102 +482,32 @@ export function createPilotWorkflowAppLlmPort(deps: PilotWorkflowAppLlmDeps): Wo
           throw new Error('Pilot did not return a sessionId for script planning');
         }
 
-        await pilotJson<{ commandId?: string }>(
-          activeBaseUrl,
-          `/v1/sessions/${encodeURIComponent(sessionId)}/inputs`,
-          token,
-          {
+        const path = `/v1/sessions/${encodeURIComponent(sessionId)}`;
+        const rawText = await runStoryboardTurn({
+          requestId: turnReqId,
+          onHeartbeat: input.onHeartbeat,
+          pollInitialMs: deps.pollInitialMs,
+          pollMaxMs: deps.pollMaxMs,
+          heartbeatIntervalMs: deps.heartbeatIntervalMs,
+          timeoutMs: deps.timeoutMs,
+          logger: deps.logger,
+          submit: timeoutMs => pilotJson(activeBaseUrl, `${path}/inputs`, token, {
             method: 'POST',
-            body: {
-              text,
-              requestId: turnReqId,
-              mediaPolicy: { version: 1, mode: 'forbid' },
-            },
-          },
-        );
-
-        const deadline = Date.now() + timeoutMs;
-        let pollMs = pollInitialMs;
-        let lastHeartbeat = Date.now();
-        let consecutivePollErrors = 0;
-        let turnSettled = false;
-        try {
-          for (;;) {
-            if (Date.now() > deadline) {
-              throw new Error('Script analysis timed out waiting for LLM response');
-            }
-            if (input.onHeartbeat && Date.now() - lastHeartbeat >= heartbeatIntervalMs) {
-              const stillOwned = await input.onHeartbeat();
-              lastHeartbeat = Date.now();
-              if (stillOwned === false) {
-                throw new WorkflowAppLeaseLostError();
-              }
-            }
-            let status: {
-              state?: string;
-              reason?: string | null;
-              error?: { code?: string; message?: string };
-            };
-            try {
-              status = await pilotJson(
-                activeBaseUrl,
-                `/v1/sessions/${encodeURIComponent(sessionId)}/inputs?${new URLSearchParams({ requestId: turnReqId })}`,
-                token,
-              );
-              consecutivePollErrors = 0;
-            } catch (error) {
-              const errStatus = (error as { status?: number })?.status;
-              const retryable = errStatus === undefined || errStatus >= 500 || errStatus === 429;
-              if (!retryable || ++consecutivePollErrors > 3) throw error;
-              await delay(pollMs);
-              pollMs = Math.min(pollMaxMs, Math.round(pollMs * 1.6));
-              continue;
-            }
-            if (status.state === 'completed') {
-              turnSettled = true;
-              break;
-            }
-            if (status.state === 'failed' || status.state === 'cancelled') {
-              turnSettled = true;
-              const failureCode = status.error?.code ?? status.reason ?? undefined;
-              throw new Error(
-                formatPilotFailureMessage(
-                  failureCode,
-                  status.error?.message || status.reason || `Script analysis ${status.state}`,
-                ),
-              );
-            }
-            if (status.state !== 'queued' && status.state !== 'processing') {
-              throw new Error(`Script analysis returned unexpected state: ${String(status.state ?? 'unknown')}`);
-            }
-            await delay(pollMs);
-            pollMs = Math.min(pollMaxMs, Math.round(pollMs * 1.6));
-          }
-        } catch (error) {
-          if (!turnSettled) {
-            await cancelPilotTurn(activeBaseUrl, sessionId, token, input.requestId);
-          }
-          throw error;
-        }
-
-        const history = await pilotJson<{ items?: PilotHistoryItem[] }>(
-          activeBaseUrl,
-          `/v1/sessions/${encodeURIComponent(sessionId)}/history?limit=50`,
-          token,
-        );
-        const assistantTexts = (history.items ?? [])
-          .filter((item) => item.type === 'assistant' && typeof item.text === 'string' && item.text.trim().length > 0)
-          .map((item) => item.text!.trim());
-        const rawText = assistantTexts[assistantTexts.length - 1];
-        if (!rawText) {
-          throw new Error('LLM script planner returned an empty response');
-        }
+            body: { text, requestId: turnReqId, mediaPolicy: { version: 1, mode: 'forbid' } },
+            timeoutMs,
+          }),
+          status: timeoutMs => pilotJson(
+            activeBaseUrl, `${path}/inputs?${new URLSearchParams({ requestId: turnReqId })}`, token, { timeoutMs },
+          ),
+          history: timeoutMs => pilotJson(activeBaseUrl, `${path}/history?limit=50`, token, { timeoutMs }),
+          cancel: () => cancelPilotTurn(activeBaseUrl, sessionId, token, input.requestId),
+        });
         const parsedJson = extractJsonObjectFromText(rawText);
         if (!parsedJson) {
           deps.logger?.warn('Pilot LLM returned non-JSON storyboard response', {
             requestId: input.requestId,
             model: `${selectedModel.provider}/${selectedModel.id}`,
-            preview: rawText.slice(0, 200),
+            length: rawText.length,
           });
           throw new Error('LLM script planner returned invalid JSON storyboard output');
         }

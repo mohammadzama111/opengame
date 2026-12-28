@@ -1,4 +1,5 @@
 import sample from './drama-ad-example.json' with { type: 'json' };
+import { dramaCastMembers, isDramaDirection } from './drama-ad-cues.ts';
 import {
   dramaSpeakerName, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan,
 } from './drama-ad-timeline.ts';
@@ -51,6 +52,7 @@ function sourceRows(script: string): Turn[] | undefined {
     const split = line.search(/[：:]/u);
     if (split <= 0) return undefined;
     const cue = line.slice(0, split).trim();
+    if (isDramaDirection(cue)) continue;
     const words = line.slice(split + 1).trim();
     const speaker = dramaSpeakerName(cue);
     if (!speaker || !words || Array.from(cue).length > 60) return undefined;
@@ -141,7 +143,7 @@ export function templateTimeline(script: string, adaptationNote?: string): Drama
     }
     return { durationSec, lines };
   });
-  const roles = Array.from(new Set(rows.filter(row => !row.offscreen).map(row => row.speaker)));
+  const roles = Array.from(new Set(rows.filter(row => !row.offscreen).flatMap(row => dramaCastMembers(row.speaker))));
   return { timingMode: 'smart', canUseOriginal: false, roles, turns: rows.length, warnings: [], shots };
 }
 

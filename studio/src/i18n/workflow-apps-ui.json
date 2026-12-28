@@ -1,5 +1,13 @@
 {
   "zh-CN": {
+    "Checking video model capabilities...": "正在核对视频模型能力…",
+    "Supported clip lengths: {durations}s.": "支持的片段时长为 {durations} 秒。",
+    "Compatible model: {model}.": "可选用 {model}。",
+    "Video model unavailable. Refresh or choose another model.": "当前视频模型不可用，请刷新或更换模型。",
+    "Script analysis timed out in the LLM queue": "脚本分析排队超时，尚未提交图片和视频。",
+    "Script analysis timed out waiting for LLM response": "脚本分析等待模型回复超时，尚未提交图片和视频。",
+    "The script analysis result is not available yet. No new model request was sent.": "暂未取到脚本分析结果，未重复请求模型。",
+    "The turnaround image is unavailable. No video was submitted.": "暂时无法获取角色三视图，未提交视频生成。",
     "24h Production Queue": "24h 排产队列",
     "24h Queue": "24h 排产队列",
     "3:2 turnaround sheet cast.png": "3:2 角色三视图 cast.png",
@@ -223,6 +231,14 @@
     "Could not verify the account and workspace. Please try again.": "暂时无法确认账号和工作区，请稍后再试。"
   },
   "ja": {
+    "Checking video model capabilities...": "動画モデルの対応機能を確認中…",
+    "Supported clip lengths: {durations}s.": "対応する長さは {durations} 秒です。",
+    "Compatible model: {model}.": "対応モデルは {model} です。",
+    "Video model unavailable. Refresh or choose another model.": "動画モデルを利用できません。更新するか別のモデルを選んでください。",
+    "Script analysis timed out in the LLM queue": "脚本分析の順番待ちがタイムアウトしました。",
+    "Script analysis timed out waiting for LLM response": "脚本分析でモデルの応答待ちがタイムアウトしました。",
+    "The script analysis result is not available yet. No new model request was sent.": "脚本分析の結果をまだ取得できません。モデルへの再リクエストは行っていません。",
+    "The turnaround image is unavailable. No video was submitted.": "キャラクター三面図を取得できません。動画生成は依頼されていません。",
     "24h Production Queue": "24時間制作キュー",
     "24h Queue": "24h キュー",
     "3:2 turnaround sheet cast.png": "3:2 三面図シート cast.png",
@@ -446,6 +462,14 @@
     "Could not verify the account and workspace. Please try again.": "アカウントとワークスペースを確認できませんでした。もう一度お試しください。"
   },
   "ko": {
+    "Checking video model capabilities...": "동영상 모델 지원 기능 확인 중…",
+    "Supported clip lengths: {durations}s.": "지원 클립 길이는 {durations}초입니다.",
+    "Compatible model: {model}.": "{model} 모델을 사용할 수 있습니다.",
+    "Video model unavailable. Refresh or choose another model.": "동영상 모델을 사용할 수 없습니다. 새로 고침하거나 다른 모델을 선택하세요.",
+    "Script analysis timed out in the LLM queue": "스크립트 분석 대기 시간이 초과되었습니다.",
+    "Script analysis timed out waiting for LLM response": "스크립트 분석 중 모델 응답 대기 시간이 초과되었습니다.",
+    "The script analysis result is not available yet. No new model request was sent.": "아직 분석 결과를 받지 못했습니다. 모델에 다시 요청하지 않았습니다.",
+    "The turnaround image is unavailable. No video was submitted.": "캐릭터 삼면도를 불러올 수 없습니다. 동영상 생성을 요청하지 않았습니다.",
     "24h Production Queue": "24시간 제작 대기열",
     "24h Queue": "24h 대기열",
     "3:2 turnaround sheet cast.png": "3:2 삼면도 시트 cast.png",
@@ -669,6 +693,14 @@
     "Could not verify the account and workspace. Please try again.": "계정과 워크스페이스를 확인할 수 없습니다. 다시 시도해 주세요."
   },
   "de": {
+    "Checking video model capabilities...": "Videomodell wird geprüft…",
+    "Supported clip lengths: {durations}s.": "Unterstützte Cliplängen: {durations} s.",
+    "Compatible model: {model}.": "Kompatibles Modell: {model}.",
+    "Video model unavailable. Refresh or choose another model.": "Videomodell nicht verfügbar. Aktualisiere die Seite oder wähle ein anderes Modell.",
+    "Script analysis timed out in the LLM queue": "Zeitüberschreitung in der Warteschlange für die Skriptanalyse.",
+    "Script analysis timed out waiting for LLM response": "Zeitüberschreitung beim Warten auf die Skriptanalyse des Modells.",
+    "The script analysis result is not available yet. No new model request was sent.": "Skriptanalyse noch nicht verfügbar. Keine weitere Modellanfrage gesendet.",
+    "The turnaround image is unavailable. No video was submitted.": "Figurenansicht nicht verfügbar. Keine Videoerstellung beauftragt.",
     "24h Production Queue": "24h-Produktionswarteschlange",
     "24h Queue": "24h-Warteschlange",
     "3:2 turnaround sheet cast.png": "3:2-Turnaround-Sheet cast.png",
@@ -892,6 +924,14 @@
     "Could not verify the account and workspace. Please try again.": "Konto und Arbeitsbereich konnten nicht überprüft werden. Bitte versuche es erneut."
   },
   "fr": {
+    "Checking video model capabilities...": "Vérification du modèle vidéo…",
+    "Supported clip lengths: {durations}s.": "Durées prises en charge : {durations} s.",
+    "Compatible model: {model}.": "Modèle compatible : {model}.",
+    "Video model unavailable. Refresh or choose another model.": "Modèle vidéo indisponible. Actualisez ou changez de modèle.",
+    "Script analysis timed out in the LLM queue": "Délai d’attente dépassé dans la file d’analyse du script.",
+    "Script analysis timed out waiting for LLM response": "Le modèle n’a pas répondu à temps pour l’analyse du script.",
+    "The script analysis result is not available yet. No new model request was sent.": "Résultat d’analyse indisponible. Aucune nouvelle demande envoyée au modèle.",
+    "The turnaround image is unavailable. No video was submitted.": "La vue du personnage est indisponible. Aucune génération vidéo demandée.",
     "24h Production Queue": "File de production 24h",
     "24h Queue": "File 24h",
     "3:2 turnaround sheet cast.png": "Planche trois vues 3:2 cast.png",
@@ -1115,6 +1155,14 @@
     "Could not verify the account and workspace. Please try again.": "Impossible de vérifier le compte et l’espace de travail. Veuillez réessayer."
   },
   "ru": {
+    "Checking video model capabilities...": "Проверяем возможности видеомодели…",
+    "Supported clip lengths: {durations}s.": "Доступная длина клипа: {durations} с.",
+    "Compatible model: {model}.": "Подходит модель {model}.",
+    "Video model unavailable. Refresh or choose another model.": "Видеомодель недоступна. Обновите страницу или выберите другую модель.",
+    "Script analysis timed out in the LLM queue": "Время ожидания в очереди на анализ сценария истекло.",
+    "Script analysis timed out waiting for LLM response": "Время ожидания ответа модели при анализе сценария истекло.",
+    "The script analysis result is not available yet. No new model request was sent.": "Результат анализа пока недоступен. Повторный запрос не отправлен.",
+    "The turnaround image is unavailable. No video was submitted.": "Изображение персонажа недоступно. Запрос на создание видео не отправлен.",
     "24h Production Queue": "Очередь производства 24ч",
     "24h Queue": "Очередь 24ч",
     "3:2 turnaround sheet cast.png": "Лист три вида 3:2 cast.png",
@@ -1338,6 +1386,14 @@
     "Could not verify the account and workspace. Please try again.": "Не удалось проверить аккаунт и рабочее пространство. Повторите попытку."
   },
   "es": {
+    "Checking video model capabilities...": "Comprobando el modelo de vídeo…",
+    "Supported clip lengths: {durations}s.": "Duraciones compatibles: {durations} s.",
+    "Compatible model: {model}.": "Modelo compatible: {model}.",
+    "Video model unavailable. Refresh or choose another model.": "Modelo de vídeo no disponible. Actualiza o elige otro modelo.",
+    "Script analysis timed out in the LLM queue": "Se agotó el tiempo en la cola de análisis del guion.",
+    "Script analysis timed out waiting for LLM response": "El modelo no respondió a tiempo al analizar el guion.",
+    "The script analysis result is not available yet. No new model request was sent.": "El análisis aún no está disponible. No se envió otra solicitud al modelo.",
+    "The turnaround image is unavailable. No video was submitted.": "Imagen de referencia no disponible. No se solicitó generar vídeo.",
     "24h Production Queue": "Cola de producción 24h",
     "24h Queue": "Cola 24h",
     "3:2 turnaround sheet cast.png": "Hoja de vistas 3:2 cast.png",
@@ -1561,6 +1617,14 @@
     "Could not verify the account and workspace. Please try again.": "No se pudieron verificar la cuenta y el espacio de trabajo. Vuelve a intentarlo."
   },
   "pt-BR": {
+    "Checking video model capabilities...": "Verificando o modelo de vídeo…",
+    "Supported clip lengths: {durations}s.": "Durações aceitas: {durations} s.",
+    "Compatible model: {model}.": "Modelo compatível: {model}.",
+    "Video model unavailable. Refresh or choose another model.": "Modelo de vídeo indisponível. Atualize ou escolha outro modelo.",
+    "Script analysis timed out in the LLM queue": "Tempo esgotado na fila de análise do roteiro.",
+    "Script analysis timed out waiting for LLM response": "O modelo não respondeu a tempo durante a análise do roteiro.",
+    "The script analysis result is not available yet. No new model request was sent.": "A análise ainda não está disponível. Nenhuma nova solicitação foi enviada ao modelo.",
+    "The turnaround image is unavailable. No video was submitted.": "Imagem de referência indisponível. A geração de vídeo não foi solicitada.",
     "24h Production Queue": "Fila de produção 24h",
     "24h Queue": "Fila 24h",
     "3:2 turnaround sheet cast.png": "Folha de vistas 3:2 cast.png",
@@ -1784,6 +1848,14 @@
     "Could not verify the account and workspace. Please try again.": "Não foi possível verificar a conta e o espaço de trabalho. Tente novamente."
   },
   "it": {
+    "Checking video model capabilities...": "Verifica del modello video…",
+    "Supported clip lengths: {durations}s.": "Durate supportate: {durations} s.",
+    "Compatible model: {model}.": "Modello compatibile: {model}.",
+    "Video model unavailable. Refresh or choose another model.": "Modello video non disponibile. Aggiorna o scegli un altro modello.",
+    "Script analysis timed out in the LLM queue": "Tempo scaduto in coda per l’analisi del copione.",
+    "Script analysis timed out waiting for LLM response": "Il modello non ha risposto in tempo per l’analisi del copione.",
+    "The script analysis result is not available yet. No new model request was sent.": "Analisi non ancora disponibile. Nessuna nuova richiesta inviata al modello.",
+    "The turnaround image is unavailable. No video was submitted.": "Immagine di riferimento non disponibile. Nessuna richiesta di generazione video inviata.",
     "24h Production Queue": "Coda di produzione 24h",
     "24h Queue": "Coda 24h",
     "3:2 turnaround sheet cast.png": "Scheda tre viste 3:2 cast.png",
@@ -2007,6 +2079,14 @@
     "Could not verify the account and workspace. Please try again.": "Impossibile verificare l’account e lo spazio di lavoro. Riprova."
   },
   "tr": {
+    "Checking video model capabilities...": "Video modeli özellikleri kontrol ediliyor…",
+    "Supported clip lengths: {durations}s.": "Desteklenen süreler: {durations} sn.",
+    "Compatible model: {model}.": "Uyumlu model: {model}.",
+    "Video model unavailable. Refresh or choose another model.": "Video modeli kullanılamıyor. Yenileyin veya başka bir model seçin.",
+    "Script analysis timed out in the LLM queue": "Senaryo analiz kuyruğunda zaman aşımı.",
+    "Script analysis timed out waiting for LLM response": "Senaryo analizi için model yanıtı zaman aşımına uğradı.",
+    "The script analysis result is not available yet. No new model request was sent.": "Analiz sonucu henüz hazır değil. Modele yeni istek gönderilmedi.",
+    "The turnaround image is unavailable. No video was submitted.": "Karakter görseli yok. Video oluşturma isteği gönderilmedi.",
     "24h Production Queue": "24s Üretim Kuyruğu",
     "24h Queue": "24s Kuyruk",
     "3:2 turnaround sheet cast.png": "3:2 karakter/ürün sayfası cast.png",

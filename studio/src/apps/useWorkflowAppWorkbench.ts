@@ -384,8 +384,10 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   const modelClips = stageOpen && !selectedDrafts.length && selectedRun?.state.plan?.sourceTimeline
     ? selectedRun.state.shots ?? selectedClips : selectedClips;
   const models = useDramaAdModels(account, bootstrap?.modelPresets, modelClips);
-  const batchWarning = productPhotoWarning(selectedDrafts, models.selectedImageModel, models.selectedVideoModel, t)
-    ?? (selectedDrafts.length ? dramaVideoWarning(models.selectedVideoModel, selectedClips, t) : undefined);
+  const batchWarning = selectedDrafts.length ? models.modelCheckWarning
+    ?? productPhotoWarning(selectedDrafts, models.selectedImageModel, models.selectedVideoModel, t)
+    ?? dramaVideoWarning(models.selectedVideoModel, selectedClips, t, models.alternativeVideoModels.filter(model =>
+      !productPhotoWarning(selectedDrafts, models.selectedImageModel, model, t))) : undefined;
   const selectedShotCounts = useMemo(() => selectedDrafts.map((d) => d.plan.shots.length), [selectedDrafts]);
   const selectedPreset = models.pricingRows.find((row) => row.isSelected)?.preset;
   const castUnitUsd = turnaroundUnitUsd(selectedPreset, bootstrap?.modelPresets);
@@ -627,7 +629,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
 
   const handleBatchApprove = async () => {
     try {
-      const res = await approveWorkflowAppRunsBatch(activeSlug, undefined, queueActionSessionOwner);
+      const ids = runs.filter(r => r.status === 'awaiting_confirmation').map(r => r.runId);
+      if (!ids.length) return;
+      const res = await approveWorkflowAppRunsBatch(activeSlug, ids, queueActionSessionOwner);
       if (res.approvedCount > 0) {
         applyRunChanges(res.runs);
         notify(t('Approved {count} turnaround(s) and queued video generation.', { count: res.approvedCount }));

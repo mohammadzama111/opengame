@@ -22,7 +22,7 @@ import {
   DEFAULT_DRAMA_AD_CONFIG,
   buildDramaAdTurnaroundPrompt,
   pad2,
-  parseMediaJobPayload,
+  parseTurnaroundJob,
   resolveLiveImageModel,
   runArtifactUrl,
   upsertStep,
@@ -185,6 +185,14 @@ export async function advanceDramaAdRun(
     if (!(await ctx.store.renewRunLease(run.workspaceId, run.runId, ctx.workerId, ctx.leaseMs))) {
       return;
     }
+    const startedAt = state.steps.find(step => step.id === 'plan')?.startedAt ?? nowIso;
+    const planning = await ctx.store.updateRunProgress(run.workspaceId, run.runId, {
+      currentStep: 'plan',
+      state: { ...state, steps: upsertStep(state.steps, 'plan', { status: 'running', startedAt }) },
+      expectedLeaseOwner: ctx.workerId,
+      releaseLease: false,
+    });
+    if (!planning) return;
     const script = run.input.script || run.title;
     const schedule = ctx.llm.commerceDirector
       ? commerceSchedule(script, cfg.shotCount, run.input.timingMode, run.input.adaptationNote)
@@ -267,7 +275,7 @@ export async function advanceDramaAdRun(
       outputs,
       steps: upsertStep(state.steps, 'plan', {
         status: 'succeeded',
-        startedAt: nowIso,
+        startedAt,
         finishedAt: finishedIso,
         summary: `${plan.characters.length} characters · ${plan.beats.length} shots`,
       }),
@@ -278,7 +286,7 @@ export async function advanceDramaAdRun(
         model: plan.modelUsed ?? plan.templateId ?? cfg.llmModel,
         requestId,
         status: 'succeeded',
-        startedAt: nowIso,
+        startedAt,
         finishedAt: finishedIso,
         detail: `${plan.beats.length} beats + SRT`,
       }),
@@ -329,6 +337,9 @@ export async function advanceDramaAdRun(
         liveModels, preferredModelId: cfg.videoModel, fallbackModelIds: preset.fallbackModelIds,
         aspectRatio: cfg.aspectRatio,
       });
+      if (ctx.listModels && run.input.videoModel && matchedVideoModel?.modelId !== cfg.videoModel) {
+        throw new Error('Selected video model is unavailable. No substitute was submitted.');
+      }
       const issue = incompatibleDramaClip(matchedVideoModel, state.plan.sourceTimeline ? state.shots ?? [] : [], cfg.aspectRatio);
       if (issue !== undefined) {
         const detail = issue === 0 ? 'use a turnaround reference for this aspect ratio' : `render ${issue}s clips`;
@@ -347,7 +358,7 @@ export async function advanceDramaAdRun(
         hasProductReference,
       });
 
-      const submitted = parseMediaJobPayload(
+      const submitted = parseTurnaroundJob(
         await ctx.mediaJobs.submitGeneration(actor, {
           modality: 'image',
           mode: 'text-to-image',
@@ -402,20 +413,8 @@ export async function advanceDramaAdRun(
           mediaJobId: submitted.jobId,
         }),
       };
-
-      const persisted = await ctx.store.updateRunProgress(run.workspaceId, run.runId, {
-        status: 'running',
-        currentStep: 'turnaround',
-        state,
-        expectedLeaseOwner: ctx.workerId,
-        releaseLease: false,
-      });
-      if (!persisted) {
-        await cancelOrphanJob(ctx, actor, run.runId, submitted.jobId);
-        return;
-      }
     } else {
-      const polled = parseMediaJobPayload(await ctx.mediaJobs.getJob(actor, turnaround.mediaJobId));
+      const polled = parseTurnaroundJob(await ctx.mediaJobs.getJob(actor, turnaround.mediaJobId), turnaround);
       const existingTraceModel = state.traces.find((tr) => tr.requestId === requestId)?.model ?? cfg.imageModel;
       turnaround = {
         ...turnaround,
@@ -476,7 +475,7 @@ export async function advanceDramaAdRun(
     }
 
     if (turnaround.status !== 'succeeded') {
-      await ctx.store.updateRunProgress(run.workspaceId, run.runId, {
+      const persisted = await ctx.store.updateRunProgress(run.workspaceId, run.runId, {
         status: 'running',
         currentStep: 'turnaround',
         state,
@@ -484,13 +483,14 @@ export async function advanceDramaAdRun(
         releaseLease: true,
         nextPollDelayMs: 2_500,
       });
+      if (!persisted && !run.state.turnaround?.mediaJobId && turnaround.mediaJobId) {
+        await cancelOrphanJob(ctx, actor, run.runId, turnaround.mediaJobId);
+      }
       return;
     }
 
-    const url =
-      turnaround.assetId && turnaround.versionId
-        ? workflowAssetContentPath(turnaround.assetId, turnaround.versionId)
-        : runArtifactUrl(run.appSlug, run.runId, 'turnaround');
+    if (!turnaround.assetId || !turnaround.versionId) throw new Error('Missing turnaround reference');
+    const url = workflowAssetContentPath(turnaround.assetId, turnaround.versionId);
     const existingVersions = turnaround.versions ?? [];
     const currentVersionEntry = {
       version: turnaroundVersion,
@@ -587,8 +587,23 @@ export async function advanceDramaAdRun(
         (!matchedVideoModel || matchedVideoModel.modelId !== cfg.videoModel)) {
       throw new Error('Selected video model is unavailable for split retries. No substitute was submitted.');
     }
+    if (needsVideo && ctx.listModels && run.input.videoModel && matchedVideoModel?.modelId !== cfg.videoModel) {
+      throw new Error('Selected video model is unavailable. No substitute was submitted.');
+    }
     if (needsVideo && incompatibleDramaClip(matchedVideoModel, [], cfg.aspectRatio) === 0) {
       throw new Error('The selected video model cannot use a turnaround reference for this aspect ratio.');
+    }
+    if (needsVideo) {
+      // Recheck access once before fan-out: a reviewed sheet can be deleted or revoked before approval.
+      const ref = turnaroundRef[0];
+      if (!ref) throw new Error('The turnaround image is unavailable. No video was submitted.');
+      if (ctx.resolveProducts) {
+        const [image] = await ctx.resolveProducts(actor, [ref]);
+        if (!image || image.assetId !== ref.assetId || image.versionId !== ref.versionId ||
+            image.modality !== 'image' || !Number.isSafeInteger(image.sizeBytes) || image.sizeBytes < 1) {
+          throw new Error('The turnaround image is unavailable. No video was submitted.');
+        }
+      }
     }
     if (needsVideo && (product || state.plan.templateId)) {
       if (turnaroundRef.length !== 1 || turnaroundRef[0].role !== 'reference') {

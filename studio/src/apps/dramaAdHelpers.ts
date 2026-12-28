@@ -1,4 +1,5 @@
 import { commerceSchedule } from '../../../shared/drama-ad-template';
+import { dramaDurations } from '../../../shared/drama-ad-video-options';
 import { planDramaScript } from '../../../shared/drama-ad-timeline';
 import { incompatibleDramaClip, supportsDramaProductReference } from '../../../shared/drama-ad-video';
 import {
@@ -101,13 +102,35 @@ export function fmtUsd(value: number): string {
 
 type TimedClip = { readonly durationSec: number };
 
-export function dramaVideoWarning(model: Model | undefined, clips: readonly TimedClip[], t: Translate): string | undefined {
+function clipLengths(model: Model): string | undefined {
+  const lengths = dramaDurations(model);
+  if (!lengths) return undefined;
+  if ('fixed' in lengths) return String(lengths.fixed);
+  if ('choices' in lengths) return lengths.choices.join(', ');
+  const { min, max, step } = lengths;
+  if (min === max) return String(min);
+  if (step === 1) return `${min}–${max}`;
+  const count = Math.floor((max - min) / step) + 1;
+  return count > 0 && count <= 30 ? Array.from({ length: count }, (_, i) => min + i * step).join(', ') : undefined;
+}
+
+export function dramaVideoWarning(
+  model: Model | undefined, clips: readonly TimedClip[], t: Translate, alternatives: readonly Model[] = [],
+): string | undefined {
   if (!model) return undefined;
   const sec = incompatibleDramaClip(model, clips);
   if (sec === undefined) return undefined;
-  return sec === 0
+  const issue = sec === 0
     ? t('{model} cannot use a turnaround for portrait video. Choose a different video model.', { model: model.label })
     : t('{model} cannot render {sec}s clips. Choose a different video model.', { model: model.label, sec });
+  const durations = sec ? clipLengths(model) : undefined;
+  const alternative = alternatives.find(candidate => candidate.modelId !== model.modelId &&
+    dramaDurations(candidate) && incompatibleDramaClip(candidate, clips) === undefined);
+  return [
+    issue,
+    durations && t('Supported clip lengths: {durations}s.', { durations }),
+    alternative && t('Compatible model: {model}.', { model: alternative.label }),
+  ].filter(Boolean).join(' ');
 }
 
 export function productPhotoWarning(
@@ -131,6 +154,19 @@ export function productPhotoWarning(
 
 export function dramaJobError(error: string | null | undefined, t: Translate): string | undefined {
   if (!error) return undefined;
+  switch (error) {
+    case 'Selected video model is unavailable. No substitute was submitted.':
+    case 'Selected video model is unavailable for split retries. No substitute was submitted.':
+      return t('Video model unavailable. Refresh or choose another model.');
+    case 'Script analysis timed out in the LLM queue':
+      return t('Script analysis timed out in the LLM queue');
+    case 'Script analysis timed out waiting for LLM response':
+      return t('Script analysis timed out waiting for LLM response');
+    case 'The script analysis result is not available yet. No new model request was sent.':
+      return t('The script analysis result is not available yet. No new model request was sent.');
+    case 'The turnaround image is unavailable. No video was submitted.':
+      return t('The turnaround image is unavailable. No video was submitted.');
+  }
   const prefix = error.match(/^Clip \d+:\s*/u)?.[0] ?? '';
   const details = formatGenerationJobError(error.slice(prefix.length), t);
   return details ? prefix + details : error;

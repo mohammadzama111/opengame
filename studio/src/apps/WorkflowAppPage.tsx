@@ -6,6 +6,7 @@ import { RemixIcon } from '../icons/RemixIcons';
 import '../motion/assets.css';
 import { DramaAdIntakePanel } from './DramaAdIntakePanel';
 import { DramaAdModals } from './DramaAdModals';
+import { TurnaroundReview } from './TurnaroundImage';
 import { DramaAdQueuePanel } from './DramaAdQueuePanel';
 import { DramaAdStagePanel } from './DramaAdStagePanel';
 import { SchemaWorkflowAppMain } from './SchemaWorkflowAppMain';
@@ -96,6 +97,7 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
       <StudioToastViewport {...wb.toast} />
 
       {wb.activeApp.uiMode === 'drama_ad_workbench' ? (
+        <TurnaroundReview runs={wb.runs}>
         <main className="od-wa-workbench" data-queue={wb.queueOpen} data-stage={wb.stageOpen}>
           <DramaAdIntakePanel
             drafts={wb.drafts}
@@ -175,6 +177,8 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
               selectedRunPreset={wb.selectedRunPreset}
               selectedRunCastUsd={wb.selectedRunCastUsd}
               rerollPreset={wb.rerollPreset}
+              modelCheckWarning={wb.modelCheckWarning}
+              alternativeVideoModels={wb.alternativeVideoModels}
               selectedVideoModel={wb.selectedVideoModel}
               stageTab={wb.stageTab}
               deliverMode={wb.deliverMode}
@@ -205,6 +209,7 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
             />
           )}
         </main>
+        </TurnaroundReview>
       ) : (
         <SchemaWorkflowAppMain
           activeSlug={wb.activeSlug}

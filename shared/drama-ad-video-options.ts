@@ -11,41 +11,41 @@ export function supportsDramaReference(model: Model): boolean {
   return modelReferenceLimit(model) > 1;
 }
 
-/**
- * Snaps a desired shot duration onto the selected video model's actually supported `duration`
- * range or discrete choices so every video submission is both well-paced and 400-safe.
- */
+type DramaDurations = { min: number; max: number; step: number } | { choices: number[] } | { fixed: number };
+
+export function dramaDurations(model: Model, hasInputs = true): DramaDurations | undefined {
+  const field = generationOptions(model, hasInputs)?.fields.find(f => f.key === 'duration')
+    ?? model.generationOptions?.fields.find(f => f.key === 'duration');
+  if (!field) return undefined;
+  if (field.kind === 'number') {
+    const min = field.min ?? 4;
+    const max = field.max ?? Math.max(min, 15);
+    const step = field.step && field.step > 0 ? field.step : 1;
+    return { min, max, step };
+  }
+  const choices = [...new Set((field.choices ?? [])
+    .map(c => Number(c.value))
+    .filter(v => Number.isFinite(v) && v > 0))].sort((a, b) => a - b);
+  if (choices.length) return { choices };
+  const fallback = typeof field.default === 'number' && field.default > 0 ? field.default : 5;
+  return { fixed: Math.round(fallback) };
+}
+
 export function snapVideoDurationToModel(
   targetSec: number,
   model: Model | undefined,
   hasInputs: boolean,
 ): { readonly paramDuration?: number; readonly effectiveSec: number } {
-  const clampedTarget = Math.max(4, Math.min(15, Math.round(targetSec || 5)));
-  if (!model) {
-    return { effectiveSec: clampedTarget };
+  const target = Math.round(targetSec || 5);
+  const durations = model && dramaDurations(model, hasInputs);
+  if (!durations) return { effectiveSec: Math.max(4, Math.min(15, target)) };
+  if ('fixed' in durations) return { effectiveSec: durations.fixed };
+  if ('choices' in durations) {
+    const chosen = durations.choices.find(value => value >= target) ?? durations.choices[durations.choices.length - 1];
+    return { paramDuration: chosen, effectiveSec: chosen };
   }
-  const opts = generationOptions(model, hasInputs);
-  const durationField = opts?.fields.find((f) => f.key === 'duration');
-  if (!durationField) {
-    return { effectiveSec: clampedTarget };
-  }
-  if (durationField.kind === 'number') {
-    const min = typeof durationField.min === 'number' ? durationField.min : 4;
-    const max = typeof durationField.max === 'number' ? durationField.max : 10;
-    const step = typeof durationField.step === 'number' && durationField.step > 0 ? durationField.step : 1;
-    const clamped = Math.max(min, Math.min(max, clampedTarget));
-    const snapped = Math.round((clamped - min) / step) * step + min;
-    const finalSec = Math.max(min, Math.min(max, snapped));
-    return { paramDuration: finalSec, effectiveSec: finalSec };
-  }
-  const numericChoices = (durationField.choices ?? [])
-    .map((c) => Number(c.value))
-    .filter((v) => Number.isFinite(v) && v > 0)
-    .sort((a, b) => a - b);
-  if (numericChoices.length === 0) {
-    const fallback = typeof durationField.default === 'number' && durationField.default > 0 ? durationField.default : 5;
-    return { effectiveSec: Math.round(fallback) };
-  }
-  const chosen = numericChoices.find((v) => v >= clampedTarget) ?? numericChoices[numericChoices.length - 1];
-  return { paramDuration: chosen, effectiveSec: chosen };
+  const { min, max, step } = durations;
+  const index = Math.max(0, Math.min(Math.floor((max - min) / step), Math.round((target - min) / step)));
+  const snapped = min + step * index;
+  return { paramDuration: snapped, effectiveSec: snapped };
 }

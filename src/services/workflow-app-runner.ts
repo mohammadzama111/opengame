@@ -202,24 +202,19 @@ export class WorkflowAppRunner {
       await this.advanceClaimedRun(claimed);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger?.error('Workflow app run failed during advancement', {
-        runId: claimed.run.runId,
-        appSlug: claimed.run.appSlug,
-        step: claimed.run.currentStep,
-        error: message,
-      });
-      // Shot submissions persist job IDs one by one. Never replace those checkpoints
-      // with the original lease snapshot if a later submission throws.
-      const state = claimed.run.currentStep === 'shots'
-        ? (await this.store.getRun(claimed.run, claimed.run.appSlug, claimed.run.runId))?.state
-        : claimed.run.state;
-      if (!state) return true;
-      await this.store.updateRunProgress(claimed.run.workspaceId, claimed.run.runId, {
+      // Keep the planning checkpoint and any paid clip receipts persisted after the claim.
+      const latest = ['queued', 'plan', 'shots'].includes(claimed.run.currentStep)
+        ? await this.store.getRun(claimed.run, claimed.run.appSlug, claimed.run.runId)
+        : claimed.run;
+      if (latest?.status !== 'running') return true;
+      const { runId, appSlug, currentStep, state } = latest;
+      this.logger?.error('Workflow app run failed during advancement', { runId, appSlug, step: currentStep, error: message });
+      await this.store.updateRunProgress(latest.workspaceId, runId, {
         status: 'failed',
         errorMessage: message.slice(0, 1000),
         state: {
           ...state,
-          steps: upsertStep(state.steps, claimed.run.currentStep, {
+          steps: upsertStep(state.steps, currentStep, {
             status: 'failed',
             finishedAt: new Date().toISOString(),
             error: message.slice(0, 500),
