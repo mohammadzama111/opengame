@@ -13,9 +13,9 @@ test('Pilot grant IDs take precedence for observation without changing MCP token
   const grant = { workspace: 'pilot-workspace', actor: 'pilot-user' };
   const owner = { workspaceId: grant.workspace, userId: grant.actor };
   const issuer = { issue: async () => { throw new Error('Unexpected issue'); }, revoke: async () => {} };
-  assert.deepEqual(pilotTurnIdentity(directory, '/data', grant, issuer), { owner, turnToken: { ...store, issuer } });
+  assert.deepEqual(pilotTurnIdentity(directory, '/data', grant, issuer), { owner, hasAmrGrant: true, turnToken: { ...store, issuer } });
   assert.deepEqual(pilotTurnIdentity(directory, '/data'), { owner: store });
-  assert.deepEqual(pilotTurnIdentity('/local', undefined, grant, issuer), { owner });
+  assert.deepEqual(pilotTurnIdentity('/local', undefined, grant, issuer), { owner, hasAmrGrant: true });
   assert.equal(pilotTurnIdentity('/data/ws/invalid/u/user', '/data', undefined, issuer).turnToken, undefined);
 });
 

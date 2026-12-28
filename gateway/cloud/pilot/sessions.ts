@@ -68,6 +68,7 @@ import { projectMountPath, type ProjectAccess } from '../../../shared/agent-proj
 import type { ChatProjectRecord, ChatProjectStore } from '../../../src/contracts/agent-chat-projects.ts';
 import { chatProjectStoreFor, pilotWriteAccessFor } from '../../chat-project-bindings.ts';
 import { pilotClient } from './client.ts';
+import { verifiedMediaTarget } from './media-target.ts';
 import { attachedGameId, attachedMotionProjectIds } from './attachments.ts';
 import { designProjectsFor } from '../../../design-projects.ts';
 import { buildPilotInstructions, PILOT_INSTRUCTIONS_VERSION } from './instructions.ts';
@@ -508,31 +509,6 @@ export function createPilotSessions(deps: PilotSessionsDeps): PilotSessions {
     const writable = await mayWrite();
     const mediaTarget = writable ? verifiedMediaTarget(turn, projects, game, designs) : undefined;
     return { projects: writable ? projects : projects.map(project => ({ ...project, access: 'ro' as const })), writable, mediaTarget };
-  }
-
-  function verifiedMediaTarget(
-    turn: PilotTurn,
-    projects: ChatProjectRecord[],
-    game: PilotSessionGame | undefined,
-    designs: Awaited<ReturnType<typeof attachedDesigns>>,
-  ): ChatProjectRecord | undefined {
-    const { chat, turnUserMessageId } = turn;
-    const attachments = chat.messages.find(item => item.role === 'user' && item.id === turnUserMessageId)?.attachments;
-    const active = chat.artifacts.find(item => item.id === chat.activeArtifactId);
-    const visibleStudio = active?.kind === 'design-project' ? 'design' : active?.kind === 'game-project' ? 'game' : undefined;
-    const selected = attachments?.findLast(item => item.kind === 'game-project' || item.kind === 'design-project');
-    const studio = selected?.kind === 'design-project' ? 'design' : selected ? 'game' : visibleStudio;
-    const projectId = selected?.id ?? active?.projectId;
-    if (!studio || !projectId || (visibleStudio && visibleStudio !== studio)) return;
-    if (active?.kind === 'motion-project' || active?.kind === 'motion-export' || attachedMotionProjectIds(attachments).length) return;
-    if (attachments?.some(item => (item.kind === 'game-project' || item.kind === 'design-project')
-      && (item.kind !== studio + '-project' || item.id !== projectId))) return;
-    const located = studio === 'design'
-      ? designs.find(item => item.projectId === projectId)
-      : game?.gameId === projectId ? game : undefined;
-    if (!located?.shelfProjectId) return;
-    return projects.find(item => item.studio === studio && item.projectId === projectId
-      && item.access === 'rw' && item.shelfProjectId === located.shelfProjectId);
   }
 
   /**

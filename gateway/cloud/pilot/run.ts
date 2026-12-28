@@ -32,6 +32,7 @@ import { SUPER_AGENT_TURN_TIMEOUT_MS, isPaidGenerationPolicy, type PilotMediaPol
 import { withPilotFailureReason, type PilotTurnFailure } from './failure-reason.ts';
 import type { PilotTurnTokens } from '../../../src/auth/pilot-turn-token.ts';
 import type { PilotTurnTokenIssuer } from '../../../src/auth/pilot-turn-grants.ts';
+import { activePilotProject } from './media-target.ts';
 import { pilotTurnIdentity, type PilotTurnTokenAccess } from './turn-identity.ts';
 import { projectMountPath } from '../../../shared/agent-projects.ts';
 import type { AttachmentTarget, PilotHandover } from './attachments.ts';
@@ -1148,38 +1149,7 @@ export async function runPilotTurn(
     // The turn context lists the active project first, then the conversation's most recently added other projects.
     const turnContext = async (current: PilotSession, hasCompactedHistory: boolean) => {
       const activeId = current.game?.gameId;
-      let activeRecord: ChatProjectRecord | undefined;
-      const turnAttachments = chat.messages.find(item => item.role === 'user' && item.id === turn.turnUserMessageId)?.attachments;
-      const explicitProjectAttachment = turnAttachments?.findLast(
-        item => item.kind === 'game-project' || item.kind === 'design-project' || item.kind === 'motion-project',
-      );
-      if (explicitProjectAttachment) {
-        const attachedStudio = explicitProjectAttachment.kind === 'game-project'
-          ? 'game'
-          : explicitProjectAttachment.kind === 'design-project'
-            ? 'design'
-            : 'motion';
-        activeRecord = current.projects.find(
-          item => item.studio === attachedStudio && item.projectId === explicitProjectAttachment.id && item.access === 'rw',
-        );
-      }
-      if (!activeRecord && chat.activeArtifactId) {
-        const activeArtifact = chat.artifacts.find(item => item.id === chat.activeArtifactId);
-        const activeStudio = activeArtifact?.kind === 'game-project'
-          ? 'game'
-          : activeArtifact?.kind === 'design-project'
-            ? 'design'
-            : activeArtifact?.kind === 'motion-project'
-              ? 'motion'
-              : undefined;
-        if (activeStudio && activeArtifact?.projectId) {
-          activeRecord = current.projects.find(item => item.studio === activeStudio && item.projectId === activeArtifact.projectId && item.access === 'rw');
-        }
-      }
-      if (!activeRecord && activeId) {
-        activeRecord = current.projects.find(item => item.studio === 'game' && item.projectId === activeId)
-          ?? { studio: 'game' as const, projectId: activeId, ...(current.game?.shelfProjectId ? { shelfProjectId: current.game.shelfProjectId } : {}), access: 'rw' as const, addedAt: 0 };
-      }
+      const activeRecord = activePilotProject(current, chat, turn.turnUserMessageId);
       const others = current.projects
         .filter(item => !(activeRecord && item.studio === activeRecord.studio && item.projectId === activeRecord.projectId))
         .reverse()
