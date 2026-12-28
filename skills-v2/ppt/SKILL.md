@@ -25,9 +25,10 @@ Create high-craft, executive-ready 16:9 interactive HTML slide decks with struct
    - Honor hard copy constraints strictly (e.g., exact slide count, no fabricated speaker name/date/fluff headers or footers when forbidden, consistent page numbering).
 3. **Embed real visual assets:**
    - Reuse verified screenshots/covers from referenced projects or generate purposeful key visuals under `assets/` via relative paths. Never leave broken `<img>` tags or placeholder gray boxes.
-4. **Verify every slide in headless browser before delivery:**
-   - Render slides at `1920×1080`, inspect every slide for horizontal or vertical overflow (`scrollWidth`/`scrollHeight` clipping), broken images, console errors, contrast readability, and speaker-notes completeness.
-   - When PPTX or PDF export is requested, generate the export artifact cleanly (in sandbox or host export flow) and verify 16:9 ratio, slide count, non-empty pages, and speaker-notes coverage before sharing the download link.
+4. **Verify every slide and present the deck:**
+   - Follow the host's verification scope. For static-only reviews, check local file references, script syntax, slide count and notes together. Report unverified layout and playback.
+   - When browser review is permitted, render slides at `1920×1080`, inspect every slide for horizontal or vertical overflow (`scrollWidth`/`scrollHeight` clipping), broken images, console errors, contrast readability, and speaker-notes completeness.
+   - For a requested export, use a supported host workflow and verify the file before sharing. If unavailable, present the HTML deck and identify the missing format.
 5. **Scoped iteration:**
    - On follow-up edits (theme swap, slide pruning, review comments), edit the existing deck project in place without creating a duplicate project; preserve untouched slides and tokens.
 
@@ -44,5 +45,6 @@ Read the matching reference **before authoring** whenever a condition below appl
 | --- | --- |
 | Authoring a new deck from scratch, deck host protocol, or speaker-notes structure | [Deck Protocol & Narrative](references/deck-protocol.md) |
 | Editorial, keynote, or typography-heavy executive pitch deck | [Typography Hierarchy](references/typography-hierarchy.md), [Editorial Typography](references/typography-editorial.md) |
-| Custom palette construction, dark-mode theme swap, or rejecting generic AI slide clichés | [Color Craft](references/color.md), [Anti-AI-Slop Standards](references/anti-ai-slop.md) |
+| Custom palette construction or dark-mode theme swap | [Color Craft](references/color.md) |
+| Rejecting generic AI slide clichés | [Anti-AI-Slop Standards](references/anti-ai-slop.md) |
 | Exporting `.pptx` / `.pdf` / `.png`, or resolving preview annotations | [Export & Iteration](references/export-and-iterate.md) |

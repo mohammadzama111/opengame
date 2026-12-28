@@ -45,4 +45,6 @@ Read the matching reference **before authoring** whenever a condition below appl
 | --- | --- |
 | Promotional posters, social cards, raster-vs-HTML format choice, or safe margins | [Poster & Social Composition](references/poster-composition.md) |
 | Game box art, vertical/landscape store covers, app icons, or catalog badge clearance | [Commercial Store Covers](references/store-covers.md) |
-| Complex typography hierarchy, custom color harmony, or avoiding generic AI visual clichés | [Editorial Typography](references/typography-editorial.md), [Color Craft](references/color.md), [Anti-AI-Slop](references/anti-ai-slop.md) |
+| Complex typography hierarchy | [Editorial Typography](references/typography-editorial.md) |
+| Custom color harmony | [Color Craft](references/color.md) |
+| Avoiding generic AI visual clichés | [Anti-AI-Slop](references/anti-ai-slop.md) |
