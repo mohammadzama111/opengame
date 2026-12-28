@@ -2661,24 +2661,19 @@ export function ModeResourceShowcase({
               </div>
             )
           ) : (
-            <div
-              aria-busy={Boolean(gallery.previousGames)}
-              inert={Boolean(gallery.previousGames)}
-              className={gallery.previousGames ? 'opacity-50' : undefined}
-            >
-              <GameMasonry
-                onPreloadGameFeed={onPreloadGameFeed}
-                games={visibleGames}
-                active={active && !gallery.previousGames}
-                minColumn={220}
-                gap={8}
-                fixedAspectRatio={16 / 10}
-                extraCardHeight={62}
-                className="om-sa-game-masonry"
-                columnClassName="om-sa-game-masonry-column"
-                render={renderMainGameCard}
-              />
-            </div>
+            <GameMasonry
+              onPreloadGameFeed={onPreloadGameFeed}
+              games={visibleGames}
+              active={active && !gallery.previousGames}
+              pending={Boolean(gallery.previousGames)}
+              minColumn={220}
+              gap={8}
+              fixedAspectRatio={16 / 10}
+              extraCardHeight={62}
+              className="om-sa-game-masonry"
+              columnClassName="om-sa-game-masonry-column"
+              render={renderMainGameCard}
+            />
           )
         ) : (
         <div className="om-sa-showcase-grid" aria-busy={isLoading}>
