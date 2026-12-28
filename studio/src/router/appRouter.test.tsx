@@ -28,7 +28,10 @@ import {
   workspaceHistoryIndex,
   writeWorkspaceHistory,
 } from '../utils/workspaceHistory';
-import { I18nProvider, ensureLocaleLoaded } from '../i18n/I18n';
+import { I18nProvider, ensureLocaleLoaded, useI18n } from '../i18n/I18n';
+import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
+import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -45,6 +48,10 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  setCloudFeatureOverridesForTest(null);
+  setCachedCloudDisklessMode(null);
+  document.head.querySelectorAll('meta[name="od-public-base"]').forEach(node => node.remove());
+  resetPublicBaseCache();
   vi.restoreAllMocks();
   history.replaceState(null, '', '/');
 });
@@ -142,6 +149,9 @@ describe('createAppRouter semantic route handles', () => {
     expect(isPricingRedirectPath('/pricing')).toBe(true);
     expect(isPricingRedirectPath('/pricing/')).toBe(true);
     expect(isPricingRedirectPath('/zh/pricing')).toBe(true);
+    expect(isPricingRedirectPath('/ja/pricing')).toBe(true);
+    expect(isPricingRedirectPath('/pt-br/pricing')).toBe(true);
+    expect(isPricingRedirectPath('/pt-BR/pricing')).toBe(true);
     expect(isPricingRedirectPath('/en/pricing')).toBe(true);
     expect(isPricingRedirectPath('/unknown/pricing')).toBe(false);
     expect(isPricingRedirectPath('/studios/agent')).toBe(false);
@@ -149,8 +159,153 @@ describe('createAppRouter semantic route handles', () => {
     expect(isLocalizedStudioRedirectPath('/en/studios/agent')).toBe(true);
     expect(isLocalizedStudioRedirectPath('/zh/studios/tv')).toBe(true);
     expect(isLocalizedStudioRedirectPath('/ja/studios/game')).toBe(true);
+    expect(isLocalizedStudioRedirectPath('/pt-br/studios/tv')).toBe(true);
     expect(isLocalizedStudioRedirectPath('/studios/agent')).toBe(false);
     expect(isLocalizedStudioRedirectPath('/xx/studios/agent')).toBe(false);
+  });
+
+  it('redirects localized studio routes in place and updates locale, including merged-site paths', async () => {
+    await ensureLocaleLoaded('ja');
+    let observedHref = '';
+    let observedLocale = '';
+    function Probe() {
+      const loc = useLocation();
+      const { locale } = useI18n();
+      observedHref = `${loc.pathname}${loc.search}${loc.hash}`;
+      observedLocale = locale;
+      return null;
+    }
+
+    await act(async () =>
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/ja/studios/game?tab=1#top']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/studios/game?tab=1#top');
+    expect(observedLocale).toBe('ja');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio',
+        authPrefix: '/studio',
+        assetPrefix: '/studio',
+      }),
+    );
+    resetPublicBaseCache();
+
+    await act(async () =>
+      root.render(
+        <I18nProvider key="merged" initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/ja/studios/tv/projects/p1/canvas/c1?mode=edit#sec']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/tv/projects/p1/canvas/c1?mode=edit#sec');
+    expect(workspaceHistoryIndex()).toBe(0);
+  });
+
+  it('matches merged-site /tv and /tv/* routes with tv keepAlive handles', async () => {
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio',
+        authPrefix: '/studio',
+        assetPrefix: '/studio',
+      }),
+    );
+    resetPublicBaseCache();
+
+    for (const pathname of ['/tv', '/tv/', '/tv/projects/p1/canvas/c1']) {
+      let leafHandle: AppRouteHandle | undefined;
+      function Inspector() {
+        const matches = useMatches();
+        leafHandle = matches.at(-1)?.handle as AppRouteHandle | undefined;
+        return null;
+      }
+      const router = createAppRouter(<Inspector />, { memory: true, initialEntries: [pathname] });
+      try {
+        await act(async () => root.render(<RouterProvider router={router} />));
+        expect(leafHandle, pathname).toMatchObject({ id: 'tv', keepAlive: true, standalone: true });
+      } finally {
+        router.dispose();
+      }
+    }
+  });
+
+  it('redirects /short-drama to /studios/tv (or /tv/ on merged site) only when opentvCloud is enabled', async () => {
+    let observedHref = '';
+    let observedState: unknown = null;
+    function Probe() {
+      const loc = useLocation();
+      observedHref = `${loc.pathname}${loc.search}${loc.hash}`;
+      observedState = loc.state;
+      return null;
+    }
+
+    // opentvCloud disabled in cloud mode: stay on /short-drama
+    setCachedCloudDisklessMode(true);
+    setCloudFeatureOverridesForTest({ opentvCloud: false });
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider memory initialEntries={['/short-drama?from=nav#s1']}>
+          <Probe />
+        </StudioRouterProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/short-drama?from=nav#s1');
+
+    // opentvCloud enabled: replace-navigate to /studios/tv preserving search, hash, and state
+    setCloudFeatureOverridesForTest({ opentvCloud: true });
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider key="enabled" memory initialEntries={['/explore']}>
+          <Probe />
+        </StudioRouterProvider>,
+      ),
+    );
+    await act(async () => {
+      await navigateWorkspaceHistory('/short-drama?from=nav&x=1#s1', false, {
+        page: { href: `${location.origin}/explore`, index: 0 },
+        settings: null,
+      });
+    });
+    expect(observedHref).toBe('/studios/tv?from=nav&x=1#s1');
+    expect(workspaceHistoryIndex()).toBe(1);
+    expect(readLocationWorkspaceSource(observedState)?.href).toBe(`${location.origin}/explore`);
+
+    // opentvCloud enabled with merged-site basename: replace-navigate to /tv/
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio',
+        authPrefix: '/studio',
+        assetPrefix: '/studio',
+      }),
+    );
+    resetPublicBaseCache();
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider key="merged-enabled" memory initialEntries={['/short-drama?from=merged#h']}>
+          <Probe />
+        </StudioRouterProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/tv/?from=merged#h');
+    expect(workspaceHistoryIndex()).toBe(0);
   });
 });
 

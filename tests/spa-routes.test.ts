@@ -1,4 +1,5 @@
 import { MODEL_HUB_LOCALES, injectLocalizedModelHubSeo, localizedModelHubRedirect } from '../shared/localized-model-hub.ts';
+import { internalStudioPath, isStudioHome, mergedStudioPath } from '../shared/merged-studio-path.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -7,7 +8,9 @@ import {
   editorProjectIdFromPath,
   gameBookmarkRedirect,
   isEditorSpaPath,
+  isLocalizedStudioRedirectPath,
   isNotFoundSpaPath,
+  isPricingRedirectPath,
   isReservedBackendPath,
   isSpaRoutePath,
   isStandaloneSpaPath,
@@ -71,6 +74,15 @@ test('whitelisted SPA routes match while backend, missing asset, and source path
     '/account',
     '/account/subscription',
     '/mcp-setup',
+    '/pricing',
+    '/pricing/',
+    '/ja/pricing',
+    '/zh/pricing/',
+    '/pt-BR/pricing',
+    '/pt-br/pricing',
+    '/ja/studios/game',
+    '/zh/studios/tv',
+    '/en/studios/agent',
     '/templates',
     '/editor/project',
     '/editor/project.v2',
@@ -304,4 +316,56 @@ test('Game bookmarks preserve editor identity and leave service routes and unrel
     ])]) {
     assert.equal(gameBookmarkRedirect(path, '?id=old'), null, path);
   }
+});
+
+test('pricing and localized studio redirect routes are allowlisted as standalone SPA routes', () => {
+  for (const path of ['/pricing', '/pricing/', '/en/pricing', '/zh/pricing', '/zh-CN/pricing', '/ja/pricing', '/ja/pricing/', '/pt-BR/pricing', '/pt-br/pricing']) {
+    assert.equal(isPricingRedirectPath(path), true, path);
+    assert.equal(isSpaRoutePath(path), true, path);
+    assert.equal(isStandaloneSpaPath(path, '?project=p1'), true, path);
+    assert.equal(isNotFoundSpaPath(path), false, path);
+  }
+  for (const path of ['/pricing/extra', '/ja/pricing/extra', '/xx/pricing', '/pricing/chunk.js']) {
+    assert.equal(isPricingRedirectPath(path), false, path);
+    assert.equal(isStandaloneSpaPath(path), false, path);
+    assert.equal(isNotFoundSpaPath(path), true, path);
+  }
+
+  for (const path of [
+    '/en/studios/agent',
+    '/ja/studios/game',
+    '/ja/studios/game/',
+    '/zh/studios/tv',
+    '/zh-CN/studios/tv/projects/p1/canvas/c1',
+    '/pt-br/studios/ads',
+    '/ja/studios/game/editor/p1',
+  ]) {
+    assert.equal(isLocalizedStudioRedirectPath(path), true, path);
+    assert.equal(isSpaRoutePath(path), true, path);
+    assert.equal(isStandaloneSpaPath(path, '?session=s1'), true, path);
+    assert.equal(isNotFoundSpaPath(path), false, path);
+  }
+  assert.equal(spaPathnameToSearch('/ja/studios/game', '?game=done'), '?game=done&page=game');
+  assert.equal(spaPathnameToSearch('/zh/studios/tv/projects/p1/canvas/c1'), '?page=tv&tvPath=%2Fprojects%2Fp1%2Fcanvas%2Fc1');
+
+  for (const path of ['/ja/studios', '/ja/studios/unknown', '/xx/studios/game', '/ja/studios/chunk.js']) {
+    assert.equal(isStandaloneSpaPath(path), false, path);
+    assert.equal(isNotFoundSpaPath(path), true, path);
+  }
+  assert.equal(isSpaRoutePath('/xx/studios/game'), false);
+  assert.equal(isSpaRoutePath('/ja/studios/chunk.js'), false);
+});
+
+test('merged studio path round-trips TV studio home and nested project routes', () => {
+  assert.equal(isStudioHome('/tv'), true);
+  assert.equal(isStudioHome('/tv/'), true);
+  assert.equal(isStudioHome('/tv/projects/p1'), false);
+  assert.equal(mergedStudioPath('/studios/tv'), '/tv/');
+  assert.equal(mergedStudioPath('/studios/tv/?src=a&src=b#top'), '/tv/?src=a&src=b#top');
+  assert.equal(mergedStudioPath('/studios/tv/projects/p1/canvas/c1?mode=edit#sec'), '/tv/projects/p1/canvas/c1?mode=edit#sec');
+  assert.equal(internalStudioPath('/tv/'), '/studios/tv');
+  assert.equal(internalStudioPath('/tv/?src=a#top'), '/studios/tv?src=a#top');
+  assert.equal(internalStudioPath('/tv/projects/p1/canvas/c1?mode=edit#sec'), '/studios/tv/projects/p1/canvas/c1?mode=edit#sec');
+  assert.equal(internalStudioPath(mergedStudioPath('/studios/tv')), '/studios/tv');
+  assert.equal(internalStudioPath(mergedStudioPath('/studios/tv/projects/p1/canvas/c1?x=1')), '/studios/tv/projects/p1/canvas/c1?x=1');
 });

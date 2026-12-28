@@ -21,6 +21,9 @@ import {
  * unchanged and nothing is installed.
  */
 
+// Public-site pricing routes remain at the merged host's root even though Studio accepts them as redirect fallbacks.
+const PUBLIC_SITE_PRICING_PATH = /^\/(?:(?:en|zh(?:-CN)?|ja|ko|de|fr|es|pt-(?:BR|br)|it|ru|tr)\/)?pricing\/?$/;
+
 // The route table (shared/spa-routes.ts) pulls the Studio catalog, which the entry boot must not load. The router
 // registers it before rendering; until then every non-API, non-asset path is treated as a Studio page.
 let isStudioRoute: (pathname: string) => boolean = () => true;
@@ -72,6 +75,7 @@ export function publicUrl(input: string, base: PublicBase | null = readPublicBas
   if (canonical !== input || isStudioHome(pathname) || pathname === '/mcp/') return base.pagePrefix + canonical;
   if (isAuthPath(pathname) || isSiteApiPath(pathname)) return apiPath(input, base);
   if (isAssetPath(pathname)) return assetPath(input, base);
+  if (PUBLIC_SITE_PRICING_PATH.test(pathname)) return input;
   // Only Studio routes move under the page prefix; the merged host serves its own pages at the root.
   return isStudioRoute(pathname) ? toPublic(input, base) : input;
 }

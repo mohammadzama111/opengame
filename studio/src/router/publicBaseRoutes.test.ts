@@ -15,6 +15,11 @@ it('the router limits the merged-site page prefix to Studio routes', () => {
   resetPublicBaseCache();
   expect(publicUrl('/explore')).toBe('/studio/explore');
   expect(publicUrl('/editor/p1')).toBe('/studio/editor/p1');
+  expect(publicUrl('/studios/tv')).toBe('/studio/tv/');
+  expect(publicUrl('/studios/tv/projects/p1/canvas/c1')).toBe('/studio/tv/projects/p1/canvas/c1');
+  expect(publicUrl('/pricing')).toBe('/pricing');
+  expect(publicUrl('/pricing/')).toBe('/pricing/');
+  expect(publicUrl('/ja/pricing')).toBe('/ja/pricing');
   expect(publicUrl('/terms')).toBe('/terms');
   expect(publicUrl('/about/')).toBe('/about/');
 });

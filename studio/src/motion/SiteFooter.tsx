@@ -72,7 +72,7 @@ const footerStudioOrder: ReadonlyArray<{ id: CreativeStudio['id']; label: string
   { id: 'game', label: 'Game Studio' },
   { id: 'motion', label: 'Motion Studio' },
   { id: 'design', label: 'Design Studio' },
-  { id: 'ads', label: 'Ad Studio' },
+  { id: 'ads', label: 'Marketing Studio' },
 ];
 const footerVideoScene = studioScenes.find(scene => scene.id === 'text-to-video')!;
 const NANO_BANANA_3_MODEL = { key: 'image:nano-banana-3', label: 'Nano Banana 3', modelId: 'opendesign:nano-banana-3-lite' } as const;

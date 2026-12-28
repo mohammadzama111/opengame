@@ -457,7 +457,7 @@ export function RouteViewport({
         </div>
       )}
 
-      {page.shortDrama && !templatesPage && !settings && (
+      {page.shortDrama && !opentvCloudEnabled && !templatesPage && !settings && (
         <div className="om-explore-host om-route-surface">
           <ShortDramaPreview locale={locale} title={t('Short Drama Studio')} />
         </div>

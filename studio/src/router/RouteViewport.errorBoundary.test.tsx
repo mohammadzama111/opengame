@@ -127,6 +127,17 @@ it('mounts OpenTV and allows TV mode in configured cloud shells', async () => {
   expect(readWorkspacePage('?mode=tv', '', '/agent').superAgentMode).toBe('tv');
 });
 
+it('keeps ShortDramaPreview on /short-drama when opentvCloud is off and suppresses it when opentvCloud is on', async () => {
+  setCachedCloudDisklessMode(true);
+  setCloudFeatureOverridesForTest({ opentvCloud: false });
+  await renderRoute('/short-drama');
+  expect(container.querySelector('iframe.om-short-drama-preview')?.getAttribute('src')).toContain('/short-drama-preview/');
+
+  setCloudFeatureOverridesForTest({ opentvCloud: true });
+  await renderRoute('/short-drama');
+  expect(container.querySelector('.om-short-drama-preview')).toBeNull();
+});
+
 it('shows the generic page error, not the settings error, when a game page fails to render', async () => {
   await renderRoute('/studios/game');
   const surface = container.querySelector('[data-route-error]');
