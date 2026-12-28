@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { AmrAttribution, AmrCatalogModel, CloudAmrClient } from '@open-design/cloud-amr-kit';
 import {
   DEFAULT_DRAMA_AD_CONFIG,
+  MAX_DRAMA_VIDEO_PROMPT_LENGTH,
   compileDramaAdVideoPromptWithSkill,
   findDramaAdModelPreset,
   workflowAppsStandaloneApiPath,
@@ -466,7 +467,7 @@ export class StandaloneWorkflowRunner {
         shots.map(async (shot): Promise<{ shot: WorkflowAppShotState; artifact?: WorkflowAppArtifactRecord; error?: string }> => {
           if (shot.status === 'succeeded') return { shot };
           const compiledPrompt = compileDramaAdVideoPromptWithSkill(
-            { plan, shot, script: run.input.script },
+            { plan, shot, script: run.input.script, maxLength: MAX_DRAMA_VIDEO_PROMPT_LENGTH },
             skill,
           );
           const duration = snapDuration(shot.durationSec, matchedVideo);

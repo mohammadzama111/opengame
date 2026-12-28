@@ -48,4 +48,22 @@ Single `linux/amd64` non-root (`1000:1000`) read-only-rootfs image containing No
 | `OPENGAME_INTERNAL_BASE_URL`, `OPENGAME_SESSION_RESOLVE_TOKEN` | Contract ① session resolution (`POST /api/internal/session/resolve`, header `x-internal-service-token`) |
 | `APP_PUBLIC_ORIGIN` | Allowed same-origin CSRF origin (e.g. main Studio origin) |
 | `AMR_API_INTERNAL_URL`, `AMR_LINK_INTERNAL_URL`, `AMR_INTERNAL_TOKEN` | Direct AMR media + `/v1/chat/completions` user-billed calls |
-| `WORKFLOW_APPS_STANDALONE_ENABLED=true` *(on `opengame-api`)* | Turns on `<WorkflowAppsHostPage />` iframe cutover; flipping to `false` reverts cleanly to legacy `/motion-api/apps/*` in < 1 minute |
+| `WORKFLOW_APPS_STANDALONE_ENABLED=true` *(on `opengame-api`)* | Enables `<WorkflowAppsHostPage />` iframe cutover in staging/preview lanes; keep `false` on production `/apps/drama-ad` until the Phase-2 parity checklist below is complete (flipping back to `false` reverts to legacy `/motion-api/apps/*` in < 1 minute) |
+
+## 5. Phase-1 Rollout Gate & `#1965` Parity Checklist
+
+This service ships in **Phase 1** behind `WORKFLOW_APPS_STANDALONE_ENABLED=false` (default off). Zero legacy `/apps/drama-ad` traffic changes until the flag is explicitly enabled.
+
+### Included in Phase 1 (staging / infra bring-up ready)
+- Contract ① host session resolution, same-origin CSRF, PAT scope guards, and workspace concurrency cap.
+- Direct AMR LLM/image/video orchestration, turnaround checkpoint confirmation, per-shot reroll, FFmpeg stitch + Noto CJK subtitle burn-in, HTTP 206 Range streaming, and ZIP export.
+- Independent PostgreSQL migration CLI, S3 storage, Prometheus `/metrics`, and self-hosted Vite SPA under `/workflow-apps-ui/`.
+
+### Deferred to Phase-2 Parity PR (required before enabling `WORKFLOW_APPS_STANDALONE_ENABLED=true` in production)
+`cloud/opendesign` (`#1965`) added advanced `/apps/drama-ad` features on the legacy host path that are **intentionally out of scope for Phase 1** and must be ported before production traffic cutover:
+1. **Authored timeline & commerce-dialogue template planner**: `planDramaScript` / `templateTimeline`, `lockedTimeline`, `requiredOnScreenSpeakers`, `timingMode`, and per-beat `deliveryGuide` injection in `services/workflow-apps-api/src/orchestrator/planner.ts`.
+2. **Product reference photo staging**: `POST /drama-ad/product-photo` route, runner `hasProductReference` wiring, `shared/drama-ad-video-options.ts` reference-role parity, and SPA upload UI.
+3. **Paid/split retries & clip recovery**: `recover-clips` route, `expectedFailedClips` / `retrySplits` handling on shot reroll, and corresponding paid-retry confirmation & recovery controls in `packages/workflow-apps-web`.
+4. **Validated Python finishing pipeline**: `prepareDramaFinish` / `finishDramaVideo`, `validateDramaClips` / `validateDramaDelivery`, `drama_caption_sync.py`, and Python 3 + NumPy runtime in `deploy/Dockerfile.workflow-apps`.
+
+**Rollout rule**: Deploy `workflow-apps-api` and validate Infra/staging end-to-end with `WORKFLOW_APPS_STANDALONE_ENABLED=true` only in isolated staging/preview lanes; keep `WORKFLOW_APPS_STANDALONE_ENABLED=false` in production until all four Phase-2 parity items land and pass E2E parity sign-off.

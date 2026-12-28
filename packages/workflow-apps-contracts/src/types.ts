@@ -688,25 +688,69 @@ export function isWorkflowAppRunTerminal(status: WorkflowAppRunStatus): boolean 
   return status === 'succeeded' || status === 'failed' || status === 'cancelled';
 }
 
-const CJK_SPEAKER_SUFFIX_RE =
-  /(?:\u8bf4\u9053|\u8bf4\u5230|\u7b11\u7740\u8bf4|\u751f\u6c14\u5730\u8bf4|\u558a\u9053|\u95ee\u9053|\u56de\u7b54\u9053|\u56de\u7b54|\u8bf4|\u9053)$/;
-const CJK_ADDRESSED_RE = /^(.+?)(?:\u5bf9|\u5411|\u8ddf|\u548c)(.+)$/;
-const CJK_CONJUNCTION_SPLIT_RE = /[\u548c\u4e0e\u8ddf\u3001\uff0c,]+/;
+export const DRAMA_VOICE_OVER_RE =
+  /^(?:旁白|画外音?|解说员?|narrator|announcer|off-?camera|voice[- ]?over|v\.?o\.?)$/iu;
+export const DRAMA_OFFSCREEN_CUE_RE =
+  /[（(][^（）()]*(?:旁白|画外|解说|off-?camera|voice[- ]?over|\bv\.?o\b)[^（）()]*[）)]/iu;
+const DRAMA_OFFSCREEN_PREFIX_RE =
+  /^(?:画外音|画外(?!音)|旁白|voice[- ]?over\s+|off-?camera\s+|v\.?o\.?\s+)\s*(?:[-—]\s*)?(?=\p{L})/iu;
+export const DRAMA_META_SPEAKER_RE =
+  /^(?:画面(?:描述)?|场景|镜头|动作|音效|字幕|背景音乐|标题|脚本|时间|scene|camera|sfx|music|title|action)\s*\d*$/iu;
+const DRAMA_SPEECH_CUE_RE =
+  /(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$/u;
+const DRAMA_SPEAKER_ACTION_RE =
+  /(?<=.)(?:身穿|穿着|西装|手持|拿着|看向|望向|面向|转向|跑向|走向|走进|从侧面|[红黄蓝绿白黑紫灰橙棕粉]色|[，,])/u;
+
+export function dramaSpeakerSubject(prefix: string): string {
+  const label = prefix
+    .trim()
+    .replace(/^[【[]|[】\]]$/gu, '')
+    .replace(/[（(][^（）()]*[）)]/gu, '')
+    .trim();
+  if (DRAMA_VOICE_OVER_RE.test(label)) return label;
+  if (DRAMA_META_SPEAKER_RE.test(label) || /^(?:https?|[0-9]+)$/iu.test(label)) return '';
+  const subject = label
+    .replace(DRAMA_SPEECH_CUE_RE, '')
+    .replace(/\s+(?:says?|said|asks?|asked)(?:\s+to\s+.+)?$/iu, '');
+  let name = subject.split(DRAMA_SPEAKER_ACTION_RE, 1)[0];
+  if (subject !== label) name = name.replace(/(?<=.)(?:对着?|跟|向着?|冲着).+$/u, '');
+  name = name.trim().replace(/^([男女]生)路人$/u, '$1');
+  return /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'’_-]{0,23}$/u.test(name) ? name : '';
+}
+
+/** Extract the subject of a speech cue, never the person being addressed. */
+export function dramaSpeakerName(prefix: string): string {
+  const cue = prefix.trim();
+  const subject = dramaSpeakerSubject(cue);
+  // A narrator with a direction or a speech verb is still the entire subject.
+  if (DRAMA_VOICE_OVER_RE.test(subject) || !DRAMA_OFFSCREEN_PREFIX_RE.test(cue)) return subject;
+  return dramaSpeakerSubject(cue.replace(DRAMA_OFFSCREEN_PREFIX_RE, ''));
+}
+
+export function isDramaVoiceOnly(prefix: string): boolean {
+  return (
+    DRAMA_OFFSCREEN_CUE_RE.test(prefix) ||
+    DRAMA_OFFSCREEN_PREFIX_RE.test(prefix.trim()) ||
+    DRAMA_VOICE_OVER_RE.test(dramaSpeakerName(prefix))
+  );
+}
 
 /**
- * Extracts concise character names from a script dialogue prefix.
- * Handles both standard labels and narrative Chinese speaker clauses.
+ * Extracts concise character names from a script dialogue prefix
+ * ("外婆对大灰狼和小红帽说道" -> ["外婆", "大灰狼", "小红帽"]).
  */
 export function extractDramaScriptSpeakers(rawPrefix: string): string[] {
-  const cleaned = rawPrefix.trim().replace(CJK_SPEAKER_SUFFIX_RE, '').trim();
-  if (!cleaned) return [];
-  const addressed = CJK_ADDRESSED_RE.exec(cleaned);
-  if (addressed) {
-    const names = [
-      addressed[1].trim(),
-      ...addressed[2].split(CJK_CONJUNCTION_SPLIT_RE).map((s) => s.trim()),
-    ].filter((s) => s.length > 0 && s.length <= 12);
-    if (names.length > 0) return names;
-  }
-  return [cleaned.slice(0, 20)];
+  const primary = dramaSpeakerName(rawPrefix);
+  if (!primary) return [];
+  // Only collect addressees from a direct speech cue. A gaze, prop or movement
+  // direction (e.g. turning to camera) is not another cast member.
+  const address = /^(?:对着?|跟|向着?)(.+?)(?:说道|说到|喊道|问道|回答道|说|问|喊)$/u.exec(
+    rawPrefix.trim().slice(primary.length),
+  );
+  if (!address) return [primary];
+  const others = address[1]
+    .split(/[和与跟、，,]+/u)
+    .map(dramaSpeakerName)
+    .filter((name) => name && !/^(?:镜头|摄像机|画面|观众|大家)$/u.test(name));
+  return [...new Set([primary, ...others])];
 }

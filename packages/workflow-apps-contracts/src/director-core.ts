@@ -1,10 +1,14 @@
 import {
   extractDramaScriptSpeakers,
+  isDramaVoiceOnly,
   type WorkflowAppDramaPlan,
   type WorkflowAppPlanBeat,
   type WorkflowAppPlanLine,
   type WorkflowAppShotState,
 } from './types.ts';
+
+/** Matches host `MAX_GENERATION_PROMPT_LENGTH` in `shared/asset-limits.ts`. */
+export const MAX_DRAMA_VIDEO_PROMPT_LENGTH = 20_000;
 
 export type DramaScriptLanguage = 'zh' | 'en' | 'other';
 
@@ -107,15 +111,7 @@ export function detectDramaScriptLanguage(text: string): DramaScriptLanguage {
   return 'en';
 }
 
-const DEFAULT_VOICE_OVER_RE = /^(?:旁白|画外音?|解说员?|narrator|announcer|off-?camera|voice[- ]?over|v\.?o\.?)$/iu;
-const DEFAULT_OFFSCREEN_CUE_RE = /[（(][^（）()]*(?:旁白|画外|解说|off-?camera|voice[- ]?over|\bv\.?o\b)[^（）()]*[）)]/iu;
-const DEFAULT_OFFSCREEN_PREFIX_RE = /^(?:画外音|画外(?!音)|旁白|voice[- ]?over\s+|off-?camera\s+|v\.?o\.?\s+)\s*(?:[-—]\s*)?(?=\p{L})/iu;
 const DEFAULT_TIMING_HEADER_RE = /^(?:(?:[（(]\s*\d+\s*[)）]|第\s*\d+\s*段)\s*[:：]?\s*\d+(?:\.\d+)?\s*(?:秒|s|sec)|(?:(?:预估|预计|建议)?(?:总|视频|成片|脚本)?时长|(?:total\s+)?duration)\s*[:：]?\s*约?\s*\d+(?:\.\d+)?\s*(?:秒|s|sec(?:onds?)?))$/iu;
-
-function isDefaultVoiceOnly(prefix: string): boolean {
-  const trimmed = prefix.trim();
-  return DEFAULT_OFFSCREEN_CUE_RE.test(trimmed) || DEFAULT_OFFSCREEN_PREFIX_RE.test(trimmed) || DEFAULT_VOICE_OVER_RE.test(trimmed);
-}
 
 export function extractSoftRoleRosterFromSkill(
   script: string,
@@ -123,7 +119,6 @@ export function extractSoftRoleRosterFromSkill(
 ): DramaSoftRoleHint[] {
   const extraTokens = skill.meta.zh.offscreenTokens ?? [];
   const extraTokenRe = extraTokens.length > 0 ? new RegExp(`^(?:${extraTokens.join('|')})$`, 'iu') : null;
-  const stripParensRe = /[(\uff08][^)\uff09]{1,18}[)\uff09]/g;
 
   const roster = new Map<string, { voiceOnly: boolean }>();
   for (const rawLine of script.split(/\r?\n/)) {
@@ -132,12 +127,11 @@ export function extractSoftRoleRosterFromSkill(
     const match = /^([^:\uff1a]{1,64})[:\uff1a]\s*(.+)$/.exec(line);
     if (!match) continue;
     const rawPrefix = match[1].trim();
-    const isOffscreen = isDefaultVoiceOnly(rawPrefix) || Boolean(extraTokenRe?.test(rawPrefix));
-    const cleanedPrefix = rawPrefix.replace(stripParensRe, '').trim();
-    const speakers = extractDramaScriptSpeakers(cleanedPrefix || rawPrefix);
+    const isOffscreen = isDramaVoiceOnly(rawPrefix) || Boolean(extraTokenRe?.test(rawPrefix));
+    const speakers = extractDramaScriptSpeakers(rawPrefix);
     for (const speaker of speakers) {
       if (!speaker) continue;
-      const pureVoiceName = isDefaultVoiceOnly(speaker) || Boolean(extraTokenRe?.test(speaker));
+      const pureVoiceName = isDramaVoiceOnly(speaker) || Boolean(extraTokenRe?.test(speaker));
       const existing = roster.get(speaker);
       if (!existing) {
         roster.set(speaker, { voiceOnly: isOffscreen || pureVoiceName });
@@ -268,7 +262,7 @@ export function compileDramaAdVideoPromptWithSkill(
   },
   skill: DramaDirectorSkillBundle,
 ): string {
-  const maxLength = input.maxLength ?? 4_000;
+  const maxLength = input.maxLength ?? MAX_DRAMA_VIDEO_PROMPT_LENGTH;
   // Keep the template prompt intact. New plans store one delivery guide per
   // original shot index so retrying a subset uses exactly the same directions.
   if (input.plan.templateId) {
@@ -339,7 +333,7 @@ export function compileDramaAdVideoPromptWithSkill(
   if (hasDialogue) {
     if (input.plan.timingMode === 'original') parts.push(m.originalTiming);
     else if (input.plan.timingVersion === 2) parts.push(m.smartTiming);
-    const voiceOnlyCheck = input.isVoiceOnly ?? isDefaultVoiceOnly;
+    const voiceOnlyCheck = input.isVoiceOnly ?? isDramaVoiceOnly;
     const formattedLines = rawLines.map((line) => {
       const spoken = lang === 'zh' ? expandChineseSpokenNumbersWithSkill(line.text.trim(), skill) : line.text.trim();
       const who = line.speaker.trim();
