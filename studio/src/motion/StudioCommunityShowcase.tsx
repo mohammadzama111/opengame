@@ -1,4 +1,4 @@
-import { NB3_LITE_MODEL, signupGrantState } from '../../../shared/signup-grant';
+import { nanoBananaHubNotice } from './nanoBananaHubNotice';
 import type { useMediaCatalog } from './useMediaCatalog';
 import './sceneDiscovery.css';
 import './studioCommunityShowcase.css';
@@ -8,7 +8,6 @@ import { useI18n } from '../i18n/I18n';
 import { ensureLocaleNamespaces } from '../i18n/messages';
 import { findMediaStudio } from '../../../shared/studio-catalog';
 import { clearStudioRemixParams } from './studioUrlPrefill';
-import { isNb3FreeView } from './useComposerGrant';
 import { useAccountSummary } from './AccountSettings';
 import { campaignPricingHref, campaignPricingUrl, newCampaignEntryId, pricingLinkTargetProps, useBlackFridayActive } from './campaignAttribution';
 import { studioDestination } from './creativeStudios';
@@ -289,33 +288,15 @@ export function StudioCommunityShowcase({
     onRemix(item, t(item.prompt).trim(), selectedHub.id, aspectRatioLabel(item.aspectRatio));
   }, [visible, catalog, selectedHub, cases, onRemix, t]);
 
-  const gateway = catalog?.status.providers.find(item => item.id === 'opendesign') ?? catalog?.status.providers[0];
-  const nb3FreeView = isNb3FreeView({ cloudWeb, hubId: selectedHub?.id, signedIn, gateway, account: account.account });
-  const grant = account.account?.signupGrant;
-  const grantState = account.error || account.account?.billingUnavailable || gateway?.signupGrantState === 'unknown'
-    ? 'unknown' : signupGrantState(grant);
+  const notice = cloudWeb && selectedHub?.id === 'nano-banana-3' ? nanoBananaHubNotice(account, catalog, locale, t) : undefined;
   const modelNames = modelHubsForModality.map(entry => entry.hub.latestModel).join(' · ');
   const galleryKey = selectedHub ? `studio-community-${selectedHub.id}` : `studio-community-${modality}-all`;
   const title = selectedHub
     ? selectedHub.latestModel
     : t(modality === 'image' ? 'Image Community' : 'Video Community');
   const summary = selectedHub
-    ? (nb3FreeView
-      ? t('Nano Banana 3 Lite generates 1K images. Upgrade for the flagship model and up to 4K resolution.')
-      : t(selectedHub.summary))
+    ? t(selectedHub.summary)
     : t('Explore ready-to-remix works and prompts across {models}.', { models: modelNames });
-  const nb3GrantText = !nb3FreeView || (signedIn && account.account?.plan === 'go') || account.error ? undefined
-    : account.account?.state === 'signed-out'
-      ? t('Standard Free signup gift: $0.10 for 3 days, up to 100 Lite images at $0.001 each, shared with other eligible models.')
-      : grantState === 'active' && grant && grant.allowedModels.includes(NB3_LITE_MODEL)
-        ? t('Shared signup gift remaining: ${amount}. Expires {date}.', {
-          amount: new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(Number(grant.remainingUsd)),
-          date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(grant.expiresAt)),
-        })
-        : !signedIn || grantState === 'unknown' ? undefined
-          : grantState === 'active'
-            ? t('This signup gift does not cover Nano Banana 3 Lite.')
-            : t('No active signup gift remains.');
   const defaultModelLabel = selectedHub
     ? selectedHub.latestModel
     : modelHubsForModality[0]?.hub.latestModel ?? title;
@@ -389,7 +370,7 @@ export function StudioCommunityShowcase({
         galleryKey={galleryKey}
         title={title}
         summary={<>{summary}{learnMore}</>}
-        summaryNote={nb3GrantText}
+        summaryNote={notice?.gift}
         defaultModelLabel={defaultModelLabel}
         cases={cases}
         emptyKind={modality}

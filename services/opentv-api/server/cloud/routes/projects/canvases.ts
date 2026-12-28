@@ -4,6 +4,7 @@ import { Queue } from 'bullmq';
 import type { Context } from 'hono';
 import type { Pool } from 'pg';
 import { z } from 'zod';
+import { dropsStoredTake } from '../../../../../../packages/opentv-shared/canvas-takes.ts';
 import type { CloudEnv } from '../../auth/session.ts';
 import { browserCanvas, browserNode, restoreFailureDetails } from '../../failure-response.ts';
 import { readCanvas } from '../../db/index.ts';
@@ -366,30 +367,50 @@ export function canvases(db: Pool, opts: CanvasRouteOptions = {}) {
     const access = await checkProjectAccess(actor.workspaceId, projectId, actor.workspaceType, actor.memberId);
     if (access === 'hidden') return c.notFound();
     if (access !== 'writable') return c.json({ error: 'forbidden' }, 403);
-    const input = await body(c, z.object({ revision, graph }));
+    const input = await body(c, z.object({ revision, graph, deletedNodeIds: z.array(z.string()).optional() }));
     const key = [actor.workspaceId, projectId, c.req.param('canvas')];
-    const nodes = input.graph.nodes;
-    if (Array.isArray(nodes)) {
-      const stored = nodes.some(node => node?.data?.status === 'error')
-        ? await readCanvas(db, actor.workspaceId, projectId, c.req.param('canvas')) : undefined;
-      restoreFailureDetails(nodes, stored?.revision === input.revision ? stored.graph : undefined);
-    }
-    // The trigger increments only for a changed graph. Never overwrite a concurrent drag.
-    const { rows } = await db.query(
-      `UPDATE tv_canvases SET graph = $5::jsonb
-      WHERE workspace_id = $1 AND project_id = $2 AND canvas_id = $3 AND revision = $4::bigint
-      RETURNING ${canvasFields}`,
-      [...key, input.revision, input.graph],
-    );
-    if (rows.length) return c.json(browserCanvas(rows[0]));
-    const current = await db.query(
-      `SELECT revision::text FROM tv_canvases
-      WHERE workspace_id = $1 AND project_id = $2 AND canvas_id = $3`,
-      key,
-    );
-    return current.rows.length
-      ? c.json({ error: 'canvas_revision_conflict', currentRevision: current.rows[0].revision }, 409)
-      : c.notFound();
+    return transaction(db, async client => {
+      // Quote confirmation holds a shared lock until its jobs are visible. Check
+      // removals after acquiring the canvas lock, in a fresh statement snapshot.
+      const { rows: [current] } = await client.query(
+        `SELECT graph, revision::text FROM tv_canvases
+         WHERE workspace_id=$1 AND project_id=$2 AND canvas_id=$3 FOR UPDATE`, key,
+      );
+      if (!current) return c.notFound();
+      const conflict = () => c.json({ error: 'canvas_revision_conflict', currentRevision: current.revision }, 409);
+      if (current.revision !== input.revision) return conflict();
+
+      const nodes = Array.isArray(input.graph.nodes) ? input.graph.nodes : [];
+      const incoming = new Map(nodes.map(node => [node?.id, node]));
+      const deleted = new Set(input.deletedNodeIds);
+      const removed: string[] = [];
+      for (const node of Array.isArray(current.graph?.nodes) ? current.graph.nodes : []) {
+        if (!node?.id) continue;
+        const next = incoming.get(node.id);
+        if (!next) removed.push(node.id);
+        // Worker results may only disappear through an explicit deletion made
+        // against this revision, never through an incomplete graph snapshot.
+        if (!next && deleted.has(node.id)) continue;
+        if (dropsStoredTake(node.data, next?.data)) return conflict();
+      }
+      if (removed.length) {
+        const active = await client.query(
+          `SELECT 1 FROM tv_jobs j JOIN tv_dag_runs r USING (workspace_id, run_id)
+           WHERE j.workspace_id=$1 AND r.project_id=$2 AND r.canvas_id=$3 AND j.node_id=ANY($4::text[])
+             AND j.status IN ('queued','submitting','running','cancelling') LIMIT 1`,
+          [...key, removed],
+        );
+        if (active.rows.length) return conflict();
+      }
+      restoreFailureDetails(nodes, current.graph);
+      const { rows } = await client.query(
+        `UPDATE tv_canvases SET graph = $5::jsonb
+         WHERE workspace_id = $1 AND project_id = $2 AND canvas_id = $3 AND revision = $4::bigint
+         RETURNING ${canvasFields}`,
+        [...key, input.revision, input.graph],
+      );
+      return rows.length ? c.json(browserCanvas(rows[0])) : conflict();
+    });
   });
 
   app.patch(`${item}/positions`, async c => {

@@ -823,11 +823,18 @@ export async function listAssets(
     filename?: string | null;
     assetMimeType?: string | null;
     blobMimeType?: string | null;
+    generatedKind?: 'image' | 'audio' | 'video' | null;
     sizeBytes: string | null;
     createdAt: string;
   }>(`SELECT a.project_id AS "projectId", p.title AS "projectName",
     a.asset_id AS "assetId", a.blob_sha256 AS "blobSha256", a.remote_cdn_url AS "remoteCdnUrl",
     a.filename AS "filename", a.mime_type AS "assetMimeType", b.mime_type AS "blobMimeType",
+    COALESCE(a.generated_kind, (
+      SELECT o.modality FROM tv_video_orders o
+      WHERE o.workspace_id=a.workspace_id AND o.project_id=a.project_id AND o.job_id=a.asset_id
+        AND o.status='succeeded' AND o.modality IN ('image','audio','video')
+      ORDER BY o.order_seq DESC LIMIT 1
+    )) AS "generatedKind",
     b.size_bytes::text AS "sizeBytes", p.created_at AS "createdAt"
     FROM tv_project_assets a
     JOIN tv_projects p ON p.workspace_id = a.workspace_id AND p.project_id = a.project_id
@@ -883,7 +890,7 @@ export async function listAssets(
     // (e.g. a legacy MP4 previously mis-added into an image node as image/png).
     const authoritativeMime = verifiedBlobMime ?? storedAssetMime ?? fromStoredName?.mimeType ?? fromExt?.mimeType;
     const authoritativeKind = mimeToAssetKind(authoritativeMime) ?? fromStoredName?.kind ?? fromExt?.kind;
-    const kind = authoritativeKind ?? fromCanvas?.kind ?? 'other';
+    const kind = authoritativeKind ?? row.generatedKind ?? fromCanvas?.kind ?? 'other';
     const mimeType = authoritativeMime ?? safeInlineContentType(fromCanvas?.mimeType) ?? DEFAULT_MIME_BY_KIND[kind];
     const ext = DEFAULT_EXT_BY_KIND[kind];
 
@@ -906,7 +913,7 @@ export async function listAssets(
         ? fromCanvas.relativePath
         : undefined;
     const relativePath = safeCanvasRel ?? idWithExt;
-    const source: 'generated' | 'uploaded' = fromCanvas?.source ?? 'uploaded';
+    const source: 'generated' | 'uploaded' = row.generatedKind ? 'generated' : fromCanvas?.source ?? 'uploaded';
     return {
       row,
       fromCanvas,

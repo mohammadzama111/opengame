@@ -153,7 +153,7 @@ async function resolveDesignSession(
     missingTeam ?? local.workspaceId,
   );
   await deps.cache?.del(sessionCacheKey(session.tokenHash));
-  await syncAmrPilotSessionWorkspaceCache(deps.cache, session.tokenHash, verified.auth.externalWorkspaceId);
+  if (changed) await syncAmrPilotSessionWorkspaceCache(deps.cache, session.tokenHash, verified.auth.externalWorkspaceId);
   if (!changed) {
     // Another tab may already have repaired this exact session. Do not accept a switch or sign-out.
     const latest = await deps.store.findActiveSessionByTokenHash(session.tokenHash);

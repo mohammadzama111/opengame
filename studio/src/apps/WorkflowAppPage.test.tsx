@@ -17,6 +17,7 @@ import { I18nProvider } from '../i18n/I18n';
 import * as assetClient from '../motion/assetClient';
 import { invalidateGatewayCache } from '../motion/gatewayClient';
 import { dispatchPrivateAccountChanged } from '../motion/swrCache';
+import { makeSampleRun } from './workflowAppRun.fixture';
 import { WorkflowAppPage } from './WorkflowAppPage';
 import { buildExportTreePreview, estimateDraftBatch, runPricingPreset, turnaroundUnitUsd } from './dramaAdHelpers';
 
@@ -24,75 +25,6 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 let container: HTMLDivElement;
 let root: Root;
-
-function makeSampleRun(overrides: Partial<WorkflowAppRunRecord> = {}): WorkflowAppRunRecord {
-  const now = new Date().toISOString();
-  return {
-    runId: 'run_test_001',
-    batchId: 'batch_test_01',
-    appSlug: 'drama-ad',
-    workspaceId: 'ws-1',
-    userId: 'user-1',
-    title: 'Alien & Crispy Yam Chips',
-    mode: 'confirm_turnaround',
-    status: 'awaiting_confirmation',
-    currentStep: 'confirm_turnaround',
-    input: { title: 'Alien & Crispy Yam Chips', script: 'Girl: Test\nAlien: Ready', modelPresetId: 'seedance25' },
-    state: {
-      steps: [
-        { id: 'plan', label: 'Script breakdown & storyboard', kind: 'llm', status: 'succeeded', summary: '2 characters · 2 shots' },
-        { id: 'turnaround', label: 'Character turnaround sheet', kind: 'image', status: 'succeeded', summary: 'Turnaround V1 ready' },
-        { id: 'confirm_turnaround', label: 'Confirm turnaround sheet', kind: 'checkpoint', status: 'awaiting_confirmation' },
-      ],
-      shots: [8, 5].map((durationSec, i) => ({
-        index: i + 1,
-        slot: `shot_0${i + 1}`,
-        label: `Clip 0${i + 1}`,
-        durationSec,
-        dialogue: 'Original line',
-        visualPrompt: 'Studio scene',
-        version: 1,
-        status: 'pending',
-      })),
-      turnaround: {
-        version: 1,
-        prompt: '3:2 sheet',
-        status: 'succeeded',
-        url: workflowAssetContentPath('a1', 'v1'),
-        versions: [{ version: 1, prompt: '3:2 sheet', url: workflowAssetContentPath('a1', 'v1'), createdAt: now }],
-      },
-      outputs: {
-        turnaround: {
-          slot: 'turnaround',
-          label: 'Turnaround V1',
-          kind: 'image',
-          mimeType: 'image/png',
-          url: workflowAssetContentPath('a1', 'v1'),
-        },
-        subtitles: {
-          slot: 'subtitles',
-          label: 'Subtitles',
-          kind: 'subtitle',
-          mimeType: 'text/plain',
-          url: workflowAppsApiPath('/drama-ad/runs/run_test_001/artifacts/subtitles'),
-        },
-      },
-      traces: [
-        {
-          id: 'trace_1', stepId: 'plan', operation: 'atomic_llm', model: 'deepseek-v3',
-          requestId: 'run_test_001:llm_plan', status: 'succeeded', startedAt: now,
-        },
-      ],
-    },
-    errorMessage: null,
-    creditsCharged: 0,
-    createdAtMs: Date.now(),
-    updatedAtMs: Date.now(),
-    createdAt: now,
-    updatedAt: now,
-    ...overrides,
-  };
-}
 
 beforeEach(() => {
   container = document.createElement('div');
@@ -532,12 +464,31 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     expect(stage()).toBeNull();
   });
 
-  it('reuses CreationModelPicker from live catalog and submits chosen imageModel & videoModel', async () => {
+  it.each([
+    { grantOnly: false, ordinary: false, expected: 'seedream-5.0-flash' },
+    { grantOnly: true, ordinary: true, expected: 'ordinary' },
+    { grantOnly: true, ordinary: false, expected: null },
+  ])('checks workflow image funding with grantOnly=$grantOnly and ordinary=$ordinary', async ({ grantOnly, ordinary, expected }) => {
     const { requests } = await renderWorkbench([], url => {
+      if (grantOnly && (url.includes('/models/status') || url.includes('/models/capabilities'))) {
+        return Response.json({
+          providers: [{
+            id: 'opendesign', available: true, enabled: true, configured: true, credentialSource: 'environment',
+            plan: 'pro', mediaEntitlement: 'not-included', signupGrantState: 'active',
+            entitledModelIds: ['opendesign:seedream-5.0-flash', 'opendesign:ordinary', 'opendesign:magi-2'],
+            signupGrantOnlyModelIds: ['opendesign:seedream-5.0-flash'],
+          }],
+          agents: [], routes: {}, capabilities: [],
+        });
+      }
       if (url.includes('/models/catalog') || /\/models(?:\?|$)/.test(url)) {
         return Response.json({ mode: 'opendesign', models: [
           { id: 'opendesign:seedream-5.0-flash', provider: 'opendesign', modelId: 'seedream-5.0-flash',
             label: 'Seedream 5.0 Flash', modality: 'image', source: 'live', mode: 'text-to-image' },
+          ...(ordinary ? [{
+            id: 'opendesign:ordinary', provider: 'opendesign', modelId: 'ordinary',
+            label: 'Ordinary Image', modality: 'image', source: 'live', mode: 'text-to-image',
+          }] : []),
           { id: 'opendesign:magi-2', provider: 'opendesign', modelId: 'magi-2',
             label: 'Magi 2', modality: 'video', source: 'live', mode: 'text-to-video' },
         ] });
@@ -546,7 +497,7 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     });
 
     expect(container.textContent).toContain('Turnaround image model');
-    expect(container.textContent).toContain('Seedream 5.0 Flash');
+    expect(container.textContent).toContain(ordinary ? 'Ordinary Image' : 'Seedream 5.0 Flash');
     expect(container.textContent).toContain('Magi 2');
 
     const editor = container.querySelector<HTMLTextAreaElement>('section[aria-label="Script Intake"] textarea')!;
@@ -555,8 +506,12 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     expect(submitButton.disabled).toBe(false);
     await act(async () => submitButton.click());
 
+    if (!expected) {
+      expect(requests.mock.calls.some(([url, init]) => url === dramaRunsPath && init?.method === 'POST')).toBe(false);
+      return;
+    }
     const post = expectOwnedPost(requests, dramaRunsPath);
-    expect(JSON.parse(String(post?.body))).toMatchObject({ imageModel: 'seedream-5.0-flash', videoModel: 'magi-2' });
+    expect(JSON.parse(String(post?.body))).toMatchObject({ imageModel: expected, videoModel: 'magi-2' });
   });
 
   function videoCatalog(url: string, includePhotoModel = false) {

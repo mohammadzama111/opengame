@@ -424,6 +424,8 @@ export async function dispatchKernelTool(
           store,
           {
             action: 'models',
+            ...(args.model ? { model: args.model } : {}),
+            ...(args.referenceCount !== undefined ? { referenceCount: args.referenceCount } : {}),
             ...(args.provider ? { provider: args.provider } : {}),
             ...(args.modality ? { modality: args.modality } : {}),
             ...(args.query ? { query: args.query } : {}),

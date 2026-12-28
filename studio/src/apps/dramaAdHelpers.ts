@@ -543,3 +543,30 @@ export function buildExportTreePreview(
   }
   return lines.join('\n');
 }
+
+export const INITIAL_WORKFLOW_RUNS_LIMIT = 30;
+
+/**
+ * Decides whether a signed-in account transition should force-reload `/apps`, `/bootstrap`, and `/runs`.
+ * Skips redundant double-fetches when initial cookie-authenticated mount requests already succeeded
+ * while `useAccountSummary` was still in its initial `'loading'` state.
+ */
+export function shouldReloadWorkbenchOnAuth(input: {
+  readonly prevIdentity: string | null;
+  readonly nextIdentity: string | null;
+  readonly prevAccountState?: string;
+  readonly authRequired: boolean;
+  readonly lastRecoveryIdentity: string | null;
+  readonly bootstrapIdentity: string | null;
+}): { readonly reload: boolean; readonly force: boolean } {
+  const { prevIdentity, nextIdentity, prevAccountState, authRequired, lastRecoveryIdentity, bootstrapIdentity } = input;
+  if (!nextIdentity) return { reload: false, force: false };
+  const hydratedFromInitialLoad =
+    prevIdentity === null &&
+    (prevAccountState === undefined || prevAccountState === 'loading') &&
+    !authRequired &&
+    (!bootstrapIdentity || bootstrapIdentity === nextIdentity);
+  const newlySignedIn = prevIdentity !== nextIdentity && !hydratedFromInitialLoad;
+  const recoveringBanner = authRequired && lastRecoveryIdentity !== nextIdentity;
+  return { reload: newlySignedIn || recoveringBanner, force: newlySignedIn };
+}

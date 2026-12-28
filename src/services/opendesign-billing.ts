@@ -1,3 +1,4 @@
+import { parseImageResolutionLimits } from '../../shared/image-resolution-cap.ts';
 import { normalizePlanTier } from './billing-plan.ts';
 import type { GatewayBillingSummary } from './model-gateway.ts';
 import {
@@ -119,7 +120,9 @@ export function parseGatewayBillingSummary(
       hasWalletBalance = true;
     }
   }
+  const imageResolutionLimits = parseImageResolutionLimits(body.imageResolutionLimits);
   return {
+    ...(imageResolutionLimits ? { imageResolutionLimits } : {}),
     plan: tier.plan,
     mediaEntitlement: tier.mediaEntitlement,
     hasBalance: Number.isFinite(numericBalance) ? numericBalance > 0 : undefined,
