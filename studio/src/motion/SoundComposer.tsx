@@ -1,9 +1,9 @@
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { CloudEmptyModelsNotice, isCloudEmptyCatalog, isUnifiedCloudGateway } from './ProviderSetupNotice';
-import { upgradePlan, useAccountSummary } from './AccountSettings';
+import { upgradePlan } from './AccountSettings';
 import { openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
 import { clearGuestStudioAutoSubmit, savePersistedStudioDraft } from './authRecoveryStore';
-import { studioGeneration, trackStudioResume, useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
+import { useStudioGeneration, trackStudioResume, useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
 import { StudioFreeGateCard } from './monetization/StudioFreeGateCard';
 import { needsUnifiedCloudMediaUpgrade } from './imageMenuModels';
 import { getStudioRandomInspirations, pickNextRandomInspiration, resolvePromptStarterStudio } from '../super-agent/studioPromptStarters';
@@ -168,7 +168,8 @@ export function SoundComposer({
 
   const cloudWeb = useCloudWebMode();
   const knownCloudGuest = useIsKnownCloudGuest();
-  const { account } = useAccountSummary({ eager: cloudWeb });
+  const generation = useStudioGeneration(cloudWeb, 'audio');
+  const { account } = generation;
   const cloudGuestSubmit = cloudWeb && (knownCloudGuest || studio.guestPreview || account?.state === 'signed-out');
   const unifiedCloudOnly = isUnifiedCloudGateway(gateway?.status.providers);
   const cloudProvider = unifiedCloudOnly ? gateway?.status.providers[0] : undefined;
@@ -265,7 +266,6 @@ export function SoundComposer({
   const showStarterChips = effectiveTab === 'music' || effectiveTab === 'sfx' || effectiveTab === 'speech';
 
   const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});
-  const generation = studioGeneration(cloudWeb, account, 'audio');
   const submit = async (autoRetry = false, resumed = false) => {
     if (generation.blocked) return;
     if (!selected || accountNotIncluded || !promptReady || promptTooLong || !referencesReady || busy) return;

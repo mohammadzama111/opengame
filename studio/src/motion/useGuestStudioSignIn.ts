@@ -1,6 +1,6 @@
 import { hostedPopupApi } from '../utils/hostedPopup';
 import { confirmedSubmission } from './chatOwner';
-import type { CloudAccountSummary } from './cloudAccountTypes';
+import { useAccountSummary } from './AccountSettings';
 import { trackV2ElementViewed } from './trackingV2';
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { isDesktopApp } from '../utils/platformHost';
@@ -228,12 +228,37 @@ export function trackStudioResume(
   };
 }
 
-export function studioGeneration(cloudWeb: boolean, account: CloudAccountSummary | null, modality: string) {
+export type InterruptedBatch = { ids: string[]; snapshot: string; canDispatch: () => boolean };
+
+export function useStudioGeneration(cloudWeb: boolean, modality: string) {
+  const { account, error, refresh } = useAccountSummary({ eager: cloudWeb });
   const hosted = cloudWeb && hostedPopupApi && !isDesktopApp() && (modality === 'image' || modality === 'audio');
+  // A cold editor can accept input before the first account read succeeds.
+  useEffect(() => {
+    if (!hosted || !error || account) return;
+    const onReturn = () => { if (document.visibilityState === 'visible') void refresh(false, true); };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, [hosted, error, account, refresh]);
   const submission = hosted && account?.state === 'signed-in' ? confirmedSubmission() : undefined;
   return {
+    account, refresh,
     blocked: Boolean(hosted && !submission),
     args: submission ? [submission] as const : [] as const,
+    async batch<T>(ids: string[], create: (id: string) => Promise<{ job: T }>, resumed: boolean, snapshot: string) {
+      const results = await submitGenerationBatch(ids, create, resumed);
+      const createdJobs = results.flatMap(item => item.status === 'fulfilled' ? [item.value.job] : []);
+      const rejectedReasons = results.flatMap(item => item.status === 'rejected' ? [item.reason] : []);
+      // Resumed requests run serially. Only the successful prefix is complete.
+      const pending = resumed && submission && rejectedReasons.length
+        ? { ids: ids.slice(createdJobs.length), snapshot, canDispatch: submission.canDispatch }
+        : undefined;
+      return { createdJobs, rejectedReasons, pending };
+    },
     resume(lowBalance: boolean, showBalance: () => void, submit: (autoRetry?: boolean, resumed?: boolean) => Promise<void>) {
       if (!hosted) return submit();
       if (!submission) return;
