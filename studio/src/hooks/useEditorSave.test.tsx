@@ -9,7 +9,7 @@ vi.mock("../utils/studioSaveDiagnostics", async (importOriginal) => ({
   trackStudioSaveFailure,
 }));
 
-import { StudioFileConflictError, StudioSaveHttpError } from "../utils/studioSaveDiagnostics";
+import { StudioFileConflictError, StudioSaveHttpError, StudioSaveNetworkError } from "../utils/studioSaveDiagnostics";
 import { useEditorSave, type EditorSaveHandle } from "./useEditorSave";
 import { useProjectFileWriter } from "./useProjectFileWriter";
 import { flushStudioPendingEdits } from '../utils/studioPendingEdits';
@@ -21,7 +21,8 @@ import * as tracertClient from "../motion/tracertClient";
 
 type WriteProjectFile = (path: string, content: string, expectedContent?: string) => Promise<void>;
 
-async function mountEditorSave(writeProjectFile: WriteProjectFile, recordEdit = vi.fn(async () => {})) {
+async function mountEditorSave(writeProjectFile: WriteProjectFile, recordEdit = vi.fn(async () => {}),
+  onSourceConflict?: (error: StudioFileConflictError, projectId: string) => boolean) {
   const captured: { handle: EditorSaveHandle | null } = { handle: null };
   const showToast = vi.fn();
 
@@ -29,7 +30,7 @@ async function mountEditorSave(writeProjectFile: WriteProjectFile, recordEdit = 
   const projectIdRef = { current: "project-a" };
   function Probe() {
     captured.handle = useEditorSave({
-      editingFileRef, projectIdRef,
+      editingFileRef, projectIdRef, onSourceConflict,
       writeProjectFile,
       recordEdit,
       setRefreshKey: vi.fn(),
@@ -52,6 +53,21 @@ async function mountEditorSave(writeProjectFile: WriteProjectFile, recordEdit = 
     },
     unmount: () => act(async () => root.unmount()),
   };
+}
+
+function capturePageHide() {
+  const pageHideHandlers: Array<(event: PageTransitionEvent) => void> = [];
+  const origAdd = window.addEventListener.bind(window);
+  vi.spyOn(window, "addEventListener").mockImplementation(((type: string, listener: EventListenerOrEventListenerObject, opts?: AddEventListenerOptions | boolean) => {
+    if (type === "pagehide" && typeof listener === "function") {
+      pageHideHandlers.push(listener as (event: PageTransitionEvent) => void);
+    }
+    return origAdd(type, listener, opts);
+  }) as typeof window.addEventListener);
+  const firePageHide = (persisted: boolean) => {
+    for (const handler of pageHideHandlers) handler({ persisted } as PageTransitionEvent);
+  };
+  return firePageHide;
 }
 
 describe("useEditorSave pending work", () => {
@@ -210,11 +226,14 @@ describe("useEditorSave pending work", () => {
     } finally { await mounted.unmount(); }
   });
 
-  it("discards text queued behind a conflicting base, then accepts fresh input on the new revision", async () => {
+  it("offers the newest queued text for recovery and never replays it on the conflicting base", async () => {
+    const firePageHide = capturePageHide();
+    const report = vi.spyOn(editorStability, "reportEditorSaveFailed").mockImplementation(() => {});
+    const recover = vi.fn(() => true);
     let refuse!: (e: Error) => void;
     const write = vi.fn<WriteProjectFile>().mockImplementationOnce(() => new Promise<void>((_,r) => { refuse = r; }))
       .mockResolvedValue(undefined);
-    const mounted = await mountEditorSave(write);
+    const mounted = await mountEditorSave(write, undefined, recover);
     try {
       mounted.handle.handleContentChange("old draft");
       const first = mounted.handle.flushPendingSave();
@@ -223,12 +242,77 @@ describe("useEditorSave pending work", () => {
       const queued = mounted.handle.flushPendingSave();
       refuse(new StudioFileConflictError({ syncLatest: true, filePath: "index.html", currentContent: "remote", currentVersion: "v2", attemptedContent: "old draft" }));
       await Promise.all([first, queued]);
-      expect(mounted.handle.getPendingCandidate()).toBeNull();
+      expect(recover).toHaveBeenCalledWith(expect.objectContaining({ attemptedContent: "another stale edit" }), "project-a");
+      await expect(mounted.handle.flushPendingSave()).resolves.toMatchObject({ status: "conflict" });
       expect(write).toHaveBeenCalledOnce();
+      const draft = mounted.handle.getPendingCandidate()!;
+      expect(draft.content).toBe("another stale edit");
+      draft.recoverySaved = true;
+      firePageHide(false);
+      expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ unsavedChangesLost: false }));
+      mounted.handle.discardPendingSave();
       const fresh = await mounted.switchFile("index.html", "remote");
       fresh.handleContentChange("new edit");
       await fresh.flushPendingSave();
       expect(write).toHaveBeenLastCalledWith("index.html", "new edit", "remote");
+    } finally { await mounted.unmount(); }
+  });
+
+  it.each(["discard", "identical", "reverted", "unrecoverable"])("handles a late sync-latest conflict after %s", async scenario => {
+    const firePageHide = capturePageHide();
+    const report = vi.spyOn(editorStability, "reportEditorSaveFailed").mockImplementation(() => {});
+    const pending = Promise.withResolvers<void>();
+    const write = vi.fn(() => pending.promise);
+    const mounted = await mountEditorSave(write);
+    try {
+      mounted.handle.handleContentChange("draft");
+      const saving = mounted.handle.flushPendingSave();
+      await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+      if (scenario === "discard") mounted.handle.discardPendingSave();
+      if (scenario === "reverted") mounted.handle.handleContentChange("before");
+      pending.reject(new StudioFileConflictError({ syncLatest: true, filePath: "index.html",
+        currentContent: scenario === "identical" ? "draft" : "remote", currentVersion: "v2", attemptedContent: "draft" }));
+      await saving;
+      expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ unsavedChangesLost: true }));
+      firePageHide(false);
+      firePageHide(false);
+      const losses = report.mock.calls.filter(([input]) => input.unsavedChangesLost);
+      if (scenario === "unrecoverable") {
+        expect(losses).toEqual([[expect.objectContaining({ errorCode: "SYNC_LATEST_DISCARDED" })]]);
+      } else expect(losses).toHaveLength(0);
+    } finally { await mounted.unmount(); }
+  });
+
+  it.each([
+    new DOMException("cancelled", "AbortError"),
+    new StudioSaveNetworkError("offline", { cause: new DOMException("cancelled", "AbortError") }),
+    new Error("client validation"),
+    new StudioFileConflictError({ filePath: "index.html", currentContent: "draft", currentVersion: "v2", attemptedContent: "draft" }),
+  ])("excludes cancelled, client-only and already persisted edits on permanent pagehide (%s)", async error => {
+    const firePageHide = capturePageHide();
+    const report = vi.spyOn(editorStability, "reportEditorSaveFailed").mockImplementation(() => {});
+    const mounted = await mountEditorSave(async () => { throw error; });
+    try {
+      mounted.handle.handleContentChange("draft");
+      await mounted.handle.flushPendingSave();
+      firePageHide(false);
+      expect(report).not.toHaveBeenCalled();
+    } finally { await mounted.unmount(); }
+  });
+
+  it("resolving an earlier file conflict does not discard another file's pending changes", async () => {
+    const write = vi.fn<WriteProjectFile>().mockRejectedValueOnce(new StudioFileConflictError({
+      filePath: "index.html", syncLatest: true, attemptedContent: "draft", currentContent: "remote", currentVersion: "2",
+    })).mockResolvedValue(undefined);
+    const mounted = await mountEditorSave(write);
+    try {
+      mounted.handle.handleContentChange("draft");
+      await mounted.handle.flushPendingSave();
+      const other = await mounted.switchFile("other.html", "before");
+      other.handleContentChange("keep me");
+      other.discardPendingSave("index.html");
+      await other.flushPendingSave();
+      expect(write).toHaveBeenLastCalledWith("other.html", "keep me", "before");
     } finally { await mounted.unmount(); }
   });
 
@@ -332,17 +416,7 @@ describe("useEditorSave pending work", () => {
 
   it("excludes bfcache, active retries, continued edits, and explicit discard from lost-draft pagehide signals", async () => {
     const reportSpy = vi.spyOn(editorStability, "reportEditorSaveFailed").mockImplementation(() => {});
-    const pageHideHandlers: Array<(event: PageTransitionEvent) => void> = [];
-    const origAdd = window.addEventListener.bind(window);
-    vi.spyOn(window, "addEventListener").mockImplementation(((type: string, listener: EventListenerOrEventListenerObject, opts?: AddEventListenerOptions | boolean) => {
-      if (type === "pagehide" && typeof listener === "function") {
-        pageHideHandlers.push(listener as (event: PageTransitionEvent) => void);
-      }
-      return origAdd(type, listener, opts);
-    }) as typeof window.addEventListener);
-    const firePageHide = (persisted: boolean) => {
-      for (const handler of pageHideHandlers) handler({ persisted } as PageTransitionEvent);
-    };
+    const firePageHide = capturePageHide();
     const fail503 = new StudioSaveHttpError("Server unavailable", 503);
     let releaseRetry!: () => void;
     const writeProjectFile = vi
@@ -385,17 +459,7 @@ describe("useEditorSave pending work", () => {
 
   it("reports confirmed lost draft once on permanent pagehide with an unsettled failed edit", async () => {
     const reportSpy = vi.spyOn(editorStability, "reportEditorSaveFailed").mockImplementation(() => {});
-    const pageHideHandlers: Array<(event: PageTransitionEvent) => void> = [];
-    const origAdd = window.addEventListener.bind(window);
-    vi.spyOn(window, "addEventListener").mockImplementation(((type: string, listener: EventListenerOrEventListenerObject, opts?: AddEventListenerOptions | boolean) => {
-      if (type === "pagehide" && typeof listener === "function") {
-        pageHideHandlers.push(listener as (event: PageTransitionEvent) => void);
-      }
-      return origAdd(type, listener, opts);
-    }) as typeof window.addEventListener);
-    const firePageHide = (persisted: boolean) => {
-      for (const handler of pageHideHandlers) handler({ persisted } as PageTransitionEvent);
-    };
+    const firePageHide = capturePageHide();
     const fail503 = new StudioSaveHttpError("Server unavailable", 503);
     const mounted = await mountEditorSave(async () => { throw fail503; });
     try {
@@ -464,6 +528,7 @@ describe("useEditorSave pending work", () => {
         error_code: "SERVER_ERROR",
         status_code: 503,
         unsaved_changes_lost: false,
+        client_build_sha: null,
         stability_module: "work_load",
       });
     } finally {

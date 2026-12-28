@@ -35,7 +35,7 @@ export function defaultCapabilityControlChoice(control: CapabilityControl): Capa
 export type CapabilityExecutor =
   | {
       kind: 'model';
-      mode?: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+      mode?: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
     }
   | {
       kind: 'prompt-preset';
@@ -43,7 +43,7 @@ export type CapabilityExecutor =
       models?: readonly string[];
       modelRequires?: CapabilityModelRequirement;
       recommendedModel?: string;
-      mode?: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+      mode?: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
       defaultParameters?: Record<string, unknown>;
       defaultDuration?: number;
       forceAudio?: boolean;
@@ -53,7 +53,7 @@ export type CapabilityExecutor =
       providers: readonly string[];
       models: readonly string[];
       recommendedModel: string;
-      mode?: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+      mode?: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
       defaultParameters?: Record<string, unknown>;
       optionToParameter?: Record<string, string>;
     }

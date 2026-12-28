@@ -8,6 +8,7 @@ import { motionLaneEnabled } from '../utils/motionLane';
 import { useNb3GiftJobRefresh } from './nb3GiftRefresh';
 import { queueSuperAgentHandoff } from './superAgentHandoff';
 import { type SuperAgentHandoffPayload } from '../../../shared/capability-hub';
+import { parseTvStudioWorkspaceSubPath } from '../../../shared/tv-studio-host';
 import { AuthRecoveryNotice } from './authRecovery';
 import { hostedPopupApi } from '../utils/hostedPopup';
 import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch, subscribePrivateStorageInvalidation } from './swrCache';
@@ -139,7 +140,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const workflowsEnabled = useCloudFeatureEnabled('workflows');
   const openAdsEnabled = useCloudFeatureEnabled('openAds');
   const designStudioEnabled = useCloudFeatureEnabled('designStudio');
-  const opendesignCloudEnabled = cloudDiskless && useCloudFeatureEnabled('opendesignCloud');
+  const opendesignCloudEnabled = cloudDiskless && isCloudFeatureEnabled('opendesignCloud', cloudDiskless);
   const brandKitEnabled = useCloudFeatureEnabled('brandKit');
   const soundEffectsEnabled = useCloudFeatureEnabled('soundEffects');
   const routerLocation = useLocation();
@@ -1202,7 +1203,11 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const navStandaloneMcp = navPage.settings === 'mcp' && !navPage.mcpInSettings;
   const navSettings = navTemplatesPage || navStandaloneMcp ? null : navPage.settings;
   const navSuperAgentActive = navPage.superAgent && !navSettings && !navTemplatesPage;
-  const helpInSidebar = navPage.workflowApps || (narrow && (navSuperAgentActive || (!navSettings && !navTemplatesPage && navPage.specialty?.id === 'game')));
+  // The embedded TV hub owns the bottom-right Help button. Project canvases open in Agent.
+  const tvHubActive = opentvCloudEnabled && navPage.specialty?.id === 'tv'
+    && !navPage.skills && !navPage.settings && !navTemplatesPage && !parseTvStudioWorkspaceSubPath(navPage.tvPath);
+  const helpInSidebar = navPage.workflowApps || tvHubActive
+    || (narrow && (navSuperAgentActive || (!navSettings && !navTemplatesPage && navPage.specialty?.id === 'game')));
   const navCurrentPage = navTemplatesPage || navPage.explore || ((Boolean(navPage.modelHub) || Boolean(navPage.modelOverview)) && !navSettings) || (navPage.skills && !navSettings) ? 'explore' : navStandaloneMcp ? 'mcp' : (navPage.plugins && !navSettings) ? 'plugins' : navSuperAgentActive ? 'agent' : null;
   const navEditorRoute = !navStandaloneMcp && !navSettings && !isWorkspacePageOpen(navPage, navTemplatesPage);
   const navEditorActive = navEditorRoute && !navConnectionsOpen;

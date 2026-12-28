@@ -730,6 +730,7 @@ export function CloudFileViewer(props: CloudEditorProps) {
               });
             },
             onDirtyDraftsChange: update => {
+              controller.noteDraftChanged();
               setSpeakerNotesByKey(prev => {
                 const cur = prev[notesStateKey] ?? activeNotesState;
                 const dirtyDrafts = update(cur.dirtyDrafts);

@@ -146,7 +146,11 @@ export function useFileManager({
 
   // ── Editor save (debounced content change) ──
 
+  const sourceConflictRef = useRef<(error: StudioFileConflictError, projectId: string) => boolean>(null);
+  const onSourceConflict = useCallback((error: StudioFileConflictError, pid: string) =>
+    sourceConflictRef.current?.(error, pid) ?? false, []);
   const editorSave = useEditorSave({
+    onSourceConflict,
     editingFileRef: openFileRef,
     projectIdRef,
     writeProjectFile,
@@ -816,6 +820,7 @@ export function useFileManager({
     projectIdRef,
     flushPendingSourceSave: editorSave.flushPendingSave,
     discardPendingSourceSave: editorSave.discardPendingSave,
+    sourceConflictRef,
     getPendingSourceCandidate: editorSave.getPendingCandidate,
     refreshOpenSource,
     importedFontAssetsRef,
