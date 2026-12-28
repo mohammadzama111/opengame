@@ -42,7 +42,7 @@ export function TemplateIdentity({ template, brand = false, favicon = false }: {
     data-loading={loadingFavicon || undefined}
     aria-hidden="true"
   >
-    {loadingFavicon ? <Skeleton className="om-gallery-avatar-skeleton" /> : !url ? name.slice(0, 1).toUpperCase() : null}
+    {loadingFavicon ? <Skeleton className="om-gallery-avatar-skeleton" /> : (!(favicon || brand) || !url) ? name.slice(0, 1).toUpperCase() : null}
     {url && (favicon ? <BrandArtworkImage src={url} channel="favicon" alt="" style={{ opacity: loadedUrl === url ? 1 : 0 }}
         onLoad={() => setLoadedUrl(url)} onError={() => setFailedUrls(previous => [...previous, url])} />
       : <img src={url} alt="" loading="lazy" onError={() => setFailedUrls(previous => [...previous, url])} />)}

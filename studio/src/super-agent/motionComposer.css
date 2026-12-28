@@ -530,7 +530,7 @@
 }
 
 .om-sa-motion-card-footer .om-gallery-avatar[data-brand-logo="true"] {
-  background: rgba(255, 255, 255, 0.94);
+  background: var(--motion-brand-surface);
   box-shadow: none;
 }
 
@@ -539,7 +539,7 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: inset 0 0 0 1px light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.12));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--motion-text) 10%, transparent);
   pointer-events: none;
   z-index: 2;
 }

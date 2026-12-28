@@ -231,6 +231,7 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   }, []);
   const pageWidth = viewport?.width ?? VIRTUAL_WIDTH;
   const pageHeight = viewport?.height ?? VIRTUAL_HEIGHT;
+  const hasCrop = Boolean(crop);
   const shownWidth = crop?.width ?? pageWidth;
 
   const waitForReady = brandedFallback && src?.startsWith('/motion-api/design/catalog/templates/');
@@ -255,7 +256,7 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
       // and over-bleed by 2px so subpixel rounding never exposes a right/bottom dark sliver.
       const width = el.clientWidth || el.getBoundingClientRect().width;
       if (width > 0) {
-        const nextScale = crop ? width / shownWidth : (width + 2) / shownWidth;
+        const nextScale = hasCrop ? width / shownWidth : (width + 2) / shownWidth;
         setScale(prev => (Math.abs(prev - nextScale) > 0.0005 ? nextScale : prev));
       }
     };
@@ -314,7 +315,7 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
       io.disconnect();
       ro?.disconnect();
     };
-  }, [active, pageVisible, instanceId, shownWidth]);
+  }, [active, pageVisible, instanceId, shownWidth, hasCrop]);
 
   const wantMount = Boolean(active && pageVisible && visible && thumbSrc);
 

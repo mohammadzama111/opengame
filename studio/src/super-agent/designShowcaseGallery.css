@@ -84,7 +84,7 @@
   border-radius: inherit;
   pointer-events: none;
   z-index: 3;
-  box-shadow: inset 0 0 0 1px light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.045));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--motion-text) 6%, transparent);
   transition: opacity 220ms var(--motion-ease-out);
 }
 
@@ -114,12 +114,7 @@
   flex-direction: column;
   justify-content: flex-end;
   padding: var(--motion-space-14);
-  background: linear-gradient(
-    to top,
-    rgba(9, 9, 13, 0.86) 0%,
-    rgba(9, 9, 13, 0.34) 44%,
-    rgba(9, 9, 13, 0.02) 76%
-  );
+  background: var(--motion-auth-tile-scrim);
   opacity: 0;
   pointer-events: none;
   transition: opacity 200ms var(--motion-ease-out);
@@ -144,7 +139,7 @@
 
 .om-sa-design-card-title {
   min-width: 0;
-  color: #ffffff;
+  color: var(--motion-overlay-ink);
   font-size: var(--motion-text-md);
   font-weight: var(--motion-weight-semibold);
   letter-spacing: -0.01em;
@@ -153,7 +148,7 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
+  text-shadow: var(--motion-auth-subtitle-shadow);
 }
 
 .om-sa-design-card-cta {
@@ -163,13 +158,13 @@
   height: 28px;
   padding: 0 var(--motion-space-12);
   border-radius: var(--motion-radius-full);
-  background: #ffffff;
-  color: #0d0d10;
+  background: var(--motion-brand-surface);
+  color: var(--motion-entitlement-ink-dark);
   font-size: var(--motion-text-xs);
   font-weight: var(--motion-weight-semibold);
   white-space: nowrap;
   flex-shrink: 0;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--motion-shadow-md);
 }
 
 .om-sa-showcase-card[data-design-gallery="true"][data-selected] .om-sa-design-card-cta {
@@ -196,33 +191,24 @@
 }
 
 /* Floating compact composer pill (when scrolled into Design Studio gallery — both HTML & Image):
-   equidistant 7px top/bottom/right concentric send button + borderless dark-glass craft */
+   equidistant 7px top/bottom/right concentric send button on an opaque card surface */
 :root[data-motion-ui][data-motion-studio] .om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-dock-slot[data-position='compact'] .om-sa-dock-frame {
   width: min(500px, calc(100% - var(--motion-space-32)));
   height: 50px;
-  border: 0;
+  border: 1px solid var(--motion-border-subtle);
   border-radius: var(--motion-radius-full);
-  background: light-dark(
-    color-mix(in srgb, var(--motion-bg) 88%, transparent),
-    color-mix(in srgb, var(--motion-canvas) 84%, transparent)
-  );
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  box-shadow:
-    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.08)),
-    0 0 0 1px light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.08)),
-    0 18px 42px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.58));
+  background: var(--design-card);
+  box-shadow: var(--motion-shadow-lg);
   transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
               box-shadow 220ms var(--motion-ease-out),
+              border-color 180ms var(--motion-ease-out),
               background 180ms var(--motion-ease-out);
 }
 
 :root[data-motion-ui][data-motion-studio] .om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-dock-slot[data-position='compact'] .om-sa-dock-frame:hover {
   transform: translateY(-1px);
-  box-shadow:
-    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.11)),
-    0 0 0 1px light-dark(rgba(0, 0, 0, 0.11), rgba(255, 255, 255, 0.14)),
-    0 22px 48px light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.66));
+  border-color: var(--motion-border-strong);
+  box-shadow: var(--motion-shadow-lg);
 }
 
 :root[data-motion-ui][data-motion-studio] .om-sa-stream[data-mode='design'] .om-sa-mode-showcase[data-design-layout='tabs'] .om-sa-dock-slot[data-position='compact'] .om-sa-dock-summary {

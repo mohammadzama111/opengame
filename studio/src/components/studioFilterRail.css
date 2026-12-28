@@ -1,6 +1,6 @@
 /* Shared Studio Filter Rail — unified whisper-quiet pill filter bar across
    Design Studio, Motion Studio, Game Studio, and Marketing Studio.
-   Borderless & airy at rest; elevates into a frosted glass floating capsule
+   Borderless & airy at rest; elevates into an opaque floating capsule
    only when stuck over scrolling cards. Full light/dark theme parity. */
 
 .om-sfr-sentinel {
@@ -45,7 +45,6 @@
   transition: box-shadow var(--motion-duration-normal) var(--motion-ease-out),
               border-color var(--motion-duration-fast) var(--motion-ease-out),
               background var(--motion-duration-fast) var(--motion-ease-out),
-              backdrop-filter var(--motion-duration-fast) var(--motion-ease-out),
               opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
               transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -64,7 +63,7 @@
   top: calc(var(--stage-inset, 56px) + var(--motion-space-12));
 }
 
-:root [data-studio-filter-rail="true"]:has(.om-sfr-more-menu[data-open="true"]) {
+:root [data-studio-filter-rail="true"]:has(.om-sfr-more-trigger[aria-expanded="true"]) {
   z-index: 60;
 }
 
@@ -73,9 +72,7 @@
 :root .om-sa-stream[data-mode='motion'] .om-sa-showcase-bar[data-studio-filter-rail="true"][data-stuck="true"],
 :root .om-sa-stream[data-mode='design'] .om-sa-showcase-bar[data-studio-filter-rail="true"][data-stuck="true"],
 :root .om-sume-templates-section [data-studio-filter-rail="true"][data-stuck="true"] {
-  background: color-mix(in srgb, var(--design-card) 90%, transparent);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  background: var(--motion-floating-surface);
   border-color: var(--motion-border-subtle);
   box-shadow: var(--motion-shadow-lg);
 }
@@ -219,7 +216,7 @@
   transition: none;
 }
 
-/* Compact "More" overflow trigger + borderless centered dark-glass 2-column popover */
+/* Compact "More" overflow trigger + shared Popover 2-column grid */
 .om-sfr-more-wrap {
   position: relative;
   flex-shrink: 0;
@@ -271,63 +268,47 @@
   color: var(--motion-text);
 }
 
-.om-sfr-more-menu {
-  position: absolute;
-  top: calc(100% + var(--motion-space-10));
-  left: 50%;
-  width: 244px;
+.om-sfr-more-popover {
   padding: var(--motion-space-8);
-  border-radius: var(--motion-radius-step-16);
-  background: light-dark(
-    color-mix(in srgb, var(--motion-bg) 92%, transparent),
-    color-mix(in srgb, var(--motion-canvas) 84%, transparent)
-  );
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  border: 0;
-  box-shadow: 0 18px 44px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.62));
+}
+
+.om-sfr-more-menu {
+  width: 228px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--motion-space-4);
-  z-index: 60;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transform: translate(-50%, -4px) scale(0.97);
-  transform-origin: top center;
-  transition: opacity 160ms var(--motion-ease-out),
-              transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-              visibility 160ms var(--motion-ease-out);
 }
 
-.om-sfr-more-menu[data-open="true"] {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-  transform: translate(-50%, 0) scale(1);
-}
-
-[data-studio-filter-rail="true"] .om-sfr-more-item {
+.om-sfr-more-menu .om-sfr-more-item {
   width: 100%;
+  display: inline-flex;
+  align-items: center;
   justify-content: flex-start;
+  gap: var(--motion-space-6);
   height: 32px;
   padding: 0 var(--motion-space-10);
+  border: 0;
   border-radius: var(--motion-radius-lg);
   font-size: var(--motion-text-md);
   font-weight: var(--motion-weight-regular);
   color: var(--motion-muted);
   background: transparent;
+  white-space: nowrap;
   transition: background var(--motion-duration-fast) var(--motion-ease-out),
               color var(--motion-duration-fast) var(--motion-ease-out);
 }
 
-[data-studio-filter-rail="true"] .om-sfr-more-item:hover {
+.om-sfr-more-menu .om-sfr-more-item .om-sa-tab-count {
+  display: none;
+}
+
+.om-sfr-more-menu .om-sfr-more-item:hover {
   color: var(--motion-text);
   background: color-mix(in srgb, var(--motion-text) 8%, transparent);
 }
 
-[data-studio-filter-rail="true"] .om-sfr-more-item:is([data-active], [aria-selected="true"], [aria-current="page"]),
-:root[data-motion-ui][data-motion-studio] [data-studio-filter-rail="true"] .om-sfr-more-item:is([data-active], [aria-selected="true"], [aria-current="page"]):is(:hover, :focus-visible) {
+.om-sfr-more-menu .om-sfr-more-item:is([data-active], [aria-selected="true"], [aria-current="page"]),
+:root[data-motion-ui][data-motion-studio] .om-sfr-more-menu .om-sfr-more-item:is([data-active], [aria-selected="true"], [aria-current="page"]):is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--motion-text) 12%, transparent);
   color: var(--motion-text);
   font-weight: var(--motion-weight-medium);

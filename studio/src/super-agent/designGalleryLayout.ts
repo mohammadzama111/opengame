@@ -1,4 +1,3 @@
-import { findDesignScenario } from '../../../shared/design-project';
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
 
 export type DesignTileMetrics = {
@@ -96,7 +95,7 @@ export function distributeDesignMasonryColumns<T>(
 ): T[][] {
   const safeCount = Math.max(1, columnCount);
   const columns: T[][] = Array.from({ length: safeCount }, () => []);
-  const heights = new Array<number>(safeCount).fill(0);
+  const heights = Array.from<number>({ length: safeCount }).fill(0);
 
   for (const item of items) {
     let shortest = 0;
@@ -107,22 +106,4 @@ export function distributeDesignMasonryColumns<T>(
     heights[shortest] += getWeight(item) + 0.08;
   }
   return columns;
-}
-
-/**
- * Returns a clean, single human-readable scenario badge for hover progressive disclosure,
- * omitting raw English category slugs (e.g. `product-management`, `knowledge`, mistranslated `主角`).
- */
-export function cleanDesignKindLabel(
-  item: Pick<SuperAgentResourceAttachment, 'kind' | 'scenario'>,
-  t: (key: string) => string,
-): string {
-  if (item.scenario) {
-    const scen = findDesignScenario(item.scenario);
-    if (scen) return t(scen.label);
-  }
-  if (item.kind === 'brand-kit') return t('Brand Kit');
-  if (item.kind === 'design-skill') return t('Design Skill');
-  if (item.kind === 'design-project') return t('My designs');
-  return t('Design template');
 }

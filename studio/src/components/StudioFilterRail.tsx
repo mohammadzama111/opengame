@@ -2,13 +2,16 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } 
 import { Button } from 'open-design-ui/button';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
-import { useShowcaseTabGlide } from '../super-agent/useShowcaseTabGlide';
+import { Popover } from './ui/Popover';
+import { useShowcaseTabGlide } from './useShowcaseTabGlide';
 import './studioFilterRail.css';
 import './studioTemplateReveal.css';
 
 export type StudioFilterRailItem = {
   id: string;
   label: string;
+  /** Optional legacy `data-tab-id` preserved for automation/accessibility selectors. */
+  tabId?: string;
   count?: number;
   featured?: boolean;
   icon?: ReactNode;
@@ -58,7 +61,6 @@ export function StudioFilterRail({
   const [hidden, setHidden] = useState(false);
   const moreOpenRef = useRef(false);
   moreOpenRef.current = moreOpen;
-  const moreRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
@@ -89,26 +91,9 @@ export function StudioFilterRail({
     setHidden(false);
   }, [scopeKey]);
 
-  // Dismiss overflow popover on outside pointerdown or Escape.
-  useEffect(() => {
-    if (!moreOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!moreRef.current?.contains(event.target as Node)) setMoreOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMoreOpen(false);
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [moreOpen]);
-
   // Headroom sticky behavior across all 4 studios:
   // - Borderless & visible at rest below the composer
-  // - Elevates into a frosted floating capsule when stuck
+  // - Elevates into a solid floating capsule when stuck
   // - Smoothly hides while scrolling down into the feed (avoiding a double-pill sandwich with the bottom dock)
   // - Reappears immediately on a light upward scroll so switching categories stays effortless
   useEffect(() => {
@@ -203,6 +188,7 @@ export function StudioFilterRail({
         role={selectionMode === 'tab' ? 'tab' : undefined}
         aria-selected={selectionMode === 'tab' ? selected : undefined}
         aria-current={selectionMode === 'nav' && selected ? 'page' : undefined}
+        data-tab-id={item.tabId}
         data-active={selected || undefined}
         data-featured={item.featured || undefined}
         className={classes}
@@ -233,26 +219,35 @@ export function StudioFilterRail({
       )}
       {primaryItems.map(item => renderItemButton(item, false))}
       {overflowItems.length > 0 && (
-        <div ref={moreRef} className="om-sfr-more-wrap">
-          <Button
-            variant="plain"
-            type="button"
-            className="om-sfr-more-trigger"
-            aria-expanded={moreOpen}
-            aria-haspopup="menu"
-            data-active={activeOverflow ? 'true' : undefined}
-            onClick={() => setMoreOpen(open => !open)}
+        <div className="om-sfr-more-wrap">
+          <Popover
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            side="bottom"
+            align="center"
+            sideOffset={10}
+            container={null}
+            keepMounted
+            initialFocus={false}
+            aria-label={t('More')}
+            className="om-sfr-more-popover"
+            trigger={
+              <Button
+                variant="plain"
+                type="button"
+                className="om-sfr-more-trigger"
+                aria-expanded={moreOpen}
+                data-active={activeOverflow ? 'true' : undefined}
+              >
+                <span>{activeOverflow ? activeOverflow.label : t('More')}</span>
+                <RemixIcon name="arrow-down-s-line" size={14} />
+              </Button>
+            }
           >
-            <span>{activeOverflow ? activeOverflow.label : t('More')}</span>
-            <RemixIcon name="arrow-down-s-line" size={14} />
-          </Button>
-          <div
-            className="om-sfr-more-menu"
-            role="menu"
-            data-open={moreOpen ? 'true' : undefined}
-          >
-            {overflowItems.map(item => renderItemButton(item, true))}
-          </div>
+            <div className="om-sfr-more-menu">
+              {overflowItems.map(item => renderItemButton(item, true))}
+            </div>
+          </Popover>
         </div>
       )}
     </>
