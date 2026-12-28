@@ -110,6 +110,17 @@ function isPreviewableDesignFile(
   return !isTextLike;
 }
 
+function historicalEntryPath(manifest: readonly DesignManifestFile[], projectEntry: string, archived: boolean) {
+  // Version rows only carry a manifest. The live entry can change and the first file may be an asset.
+  if (manifest.some(file => file.path === projectEntry) &&
+      isPreviewableDesignFile(projectEntry, manifest, { archived, writable: false })) return projectEntry;
+  const documents = manifest.filter(file => /\.(?:html?|md|markdown)$/i.test(file.path));
+  const html = documents.filter(file => /\.html?$/i.test(file.path));
+  return html.find(file => /^index\.html?$/i.test(file.path))?.path
+    ?? (html.length === 1 ? html[0]?.path : undefined)
+    ?? (documents.length === 1 ? documents[0]?.path : undefined);
+}
+
 export function CloudFileViewer(props: CloudEditorProps) {
   const {
     controller,
@@ -151,7 +162,12 @@ export function CloudFileViewer(props: CloudEditorProps) {
   const [speakerNotesByKey, setSpeakerNotesByKey] = useState<
     Record<string, { slideIndex: number; dirtyDrafts: DirtySpeakerNotesMap }>
   >({});
-  const [version, setVersion] = useState<DesignVersionRecord>();
+  const [historyView, setHistoryView] = useState<{
+    version: DesignVersionRecord;
+    entryPath?: string;
+    selectedPath?: string;
+  }>();
+  const version = historyView?.version;
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -176,12 +192,14 @@ export function CloudFileViewer(props: CloudEditorProps) {
     exportAbortRef.current = null;
   }, []);
   const { source, onSourceChange: setSource, onSelectFile } = props;
-  const manifest: DesignManifestFile[] = version?.files_manifest ?? filesManifest;
-  const path =
-    manifest.find((file: DesignManifestFile) => file.path === fileName)?.path ??
-    manifest.find((file: DesignManifestFile) => file.path === project.entryPath)?.path ??
-    manifest[0]?.path;
-  const activeExportPath = path && /\.(?:html?|md|markdown)$/i.test(path) ? path : project.entryPath;
+  const manifest = version ? version.files_manifest ?? [] : filesManifest;
+  const entryPath = historyView ? historyView.entryPath : project.entryPath;
+  const path = historyView
+    ? historyView.selectedPath ?? entryPath
+    : manifest.find(file => file.path === fileName)?.path ??
+      manifest.find(file => file.path === project.entryPath)?.path ??
+      manifest[0]?.path;
+  const activeExportPath = path && /\.(?:html?|md|markdown)$/i.test(path) ? path : entryPath ?? '';
   const exportIsHtml = /\.html?$/i.test(activeExportPath);
   const exportIsMarkdown = /\.(?:md|markdown)$/i.test(activeExportPath);
   const templateHintIsDeck = Boolean(project.templateId && /^(?:deck-|html-ppt-|fs-|hps-|ve-|frontend-slides|kami-deck|open-design-landing-deck)/i.test(project.templateId));
@@ -268,7 +286,8 @@ export function CloudFileViewer(props: CloudEditorProps) {
     }
     if (!manifest.some((file: DesignManifestFile) => file.path === next) || !canLeaveDocument()) return false;
     setFilesView(false);
-    onSelectFile(next);
+    if (historyView) setHistoryView({ ...historyView, selectedPath: next });
+    else onSelectFile(next);
     if (!source && !isPreviewableDesignFile(next, manifest, { archived, writable: canWriteFile })) {
       setSource(true);
     }
@@ -333,7 +352,7 @@ export function CloudFileViewer(props: CloudEditorProps) {
 
   function handleSourceChange(nextSource: boolean) {
     if (!nextSource && !isPreviewableDesignFile(path, manifest, { archived, writable: canWriteFile })) {
-      const candidates = [project.entryPath, ...manifest.map(item => item.path)];
+      const candidates = version ? [entryPath] : [project.entryPath, ...manifest.map(item => item.path)];
       const previewTarget =
         candidates.find(candidate => candidate && manifest.some(item => item.path === candidate) && /\.(?:html?|md|markdown)$/i.test(candidate))
         ?? candidates.find(candidate => candidate && manifest.some(item => item.path === candidate) && isPreviewableDesignFile(candidate, manifest, { archived, writable: canWriteFile }));
@@ -540,7 +559,10 @@ export function CloudFileViewer(props: CloudEditorProps) {
           if (versionId === row.version_id || !canLeaveDocument()) return;
           if (panel) toggle(panel);
           setError('');
-          setVersion(row.version_id === currentVersionId ? undefined : row);
+          setHistoryView(row.version_id === currentVersionId ? undefined : {
+            version: row,
+            entryPath: historicalEntryPath(row.files_manifest ?? [], project.entryPath, archived),
+          });
         },
       }}
       exportMenu={{
@@ -656,7 +678,7 @@ export function CloudFileViewer(props: CloudEditorProps) {
                 variant="secondary"
                 disabled={pending}
                 onClick={() => {
-                  setVersion(undefined);
+                  setHistoryView(undefined);
                   setError('');
                 }}
               >
@@ -670,7 +692,7 @@ export function CloudFileViewer(props: CloudEditorProps) {
                   onClick={() =>
                     void run(async () => {
                       await controller.restoreVersion(version.version_id);
-                      setVersion(undefined);
+                      setHistoryView(undefined);
                     }, t('fileViewer.versions.restoreFailed'))
                   }
                 >
@@ -696,6 +718,8 @@ export function CloudFileViewer(props: CloudEditorProps) {
           onOpenFile={handleOpenDesignFile}
           onDeleteFiles={handleDeleteDesignFiles}
         />
+      ) : version && !path ? (
+        <div className={editorStyles.notice} role="alert">{t('fileViewer.versions.previewFailed')}</div>
       ) : path && (
         <CloudDocument
           key={JSON.stringify([path, version?.version_id, version ? 'history' : (state.documentRevision ?? headRevision)])}

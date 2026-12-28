@@ -882,6 +882,74 @@ describe('OPEND-7989 source edit, externalRevision sync, reload, and version his
     expect(camera().disabled).toBe(false);
   });
 
+  it('OPEND-9587 opens the historical document instead of the first asset and reports missing entries', async () => {
+    const backend = createCloudBackendMock();
+    const [entry, css] = backend.versions[0]!.files_manifest;
+    backend.versions[0]!.files_manifest = [css!];
+    const previous = backend.pushVersion('agent', '<h1>Previous document</h1>');
+    previous.files_manifest = [css!, { ...entry!, path: 'old/page.html' }];
+    backend.pushVersion('agent', '<h1>Unavailable</h1>');
+    backend.pushVersion('agent', '<h1>Current document</h1>');
+    const reads: string[] = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname.endsWith('/file')) {
+        const versionId = url.searchParams.get('versionId');
+        reads.push(versionId + ':' + url.searchParams.get('filePath'));
+        if (versionId === 'ver_3') return Promise.resolve(new Response('404 Not Found', { status: 404 }));
+      }
+      return backend.mockFetch(input, init);
+    });
+    const { container, renderWorkspace } = createWorkspace(backend);
+    await renderWorkspace('4:400', 0);
+    const selectVersion = async (number: number) => {
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Version history"]')!.click());
+      await flushUi();
+      const row = document.querySelector<HTMLElement>(`[role="menuitem"][aria-label^="Version ${number}"]`)!;
+      await act(async () => row.click());
+      await flushUi();
+    };
+
+    await selectVersion(2);
+    expect(reads.at(-1)).toBe('ver_2:old/page.html');
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Previous document');
+    await selectVersion(1);
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Could not load this version preview.');
+    expect(reads).toEqual(['ver_4:index.html', 'ver_2:old/page.html']);
+    await selectVersion(3);
+    expect(reads.at(-1)).toBe('ver_3:index.html');
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Could not load this version preview.');
+    expect(container.textContent).not.toContain('404 Not Found');
+    await selectVersion(4);
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Current document');
+  });
+
+  it('OPEND-9587 keeps explicit file selections local to the version being viewed', async () => {
+    const backend = createCloudBackendMock();
+    for (const version of [backend.versions[0]!, backend.pushVersion('agent', '<h1>Current</h1>')]) {
+      version.files_manifest.push({ ...version.files_manifest[0]!, path: 'secondary.html' });
+    }
+    vi.stubGlobal('fetch', backend.mockFetch);
+    const { container, renderWorkspace } = createWorkspace(backend);
+    await renderWorkspace('2:200', 0);
+    const file = (name: string) => container.querySelector<HTMLButtonElement>(`aside button[title="${name}"]`)!;
+    await act(async () => file('secondary.html').click());
+    expect(file('secondary.html').getAttribute('aria-current')).toBe('page');
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Version history"]')!.click());
+    await flushUi();
+    await act(async () => document.querySelector<HTMLElement>('[role="menuitem"][aria-label^="Version 1"]')!.click());
+    await flushUi();
+    expect(file('index.html').getAttribute('aria-current')).toBe('page');
+    await act(async () => file('secondary.html').click());
+    expect(file('secondary.html').getAttribute('aria-current')).toBe('page');
+    await act(async () => file('index.html').click());
+    const current = Array.from(container.querySelectorAll('button')).find(btn => btn.textContent === 'Current');
+    await act(async () => current!.click());
+    expect(file('secondary.html').getAttribute('aria-current')).toBe('page');
+  });
+
   it('keeps preview, reload, reopen, and version history aligned across manual source edits and agent externalRevision updates', async () => {
     const backend = createCloudBackendMock();
     vi.stubGlobal('fetch', backend.mockFetch);
