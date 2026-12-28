@@ -342,7 +342,7 @@ it.each([
   generate.mockResolvedValue({ job: { id: 'test-shot' } });
   await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
   expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'generate', model: selected.id,
-    prompt: draft.prompt, references: references.map(item => item.reference), parameters: expected }));
+    mode: scene, prompt: draft.prompt, references: references.map(item => item.reference), parameters: expected }));
 });
 
 it('resumes an old account task while preserving a newer prompt draft', async () => {

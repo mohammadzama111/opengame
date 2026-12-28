@@ -505,13 +505,16 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       const runCount = !currentGrantModel && !nb3SingleImage && !nativeCountField && !draft.target && (isDock || isVideoSidebar)
         ? Math.max(1, Math.min(4, batchCount))
         : 1;
+      const submittedMode = draft.modality === 'video' && submittedReferences.length > 0 && selected.mode === 'text-to-video'
+        ? 'image-to-video'
+        : selected.mode;
       const baseRequest = {
         action: 'generate' as const,
         ...(coveredByGrant ? { requireSignupGrant: true } : {}),
         modality: draft.modality,
         prompt,
         model: selected.id,
-        mode: selected.mode,
+        mode: submittedMode,
         parameters: submittedParameters,
         ...(submittedCapabilityId ? { capabilityId: submittedCapabilityId } : {}),
         ...(Object.keys(effectiveCapabilityOptions).length ? { capabilityOptions: effectiveCapabilityOptions } : {}),

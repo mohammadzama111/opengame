@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { serializeJob, serializeListedJob } from '../../src/entrypoints/media-job-response.ts';
+import { resolveGenerationModeAndModel, serializeJob, serializeListedJob } from '../../src/entrypoints/media-job-response.ts';
 
 const web = { entry: 'web', workspaceId: 'workspace', userId: 'local-id', appUserId: 'account-id' } as const;
 const failure: Parameters<typeof serializeJob>[0] = {
@@ -32,4 +32,50 @@ test('MCP and non-external list entries retain their existing job shape', () => 
     const row = { ...failure, inputPayload: { ...failure.inputPayload, caller } };
     assert.deepEqual(Object.keys(serializeListedJob(row, web)), Object.keys(serializeJob(row)));
   }
+});
+
+test('OPEND-8654: video generation promotes text-to-video mode to image-to-video when image inputs are present', () => {
+  const catalogSeedance = {
+    id: 'opendesign:doubao-seedance-2-6-261215',
+    provider: 'opendesign',
+    modelId: 'doubao-seedance-2-6-261215',
+    label: 'Seedance 2.6',
+    modality: 'video' as const,
+    mode: 'text-to-video',
+    source: 'live' as const,
+  };
+  const withFirstFrame = resolveGenerationModeAndModel({
+    modality: 'video',
+    requestedMode: 'text-to-video',
+    modelId: catalogSeedance.modelId,
+    matchedCatalogModel: catalogSeedance,
+    hasImageInputs: true,
+  });
+  assert.equal(withFirstFrame.mode, 'image-to-video');
+  assert.equal(withFirstFrame.modelForValidation, catalogSeedance);
+
+  const explicitI2V = resolveGenerationModeAndModel({
+    modality: 'video',
+    requestedMode: 'image-to-video',
+    modelId: catalogSeedance.modelId,
+    matchedCatalogModel: catalogSeedance,
+    hasImageInputs: true,
+  });
+  assert.equal(explicitI2V.mode, 'image-to-video');
+
+  const textOnly = resolveGenerationModeAndModel({
+    modality: 'video',
+    requestedMode: 'text-to-video',
+    modelId: catalogSeedance.modelId,
+    matchedCatalogModel: catalogSeedance,
+    hasImageInputs: false,
+  });
+  assert.equal(textOnly.mode, 'text-to-video');
+
+  const serialized = serializeJob({
+    ...failure,
+    inputPayload: { ...failure.inputPayload, mode: withFirstFrame.mode, modelId: catalogSeedance.modelId },
+  });
+  assert.equal(serialized.mode, 'image-to-video');
+  assert.equal((serialized.model as { mode: string }).mode, 'image-to-video');
 });
