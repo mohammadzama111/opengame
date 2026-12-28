@@ -383,7 +383,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   // default retry model compatible with its saved timeline in that case.
   const modelClips = stageOpen && !selectedDrafts.length && selectedRun?.state.plan?.sourceTimeline
     ? selectedRun.state.shots ?? selectedClips : selectedClips;
-  const models = useDramaAdModels(account, bootstrap?.modelPresets, modelClips);
+  const models = useDramaAdModels(bootstrap?.modelPresets, modelClips);
   const batchWarning = productPhotoWarning(selectedDrafts, models.selectedImageModel, models.selectedVideoModel, t)
     ?? (selectedDrafts.length ? dramaVideoWarning(models.selectedVideoModel, selectedClips, t) : undefined);
   const selectedShotCounts = useMemo(() => selectedDrafts.map((d) => d.plan.shots.length), [selectedDrafts]);
@@ -543,7 +543,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
       showToast(batchWarning);
       return;
     }
-    if (models.selectedImageModel && models.catalogProviders.length > 0 && !isModelRunnableOnProvider(models.selectedImageModel, models.catalogProviders)) {
+    if (models.selectedImageModel && models.catalogProviders.length > 0 && !models.liveImageModels.some(model => model.id === models.selectedImageModel?.id)) {
       models.openLockedModelGate(models.selectedImageModel, 'image');
       return;
     }

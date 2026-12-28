@@ -13,7 +13,7 @@ import { send } from './reporting';
 import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './trackingV2';
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import type { V2Page, V2PageScene, V2Studio, V2WorkType } from '../../../tracking/v2/enums.ts';
-import { signupUsageState, signupGrantImageModel, signupImageParameters, SIGNUP_GRANT_LOW_BALANCE_USD } from '../../../shared/signup-grant';
+import { signupUsageState, signupGrantImageModel, signupGrantSupportsImage, signupImageParameterAllowed, SIGNUP_GRANT_LOW_BALANCE_USD } from '../../../shared/signup-grant';
 
 type FreeWalletGateway = Parameters<typeof hasFreeWalletMediaAccess>[0];
 type FreeWalletAccount = { plan?: string; hasWalletBalance?: boolean } | null | undefined;
@@ -51,6 +51,7 @@ export function applySubmittedDraft(
 type ComposerGrantOptions = Pick<ReturnType<typeof useCreationModels>, 'grant' | 'activeGrant'> & {
   account: ReturnType<typeof useAccountSummary>['account'];
   model?: Model;
+  referenceCount: number;
   available: readonly Model[];
   gatewayReady?: boolean;
   locale: ReturnType<typeof useI18n>['locale'];
@@ -66,7 +67,7 @@ type ComposerGrantOptions = Pick<ReturnType<typeof useCreationModels>, 'grant' |
 };
 
 export function useComposerGrant({
-  grant, activeGrant, account, model, available, gatewayReady = true, locale, trackingPage, effectiveStudioId, onError,
+  grant, activeGrant, account, model, referenceCount, available, gatewayReady = true, locale, trackingPage, effectiveStudioId, onError,
   freeGenerateVisible, selectedModelKey, v2Page, v2Scene, v2Studio, v2WorkType,
 }: ComposerGrantOptions) {
   const eligibleGrantModel = (model?: Model) => model?.provider === 'opendesign' && model.source === 'live'
@@ -117,7 +118,7 @@ export function useComposerGrant({
     void openExternalUrl(url).catch(error => onError((error as Error).message));
   };
   const isLockedGrantParameter = (field: string, value: string) => Boolean(
-    currentGrantModel && !signupImageParameters(currentGrantModel, { [field]: value }, false),
+    currentGrantModel && !signupImageParameterAllowed(currentGrantModel, field, value),
   );
   const showGrantWarning = Boolean(currentGrantModel && activeGrant && Number(activeGrant.balanceUsd) > 0 && Number(activeGrant.balanceUsd) < SIGNUP_GRANT_LOW_BALANCE_USD);
   useEffect(() => {
@@ -133,7 +134,8 @@ export function useComposerGrant({
 
   const freeGenerateEntryIdRef = useRef<string | null>(null);
   const prevFreeGrantViewKeyRef = useRef<string | null>(null);
-  const freeGrantSubmit = Boolean(freeGenerateVisible && !exhaustedGrant && currentGrantModel);
+  const freeGrantSubmit = Boolean(freeGenerateVisible && !exhaustedGrant && currentGrantModel
+    && signupGrantSupportsImage(currentGrantModel, referenceCount));
   useEffect(() => {
     if (!freeGrantSubmit) {
       prevFreeGrantViewKeyRef.current = null;

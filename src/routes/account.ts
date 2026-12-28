@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { imageResolutionCapForPlan } from '../../shared/image-resolution-cap.ts';
+import { imageResolutionCapForModel } from '../../shared/image-resolution-cap.ts';
 import { buildCloudIntegrationInfo } from '../../shared/integration.ts';
 import { cloudPhase1Tools } from '../../shared/cloud-phase1-tools.ts';
 import { VERSION } from '../../shared/version.ts';
@@ -184,7 +184,7 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
       return null;
     });
     const cap = billing && !billing.unavailable
-      ? imageResolutionCapForPlan(billing.plan, c.req.query('modelId'))
+      ? imageResolutionCapForModel(billing.imageResolutionLimits, c.req.query('modelId'))
       : undefined;
     c.header('Cache-Control', 'private, no-store');
     c.header('Vary', 'Cookie, Authorization');

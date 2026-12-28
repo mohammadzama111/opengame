@@ -906,6 +906,7 @@ export function useAccountSignIn(area: GuideArea, showToast: ShowToast, provider
     const { billingOk, planChanged } = evaluateEntitlementRefresh(prevPlan, updated);
     const stateOrBillingChanged = Boolean(updated && (updated.state !== account?.state || updated.plan?.trim().toLowerCase() !== account?.plan?.trim().toLowerCase()
       || Boolean(updated.billingUnavailable) !== Boolean(account?.billingUnavailable)
+      || JSON.stringify(updated.imageResolutionLimits) !== JSON.stringify(account?.imageResolutionLimits)
       || JSON.stringify(updated.signupGrantUsage) !== JSON.stringify(account?.signupGrantUsage)
       || JSON.stringify(updated.signupGrant) !== JSON.stringify(account?.signupGrant)));
     if (stateOrBillingChanged) notifyProvidersChanged();
