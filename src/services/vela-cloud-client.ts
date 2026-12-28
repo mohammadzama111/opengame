@@ -13,6 +13,23 @@ type Factory = (options: {
   idempotentRetries: false;
 }) => VelaPrepareClient;
 
+/** Admission is independent of SDK installation and never retries a submission. */
+export async function resolveVelaRollout(
+  ctx: GatewayCallContext,
+  apiUrl: string,
+  read: (url: string) => Promise<Record<string, unknown>>,
+): Promise<boolean> {
+  if (!ctx.externalWorkspaceId || !ctx.amrWorkspaceMemberId || !ctx.amrWorkspaceRole) return false;
+  try {
+    const decision = await read(`${apiUrl}/api/v1/media/sdk-rollout`);
+    return decision.enabled === true;
+  } catch (error) {
+    ctx.signal?.throwIfAborted();
+    console.warn('Media SDK rollout unavailable, using legacy admission', error instanceof Error ? error.name : 'unknown');
+    return false;
+  }
+}
+
 /** Only the dedicated cloud build installs the optional candidate package. */
 function loadSdk(): {
   createMediaClient: Factory;

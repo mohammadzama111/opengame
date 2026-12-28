@@ -22,7 +22,7 @@ it('uses only authenticated AMR workspace decisions and pins submission across a
     ...options,
     fetcher: async (url, init) => {
       if (init?.method === 'GET') {
-        assert.equal(String(url), options.apiUrl + '/api/v1/media/sdk-rollout');
+        assert.equal(String(url), 'https://amr.example.test/api/v1/media/sdk-rollout');
         const headers = new Headers(init.headers);
         assert.equal(headers.get('x-workspace-team-id'), 'amr-workspace');
         assert.equal(headers.get('x-workspace-member-id'), 'member');

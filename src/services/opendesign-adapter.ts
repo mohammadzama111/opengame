@@ -22,7 +22,7 @@ import { classifyAudioKind } from '../../shared/audio-kind.ts';
 import { buildAmrVideoSubmitPayload } from './amr-video-adaptation.ts';
 import { generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../../shared/generation-options.ts';
 import { buildImageSubmitRequest, normalizeImageParameters } from './image-profile-compat.ts';
-import { createVelaCloudClient } from './vela-cloud-client.ts';
+import { createVelaCloudClient, resolveVelaRollout } from './vela-cloud-client.ts';
 import {
   paidSubmissionError, prepareVelaRequest, recoverPreparedTask, submitPreparedTask, VALID_REMOTE_ID_REGEX,
   type VelaMediaEndpoint, type VelaPrepareClient,
@@ -241,18 +241,10 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     });
   }
 
-  async resolveMediaSdk(ctx: GatewayCallContext): Promise<boolean> {
-    if (!ctx.externalWorkspaceId || !ctx.amrWorkspaceMemberId || !ctx.amrWorkspaceRole) return false;
-    try {
-      const decision = await this.requestJson(`${this.apiUrl}/api/v1/media/sdk-rollout`, {
-        method: 'GET', headers: this.buildHeaders(ctx), signal: ctx.signal, redirect: 'error',
-      }, Math.min(2_000, this.requestTimeoutMs));
-      return decision.enabled === true;
-    } catch (error) {
-      ctx.signal?.throwIfAborted();
-      console.warn('Media SDK rollout unavailable, using legacy admission', error instanceof Error ? error.name : 'unknown');
-      return false;
-    }
+  resolveMediaSdk(ctx: GatewayCallContext): Promise<boolean> {
+    return resolveVelaRollout(ctx, this.apiUrl, url => this.requestJson(url, {
+      method: 'GET', headers: this.buildHeaders(ctx), signal: ctx.signal, redirect: 'error',
+    }, Math.min(2_000, this.requestTimeoutMs)));
   }
 
   private usesSdk(ctx: GatewayCallContext): boolean {
