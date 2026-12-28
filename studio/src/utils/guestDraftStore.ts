@@ -1,0 +1,104 @@
+import { useCallback, useEffect, useRef } from 'react';
+import { CARRY_GUEST_SEND_DRAFT_KEY as GUEST_SEND_DRAFT_KEY } from '../../../shared/draft-carry';
+import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
+import { canAccessGuestDraft } from '../gameHostBoundary/guestSend';
+import { readStorage, writeStorage } from '../gameHostBoundary/storage';
+import { matchesAuthReturnPath } from '../motion/authRecoveryStore';
+
+export type GuestDraft = {
+  text: string;
+  returnTo?: string;
+  autoSend?: boolean;
+  attachments?: SuperAgentResourceAttachment[];
+  templateAttachment?: SuperAgentResourceAttachment;
+};
+
+export function publicAttachments(items?: readonly SuperAgentResourceAttachment[]) {
+  const result: SuperAgentResourceAttachment[] = [];
+  if (!Array.isArray(items)) return result;
+  for (const item of items) {
+    if (typeof item?.id !== 'string' || !item.id || typeof item.title !== 'string') continue;
+    const { id, kind, title, scenario } = item;
+    const catalogKit = kind === 'brand-kit' && /^catalog:.+/.test(id);
+    if (!catalogKit && !['skill', 'design-skill', 'design-template', 'motion-template'].includes(kind)) continue;
+    const design = kind === 'design-template' || kind === 'design-skill';
+    result.push({ id, kind, title, ...(design && typeof scenario === 'string' ? { scenario } : {}) });
+  }
+  return result;
+}
+
+export function saveGuestSendDraft(hasSavedDraft: boolean, serializedDraft: string): void {
+  if (!hasSavedDraft) return;
+  try {
+    if (canAccessGuestDraft()) writeStorage('session', GUEST_SEND_DRAFT_KEY, serializedDraft);
+  } catch {
+    // fail-open: storage unavailable; continue sign-in without keeping the draft.
+  }
+}
+
+export function clearMatchingGuestSendDraft(serializedDraft: string): void {
+  try {
+    if (readStorage('session', GUEST_SEND_DRAFT_KEY) === serializedDraft) {
+      writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
+    }
+  } catch {
+    // fail-open: best-effort sessionStorage cleanup when unavailable.
+  }
+}
+
+export function consumeGuestDraft<T extends GuestDraft = GuestDraft>(composer: 'agent' | 'design'): T | null {
+  try {
+    if (!canAccessGuestDraft()) return null;
+    const raw = readStorage('session', GUEST_SEND_DRAFT_KEY);
+    if (raw === null) return null;
+    const saved = JSON.parse(raw) as T | null;
+    if (!saved || (saved.returnTo && !matchesAuthReturnPath(saved.returnTo))) return null;
+    // Text-only recovery retains returnTo. Legacy drafts without a route belong to the main composer.
+    const design = /^\/(?:studio\/)?design(?:[/?#]|$)/.test(saved.returnTo ?? '');
+    if (design !== (composer === 'design')) return null;
+    writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
+    if (typeof saved.text !== 'string') return null;
+    saved.attachments = publicAttachments(saved.attachments);
+    if (saved.templateAttachment) saved.templateAttachment = publicAttachments([saved.templateAttachment])[0];
+    return saved;
+  } catch (error) {
+    console.warn('[useGuestSendDraft] Could not restore the session draft', error instanceof Error ? error.name : 'UnknownError');
+    return null;
+  }
+}
+
+export function useGuestDraftPageHide(
+  enabled: boolean,
+  getSnapshot: () => { hasSavedDraft: boolean; serializedDraft: string },
+) {
+  const lastSaved = useRef<string | null>(null);
+  const getPageHideSnapshotRef = useRef(getSnapshot);
+  getPageHideSnapshotRef.current = getSnapshot;
+  // Persist unsent guest drafts on pagehide/reload (autoSend: false) so refreshing before Send or
+  // clicking Header Sign In never loses typed input (OPEND-9112).
+  useEffect(() => {
+    if (!enabled || typeof window === 'undefined') return;
+    const onPageHide = () => {
+      try {
+        const existingRaw = readStorage('session', GUEST_SEND_DRAFT_KEY);
+        if (existingRaw) {
+          const existing = JSON.parse(existingRaw) as Partial<GuestDraft> | null;
+          if (existing?.autoSend === true) return;
+        }
+        const { hasSavedDraft, serializedDraft } = getPageHideSnapshotRef.current();
+        saveGuestSendDraft(hasSavedDraft, serializedDraft);
+        if (hasSavedDraft) lastSaved.current = serializedDraft;
+      } catch {
+        // fail-open: storage unavailable during pagehide.
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [enabled]);
+
+  // A page restored from the back-forward cache can still have its last snapshot in storage.
+  return useCallback(() => {
+    if (lastSaved.current) clearMatchingGuestSendDraft(lastSaved.current);
+    lastSaved.current = null;
+  }, []);
+}

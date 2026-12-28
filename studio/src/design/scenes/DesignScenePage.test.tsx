@@ -2,7 +2,16 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { CARRY_GUEST_SEND_DRAFT_KEY as draftKey } from '../../../../shared/draft-carry';
+import { createPublicBase, renderPublicBaseMeta, resetPublicBaseCache } from '../../../../shared/public-base';
+import { completeRedirect, signedIn } from '../../../tests/guestLoginTestHarness';
+import { buildLoginUrl } from '../../motion/accountLogin';
+import { revokeGuestAction, takeGuestLoginReturn } from '../../motion/guestAction';
+import { setPrivateSwrIdentity } from '../../motion/swrCache';
+import { consumeGuestDraft, saveGuestSendDraft } from '../../utils/guestDraftStore';
+import { setCachedCloudDisklessMode, setCloudAuthHint } from '../../utils/cloudRuntime';
 import { I18nProvider } from '../../i18n/I18n';
+import { safeLocalStorage, safeSessionStorage } from '../../utils/safeStorage';
 import { setClientCacheOverrideForTest } from '../../utils/clientCacheMode';
 import { clearDesignCatalogCache, designClient, peekCachedDesignSkills, peekCachedDesignTemplates } from '../designClient';
 import { ScaledPreviewThumb } from '../ScaledPreviewThumb';
@@ -21,6 +30,15 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  revokeGuestAction();
+  setPrivateSwrIdentity(null);
+  setCloudAuthHint(null);
+  setCachedCloudDisklessMode(null);
+  safeSessionStorage()!.clear();
+  safeLocalStorage()!.clear();
+  document.head.querySelector('meta[name="od-public-base"]')?.remove();
+  resetPublicBaseCache();
+  history.replaceState(null, '', '/');
   clearDesignCatalogCache();
   setClientCacheOverrideForTest(null);
   vi.restoreAllMocks();
@@ -85,4 +103,132 @@ it('keeps the design brief mounted when the template preview crashes', async () 
   await act(async () => host.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
   expect(host.textContent).toContain('Recovered');
   expect(host.querySelector('textarea')).toBe(draft);
+});
+
+const hidePage = () => document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
+const brief = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Design brief"]')!;
+
+async function editBrief(value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(brief(), value);
+    brief().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+function startGuest(path = '/design') {
+  history.replaceState(null, '', path);
+  setCachedCloudDisklessMode(true);
+  setCloudAuthHint('guest');
+}
+
+async function leaveDesign(hookId: string) {
+  buildLoginUrl(undefined, { hookId, entryId: 'entry' });
+  await act(async () => {
+    hidePage();
+    root.render(null);
+  });
+}
+
+it.each([
+  ['/design', '/design/', 'other_hook'],
+  ['/design/', '/design', 'header_signin'],
+  ['/studio/design', '/studio/design/', 'header_signin'],
+  ['/studio/design/', '/studio/design', 'other_hook'],
+  ['/studio/design/', '/studio/design/', 'explore_grant_float_card'],
+])('restores an unsent brief and selections from %s at %s after %s', async (from, to, hook) => {
+  if (from.startsWith('/studio/')) {
+    document.head.insertAdjacentHTML('beforeend', renderPublicBaseMeta(createPublicBase({
+      origin: location.origin, pagePrefix: '/studio', apiPrefix: '/studio/_api/site',
+      authPrefix: '/studio/_api/game', assetPrefix: '/studio-assets/game/abc123',
+    })!));
+    resetPublicBaseCache();
+  }
+  startGuest(from);
+  const create = vi.spyOn(designClient, 'createProject');
+  await mount({ items: [{ id: 'card', title: 'Card', scenario: 'prototype' }], skills: [{ id: 'grid', title: 'Grid' }] });
+  await editBrief('@');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-kind="template"]')!.click());
+  await editBrief('Build @');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-kind="skill"]')!.click());
+  await editBrief('Build a portfolio');
+  expect(brief().value).toBe('Build a portfolio');
+  expect(host.textContent).toContain('@template:card');
+  expect(host.textContent).toContain('@skill:grid');
+  await leaveDesign(hook);
+  history.replaceState(null, '', to);
+  setCloudAuthHint('authenticated');
+  if (hook === 'other_hook') await completeRedirect();
+  else {
+    takeGuestLoginReturn();
+    setPrivateSwrIdentity(signedIn);
+  }
+  await mount({});
+  expect(brief().value).toBe('Build a portfolio');
+  expect(host.textContent).toContain('@template:card');
+  expect(host.textContent).toContain('@skill:grid');
+  expect(create).not.toHaveBeenCalled();
+  await act(async () => { setPrivateSwrIdentity(null); });
+  expect(brief().value).toBe('');
+  expect(host.textContent).not.toContain('@skill:grid');
+});
+
+it('rejects the brief when the returning workspace does not own the login receipt', async () => {
+  startGuest();
+  await mount({});
+  await editBrief('Private design');
+  await leaveDesign('other_hook');
+  expect(safeSessionStorage()!.getItem(draftKey)).toContain('Private design');
+  setCloudAuthHint('authenticated');
+  await completeRedirect({ scope: { ...signedIn, userId: 'other' } });
+  await mount({});
+  expect(brief().value).toBe('');
+  expect(safeSessionStorage()!.getItem(draftKey)).toBeNull();
+});
+
+it.each(['clear', 'create'])('retires a cached Design backup on %s and does not save it again', async action => {
+  startGuest();
+  await mount({ project: { id: 'started' } });
+  await editBrief('A sketch');
+  hidePage();
+  expect(safeSessionStorage()!.getItem(draftKey)).toContain('A sketch');
+  if (action === 'clear') await editBrief('');
+  else {
+    const create = vi.spyOn(designClient, 'createProject');
+    await act(async () => Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Create blank project')!.click());
+    expect(create).toHaveBeenCalledOnce();
+  }
+  expect(safeSessionStorage()!.getItem(draftKey)).toBeNull();
+  hidePage();
+  expect(safeSessionStorage()!.getItem(draftKey)).toBeNull();
+});
+
+it.each(['/agent', '/studios/game', '/motion'])('isolates Design and %s drafts in both directions', async path => {
+  startGuest();
+  const other = JSON.stringify({ text: 'Other composer', returnTo: path });
+  saveGuestSendDraft(true, other);
+  await mount({});
+  expect(brief().value).toBe('');
+  expect(safeSessionStorage()!.getItem(draftKey)).toBe(other);
+  await editBrief('Design only');
+  hidePage();
+  expect(consumeGuestDraft('agent')).toBeNull();
+  history.replaceState(null, '', path);
+  expect(consumeGuestDraft('agent')).toBeNull();
+  expect(safeSessionStorage()!.getItem(draftKey)).toContain('Design only');
+});
+
+it('restores a catalog brand kit using only its public identity and title', async () => {
+  startGuest();
+  await mount({ entries: [{ id: 'clay', name: 'Clay', category: 'Style', description: 'Catalog details' }] });
+  await act(async () => Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Brand Kit')!.click());
+  await act(async () => document.querySelector<HTMLButtonElement>('.om-design-bk-row-btn')!.click());
+  await editBrief('Clay website');
+  await leaveDesign('other_hook');
+  expect(JSON.parse(safeSessionStorage()!.getItem(draftKey)!).attachments).toEqual([
+    { kind: 'brand-kit', id: 'catalog:clay', title: 'Clay' },
+  ]);
+  setCloudAuthHint('authenticated');
+  await completeRedirect();
+  await mount({});
+  expect(host.querySelector('.om-design-composer-dock')?.textContent).toContain('Clay');
 });
