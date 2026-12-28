@@ -1,4 +1,3 @@
-import { defaultCapabilityControlChoice, type CapabilityControl } from '../../../shared/capability-registry';
 import type { Model } from '../../../shared/gateway';
 import { generationOptions } from '../../../shared/generation-options';
 import type { AssetDraft } from './AssetComposer';
@@ -13,16 +12,10 @@ export function chosenParameterKeys(values: Record<string, unknown>, model: Mode
   });
 }
 
-export function withCapabilityChoice(draft: AssetDraft, control: CapabilityControl, value: string, field?: 'relight' | 'videoChoices') {
-  const update = (choices?: Record<string, string>) => {
-    const next = { ...choices };
-    if (value === defaultCapabilityControlChoice(control).value) delete next[control.key];
-    else next[control.key] = value;
-    return next;
-  };
+export function withCapabilityChoice(draft: AssetDraft, key: string, value: string, field?: 'relight' | 'videoChoices'): AssetDraft {
   return {
     ...draft,
-    ...(field && { [field]: update(draft[field]) }),
-    capabilityOptions: update(draft.capabilityOptions),
+    ...(field && { [field]: { ...draft[field], [key]: value } }),
+    capabilityOptions: { ...draft.capabilityOptions, [key]: value },
   };
 }

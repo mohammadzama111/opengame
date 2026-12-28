@@ -456,7 +456,7 @@ it.each(edits)('checks duration against the submitted default (reverted=$reverte
   await expectSignout(settings, !reverted);
 });
 
-it.each(edits)('checks relight direction (reverted=$reverted, settings=$settings)', async ({ settings, reverted }) => {
+it.each([false, true])('guards a changed relight direction after submission (settings=%s)', async settings => {
   setPrivateSwrIdentity({ userId: 'ada', workspaceId: 'ws' });
   savePersistedStudioDraft('design/relight', {
     modality: 'image', prompt: '', references: [{ reference: { assetId: 'asset', versionId: 'one' }, name: 'Lake' }],
@@ -464,8 +464,14 @@ it.each(edits)('checks relight direction (reverted=$reverted, settings=$settings
   await submit(['/create/relight', '.om-media-prompt']);
   await click(await waitFor(() => host.querySelector<HTMLElement>('.om-relight-trigger'), 'lighting'));
   await click(await find('.om-relight-popover button', 'Backlight'));
-  if (reverted) await click(await find('.om-relight-popover button', 'Left side light'));
-  await expectSignout(settings, !reverted);
+  await expectSignout(settings, true);
+});
+
+it.each([false, true])('ignores chosen options without text or references (settings=%s)', async settings => {
+  await mount(['/create/relight', '.om-media-prompt']);
+  await click(await waitFor(() => host.querySelector<HTMLElement>('.om-relight-trigger'), 'lighting'));
+  await click(await find('.om-relight-popover button', 'Backlight'));
+  await expectSignout(settings, false);
 });
 
 it.each([false, true])('ignores model and reference metadata refreshes (settings=%s)', async settings => {

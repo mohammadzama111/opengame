@@ -489,7 +489,7 @@ export function SoundComposer({
                   label={t(control.label)}
                   value={capabilityOptions[control.key] ?? defaultCapabilityControlChoice(control).value}
                   options={control.choices.map(choice => ({ value: choice.value, label: t(choice.label) }))}
-                  onCommit={value => setDraft(current => withCapabilityChoice(current, control, value))}
+                  onCommit={value => setDraft(current => withCapabilityChoice(current, control.key, value))}
                 />
               </div>
             ))}

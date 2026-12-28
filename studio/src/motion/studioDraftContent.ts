@@ -16,7 +16,8 @@ function contentKey(draft: AssetDraft) {
     const value = draft.parameters?.[key];
     return value === undefined || (typeof value === 'string' && !value.trim()) ? [] : [[key, value]];
   });
-  if (!prompt && !references.length && !Object.keys(options).length && !parameters.length) return;
+  // Options alone are not content. They only matter next to text or references.
+  if (!prompt && !references.length && !parameters.some(([key]) => key === 'negative_prompt')) return;
   // Avoid retaining a second copy of the submitted text after the user edits it.
   return hashMessageKey(JSON.stringify([
     draft.modality, prompt, references, Object.entries(options).sort(), parameters.sort(),

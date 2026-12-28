@@ -109,7 +109,6 @@ function hasMeaningfulStudioDraft(draft: unknown): boolean {
   const record = draft as {
     prompt?: unknown;
     references?: unknown;
-    capabilityOptions?: unknown;
     relight?: unknown;
     videoChoices?: unknown;
     preferredModel?: unknown;
@@ -119,7 +118,6 @@ function hasMeaningfulStudioDraft(draft: unknown): boolean {
   if (typeof record.prompt === 'string' && record.prompt.trim().length > 0) return true;
   if (typeof record.preferredModel === 'string' && record.preferredModel.startsWith('hub:')) return true;
   if (Array.isArray(record.references) && record.references.length > 0) return true;
-  if (record.capabilityOptions && typeof record.capabilityOptions === 'object' && Object.keys(record.capabilityOptions).length > 0) return true;
   if (record.relight && typeof record.relight === 'object' && Object.keys(record.relight).length > 0) return true;
   if (record.videoChoices && typeof record.videoChoices === 'object' && Object.keys(record.videoChoices).length > 0) return true;
   if (record.parameters && typeof record.parameters === 'object' && !Array.isArray(record.parameters) && Object.keys(record.parameters).length > 0) return true;

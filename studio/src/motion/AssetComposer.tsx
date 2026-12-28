@@ -1344,16 +1344,16 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     );
   };
 
-  const commitCapabilityChoice = (control: typeof capabilityControls[number], value: string, field?: 'relight' | 'videoChoices') => {
+  const commitCapabilityChoice = (key: string, value: string, field?: 'relight' | 'videoChoices') => {
     if (lockedPreview) return openLockedModel(lockedPreview);
-    setDraft(current => withCapabilityChoice(current, control, value, field));
+    setDraft(current => withCapabilityChoice(current, key, value, field));
   };
 
   const renderLightingFields = () => (capabilityControls.length ? capabilityControls : relightControls).map(control => {
     const label = t(control.label);
     const selectedChoice = control.choices.find(choice => choice.value === mergedCapabilityOptions[control.key])
       ?? defaultCapabilityControlChoice(control);
-    const selectChoice = (value: string) => commitCapabilityChoice(control, value, 'relight');
+    const selectChoice = (value: string) => commitCapabilityChoice(control.key, value, 'relight');
     if (isDock) {
       return <div className="om-image-setting" key={control.key}>
         <div className="om-image-setting-head"><strong>{label}</strong></div>
@@ -1381,7 +1381,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         <span className="om-asset-caption">{t(control.label)}</span>
         <AssetChoice popupClassName={formPopupClass} label={t(control.label)} value={mergedCapabilityOptions[control.key] ?? defaultCapabilityControlChoice(control).value}
           options={control.choices.map(choice => ({ value: choice.value, label: t(choice.label) }))}
-          onCommit={value => commitCapabilityChoice(control, value, 'videoChoices')} />
+          onCommit={value => commitCapabilityChoice(control.key, value, 'videoChoices')} />
       </div>)}
     </section>}
     {!feature && !videoFeatureRule && capabilityControls.length > 0 && <section className="om-relight-controls" aria-label={t(activeCapability?.title ?? scene?.label ?? 'Options')}>
@@ -1389,7 +1389,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         <span className="om-asset-caption">{t(control.label)}</span>
         <AssetChoice popupClassName={formPopupClass} label={t(control.label)} value={mergedCapabilityOptions[control.key] ?? defaultCapabilityControlChoice(control).value}
           options={control.choices.map(choice => ({ value: choice.value, label: t(choice.label) }))}
-          onCommit={value => commitCapabilityChoice(control, value)} />
+          onCommit={value => commitCapabilityChoice(control.key, value)} />
       </div>)}
     </section>}
   </>;
