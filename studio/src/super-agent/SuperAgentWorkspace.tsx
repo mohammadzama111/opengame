@@ -1,4 +1,5 @@
 import { artifactKindFromContentType } from './artifactContentType';
+import { mergeSocialHandoffAttachments } from './socialTemplateComposer';
 import { SessionActionsInViewer } from '../contexts/SessionActions';
 import { SectionErrorBoundary } from '../components/SectionErrorBoundary';
 import { useStudioPortalContainer } from '../components/ui/PortalContainer';
@@ -1802,15 +1803,7 @@ export function SuperAgentWorkspace({
       }
       return;
     }
-    const mergedAttachments = (() => {
-      const next: SuperAgentResourceAttachment[] = payload.newChat === false ? [...attachments] : [];
-      for (const att of payload.attachments ?? []) {
-        if (!next.some(existing => resourceKey(existing) === resourceKey(att))) {
-          next.push(att);
-        }
-      }
-      return next.slice(0, 30);
-    })();
+    const mergedAttachments = mergeSocialHandoffAttachments(attachments, payload.attachments, payload.newChat === false, resourceKey).slice(0, 30);
 
     if (payload.agentSelection) {
       userPickedEngineRef.current = true;

@@ -261,7 +261,7 @@ export type SuperAgentResourceKind =
   | 'folder'
   | 'chat'
   | 'brand-kit'
-  | 'motion-template'
+  | 'motion-template' | 'social-template'
   | 'design-template'
   | 'skill'
   | 'design-skill'
@@ -360,7 +360,7 @@ export type SuperAgentResourceAttachment = {
   assetId?: string;
   versionId?: string;
   scenario?: string;
-  previewUrl?: string;
+  previewUrl?: string; uploadLabel?: string; submitHint?: string;
   swatches?: string[];
   tags?: string[];
   filePath?: string;
@@ -2557,7 +2557,7 @@ export function detectIntentFromPrompt(
   if (attachments?.length) {
     const first = attachments[0];
     if (first.kind === 'game-project') return 'game';
-    if (first.kind === 'motion-project' || first.kind === 'motion-template' || first.modality === 'video') return 'video';
+    if (first.kind === 'motion-project' || first.kind === 'motion-template' || first.kind === 'social-template' || first.modality === 'video') return 'video';
     if (first.modality === 'image') return 'image';
     if (first.modality === 'audio') return 'audio';
     if (first.kind === 'brand-kit') return 'brand';

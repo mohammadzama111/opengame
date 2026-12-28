@@ -98,6 +98,7 @@ const PILOT_MEDIA_TOOLS = new Set([
   'opendesign_job_write',
 ]);
 
+import { sanitizeControlledToolOutput } from './controlled-output.ts'; export { sanitizeControlledToolOutput };
 /** Pilot's v1 timeline exposes error text, not the tool's internal result details. */
 function mediaPolicyBlock(event: SettledOf<'tool'>, output: unknown): string | undefined {
   if (!PILOT_MEDIA_TOOLS.has(event.name) || event.outcome === 'ok') return undefined;
@@ -819,8 +820,9 @@ export function createPilotEventTranslator(
         await context.onMediaJobs(updates, 'finished');
       }
     }
-    const hasStructuredOutput = output !== null && typeof output === 'object';
-    const plainSummary = !hasStructuredOutput && event.text.trim() ? clip(event.text) : undefined;
+    const safeOutput = output === undefined ? undefined : sanitizeControlledToolOutput(output);
+    const plainSummary = !(safeOutput !== null && typeof safeOutput === 'object') && (typeof safeOutput === 'string' ? safeOutput : event.text).trim()
+      ? clip(typeof safeOutput === 'string' ? safeOutput : event.text) : undefined;
     await sink({
       type: 'tool.finished',
       callId: event.callId,
@@ -829,10 +831,8 @@ export function createPilotEventTranslator(
       ...(fileOp ? { fileOp } : {}),
       ...(mediaFiles.length > 1 ? { files: mediaFiles } : {}),
       ok,
-      ...(output !== undefined ? { output } : {}),
-      ...(blocked
-        ? { policyBlocked: true, summary: blocked }
-        : plainSummary ? { summary: plainSummary } : {}),
+      ...(safeOutput !== undefined ? { output: safeOutput } : {}),
+      ...(blocked ? { policyBlocked: true, summary: blocked } : plainSummary ? { summary: plainSummary } : {}),
     });
   };
 

@@ -1,10 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { isShortFormTemplate, matchesTemplateCategory, type GalleryTemplate } from '../../shared/catalog.ts';
-import {
-  buildDesignSystemMcpDetail,
-  buildDesignTemplateMcpDetail,
-  designCatalog,
-} from '../../shared/design-catalog.ts';
+import { dispatchSocialCatalogCategory, isSocialTemplateCategory, tryFallbackSocialTemplateForMcp } from './social-template-catalog.ts';
+import { buildDesignSystemMcpDetail, buildDesignTemplateMcpDetail, designCatalog } from '../../shared/design-catalog.ts';
 import { normalizeDesignScenario } from '../../shared/design-project.ts';
 import { rankSearchResults } from '../../shared/fuzzy-search.ts';
 import type { GameCard } from '../../shared/game-contract.ts';
@@ -499,9 +496,7 @@ export async function dispatchCloudCatalog(
     }
 
     if (studio === 'motion') {
-      if (!ports.catalog) {
-        throw new CloudError('SERVICE_UNAVAILABLE', 'Catalog service is not wired', { status: 503, applied: false });
-      }
+      if (!ports.catalog) throw new CloudError('SERVICE_UNAVAILABLE', 'Catalog service is not wired', { status: 503, applied: false });
       if (action === 'get') {
         if (!id) throw new ToolInputError('id is required for motion skill get.', 'id', 'missing');
         const skill = await ports.catalog.getSkill(auth, { skillId: id });
@@ -600,29 +595,32 @@ export async function dispatchCloudCatalog(
     }
 
     if (studio === 'motion') {
-      if (!ports.catalog) {
-        throw new CloudError('SERVICE_UNAVAILABLE', 'Catalog service is not wired', { status: 503, applied: false });
-      }
+      if (!ports.catalog) throw new CloudError('SERVICE_UNAVAILABLE', 'Catalog service is not wired', { status: 503, applied: false });
+      if (isSocialTemplateCategory(category)) return dispatchSocialCatalogCategory(auth, ports.catalog, action, id, { query, limit, cursor });
       if (action === 'get') {
         if (!id) throw new ToolInputError('id is required for motion template get.', 'id', 'missing');
-        const detail = await ports.catalog.getTemplate(auth, { templateId: id });
-        return { studio: 'motion', ...adaptMotionCatalogHintsForKernelV2(detail) };
+        try {
+          return { studio: 'motion', ...adaptMotionCatalogHintsForKernelV2(await ports.catalog.getTemplate(auth, { templateId: id })) };
+        } catch (error) {
+          return tryFallbackSocialTemplateForMcp(auth, ports.catalog, id, error);
+        }
       }
       return listOrSearchMotionTemplates(auth, ports.catalog, { query, category, limit, cursor });
     }
 
-    // studio omitted: auto-detect on get (design -> game -> motion), or aggregate on list/search.
+    if (isSocialTemplateCategory(category)) return dispatchSocialCatalogCategory(auth, ports.catalog, action, id, { query, limit, cursor });
     if (action === 'get') {
       if (!id) throw new ToolInputError('id is required for templates get.', 'id', 'missing');
       const designDetail = readSafeDesignTemplateDetail(id, referencePath);
       if (designDetail) return { studio: 'design', ...designDetail };
       const gameCard = await getGameTemplateCard(id).catch(() => null);
       if (gameCard) return { studio: 'game', template: gameTemplateEvidenceView(gameCard, args.referencePath) };
-      if (!ports.catalog) {
-        throw new CloudError('NOT_FOUND', `Template '${id}' not found`, { status: 404, applied: false });
+      if (!ports.catalog) throw new CloudError('NOT_FOUND', `Template '${id}' not found`, { status: 404, applied: false });
+      try {
+        return { studio: 'motion', ...adaptMotionCatalogHintsForKernelV2(await ports.catalog.getTemplate(auth, { templateId: id })) };
+      } catch (error) {
+        return tryFallbackSocialTemplateForMcp(auth, ports.catalog, id, error);
       }
-      const motionDetail = await ports.catalog.getTemplate(auth, { templateId: id });
-      return { studio: 'motion', ...adaptMotionCatalogHintsForKernelV2(motionDetail) };
     }
 
     const effectiveLimit = limit ?? 20;

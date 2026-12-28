@@ -1,11 +1,8 @@
 import { requireToolScopes } from './tool-scopes.ts';
+import type { SocialCatalogMcpPort } from './social-template-catalog.ts';
 import { balanceStopResult, isBalanceRefusal, isFailedBalanceJob } from './media-balance-result.ts';
 import { pilotGameToolError } from './tool-errors.ts';
-import {
-  classifyMcpToolError,
-  resolveMcpToolTimeoutMs,
-  runWithMcpToolTimeout,
-} from './tool-timeout.ts';
+import { classifyMcpToolError, resolveMcpToolTimeoutMs, runWithMcpToolTimeout } from './tool-timeout.ts';
 import { activeSignupGrant, SIGNUP_GRANT_LOW_BALANCE_USD, signupGrantImageModel, signupGrantUpgradeUrl } from '../../shared/signup-grant.ts';
 import type { GenerationJob } from '../../shared/gateway.ts';
 import { publishApprovalMcpResult } from '../../shared/mcp-publish-approval.ts';
@@ -119,12 +116,12 @@ export interface McpDomainPorts {
     exportRequest(auth: AuthContext, args: Record<string, unknown>): Promise<Record<string, unknown>>;
     exportCancel(auth: AuthContext, args: Record<string, unknown>): Promise<Record<string, unknown>>;
   };
-  catalog?: {
+  catalog?: ({
     listTemplates(auth: AuthContext, args: Record<string, unknown>): Promise<Record<string, unknown>>;
     getTemplate(auth: AuthContext, args: Record<string, unknown>): Promise<Record<string, unknown>>;
     listSkills(auth: AuthContext, args: Record<string, unknown>): Promise<Record<string, unknown>>;
     getSkill(auth: AuthContext, args: Record<string, unknown>): Promise<Record<string, unknown>>;
-  };
+  } & SocialCatalogMcpPort);
   assets?: {
     handleAssetsUse(
       auth: AuthContext,
