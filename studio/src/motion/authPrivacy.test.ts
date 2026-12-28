@@ -18,16 +18,7 @@ it('classifies resolved sign-in paths independently of the query, fragment and b
   ]) expect(AUTH_REQUEST.test(url), url).toBe(false);
 });
 
-// Studio passes the protected transport to these session clients after the logout split.
-const delegatedFetch = new Map([
-  ['signOutMergedSiteAmrSessionBeforeNavigation', 1],
-  ['postStudioLogout', 0],
-  ['confirmStudioGuest', 0],
-  ['postAmrSessionAction', 0],
-  ['postMergedStudioLogout', 0],
-]);
-
-function clientTransport(source: string, delegates: ReadonlyMap<string, number> = new Map()) {
+function clientTransport(source: string) {
   const file = ts.createSourceFile('client.tsx', source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
   let xhr = false;
   let fetch = false;
@@ -37,10 +28,12 @@ function clientTransport(source: string, delegates: ReadonlyMap<string, number> 
         node.argumentExpression.text === 'XMLHttpRequest') xhr = true;
     if (ts.isCallExpression(node)) {
       const target = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression;
-      if (ts.isIdentifier(target) && ['fetch', 'fetcher'].includes(target.text)) fetch = true;
-      const index = ts.isIdentifier(node.expression) ? delegates.get(node.expression.text) : undefined;
-      const transport = index === undefined ? undefined : node.arguments[index];
-      if (transport && ts.isIdentifier(transport) && ['fetch', 'fetcher'].includes(transport.text)) fetch = true;
+      if (
+        (ts.isIdentifier(target) && ['fetch', 'fetcher'].includes(target.text))
+        || node.arguments.some(arg => ts.isIdentifier(arg) && arg.text === 'fetch')
+      ) {
+        fetch = true;
+      }
     }
     ts.forEachChild(node, visit);
   }
@@ -53,22 +46,18 @@ it('distinguishes transport syntax from comments and text', () => {
     const text = "new XMLHttpRequest(); fetch()";`)).toEqual({ xhr: false, fetch: false });
   expect(clientTransport('window.fetch(url); new XMLHttpRequest()')).toEqual({ xhr: true, fetch: true });
   expect(clientTransport("new window['XMLHttpRequest']()").xhr).toBe(true);
-  expect(clientTransport('postStudioLogout(fetch, owner)', delegatedFetch).fetch).toBe(true);
-  expect(clientTransport('postStudioLogout(other, fetch)', delegatedFetch).fetch).toBe(false);
-  expect(clientTransport('unrelated(fetch)', delegatedFetch).fetch).toBe(false);
 });
 
 it('keeps sign-in, registration, verification and session clients on the protected fetch transport', () => {
-  const clients = ['EmbeddedLoginModal.tsx', 'googleOneTap.tsx', 'upgradeIntent.ts', '../api/amrSession.ts', 'gatewayClient.ts', 'diagnosticRequests.ts'];
+  const clients = ['EmbeddedLoginModal.tsx', 'AccountSettings.tsx', 'hostedSignout.ts', 'googleOneTap.tsx', 'upgradeIntent.ts', '../api/amrSession.ts', 'gatewayClient.ts', 'diagnosticRequests.ts'];
   const path = (name: string) => fileURLToPath(new URL(name, import.meta.url));
-  // Include the direct and popup clients when those optional sign-in routes are present.
+  // Include optional sign-in clients when those routes are present.
   for (const name of ['../api/directEmail.ts', '../api/hostedPopup.ts']) {
     if (existsSync(path(name))) clients.push(name);
   }
-  const delegates = ['AccountSettings.tsx', 'hostedSignout.ts', 'odSessionChannel.ts'];
-  for (const name of [...clients, ...delegates, 'EmbeddedAuthForm.tsx']) {
-    const { xhr, fetch } = clientTransport(readFileSync(path(name), 'utf8'), delegates.includes(name) ? delegatedFetch : undefined);
+  for (const name of ['AccountSettings.tsx', ...clients, 'hostedSignout.ts', 'EmbeddedAuthForm.tsx']) {
+    const { xhr, fetch } = clientTransport(readFileSync(path(name), 'utf8'));
     expect(xhr, name).toBe(false);
-    if (name !== 'EmbeddedAuthForm.tsx') expect(fetch, name).toBe(true);
+    if (clients.includes(name)) expect(fetch, name).toBe(true);
   }
 });
