@@ -95,6 +95,21 @@ export function internalAgentPath(chatId: string): string {
 }
 
 const ASSET_URL_RE = /(?:https?:\/\/[^\s)"'\]]+)?\/(?:motion-api|cloud-api|api)\/assets\/([a-zA-Z0-9_-]{6,120})\/versions\/([a-zA-Z0-9_-]{6,120})\/(?:file|media)(?:\?[^\s)"'\]]*)?/g;
+const SINGLE_ASSET_URL_RE = /(?:^|\/)(?:motion-api|cloud-api|api)\/assets\/([a-zA-Z0-9_-]{6,120})\/versions\/([a-zA-Z0-9_-]{6,120})\/(?:file|media|thumbnail)(?:[?#]|$)/i;
+const INTERNAL_WORKSPACE_FILE_CONTENT_RE = /\/(?:motion-api|cloud-api|api)\/super-agent\/file-content(?:[?#]|$)/i;
+
+function extractAssetRefFromUrl(rawUrl?: string): { assetId: string; versionId: string } | null {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  const pathname = trimmed.split(/[?#]/)[0] ?? '';
+  const match = SINGLE_ASSET_URL_RE.exec(pathname);
+  if (!match?.[1] || !match[2]) return null;
+  return { assetId: match[1], versionId: match[2] };
+}
+
+function isInternalWorkspaceFileContentUrl(rawUrl?: string): boolean {
+  return Boolean(rawUrl && INTERNAL_WORKSPACE_FILE_CONTENT_RE.test(rawUrl));
+}
 
 function resolveAssetMediaUrls(
   assetId?: string,
@@ -159,14 +174,44 @@ export function mapArtifactsForMessage(
   const seen = new Set<string>();
 
   for (const art of artifacts ?? []) {
-    const assetUrls = resolveAssetMediaUrls(art.assetId, art.versionId);
-    const previewUrl = art.previewUrl ?? assetUrls.previewUrl ?? art.url;
-    const downloadUrl = art.downloadUrl ?? assetUrls.downloadUrl ?? (art.kind === 'motion-export' ? art.url : undefined);
-    const dedupKey = art.assetId && art.versionId
-      ? `${art.assetId}:${art.versionId}`
+    const inferredRef = art.assetId && art.versionId
+      ? { assetId: art.assetId, versionId: art.versionId }
+      : (
+          extractAssetRefFromUrl(art.downloadUrl)
+          ?? extractAssetRefFromUrl(art.previewUrl)
+          ?? extractAssetRefFromUrl(art.url)
+        );
+    const assetId = art.assetId ?? inferredRef?.assetId;
+    const versionId = art.versionId ?? inferredRef?.versionId;
+    const assetUrls = resolveAssetMediaUrls(assetId, versionId);
+    // Prefer canonical workspace library asset URLs over uncached `/super-agent/file-content`
+    // workspace reads or legacy `/api/assets` / `/cloud-api/assets` / `/media` aliases once
+    // the asset has been indexed into the library so previews can use ETag-cached endpoints.
+    const shouldPromoteToLibrary = (candidate?: string) => Boolean(
+      assetUrls.previewUrl && (
+        !candidate
+        || isInternalWorkspaceFileContentUrl(candidate)
+        || extractAssetRefFromUrl(candidate) !== null
+      ),
+    );
+    const previewUrl = shouldPromoteToLibrary(art.previewUrl)
+      ? assetUrls.previewUrl
+      : (art.previewUrl ?? assetUrls.previewUrl ?? art.url);
+    const url = shouldPromoteToLibrary(art.url)
+      ? assetUrls.previewUrl
+      : art.url;
+    const downloadUrl = assetUrls.downloadUrl && (
+      !art.downloadUrl
+      || isInternalWorkspaceFileContentUrl(art.downloadUrl)
+      || extractAssetRefFromUrl(art.downloadUrl) !== null
+    )
+      ? assetUrls.downloadUrl
+      : (art.downloadUrl ?? assetUrls.downloadUrl ?? (art.kind === 'motion-export' ? art.url : undefined));
+    const dedupKey = assetId && versionId
+      ? `${assetId}:${versionId}`
       : art.projectId
         ? `${art.kind}:${art.projectId}`
-        : art.id || `${art.kind}:${previewUrl || downloadUrl || art.url || ''}`;
+        : art.id || `${art.kind}:${previewUrl || downloadUrl || url || ''}`;
     if (!dedupKey || seen.has(dedupKey)) continue;
     seen.add(dedupKey);
     result.push({
@@ -174,13 +219,13 @@ export function mapArtifactsForMessage(
       kind: art.kind,
       ...(art.title ? { title: art.title } : {}),
       ...(art.projectId ? { projectId: art.projectId } : {}),
-      ...(art.assetId ? { assetId: art.assetId } : {}),
-      ...(art.versionId ? { versionId: art.versionId } : {}),
+      ...(assetId ? { assetId } : {}),
+      ...(versionId ? { versionId } : {}),
       ...(art.mimeType ? { mimeType: art.mimeType } : {}),
       ...(art.width !== undefined ? { width: art.width } : {}),
       ...(art.height !== undefined ? { height: art.height } : {}),
       ...(art.durationSec !== undefined ? { durationSec: art.durationSec } : {}),
-      ...(art.url ? { url: art.url } : {}),
+      ...(url ? { url } : {}),
       ...(previewUrl ? { previewUrl } : {}),
       ...(downloadUrl ? { downloadUrl } : {}),
     });
