@@ -76,6 +76,7 @@ import {
 } from './sidebarCatalogOrder';
 import { FlyoutErrorBoundary, FlyoutReadyFocus } from './sidebarFlyoutGuards';
 import { SidebarAnimatedIcon } from './SidebarAnimatedIcon';
+import { useSidebarActivePill } from './useSidebarActivePill';
 import './appSidebar.css';
 import './sidebarFlyout.css';
 import './appSidebarMotion.css';
@@ -742,16 +743,23 @@ export function AppSidebar({
     setFadeBottom(prev => (prev === hasMore ? prev : hasMore));
   }, []);
 
+  const activePill = useSidebarActivePill({
+    sidebarRef,
+    scrollRef,
+    visible,
+  });
+
   const handleScroll = useCallback(() => {
     syncScrollFade();
     closeFlyoutNow();
+    activePill.syncOnScroll();
     setScrolling(true);
     if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
     scrollTimerRef.current = window.setTimeout(() => {
       scrollTimerRef.current = null;
       setScrolling(false);
     }, 750);
-  }, [syncScrollFade, closeFlyoutNow]);
+  }, [syncScrollFade, closeFlyoutNow, activePill]);
 
   useEffect(() => {
     syncScrollFade();
@@ -1168,6 +1176,7 @@ export function AppSidebar({
       aria-label={t('Application navigation')}
       onPointerLeave={() => scheduleCloseFlyout()}
     >
+      <div ref={activePill.pillRef} className="om-app-sidebar-active-pill" aria-hidden="true" />
       <div className={workspaceOnly ? "om-app-sidebar-head om-app-sidebar-head-workspace" : "om-app-sidebar-head"} onPointerEnter={() => scheduleCloseFlyout(70)}>
         <Button variant="plain" type="button" className="om-app-brand" ref={navView('brand_logo')} onClick={onBrandClick} aria-label={`OpenDesign · ${t('Create', undefined, 'sidebar')}`}>
           <BrandLogo variant="editor" compact={!workspaceOnly} />

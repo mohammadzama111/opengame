@@ -54,6 +54,53 @@
   isolation: isolate;
 }
 
+.om-app-sidebar-primary,
+.om-app-sidebar-scroll {
+  position: relative;
+  z-index: 1;
+}
+
+.om-app-sidebar-active-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  border-radius: var(--motion-radius-xl);
+  background: var(--om-sidebar-row-active-bg);
+  will-change: transform, width, height, opacity;
+  transition:
+    transform 380ms cubic-bezier(0.32, 0.72, 0, 1),
+    width 300ms cubic-bezier(0.32, 0.72, 0, 1),
+    height 300ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-radius 260ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 160ms ease-out;
+}
+
+.om-app-sidebar-active-pill[data-visible='true'] {
+  opacity: 1;
+}
+
+.om-app-sidebar-active-pill[data-instant='true'] {
+  transition: none;
+}
+
+:root[data-motion-ui][data-motion-studio] .om-app-sidebar[data-active-pill='ready'] :is(
+  .om-app-sidebar-item,
+  .om-app-sidebar-new-task,
+  .om-app-sidebar-split,
+  .om-sa-chat-row
+)[data-active='true'],
+:root[data-motion-ui][data-motion-studio] .om-app-sidebar[data-workspace-only='true'][data-active-pill='ready'] :is(
+  .om-app-sidebar-item,
+  .om-app-sidebar-new-task,
+  .om-sa-chat-row
+)[data-active='true'] {
+  background: transparent;
+  background-color: transparent;
+}
+
 .om-app-sidebar-head,
 .om-app-sidebar-bonus,
 .om-app-sidebar-upgrade,
@@ -345,6 +392,7 @@
 @media (prefers-reduced-motion: reduce) {
   .om-app-sidebar-slot,
   .om-app-sidebar-slot > .om-app-sidebar,
+  .om-app-sidebar-active-pill,
   .om-app-sidebar-item-icon {
     transition: none;
   }
