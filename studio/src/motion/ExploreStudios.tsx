@@ -9,7 +9,8 @@ import { SkillSubmissionLink } from './SkillSubmissionLink';
 import { templateContributionUrl } from './templateContribution';
 import { createPortal } from 'react-dom';
 import { MediaTabsHost } from './MediaTabsHost';
-import { memo, Suspense, useContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, Suspense, useContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useExploreScrollRestore, useExploreSkillFilter, useExploreTemplateFilter, type ExploreViewState } from './exploreViewState';
 import { exploreCommunities, findMediaStudio, findTechniqueStudio, type CreativeStudio, type ExploreCommunity, type MediaStudio } from '../../../shared/studio-catalog';
 import type { GalleryTemplate, TemplatePage } from '../../../shared/catalog';
 import { workspacePageHref, type ExploreFilters, type TemplateCollection } from './workspacePageRouting';
@@ -154,6 +155,7 @@ const featuredSkills = Array.from({ length: Math.max(...coveredByCategory.map(li
 
 type ExploreProps = {
   campaign: ExploreCampaign;
+  viewStateRef?: RefObject<ExploreViewState>;
   initialTemplateCollection?: TemplateCollection | null;
   onSkill: (id: string) => void;
   onChooseStudio: (studio: CreativeStudio) => void;
@@ -404,9 +406,9 @@ function FeaturedStudios({ onOpenGame, onSkill, onNavigate, onChooseStudio }: {
   </section>;
 }
 
-const ExploreSkillsShelf = memo(function ExploreSkillsShelf({ home, onSkill }: { home: boolean; onSkill: ExploreProps['onSkill'] }) {
+const ExploreSkillsShelf = memo(function ExploreSkillsShelf({ home, onSkill, viewStateRef }: { home: boolean; onSkill: ExploreProps['onSkill']; viewStateRef?: ExploreProps['viewStateRef'] }) {
   const { openSkills } = useWorkspaceChrome();
-  const [skillFilter, setSkillFilter] = useState<SkillCategory | 'all'>('all');
+  const [skillFilter, setSkillFilter] = useExploreSkillFilter(viewStateRef);
   const shelfSkills = (skillFilter === 'all' ? featuredSkills : motionSkills.filter(skill => skill.category === skillFilter)).slice(0, templatePreviewLimit);
   return (
     <ExploreShelf title="Skills" categoriesLabel="Skill category" categories={skillFilters} selected={skillFilter} plainCategoryArrows animateSelection={home}
@@ -449,7 +451,7 @@ function ExploreCollection({ community, firstPages, blackFridayHero, ...props }:
   const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
   const { active, onNavigate, onChooseStudio, onSkill, filters, onOpenGameStudio, onBuildGameInSuperAgent } = props;
   const { openLibrary } = useWorkspaceChrome();
-  const [templateFilter, setTemplateFilter] = useState<ExploreTemplateFilter>(props.initialTemplateCollection ?? 'all');
+  const [templateFilter, setTemplateFilter] = useExploreTemplateFilter(props.viewStateRef, props.initialTemplateCollection);
   const specialty = community?.source === 'techniques' ? findTechniqueStudio(community.studio) : undefined;
   const skillIds = specialty?.techniques ?? (community?.source === 'templates' ? community.skills : undefined);
   const skills = skillIds ? skillIds.flatMap(id => motionSkills.filter(skill => skill.id === id)) : editingPresets;
@@ -659,7 +661,7 @@ function ExploreCollection({ community, firstPages, blackFridayHero, ...props }:
               brandCredit={shelf.collection === 'top-100-brands' || facet?.key === 'industries'} onSelect={handleSelectShelfTemplate} />)} />
         </div>
       </ExploreShelf>
-      <ExploreSkillsShelf home={home} onSkill={onSkill} />
+      <ExploreSkillsShelf home={home} onSkill={onSkill} viewStateRef={props.viewStateRef} />
     </>}
     {!community && !home && discoveryStudios.filter(studio => (openAdsEnabled || studio.id !== 'ads') && (opentvCloudEnabled || studio.id !== 'tv')).map(studioSection)}
   </>;
@@ -695,6 +697,7 @@ function ExploreStudiosView({ pathname, ...props }: ExploreProps & { pathname: s
     else { const studio = findTechniqueStudio('game'); if (studio) props.onChooseStudio(studio); }
   };
   const homeTemplatesRoot = useRef<HTMLDivElement>(null);
+  const landingScrollRef = useExploreScrollRestore(props.viewStateRef, `${community?.id ?? ''}:${props.filters.medium ?? ''}`);
   const footer = (
     <SiteFooter
       active={props.active}
@@ -741,7 +744,7 @@ function ExploreStudiosView({ pathname, ...props }: ExploreProps & { pathname: s
   );
   // Keep the scrolled News shelf mounted only when Community was opened from it.
   if (showingCommunity && !newsSource.current) return feed;
-  const landing = <main className="om-explore" hidden={showingCommunity} data-home-landing={isExploreHome || undefined} {...resolveExploreVisualAttrs(isExploreHome && !showingCommunity, prismLoaded, locale)}>
+  const landing = <main ref={landingScrollRef} className="om-explore" hidden={showingCommunity} data-home-landing={isExploreHome || undefined} {...resolveExploreVisualAttrs(isExploreHome && !showingCommunity, prismLoaded, locale)}>
     {isExploreHome && <SectionErrorBoundary resetKey={locale}><Suspense fallback={<div data-home-landing-placeholder="true" style={{ minHeight: '960px' }} aria-hidden="true" />}><HomeLanding showCampaignHero={showBlackFridayHero} modelsFirst={showHotGames} exploreConfig={exploreConfig} active={props.active} onExpireCampaign={expireHeroCampaign}
       onMarkGridCheckoutReturn={props.onMarkGridCheckoutReturn}
       onOpenModelHub={props.onModelHub} onOpenModel={target => props.onNavigate(target)}
@@ -775,7 +778,7 @@ function ExploreStudiosView({ pathname, ...props }: ExploreProps & { pathname: s
         </Suspense>
       )}
       <SectionErrorBoundary resetKey={locale}>
-        <ExploreSkillsShelf home onSkill={props.onSkill} />
+        <ExploreSkillsShelf home onSkill={props.onSkill} viewStateRef={props.viewStateRef} />
       </SectionErrorBoundary>
       {gamesEnabled && <SectionErrorBoundary resetKey={locale}>
         <DeferredNewsColumn onOpen={() => openGame(undefined, 'news')} onViewAll={openNews} />
