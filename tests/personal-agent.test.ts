@@ -1633,6 +1633,46 @@ test('extractAssetArtifactsFromText rejects cross-origin asset URLs and accepts 
   assert.deepEqual(mapped.map((art) => `${art.assetId}:${art.versionId}`), [`${rootId}:${rootVersionId}`]);
 });
 
+test('extractAssetArtifactsFromText accepts CJK punctuation boundaries and rejects URL/host/path prefixes', () => {
+  const cjkColonId = 'asset-cjk-colon-01';
+  const cjkColonVersionId = 'ver-cjk-colon-01';
+  const cjkParenId = 'asset-cjk-paren-01';
+  const cjkParenVersionId = 'ver-cjk-paren-01';
+  const markdownId = 'asset-markdown-01';
+  const markdownVersionId = 'ver-markdown-01';
+  const hostId = 'asset-host-prefix-01';
+  const hostVersionId = 'ver-host-prefix-01';
+  const protocolHostId = 'asset-protorel-host-01';
+  const protocolHostVersionId = 'ver-protorel-host-01';
+  const protocolRootId = 'asset-protorel-root-01';
+  const protocolRootVersionId = 'ver-protorel-root-01';
+  const pathId = 'asset-path-prefix-01';
+  const pathVersionId = 'ver-path-prefix-01';
+  const schemeId = 'asset-scheme-prefix-01';
+  const schemeVersionId = 'ver-scheme-prefix-01';
+
+  const text = [
+    `图片：/motion-api/assets/${cjkColonId}/versions/${cjkColonVersionId}/file`,
+    `见（/motion-api/assets/${cjkParenId}/versions/${cjkParenVersionId}/file）`,
+    `![img](/motion-api/assets/${markdownId}/versions/${markdownVersionId}/file)`,
+    `evil.example/motion-api/assets/${hostId}/versions/${hostVersionId}/file`,
+    `//evil.example/motion-api/assets/${protocolHostId}/versions/${protocolHostVersionId}/file`,
+    `//motion-api/assets/${protocolRootId}/versions/${protocolRootVersionId}/file`,
+    `foo/motion-api/assets/${pathId}/versions/${pathVersionId}/file`,
+    `file:/motion-api/assets/${schemeId}/versions/${schemeVersionId}/file`,
+  ].join('\n');
+
+  const found = extractAssetArtifactsFromText(text, 'https://app.example.com');
+  assert.deepEqual(
+    found.map((art) => `${art.assetId}:${art.versionId}`),
+    [
+      `${cjkColonId}:${cjkColonVersionId}`,
+      `${cjkParenId}:${cjkParenVersionId}`,
+      `${markdownId}:${markdownVersionId}`,
+    ],
+  );
+});
+
 test('mapChatToTurnResult preserves image and media dimensions (width, height, durationSec)', () => {
   const chat = {
     id: 'chat-dims-1',
