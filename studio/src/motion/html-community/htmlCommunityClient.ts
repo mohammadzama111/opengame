@@ -20,6 +20,7 @@ import { localizeHtmlItemText } from '../../../../shared/localized-html-communit
 import type { Translate } from '../../i18n/I18n';
 import { apiUrl } from '../../../../shared/api-paths';
 import { safeLocalStorage } from '../../utils/safeStorage';
+import { diagnosticFetch } from '../diagnosticRequests';
 import { studioApiFetch } from '../../utils/studioApiFetch';
 
 const BASE = apiUrl('html-community');
@@ -328,6 +329,26 @@ export const htmlCommunityClient = {
     return requestJson(`${BASE}/workspace-projects`);
   },
 };
+
+const EXTERNAL_PROBE_TIMEOUT_MS = 4000;
+
+/** Opaque request, so only a network failure is visible. A slow answer counts as reachable: never hide a frame that may be working. */
+export async function isExternalDemoReachable(url: string, signal: AbortSignal): Promise<boolean> {
+  const probe = diagnosticFetch(url, { mode: 'no-cors', credentials: 'omit', signal }).then(
+    () => true,
+    () => {
+      // fail-open: the rejection is the answer; the stage shows Retry and Open tab
+      return false;
+    },
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), EXTERNAL_PROBE_TIMEOUT_MS); });
+  try {
+    return await Promise.race([probe, slow]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function localizeHtmlItem(
   item: HtmlCommunityItem,

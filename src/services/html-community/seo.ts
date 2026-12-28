@@ -7,6 +7,7 @@ import {
   type HtmlCommunityItem,
 } from '../../../shared/html-community.ts';
 import {
+  formatHtmlExploreDetailTitle,
   getHtmlCommunityLocaleCopy,
   getLocalizedHtmlDetailFaqs,
   localizedHtmlCommunityPath,
@@ -14,30 +15,6 @@ import {
   parseLocalizedHtmlCommunityPath,
   type HtmlCommunityLocale,
 } from '../../../shared/localized-html-community.ts';
-
-const DETAIL_HTML_CATEGORY_KEYWORD: Record<HtmlCommunityCategory, string> = {
-  games: 'HTML5 Game',
-  'web-apps': 'Interactive HTML Web App',
-  'decks-reports': 'HTML Presentation & Report',
-  'tools-dashboards': 'HTML Dashboard & Tool',
-  'motion-3d': 'WebGL & 3D HTML',
-  other: 'Interactive HTML',
-};
-
-function formatHtmlExploreDetailTitle(
-  rawTitle: string,
-  category: HtmlCommunityCategory,
-  locale: HtmlCommunityLocale,
-  brandSuffix: string,
-): string {
-  const cleanTitle = rawTitle.trim();
-  const suffix = brandSuffix.trim() || 'OpenDesign Explore';
-  const hasHtml = /\bhtml5?\b/i.test(cleanTitle);
-  const { seo } = getHtmlCommunityLocaleCopy(locale);
-  const keyword = DETAIL_HTML_CATEGORY_KEYWORD[category] ?? 'Interactive HTML';
-  const label = hasHtml ? seo.preview : seo.demo.replace('{category}', keyword);
-  return `${cleanTitle} — ${label} | ${suffix}`;
-}
 
 const HTML_COMMUNITY_LOCALES: readonly HtmlCommunityLocale[] = [
   'en', 'zh-CN', 'ja', 'ko', 'de', 'fr', 'ru', 'es', 'pt-BR', 'it', 'tr',
