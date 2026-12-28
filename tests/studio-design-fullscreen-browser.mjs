@@ -102,7 +102,7 @@ async function checkPreview(page, width, height, theme, linked) {
       if (top) document.documentElement.dataset.desktop = 'true';
     }, safeTop);
     const controls = await shellPoints();
-    const points = [...controls, { x: 1, y: 1 }, { x: width - 1, y: 1 },
+    const points = [...controls, { x: 1, y: safeTop + 1 }, { x: width - 1, y: safeTop + 1 },
       { x: 1, y: height - 1 }, { x: width - 1, y: height - 1 }];
     const before = await layout();
     const [pane, split] = before;
@@ -110,9 +110,11 @@ async function checkPreview(page, width, height, theme, linked) {
     for (const exit of ['button', 'Escape']) {
       await toggle.click();
       await page.locator('[data-browser-fullscreen][data-request-denied]').waitFor();
-      assert.deepEqual(await editor.boundingBox(), { x: 0, y: 0, width, height });
+      assert.deepEqual(await editor.boundingBox(), { x: 0, y: safeTop, width, height: height - safeTop });
       assert.ok(await editor.evaluate((root, coords) => coords.every(({ x, y }) =>
         root.contains(document.elementFromPoint(x, y))), points), 'Shell controls must be covered');
+      if (safeTop) assert.ok(await editor.evaluate(root => !root.contains(document.elementFromPoint(innerWidth / 2, 1))),
+        'The desktop title bar must stay reachable');
       const button = await toggle.boundingBox();
       assert.ok(button && button.y >= safeTop, 'Exit must clear the desktop title bar');
       assert.equal(await draft.inputValue(), 'unsaved');
@@ -162,4 +164,30 @@ test('Design preview fills the Studio window when native fullscreen is denied', 
       }
     }
   }
+  await t.test('Escape inside a static Markdown preview', async scenario => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: 'en-US' });
+    scenario.after(() => page.close());
+    await page.addInitScript(() => {
+      Element.prototype.requestFullscreen = async () => { throw new TypeError('Fullscreen denied'); };
+    });
+    const notes = { ...project, entryPath: 'README.md',
+      filesManifest: [{ ...project.filesManifest[0], path: 'README.md', contentType: 'text/markdown' }] };
+    await page.route('**/*', route => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname === '/api/design/projects/project1') return route.fulfill({ json: notes });
+      if (pathname.endsWith('/state')) return route.fulfill({ json: { ...notes, activeViewers: [], openCommentCount: 0, versionCount: 1 } });
+      if (pathname.endsWith('/file')) return route.fulfill({ contentType: 'text/markdown', body: '# Notes' });
+      return loadStudio(route, false);
+    });
+    await page.goto(origin + path, { waitUntil: 'domcontentloaded' });
+    const editor = page.locator('.om-super-agent-host .od-cloud-surface section[data-embedded]');
+    const heading = editor.locator('iframe').contentFrame().getByRole('heading', { name: 'Notes' });
+    await heading.waitFor();
+    assert.equal(await editor.locator('iframe[data-preview-mode="interactive"]').count(), 0);
+    await editor.getByTestId('cloud-studio-fullscreen-toggle').click();
+    await page.locator('[data-browser-fullscreen]').waitFor();
+    await heading.click();
+    await page.keyboard.press('Escape');
+    await page.locator('[data-browser-fullscreen]').waitFor({ state: 'detached' });
+  });
 });

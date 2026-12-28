@@ -101,11 +101,11 @@
 }
 .editor[data-browser-fullscreen]:not(:fullscreen) {
   position: fixed;
-  inset: 0;
+  /* Leave the desktop title bar strip draggable and its window buttons reachable. */
+  inset: var(--om-desktop-safe-top, 0px) 0 0;
   /* Above the shell's floating Help button (120), below dialogs. */
   z-index: 121;
-  box-sizing: border-box;
-  padding-top: var(--om-desktop-safe-top, 0px);
+  height: auto;
 }
 .editor[data-browser-fullscreen], .editor:fullscreen {
   width: 100%;
