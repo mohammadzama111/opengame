@@ -495,7 +495,7 @@ export function campaignPricingHref(
   entryId: string,
   useUpgradeHandoff: boolean,
   signedInBinding?: PricingHandoffBinding & Pick<CampaignPricingContext,
-    'persistAuthContext' | 'studioId' | 'campaign' | 'placementId' | 'recommendedPlan' | 'billingCycle'>,
+    'hookId' | 'persistAuthContext' | 'studioId' | 'campaign' | 'placementId' | 'recommendedPlan' | 'billingCycle'>,
 ): string {
   const direct = publicCampaignPricingUrl(locale, source, entryId, signedInBinding);
   return useUpgradeHandoff ? pricingHandoffUrl(locale, direct, signedInBinding) : direct;

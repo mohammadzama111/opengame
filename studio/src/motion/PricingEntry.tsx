@@ -44,7 +44,14 @@ export function PricingEntry({
   const isUltra = isUltraPlanTier(activePlan);
   const isMax = isMaxPlanTier(activePlan);
   const showCampaignOffer = campaign && readiness === 'ready' && !isUltra;
-  const href = campaignPricingHref(locale, productCampaignSource('header_pricing'), entryId, handoff, { ...binding, campaign: showCampaignOffer });
+  const ultraTarget = showCampaignOffer && isMax
+    ? {
+        recommendedPlan: 'ultra' as const,
+        billingCycle: account?.billingInterval === 'month' ? 'monthly' as const : 'yearly' as const,
+      }
+    : undefined;
+  const linkContext = { ...binding, ...ultraTarget, campaign: showCampaignOffer };
+  const href = campaignPricingHref(locale, productCampaignSource('header_pricing'), entryId, handoff, linkContext);
   const label = readiness === 'generic' ? t('View plans') : t(showCampaignOffer && signedIn ? 'Upgrade' : 'Pricing');
   const aria = showCampaignOffer
     ? (isMax
@@ -91,8 +98,7 @@ export function PricingEntry({
     });
     // Stamp the click time on the address the browser is about to open, then replace the id for the next click.
     event.currentTarget.href = campaignPricingHref(locale, productCampaignSource('header_pricing'), clickedEntryId, handoff, {
-      ...binding,
-      campaign: showCampaignOffer,
+      ...linkContext,
       persistAuthContext: true,
     });
     const report = (destination: UpgradeDestination) => void trackMotion('ui_click', {
