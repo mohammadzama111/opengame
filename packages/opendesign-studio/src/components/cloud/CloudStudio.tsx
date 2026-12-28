@@ -275,7 +275,7 @@ export function CloudStudio({
     );
     return Tooltip ? <Tooltip label={label} side="bottom" disabled={!ultraTightHeader}>{trigger}</Tooltip> : trigger;
   };
-  return <section ref={editorRef} className={styles.editor} data-embedded={embedded} data-theme={theme}>
+  return <section ref={editorRef} className={styles.editor} data-browser-fullscreen={browserFullscreen || undefined} data-embedded={embedded} data-theme={theme}>
     <header
       ref={headerRef}
       className={styles.header}
@@ -383,13 +383,13 @@ export function CloudStudio({
             onClick={onCaptureScreenshot}
           />
         )}
-        {showPreviewTools && onToggleBrowserFullscreen && (
+        {(showPreviewTools || browserFullscreen) && onToggleBrowserFullscreen && (
           <CloudToolbarButton
             label={browserFullscreen ? t('common.exitFullscreen') : t('common.fullscreen')}
             icon={browserFullscreen ? <Minimize /> : <Maximize />}
             data-testid="cloud-studio-fullscreen-toggle"
             aria-pressed={browserFullscreen}
-            disabled={revoked}
+            disabled={revoked && !browserFullscreen}
             onClick={onToggleBrowserFullscreen}
           />
         )}
