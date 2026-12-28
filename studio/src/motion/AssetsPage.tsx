@@ -156,7 +156,6 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     }
   }
   const [conversations, setConversations] = useState<AssetChatSummary[]>(() => initialHistory?.conversations ?? []), [historyLoading, setHistoryLoading] = useState(() => !initialHistory), [historyError, setHistoryError] = useState<string>(), [historyRetry, setHistoryRetry] = useState(0), [selectingTask, setSelectingTask] = useState(false);
-  const referenceUploadPending = useAssetDraftContent(draft, setDraft, jobs, !studio && creating, uploading);
   const studioForm = studio && !selected ? studio : undefined;
   const scoped = Boolean(studio), lastStudioDraft = useRef(draft);
   useLayoutEffect(() => {
@@ -306,6 +305,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const [extendingVideoId, setExtendingVideoId] = useState<string | null>(null);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const refresh = useCallback(() => setRevision(v => v + 1), []), onError = useCallback((message: string) => toast.showToast(message), [toast.showToast]), onInfo = useCallback((message: string) => toast.showToast(message, 'info'), [toast.showToast]);
+  const referenceUploadPending = useAssetDraftContent(draft, !studio && creating, uploading);
   const missingVersion = t('Asset version unavailable');
   const clearPreview = useCallback(() => {
     selectionRequest.current++; assetReadRequest.current++; selectedAsset.current = undefined;

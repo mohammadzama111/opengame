@@ -49,6 +49,10 @@ const logout = vi.fn(() => Response.json({ ok: true }));
 const account = { authenticated: true, user: { id: 'ada', name: 'Ada' }, activeWorkspace: { id: 'ws' } };
 const models = ['image', 'video', 'audio'].map(modality => ({
   id: 'opendesign:' + modality, provider: 'opendesign', modelId: modality, label: modality, modality,
+  ...(modality === 'video' && { generationOptions: { fields: [
+    { kind: 'text', key: 'negative_prompt', label: 'Negative prompt' },
+    { kind: 'number', key: 'duration', label: 'Duration', default: 5, min: 1, max: 10 },
+  ] } }),
   source: 'live', mode: 'text-to-' + modality, ...(modality === 'image' && { supportsImageReference: true, maxInputImages: 3 }),
 }));
 type GenerationInput = { modality: string; prompt: string };
@@ -133,9 +137,9 @@ async function mount([path, selector]: readonly [string, string], desktop = fals
   return waitFor(() => host.querySelector<HTMLElement>(selector), selector);
 }
 async function type(editor: HTMLElement, value = 'Work in progress') {
-  if (editor instanceof HTMLTextAreaElement) {
+  if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, value);
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(editor), 'value')!.set!.call(editor, value);
       editor.dispatchEvent(new Event('input', { bubbles: true }));
     });
   } else {
@@ -143,7 +147,7 @@ async function type(editor: HTMLElement, value = 'Work in progress') {
       getNearestEditorFromDOMNode(editor)!.update(() => { $getRoot().selectEnd().insertText(value); });
     });
   }
-  expect(editor instanceof HTMLTextAreaElement ? editor.value : editor.textContent).toBe(value);
+  expect(editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement ? editor.value : editor.textContent).toBe(value);
 }
 const find = (selector: string, text: string) => waitFor(() =>
   [...document.querySelectorAll<HTMLElement>(selector)].find(node => node.textContent?.trim() === text), text);
@@ -339,10 +343,14 @@ it.each(mediaRoutes)('guards a stored $path draft on a fresh page (settings=$set
   await expectSignout(settings, true);
 });
 
-async function submit(editor: typeof editors[number]) {
+async function generateDraft() {
+  await click(await waitFor(() => host.querySelector<HTMLButtonElement>('.om-creation-submit-button:not([disabled])'), 'generate'));
+}
+
+async function submit(editor: readonly [string, string]) {
   const input = await mount(editor);
   await type(input);
-  await click(await waitFor(() => host.querySelector<HTMLButtonElement>('.om-creation-submit-button:not([disabled])'), 'generate'));
+  await generateDraft();
   expect(generate).toHaveBeenCalledTimes(1);
   expect((input as HTMLTextAreaElement).value).toBe('Work in progress');
 }
@@ -374,18 +382,105 @@ it.each(mediaRoutes)('guards edits after submitting on $path (settings=$settings
   await expectSignout(settings, true);
 });
 
-it.each(['failed', 'cancelled'])('keeps a %s generation unsent', async state => {
-  generate.mockImplementationOnce(args => generation(args, state));
+const outcomes = ['failed', 'cancelled', 'throws'].flatMap(state => [false, true].map(settings => ({ state, settings })));
+function rejectGeneration(state: string) {
+  generate.mockImplementationOnce(args => {
+    if (state === 'throws') throw new Error('Submission rejected');
+    return generation(args, state);
+  });
+}
+
+it.each(outcomes)('guards a first submission that returns $state (settings=$settings)', async ({ state, settings }) => {
+  rejectGeneration(state);
   await submit(editors[3]);
-  await expectSignout(false, true);
+  await expectSignout(settings, true);
 });
 
-it.each(['failed', 'cancelled'])('guards a queued job reported as %s after reload', async state => {
+it.each(outcomes)('keeps an accepted submission when retry returns $state (settings=$settings)', async ({ state, settings }) => {
+  await submit(editors[3]);
+  rejectGeneration(state);
+  await generateDraft();
+  expect(generate).toHaveBeenCalledTimes(2);
+  const saved = readPersistedStudioDrafts()['design/text-to-image'];
+  expect(saved.submittedContentKey).toEqual(expect.any(Number));
+  expect(JSON.stringify(generate.mock.calls[1][0])).not.toContain('submittedContentKey');
+  await reloadAt(editors[1]);
+  await expectSignout(settings, false);
+});
+
+it.each(outcomes.filter(({ state }) => state !== 'throws'))('keeps queued content sent after a later $state status (settings=$settings)', async ({ state, settings }) => {
   generate.mockImplementationOnce(args => generation(args, 'queued'));
   await submit(editors[3]);
   jobs.mockReturnValueOnce([generation(generate.mock.calls[0][0], state)]);
   await reloadAt(editors[3]);
-  await expectSignout(true, true);
+  await expectSignout(settings, false);
+});
+
+it.each([false, true])('recognizes a reverted prompt after reload (settings=%s)', async settings => {
+  await submit(editors[4]);
+  const input = host.querySelector<HTMLElement>(editors[4][1])!;
+  await type(input, 'Another idea');
+  await type(input);
+  await reloadAt(editors[1]);
+  await expectSignout(settings, false);
+});
+
+async function negativePrompt() {
+  await click(await waitFor(() => host.querySelector<HTMLElement>('.om-video-param-strip'), 'video settings'));
+  return waitFor(() => document.querySelector<HTMLInputElement>('#generation-negative_prompt'), 'negative prompt');
+}
+
+it.each([false, true])('guards a negative prompt alone (settings=%s)', async settings => {
+  await mount(editors[4]);
+  await type(await negativePrompt(), 'No fog');
+  await reloadAt(editors[1]);
+  await expectSignout(settings, true);
+});
+
+it.each([false, true])('guards an edited negative prompt after submission (settings=%s)', async settings => {
+  await submit(editors[4]);
+  await type(await negativePrompt(), 'No fog');
+  await reloadAt(editors[1]);
+  await expectSignout(settings, true);
+});
+
+const edits = [false, true].flatMap(settings => [false, true].map(reverted => ({ settings, reverted })));
+it.each(edits)('checks duration against the submitted default (reverted=$reverted, settings=$settings)', async ({ settings, reverted }) => {
+  await submit(editors[4]);
+  expect(generate.mock.calls[0][0]).toMatchObject({ parameters: { duration: 5 } });
+  await negativePrompt();
+  const duration = document.querySelector<HTMLInputElement>('#generation-duration')!;
+  await type(duration, '8');
+  if (reverted) await type(duration, '5');
+  await reloadAt(editors[1]);
+  await expectSignout(settings, !reverted);
+});
+
+it.each(edits)('checks relight direction (reverted=$reverted, settings=$settings)', async ({ settings, reverted }) => {
+  setPrivateSwrIdentity({ userId: 'ada', workspaceId: 'ws' });
+  savePersistedStudioDraft('design/relight', {
+    modality: 'image', prompt: '', references: [{ reference: { assetId: 'asset', versionId: 'one' }, name: 'Lake' }],
+  });
+  await submit(['/create/relight', '.om-media-prompt']);
+  await click(await waitFor(() => host.querySelector<HTMLElement>('.om-relight-trigger'), 'lighting'));
+  await click(await find('.om-relight-popover button', 'Backlight'));
+  if (reverted) await click(await find('.om-relight-popover button', 'Left side light'));
+  await expectSignout(settings, !reverted);
+});
+
+it.each([false, true])('ignores model and reference metadata refreshes (settings=%s)', async settings => {
+  setPrivateSwrIdentity({ userId: 'ada', workspaceId: 'ws' });
+  const key = 'design/text-to-image';
+  const reference = { assetId: 'asset', versionId: 'one' };
+  savePersistedStudioDraft(key, { modality: 'image', prompt: '', references: [{ reference, name: 'Lake' }] });
+  await submit(editors[3]);
+  await reloadAt(editors[1]);
+  const draft = readPersistedStudioDrafts()[key];
+  savePersistedStudioDraft(key, {
+    ...draft, model: 'refreshed', parameters: { seed: 17, resolution: '2K' },
+    references: [{ name: 'Renamed', reference: { ...reference, url: '/refreshed' } }],
+  });
+  await expectSignout(settings, false);
 });
 
 it('ignores submitted content stored for another page', async () => {
@@ -394,14 +489,14 @@ it('ignores submitted content stored for another page', async () => {
   await expectSignout(false, false);
 });
 
-it('guards changed references even when the submitted prompt is unchanged', async () => {
+it.each([false, true])('guards changed references even when the submitted prompt is unchanged (settings=%s)', async settings => {
   setPrivateSwrIdentity({ userId: 'ada', workspaceId: 'ws' });
   savePersistedStudioDraft('design/text-to-image', {
     modality: 'image', prompt: '', references: [{ reference: { assetId: 'asset', versionId: 'one' }, name: 'Lake' }],
   });
   await submit(editors[3]);
   await click(await waitFor(() => host.querySelector<HTMLElement>('[aria-label="Remove reference: Lake"]'), 'remove reference'));
-  await expectSignout(false, true);
+  await expectSignout(settings, true);
 });
 
 it.each(['another owner', 'an expired session'])('ignores stored drafts from %s', async reason => {

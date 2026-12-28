@@ -109,6 +109,7 @@ function hasMeaningfulStudioDraft(draft: unknown): boolean {
   const record = draft as {
     prompt?: unknown;
     references?: unknown;
+    capabilityOptions?: unknown;
     relight?: unknown;
     videoChoices?: unknown;
     preferredModel?: unknown;
@@ -118,6 +119,7 @@ function hasMeaningfulStudioDraft(draft: unknown): boolean {
   if (typeof record.prompt === 'string' && record.prompt.trim().length > 0) return true;
   if (typeof record.preferredModel === 'string' && record.preferredModel.startsWith('hub:')) return true;
   if (Array.isArray(record.references) && record.references.length > 0) return true;
+  if (record.capabilityOptions && typeof record.capabilityOptions === 'object' && Object.keys(record.capabilityOptions).length > 0) return true;
   if (record.relight && typeof record.relight === 'object' && Object.keys(record.relight).length > 0) return true;
   if (record.videoChoices && typeof record.videoChoices === 'object' && Object.keys(record.videoChoices).length > 0) return true;
   if (record.parameters && typeof record.parameters === 'object' && !Array.isArray(record.parameters) && Object.keys(record.parameters).length > 0) return true;
@@ -140,7 +142,9 @@ export function savePersistedStudioDraft(key: string, draft: unknown): void {
         prompt: typeof record.prompt === 'string' ? record.prompt : '',
         references: Array.isArray(record.references) ? record.references : [],
       };
-      if (Array.isArray(record.submittedJobIds) && record.submittedJobIds.length) serializable.submittedJobIds = record.submittedJobIds;
+      if (typeof record.submittedContentKey === 'number') serializable.submittedContentKey = record.submittedContentKey;
+      if (typeof record.chosenModel === 'string') serializable.chosenModel = record.chosenModel;
+      if (Array.isArray(record.chosenParameterKeys)) serializable.chosenParameterKeys = record.chosenParameterKeys;
       if (record.capabilityOptions !== undefined) serializable.capabilityOptions = record.capabilityOptions;
       if (record.relight !== undefined) serializable.relight = record.relight;
       if (record.videoChoices !== undefined) serializable.videoChoices = record.videoChoices;

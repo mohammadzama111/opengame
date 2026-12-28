@@ -1,14 +1,32 @@
-import { useLayoutEffect, useRef, type Dispatch, type SetStateAction } from 'react';
+import { useRef, type Dispatch, type SetStateAction } from 'react';
+import { hashMessageKey } from '../../../shared/message-key';
 import type { GenerationJob } from '../../../shared/gateway';
 import type { AssetDraft } from './AssetComposer';
 import { readPersistedStudioDrafts } from './authRecoveryStore';
 import { useUnsentContent } from './unsentContent';
 
+function contentKey(draft: AssetDraft) {
+  if (!draft) return;
+  const prompt = typeof draft.prompt === 'string' ? draft.prompt.trim() : '';
+  const references = Array.isArray(draft.references) ? draft.references.map(item =>
+    [item?.reference?.assetId, item?.reference?.versionId, item?.reference?.role]) : [];
+  const options = { ...draft.relight, ...draft.videoChoices, ...draft.capabilityOptions };
+  const keys = Array.isArray(draft.chosenParameterKeys) ? draft.chosenParameterKeys : ['negative_prompt'];
+  const parameters = keys.flatMap(key => {
+    const value = draft.parameters?.[key];
+    return value === undefined || (typeof value === 'string' && !value.trim()) ? [] : [[key, value]];
+  });
+  if (!prompt && !references.length && !Object.keys(options).length && !parameters.length) return;
+  // Avoid retaining a second copy of the submitted text after the user edits it.
+  return hashMessageKey(JSON.stringify([
+    draft.modality, prompt, references, Object.entries(options).sort(), parameters.sort(),
+    draft.shotPreferences?.aspect, draft.shotPreferences?.duration, draft.chosenModel, draft.batchCount ?? 1,
+  ]));
+}
+
 function isUnsent(draft: AssetDraft) {
-  return !draft?.submittedJobIds?.length && (
-    (typeof draft?.prompt === 'string' && !!draft.prompt.trim())
-    || (Array.isArray(draft?.references) && draft.references.length > 0)
-  );
+  const key = contentKey(draft);
+  return key !== undefined && key !== draft.submittedContentKey;
 }
 
 export function hasUnsentStudioDrafts(drafts: Map<string, AssetDraft>, libraryMounted: boolean) {
@@ -18,39 +36,15 @@ export function hasUnsentStudioDrafts(drafts: Map<string, AssetDraft>, libraryMo
     !(libraryMounted && key === 'assets/create') && !drafts.has(key) && isUnsent(draft));
 }
 
-type Update = SetStateAction<AssetDraft>;
-
-function sameContent(a: AssetDraft, b: AssetDraft) {
-  return a.prompt === b.prompt && a.references === b.references;
+export function recordSubmission(setDraft: Dispatch<SetStateAction<AssetDraft>>, submitted: AssetDraft, job: GenerationJob) {
+  if (job.state === 'failed' || job.state === 'cancelled') return;
+  const submittedContentKey = contentKey(submitted);
+  // Keep edits made during the request. Only the submitted snapshot was accepted.
+  setDraft(current => current.submittedContentKey === submittedContentKey ? current : { ...current, submittedContentKey });
 }
 
-const failed = (job: GenerationJob) => job.state === 'failed' || job.state === 'cancelled';
-
-export function recordSubmission(setDraft: Dispatch<Update>, submitted: AssetDraft, job: GenerationJob) {
-  if (failed(job)) return;
-  setDraft(current => {
-    // A late response must not mark a newer edit as sent. A batch shares one snapshot.
-    if (!sameContent(current, submitted)) return current;
-    const batch = current.submittedJobIds === submitted.submittedJobIds ? [] : current.submittedJobIds ?? [];
-    return { ...current, submittedJobIds: [...batch, job.id] };
-  });
-}
-
-export function useAssetDraftContent(draft: AssetDraft, setDraft: Dispatch<Update>, jobs: GenerationJob[], libraryOpen: boolean, uploading: boolean) {
+export function useAssetDraftContent(draft: AssetDraft, libraryOpen: boolean, uploading: boolean) {
   const referenceUploadPending = useRef(false);
   useUnsentContent(() => (uploading && referenceUploadPending.current) || (libraryOpen && isUnsent(draft)));
-  const previous = useRef(draft);
-  useLayoutEffect(() => {
-    const last = previous.current;
-    previous.current = draft;
-    const ids = draft.submittedJobIds;
-    if (!Array.isArray(ids) || !ids.length) return;
-    // Edits spread the current draft. A restored draft brings its own submission.
-    const edited = last.submittedJobIds === ids && !sameContent(last, draft);
-    const remaining = edited ? [] : ids.filter(id => !jobs.some(job => job.id === id && failed(job)));
-    if (remaining.length !== ids.length) {
-      setDraft(current => current === draft ? { ...current, submittedJobIds: remaining.length ? remaining : undefined } : current);
-    }
-  }, [draft, jobs, setDraft]);
   return referenceUploadPending;
 }

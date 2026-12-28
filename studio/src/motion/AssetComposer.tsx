@@ -57,6 +57,7 @@ import type { StudioCreation } from './CreativeWorkspace';
 import { studioExamples } from './sceneShowcase';
 import { buildCapabilityParameters, buildCapabilityPrompt, defaultCapabilities, defaultCapabilityControlChoice, findCapability, resolveCapabilityOptions } from '../../../shared/capability-registry';
 import { isFeatureScene, needsImage, sceneFeature, sceneVideoFeature } from './creativeStudios';
+import { chosenParameterKeys, withCapabilityChoice } from './studioDraftChoices';
 import { imageFeaturePrompt, imageFeatures, relightControls, type RelightChoices } from '../../../shared/image-features';
 import { videoFeatureParameters, videoFeaturePrompt, videoFeatures } from '../../../shared/video-features';
 import { AssetChoice } from './AssetChoice';
@@ -81,7 +82,7 @@ import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 
 export interface AssetGuideExample { title: string; prompt: string; poster: string; clip?: string; posterAspect?: number }
 export interface AssetDraftSource { remixSource?: RemixSource; hubId?: string; templateId?: string; promptEdited?: boolean; initialPrompt?: string }
-export interface AssetDraft { submittedJobIds?: string[]; source?: AssetDraftSource; modality: Modality; prompt: string; capabilityOptions?: Record<string, string>; relight?: RelightChoices; videoChoices?: Record<string, string>; shotPreferences?: { aspect?: string; duration?: number }; preferredModel?: string; model?: string; parameters?: Record<string, unknown>; batchCount?: number; target?: { asset: LibraryAsset; versionId: string }; guideExample?: AssetGuideExample; references: { reference: AssetReference; name: string }[] }
+export interface AssetDraft { submittedContentKey?: number; chosenModel?: string; chosenParameterKeys?: string[]; source?: AssetDraftSource; modality: Modality; prompt: string; capabilityOptions?: Record<string, string>; relight?: RelightChoices; videoChoices?: Record<string, string>; shotPreferences?: { aspect?: string; duration?: number }; preferredModel?: string; model?: string; parameters?: Record<string, unknown>; batchCount?: number; target?: { asset: LibraryAsset; versionId: string }; guideExample?: AssetGuideExample; references: { reference: AssetReference; name: string }[] }
 export function AssetComposer({ active, studio, composerLayout, dockHeader, dockCardRef, dockCollapsed = false, canCollapseDock = false, onDockCollapsedChange, draft, setDraft, promptAppliedToken = 0, agentReferences, setAgentReferences, jobs, showCurrentJob = true, mode, onMode, taskIds, history, selectingTask, onNew, onChatChanged, onChatStarted, onCancel, onView, onRetrySave, onResume, onRetryJob, onReference, onUploadReference, onUploadFiles, uploadingReferences = false, onCreated, onError, onInfo, onClose }: {
   active: boolean; studio?: StudioCreation; composerLayout?: 'sidebar' | 'dock'; dockHeader?: ReactNode; dockCardRef?: RefObject<HTMLDivElement | null>; dockCollapsed?: boolean; canCollapseDock?: boolean; onDockCollapsedChange?: (collapsed: boolean) => void; promptAppliedToken?: number; draft: AssetDraft; setDraft: Dispatch<SetStateAction<AssetDraft>>; jobs: GenerationJob[]; showCurrentJob?: boolean;
   agentReferences: AssetDraft['references']; setAgentReferences: (references: AssetDraft['references']) => void;
@@ -185,11 +186,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const runtimeCapabilities = gateway?.capabilities ?? defaultCapabilities;
   const activeCapability = activeCapabilityId ? findCapability(activeCapabilityId, runtimeCapabilities) : undefined;
   const capabilityControls = activeCapability?.input.controls ?? [];
-  const mergedCapabilityOptions: Record<string, string> = {
-    ...(draft.relight as Record<string, string> | undefined),
-    ...(draft.videoChoices ?? {}),
-    ...(draft.capabilityOptions ?? {}),
-  };
+  const mergedCapabilityOptions: Record<string, string> = { ...draft.relight, ...draft.videoChoices, ...draft.capabilityOptions };
   // Image and video feature scenes scope to OpenDesign routes; eligibility itself is capability-driven.
   const featureMode = isFeatureScene(scene);
   const modelId = studio?.destination.model ?? draft.model;
@@ -859,7 +856,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const chooseModel = (model: string) => {
     if (autoSubmitDraftKey) clearGuestStudioAutoSubmit(autoSubmitDraftKey);
     const next = isDock && model === 'auto' ? undefined : model;
-    setDraft(current => ({ ...current, model: next, parameters: undefined }));
+    setDraft(current => ({ ...current, model: next, chosenModel: next, parameters: undefined, chosenParameterKeys: undefined }));
     studio?.chooseModel(next ?? null);
   };
   const nb3Notice = nb3FlagshipLocked ? subscriptionNotice : nb3GrantMessage
@@ -990,7 +987,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     defaultValues={activeDefaultValues} appearance={formAppearance} layout={parametersLayout} popupClassName={formPopupClass}
     references={submittedReferences} hidden={Object.keys(featureRule?.parameters ?? {})}
     batchCount={showStudioBatch ? batchCount : undefined}
-    onBatchCountChange={showStudioBatch ? setBatchCount : undefined}
+    onBatchCountChange={showStudioBatch ? count => {
+      setBatchCount(count);
+      setDraft(current => ({ ...current, batchCount: count }));
+    } : undefined}
     modelLocked={Boolean(lockedPreview)}
     isLockedParameter={isLockedGrantParameter}
     onLockedParameterClick={() => lockedPreview ? openLockedModel(lockedPreview) : openGrantPricing('plan_locked')}
@@ -1008,12 +1008,15 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     onChange={value => {
       setParameterDrafts(current => ({ ...current, [parameterKey]: value }));
       try {
-        const nextParameters = { ...value.values, ...requestParameters(value, parameterModel, submittedReferences, activeDefaultValues) };
+        const changes = {
+          parameters: { ...value.values, ...requestParameters(value, parameterModel, submittedReferences, activeDefaultValues) },
+          chosenParameterKeys: chosenParameterKeys(value.values, parameterModel, activeDefaultValues),
+        };
         setDraft(current => {
-          if (selected && !hostedGuest) return { ...current, model: isDock && !modelId ? undefined : selected.id, parameters: nextParameters };
+          if (selected && !hostedGuest) return { ...current, model: isDock && !modelId ? undefined : selected.id, ...changes };
           // In preview mode, keep current.model unpinned and avoid overwriting parameters belonging to a different pinned model.
           if (current.model && current.model !== parameterModel.id) return current;
-          return { ...current, parameters: nextParameters };
+          return { ...current, ...changes };
         });
       }
       catch { /* Keep invalid JSON or conflicting parameters in the local editor until corrected. */ }
@@ -1341,20 +1344,16 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     );
   };
 
-  const commitCapabilityChoice = (key: string, value: string, field?: 'relight' | 'videoChoices') => {
+  const commitCapabilityChoice = (control: typeof capabilityControls[number], value: string, field?: 'relight' | 'videoChoices') => {
     if (lockedPreview) return openLockedModel(lockedPreview);
-    setDraft(current => ({
-      ...current,
-      ...(field && { [field]: { ...current[field], [key]: value } }),
-      capabilityOptions: { ...current.capabilityOptions, [key]: value },
-    }));
+    setDraft(current => withCapabilityChoice(current, control, value, field));
   };
 
   const renderLightingFields = () => (capabilityControls.length ? capabilityControls : relightControls).map(control => {
     const label = t(control.label);
     const selectedChoice = control.choices.find(choice => choice.value === mergedCapabilityOptions[control.key])
       ?? defaultCapabilityControlChoice(control);
-    const selectChoice = (value: string) => commitCapabilityChoice(control.key, value, 'relight');
+    const selectChoice = (value: string) => commitCapabilityChoice(control, value, 'relight');
     if (isDock) {
       return <div className="om-image-setting" key={control.key}>
         <div className="om-image-setting-head"><strong>{label}</strong></div>
@@ -1382,7 +1381,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         <span className="om-asset-caption">{t(control.label)}</span>
         <AssetChoice popupClassName={formPopupClass} label={t(control.label)} value={mergedCapabilityOptions[control.key] ?? defaultCapabilityControlChoice(control).value}
           options={control.choices.map(choice => ({ value: choice.value, label: t(choice.label) }))}
-          onCommit={value => commitCapabilityChoice(control.key, value, 'videoChoices')} />
+          onCommit={value => commitCapabilityChoice(control, value, 'videoChoices')} />
       </div>)}
     </section>}
     {!feature && !videoFeatureRule && capabilityControls.length > 0 && <section className="om-relight-controls" aria-label={t(activeCapability?.title ?? scene?.label ?? 'Options')}>
@@ -1390,7 +1389,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         <span className="om-asset-caption">{t(control.label)}</span>
         <AssetChoice popupClassName={formPopupClass} label={t(control.label)} value={mergedCapabilityOptions[control.key] ?? defaultCapabilityControlChoice(control).value}
           options={control.choices.map(choice => ({ value: choice.value, label: t(choice.label) }))}
-          onCommit={value => commitCapabilityChoice(control.key, value)} />
+          onCommit={value => commitCapabilityChoice(control, value)} />
       </div>)}
     </section>}
   </>;
