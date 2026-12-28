@@ -1,6 +1,6 @@
 import { createElement, lazy, type ComponentProps, type ComponentType } from 'react';
 import {
-  afterLegacyHandoff, attemptChunkReload, isChunkLoadError, isImportReloading, RELOAD_GRACE_MS, type ReloadDeps,
+  afterLegacyHandoff, attemptChunkReload, isChunkLoadError, isStylesheetFailure, scriptReloadFor, RELOAD_GRACE_MS, type ReloadDeps,
 } from './chunkLoadRecovery';
 export { attemptChunkReload, bindVitePreloadErrorReload, isChunkLoadError } from './chunkLoadRecovery';
 
@@ -10,7 +10,13 @@ type LazyOptions = ReloadDeps & {
 };
 
 async function recoverImport(error: unknown, options?: LazyOptions): Promise<never> {
-  if (isImportReloading(error) || (!options?.viteOnly && isChunkLoadError(error, 'native') && attemptChunkReload(options))) {
+  const kind = isStylesheetFailure(error) ? 'stylesheet' : 'script';
+  const reloading = (await scriptReloadFor(error))
+    ?? (!options?.viteOnly && isChunkLoadError(error) && attemptChunkReload(options, undefined, kind));
+  if (reloading) {
+    // Preserve legacy CSS chunk handling. Vite CSS preload errors do not
+    // match the native chunk pattern and never enter this branch.
+    if (kind === 'stylesheet') return new Promise<never>(() => {});
     // Navigation may be cancelled, or the deferred reload may lose access to
     // storage. Give it time to commit, then let the boundary offer a retry.
     await new Promise<void>(resolve => afterLegacyHandoff(() => setTimeout(resolve, RELOAD_GRACE_MS)));
@@ -32,6 +38,7 @@ export function resetFailedImport(error: unknown): void {
 
 function retryableLazy<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
   const create = () => lazy(() => load().catch((error: Error) => {
+    if (isStylesheetFailure(error)) throw error;
     const resets = failedImports.get(error) ?? new Set();
     resets.add(() => { View = create(); });
     failedImports.set(error, resets);

@@ -16,7 +16,7 @@ function memoryStorage() {
 describe('chunkReload', () => {
   it('recognizes stale dynamic-import and chunk load errors only', () => {
     expect(isChunkLoadError(new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1:62280/editor-assets/App-old.js'))).toBe(true);
-    expect(isChunkLoadError(new Error('Unable to preload CSS for /editor-assets/settings.css'))).toBe(true);
+    expect(isChunkLoadError(new Error('Unable to preload CSS for /editor-assets/settings.css'))).toBe(false);
     expect(isChunkLoadError(new Error('Loading CSS chunk 42 failed'))).toBe(true);
     expect(isChunkLoadError(new Error('ChunkLoadError: Loading chunk App failed'))).toBe(true);
     expect(isChunkLoadError(new Error('Cannot read properties of undefined'))).toBe(false);
@@ -117,23 +117,43 @@ describe('chunkReload', () => {
     }
   });
 
-  it('does not refresh a live editor when a speculative stylesheet fails', async () => {
+  it.each(['stylesheet', 'script'])('separates a speculative %s failure from a required import', async kind => {
+    vi.useFakeTimers();
     const target = new EventTarget();
     const reload = vi.fn();
-    const dispose = bindVitePreloadErrorReload(target, { storage: memoryStorage(), reload });
-    try {
-      const payload = new Error('Unable to preload CSS for /editor-assets/optional.css');
+    const deps = { storage: memoryStorage(), reload };
+    const dispose = bindVitePreloadErrorReload(target, deps);
+    const style = new Error('Unable to preload CSS for /editor-assets/settings.css');
+    const script = new TypeError('Failed to fetch dynamically imported module');
+    const [optional, required] = kind === 'stylesheet' ? [style, script] : [script, style];
+    const fail = async (payload: Error): Promise<never> => {
       const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload });
-      await warmModule(async () => { target.dispatchEvent(event); });
-      await new Promise(resolve => setTimeout(resolve, 0));
-      expect(event.defaultPrevented).toBe(true);
-      expect(reload).not.toHaveBeenCalled();
+      target.dispatchEvent(event);
+      if (event.defaultPrevented) throw new Error('Unexpected cancellation');
+      throw payload;
+    };
+    try {
+      const view = preloadableLazyWithChunkReload(() => fail(required), deps);
+      const settled = vi.fn();
+      let warmError: unknown;
+      await warmModule(async () => {
+        void view.preload().catch(settled);
+        await fail(optional).catch(error => { warmError = error; throw error; });
+      });
+      expect(warmError).toBe(optional);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reload).toHaveBeenCalledOnce();
+      if (required === style) expect(settled).toHaveBeenCalledWith(style);
+      else expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(settled).toHaveBeenCalledWith(required);
     } finally {
       dispose();
+      vi.useRealTimers();
     }
   });
 
-  it.each(['cancelled', 'storage blocked', 'offline', 'cooldown'])('continues to the module after a CSS failure (%s)', async mode => {
+  it.each(['cancelled', 'storage blocked', 'offline', 'cooldown'])('cancels the CSS event only when the original reload guard allows it (%s)', async mode => {
     const reload = vi.fn();
     const deps = { storage: mode === 'storage blocked' ? null : memoryStorage(), reload };
     const target = new EventTarget();
@@ -152,9 +172,10 @@ describe('chunkReload', () => {
       const settled = vi.fn();
       void lazy.preload().then(() => settled('loaded'), () => settled('rejected'));
       await vi.advanceTimersByTimeAsync(50);
-      expect(settled).toHaveBeenCalledWith('loaded');
-      expect(baseModule).toHaveBeenCalledOnce();
-      expect(reload).toHaveBeenCalledTimes(mode === 'cancelled' || mode === 'cooldown' ? 1 : 0);
+      const continued = mode === 'cancelled' || mode === 'offline';
+      expect(settled).toHaveBeenCalledWith(continued ? 'loaded' : 'rejected');
+      expect(baseModule).toHaveBeenCalledTimes(continued ? 1 : 0);
+      expect(reload).toHaveBeenCalledTimes(mode === 'storage blocked' ? 0 : 1);
     } finally {
       dispose();
       vi.restoreAllMocks();

@@ -22,6 +22,7 @@ export function showStartupFailure(
   shell: HTMLElement | null,
   locale: Locale,
   reload = () => window.location.reload(),
+  allowRepeat = true,
 ): void {
   // Do not replace a newer React loading boundary or a mounted application.
   if (!shell?.isConnected || shell.parentElement?.id !== 'root') return;
@@ -33,7 +34,7 @@ export function showStartupFailure(
     retry.disabled = true;
     try {
       reload();
-      setTimeout(() => { retry.disabled = false; }, RELOAD_GRACE_MS);
+      if (allowRepeat) setTimeout(() => { retry.disabled = false; }, RELOAD_GRACE_MS);
     } catch { retry.disabled = false; }
   });
   shell.lang = locale;

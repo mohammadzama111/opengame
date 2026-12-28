@@ -15,7 +15,7 @@ const { output } = await build({
     },
     load(id) {
       if (id === 'fixture-view') return 'import "fixture-view.css"; export function View() { return "Loaded"; }';
-      if (id === 'fixture-view.css') return '.fixture { display: block; }';
+      if (id === 'fixture-view.css') return '#root { color: rgb(123, 45, 67); }';
     },
   }],
   build: {
@@ -51,7 +51,7 @@ const browser = await chromium.launch({ executablePath: resolveChromeExecutable(
 try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + server.address().port;
-  for (const scenario of ['cancel-css', 'cancel-script', 'offline', 'script', 'css']) {
+  for (const scenario of ['cancel-css', 'cancel-script', 'offline', 'script', 'css', 'concurrent-css']) {
     const page = await browser.newPage();
     page.setDefaultTimeout(9000);
     const errors = [];
@@ -64,29 +64,42 @@ try {
     documents = failures = 0;
     missing = scenario === 'offline' ? null : scenario.includes('css') ? stylesheet : script;
     await page.goto(origin + '/' + scenario);
-    if (scenario === 'offline') await page.context().setOffline(true);
-    const automatic = scenario === 'script' || scenario === 'css';
-    const loaded = scenario.includes('css');
+    if (scenario === 'offline') {
+      // Isolate an offline script request from the unchanged stylesheet reload policy.
+      await page.addStyleTag({ url: stylesheet });
+      await page.context().setOffline(true);
+    }
+    const automatic = scenario === 'script' || scenario === 'css' || scenario === 'concurrent-css';
+    const loaded = scenario === 'cancel-css' || scenario === 'concurrent-css';
     const navigation = automatic && page.waitForEvent('load');
     await page.locator('#open').click();
     if (automatic) {
       await navigation;
+      if (scenario === 'concurrent-css') missing = null;
       await page.locator('#open').click();
     }
     await page.getByText(loaded ? 'Loaded' : 'Retry', { exact: true }).waitFor();
     assert.equal(documents, automatic ? 2 : 1);
     assert.deepEqual(dialogs, scenario.includes('cancel') ? ['beforeunload'] : []);
-    if (missing) assert.ok(failures > 0);
+    if (scenario !== 'offline') assert.ok(failures > 0);
     assert.deepEqual(errors, []);
 
-    if (!loaded) {
+    if (scenario === 'css') {
+      // A second stylesheet failure during cooldown stays on the boundary.
+      await page.getByText('Retry', { exact: true }).click();
+      await page.getByText('Retry', { exact: true }).waitFor();
+      assert.equal(failures, 2);
+    } else if (!loaded) {
       missing = null;
       await page.context().setOffline(false);
       await page.getByText('Retry', { exact: true }).click();
       await page.getByText('Loaded', { exact: true }).waitFor();
       assert.equal(documents, automatic ? 2 : 1);
     }
-    console.log('PASS', scenario, { documents, failures, dialogs });
+    const color = await page.locator('#root').evaluate(node => getComputedStyle(node).color);
+    if (scenario === 'concurrent-css') assert.equal(failures, 1);
+    if (scenario !== 'css' && scenario !== 'cancel-css') assert.equal(color, 'rgb(123, 45, 67)');
+    console.log('PASS', scenario, { documents, failures, dialogs, color });
     await page.close();
   }
 } finally {
