@@ -1350,7 +1350,7 @@ export function ConversationStream({
     motionGallery, modeId: activeMode?.id ?? null, modeOptions,
     appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current, cloneUrl, ...options,
   });
-  const { startAutoSend, clearPendingAutoSend, onGuestDraftRestored } = useGuestSendDraftLifecycle({
+  const { startAutoSend, clearPendingAutoSend, onGuestDraftRestored, verifyingLogin } = useGuestSendDraftLifecycle({
     active, cloudGuest, awaitingCloudIdentity, hasMessages: Boolean(chat?.messages.length),
     canSubmit, submittingRef, identity: guestDraftIdentity, activeModeId: activeMode?.id, gameTemplateId: modeOptionsRef.current.gameTemplate?.id,
     routeCtx, getPageHideSnapshot: () => buildGuestDraftSnapshot({ autoSend: false }),
@@ -1657,7 +1657,7 @@ export function ConversationStream({
 
   // Restoring a draft is independent of the login permission checked at submit time.
   useEffect(() => {
-    if (!active || awaitingCloudIdentity || isInstantPreviewMode) return;
+    if (!active || awaitingCloudIdentity || verifyingLogin || isInstantPreviewMode) return;
     if (cloudGuest && guestSignInIntentRef.current) return;
     const saved = consumeGuestSendDraft();
     if (!saved) return;
@@ -1670,7 +1670,7 @@ export function ConversationStream({
     applyRestoredGuestDraft(saved);
     onGuestDraftRestored(saved);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- embedded sign-in changes guest state without remounting
-  }, [active, cloudGuest, awaitingCloudIdentity, gameDraftReady, isInstantPreviewMode]);
+  }, [active, cloudGuest, awaitingCloudIdentity, verifyingLogin, gameDraftReady, isInstantPreviewMode]);
 
   const isExplicitProjectTemplate = (item: SuperAgentResourceAttachment) =>
     item.kind === 'design-template' || item.kind === 'motion-template';

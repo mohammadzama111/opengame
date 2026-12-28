@@ -1,7 +1,7 @@
 import { WorkspaceSidebar } from './WorkspaceSidebar';
 import { RouteLoadingFallback } from '../router/RouteViewportSettings';
-import { beginGuestAction, verifyGuestLoginReturn } from './guestAction';
-import { useGuestLoginReturn, useStudioDraftBoundary } from './useStudioDraftBoundary';
+import { beginGuestAction } from './guestAction';
+import { useGuestLoginReturn, useGuestLoginStatus, useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { preloadWorkspaceSurface } from './workspacePreload';
 import { motionLaneEnabled } from '../utils/motionLane';
 import { useNb3GiftJobRefresh } from './nb3GiftRefresh';
@@ -484,11 +484,10 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     return () => window.removeEventListener(MAGI2_MODAL_OPEN_EVENT, update);
   }, []);
   const [sourceUpdateAnchor, setSourceUpdateAnchor] = useState<HTMLElement | null>(null);
-  const checkingLogin = useGuestLoginReturn();
-  const { account: hostedAccount, error: accountError, refresh: refreshHostedAccount } = useAccountSummary({ eager: checkingLogin });
-  useEffect(() => {
-    if (checkingLogin && (hostedAccount || accountError)) void verifyGuestLoginReturn(accountError ? null : hostedAccount);
-  }, [checkingLogin, hostedAccount, accountError]);
+  const loginStatus = useGuestLoginStatus();
+  const summary = useAccountSummary({ eager: Boolean(loginStatus) });
+  const { account: hostedAccount, refresh: refreshHostedAccount } = summary;
+  const checkingLogin = useGuestLoginReturn(loginStatus, summary);
   useNb3GiftJobRefresh(cloudWeb && hostedAccount?.state === 'signed-in', refreshHostedAccount);
   const guestMode = cloudWeb && Boolean(workspace.authRequired);
   useEffect(() => {

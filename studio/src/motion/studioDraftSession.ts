@@ -6,15 +6,21 @@ import {
 } from '../../../shared/draft-carry';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { PRIVATE_SCOPE_STORAGE_KEY, STUDIO_LOGOUT_REVISION } from './privateAccountStorage';
-import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, getPrivateSwrIdentity, subscribePrivateStorageInvalidation } from './swrCache';
+import { checkMissedLogout, getPrivateSwrIdentity, subscribePrivateStorageInvalidation } from './swrCache';
 
 export const STUDIO_DRAFTS_STORAGE_KEY = CARRY_STUDIO_DRAFTS_KEY;
 export const GUEST_STUDIO_AUTOSUBMIT_KEY = 'om:guest-studio-autosubmit';
 const listeners = new Set<() => void>();
 
 export function subscribeStudioDraftReset(listener: () => void, onDeparture: () => void) {
+  getPrivateSwrIdentity();
   listeners.add(listener);
+  const onResume = () => { if (globalThis.document?.visibilityState !== 'hidden') checkMissedLogout(); };
+  globalThis.window?.addEventListener?.('pageshow', onResume);
+  globalThis.document?.addEventListener?.('visibilitychange', onResume);
   return () => {
+    globalThis.window?.removeEventListener?.('pageshow', onResume);
+    globalThis.document?.removeEventListener?.('visibilitychange', onResume);
     listeners.delete(listener);
     // Login may have completed since this workspace mounted.
     const owner = getPrivateSwrIdentity();
@@ -40,28 +46,14 @@ export function revokeStudioIntent(storage: Storage) {
 }
 
 // A different tab may have populated the cold account cache while this tab was at the identity provider.
-export function holdGuestSendDraft(key: string, revision: string | null) {
-  const previous = getPrivateSwrIdentity();
+export function guestDraftForLogin(key: string, revision: string | null) {
   const storage = safeSessionStorage();
-  if (!previous || !storage || storage.getItem(ownerKey) !== JSON.stringify([null, null, revision])) return;
+  if (!storage || storage.getItem(ownerKey) !== JSON.stringify([null, null, revision])) return;
   const raw = storage.getItem(CARRY_GUEST_SEND_DRAFT_KEY);
   if (!raw) return;
   const draft = JSON.parse(raw);
-  if (draft?.idempotencyKey !== key || typeof draft.text !== 'string') return;
-  const epoch = getPrivateStorageEpoch();
-  const leaves = getPrivateAccountLeaveEpoch();
-  removeStoredValue(storage, CARRY_GUEST_SEND_DRAFT_KEY);
-  const restore = (verified: string, approve: boolean) => {
-    if (leaves !== getPrivateAccountLeaveEpoch()) return;
-    const expectedEpoch = previous === verified ? epoch : epoch + 1;
-    if (getPrivateStorageEpoch() !== expectedEpoch) return;
-    if (previous === verified && safeLocalStorage()?.getItem(STUDIO_LOGOUT_REVISION) !== revision) return;
-    const target = studioSessionStorage();
-    if (!target || target.getItem(CARRY_GUEST_SEND_DRAFT_KEY)) return;
-    const manual = { text: draft.text, returnTo: draft.returnTo };
-    target.setItem(CARRY_GUEST_SEND_DRAFT_KEY, approve ? raw : JSON.stringify(manual));
-  };
-  return { previous, restore };
+  if (typeof draft?.text !== 'string' || (key ? draft.idempotencyKey !== key : draft.autoSend)) return;
+  return { raw, text: draft.text as string, returnTo: draft.returnTo as string | undefined };
 }
 
 function discardSession(storage: Storage) {

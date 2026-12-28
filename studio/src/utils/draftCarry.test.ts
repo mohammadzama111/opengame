@@ -125,6 +125,21 @@ afterEach(() => {
   local().clear();
 });
 
+it.each(['', '/studio'])('matches only the Agent landing slash variant under "%s"', prefix => {
+  if (prefix) addMeta();
+  for (const slash of ['', '/']) {
+    land(prefix + '/agent' + slash + '?tab=web#brief');
+    const saved = currentReturnToPath();
+    land(prefix + '/agent' + (slash ? '' : '/') + '?tab=web#brief');
+    expect(matchesAuthReturnPath(saved)).toBe(true);
+    expect(matchesAuthReturnPath(prefix + '/agent' + slash + '?tab=web#brief')).toBe(true);
+    for (const different of ['/agent/chat?tab=web#brief', '/agent/?tab=app#brief', '/agent/?tab=web#other', '/design/?tab=web#brief']) {
+      land(prefix + different);
+      expect(matchesAuthReturnPath(saved)).toBe(false);
+    }
+  }
+});
+
 it.each(['', '/studio'])('matches only the Design landing slash variant under "%s"', prefix => {
   if (prefix) addMeta();
   for (const slash of ['', '/']) {

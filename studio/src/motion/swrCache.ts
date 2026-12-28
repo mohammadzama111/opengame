@@ -25,7 +25,8 @@ const privateCacheListeners = new Set<() => void>();
 const privateStorageListeners = new Set<(leavingAccount: boolean) => void>();
 let privateStorageEpoch = 0;
 let privateAccountLeaveEpoch = 0;
-let observedLogout = logoutRevision();
+let observedLogout: string | null | undefined;
+let lastAccountChange: string | null = null;
 let scopeVerifiedInTab = false;
 type RemoteAccountChange = 'account-changed' | 'signed-out' | 'scope-cleared' | 'scope-changed';
 const remoteAccountListeners = new Set<(change: RemoteAccountChange) => void>();
@@ -89,7 +90,7 @@ function invalidatePrivateAccountCaches(
   }
   if (storageBoundary) {
     const revision = logoutRevision();
-    const missedLogout = revision !== null && observedLogout !== revision;
+    const missedLogout = revision !== null && observedLogout !== undefined && observedLogout !== revision;
     if (!remote) {
       try {
         const storage = getStorage();
@@ -189,6 +190,7 @@ export function getPrivateSwrIdentity(): string | null {
   if (!storage) return null;
   try {
     const persisted = storage.getItem(PRIVATE_SCOPE_STORAGE_KEY);
+    observedLogout ??= logoutRevision();
     activePrivateScope = persisted && persisted.trim() ? persisted.trim() : null;
     return activePrivateScope;
   } catch {
@@ -368,14 +370,27 @@ function notifyRemoteAccountChange(change: RemoteAccountChange): void {
   }
 }
 
+// A frozen tab can miss all storage events, even a sign-out followed by a return to the same account.
+export function checkMissedLogout() {
+  const revision = logoutRevision();
+  if (!revision || revision === observedLogout || observedLogout === undefined) return;
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    const scope = storage.getItem(PRIVATE_SCOPE_STORAGE_KEY)?.trim() || null;
+    lastAccountChange = storage.getItem(ACCOUNT_CHANGE_STORAGE_KEY);
+    scopeVerifiedInTab = false;
+    activePrivateScope = scope;
+    notifyRemoteAccountChange(scope ? 'scope-changed' : 'signed-out');
+    invalidatePrivateAccountCaches(true, true, true, true);
+    notifyPrivateIdentityChanged();
+    dispatchPrivateAccountChanged(!scope, true);
+  } catch {
+    console.warn('[swrCache] Could not read the account on resume');
+  }
+}
+
 if (typeof window !== 'undefined') {
-  // A frozen guest can miss both the first account and its logout before seeing the next account.
-  const checkLogout = () => {
-    if (observedLogout !== logoutRevision()) invalidatePrivateAccountCaches(true, true, true, true);
-  };
-  window.addEventListener('pageshow', checkLogout);
-  document.addEventListener('visibilitychange', checkLogout);
-  let lastAccountChange: string | null = null;
   try { lastAccountChange = getStorage()?.getItem(ACCOUNT_CHANGE_STORAGE_KEY) ?? null; } catch {}
 
   window.addEventListener('motion:account-changed', event => {

@@ -274,7 +274,7 @@ export function matchesAuthReturnPath(returnTo: string): boolean {
     if (expected.origin !== origin) return false;
     for (const url of [expected, actual]) {
       url.searchParams.delete('auth_cancelled');
-      if (/^\/(?:studio\/)?design\/?$/.test(url.pathname)) url.pathname = studioPathname(url.pathname).replace(/\/$/, '');
+      if (/^\/(?:studio\/)?(?:design|agent)\/?$/.test(url.pathname)) url.pathname = studioPathname(url.pathname).replace(/\/$/, '');
     }
     const localized = parseLocalizedModelHubPath(actual.pathname);
     // Old NB3 sign-in returns keep the exact intent after the pathname-only redirect.
