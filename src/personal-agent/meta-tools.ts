@@ -153,10 +153,11 @@ function isAllowedAssetTextMatch(
     }
   }
   if (!matchText.startsWith('/') || matchText.startsWith('//')) return false;
-  // Root-relative asset paths are only valid when they start a token (not embedded inside another URL).
+  // Root-relative asset paths are only valid when they are not embedded in another URL/host/path token.
+  // Reject URL-like ASCII characters so Unicode punctuation (for example CJK colons or brackets) stays valid.
   if (matchIndex === 0) return true;
   const prev = text[matchIndex - 1] ?? '';
-  return /[\s()[\]{}"'`<>,;]/.test(prev);
+  return !/[A-Za-z0-9._~:/?#%@!$&*+=\-\\]/.test(prev);
 }
 
 export function extractAssetArtifactsFromText(
