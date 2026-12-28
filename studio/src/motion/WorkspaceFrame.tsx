@@ -16,6 +16,7 @@ import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { parseProjectIdFromHash } from '../utils/projectRouting';
 import type { WorkspaceRoute } from './workspaceRouting';
 import isMobile from 'ismobilejs';
+import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import type { SkillCategory } from './skillCategories';
 import { useProjectArchives } from './ProjectArchives';
@@ -1270,7 +1271,9 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const showTopHeader = showMobileNavigation || showCollapsedWorkspaceBar;
   const communityHeader = navPage.workspaceRail && routerLocation.pathname.replace(/\/$/, '') === HOME_COMMUNITY_PATH;
   const mediaTabs = (isMediaToolPage || communityHeader) && !showHomeTopNav ? <div data-media-tabs ref={setMediaTabsHost} /> : null;
-  const sessionHeader = !hostChrome && navSuperAgentActive && Boolean(navPage.superAgentChat);
+  const gamePreviewHeader = !hostChrome && !navSettings && !navTemplatesPage
+    && navPage.specialty?.id === 'game' && Boolean(navPage.gameId);
+  const sessionHeader = gamePreviewHeader || (!hostChrome && navSuperAgentActive && Boolean(navPage.superAgentChat));
   const bfBannerVisible = !hostChrome && bfBannerShown;
   const desktopApp = isDesktopApp();
   useEffect(() => {
@@ -1471,7 +1474,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
                   {...appNavProps}
                   mediaTabs={mediaTabs}
                   underTopNav={showHomeTopNav}
-                  triggerHost={(showCollapsedWorkspaceBar || sessionHeader) && navSuperAgentActive ? sidebarTriggerHost : null}
+                  triggerHost={gamePreviewHeader || ((showCollapsedWorkspaceBar || sessionHeader) && navSuperAgentActive) ? sidebarTriggerHost : null}
                   sidebarCollapsed={!appSidebarOpen || narrow}
                   onExpand={() => narrow ? setAppSidebarDrawerOpen(true) : updateAppSidebarOpen(true)}
                   pageTitle={collapsedPageTitle}
@@ -1518,6 +1521,9 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       <SessionActionsContext.Provider value={sessionHeader ? (
         <div className="om-session-actions">
           <PricingEntry trackingPage={navTrackingPage} layout="header" />
+          {gamePreviewHeader && (
+            <Button variant="plain" className="om-header-action om-game-mcp" onClick={() => openPage('mcp')}>MCP</Button>
+          )}
           <ApplicationAccountMenu sessionLinks settings={settings} openSettings={openSettings} trackingPage={navTrackingPage} />
         </div>
       ) : null}>

@@ -164,7 +164,12 @@ export function registerWorkspaceHeaderCases(getFixture: () => HeaderFixture) {
       expect(trackMotion).toHaveBeenCalledWith('ui_click', expect.objectContaining({ ...pricingContext, element: 'open_pricing' }));
     };
     if (drawer) expect(sidebarPricing()).toBeNull();
-    const session = url.startsWith('/agent/');
+    const gamePreview = url.startsWith('/studios/game?game=');
+    const session = url.startsWith('/agent/') || gamePreview;
+    if (gamePreview) {
+      expect(container.querySelector('.om-stage-top-right-bar, .om-app-collapsed-bar')).toBeNull();
+      expect(container.querySelector('.om-sa-game-studio-bar .om-game-mcp')).toBeTruthy();
+    }
     const headerPricing = container.querySelector<HTMLAnchorElement>(session ? '.om-session-actions a[data-layout="header"]' : '[data-testid="stage-topbar-monetization"] a[data-layout="header"], .om-app-collapsed-bar a[data-layout="header"]');
     expect(container.querySelectorAll('.om-session-actions a[data-layout="header"], [data-testid="stage-topbar-monetization"] a[data-layout="header"], .om-app-collapsed-bar a[data-layout="header"]')).toHaveLength(1);
     expect(headerPricing).not.toBeNull();
