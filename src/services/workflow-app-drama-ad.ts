@@ -36,7 +36,7 @@ import {
 } from './workflow-app-drama-director.ts';
 import { advanceDramaShots, cancelOrphanJob } from './workflow-app-drama-media.ts';
 import { WorkflowAppLeaseLostError } from './workflow-app-llm.ts';
-import { authoredDramaPlan, checkTemplateModel, confirmTemplateEstimate } from './workflow-app-drama-template.ts';
+import { checkTemplateModel, confirmTemplateEstimate } from './workflow-app-drama-template.ts';
 import { DramaClipAspectError, DramaClipDurationError, type WorkflowAppStitchPort } from './workflow-app-stitcher.ts';
 import type { WorkflowAppsStore } from './workflow-apps-store.ts';
 
@@ -166,7 +166,7 @@ export async function advanceDramaAdRun(
   const nowIso = new Date().toISOString();
   let state: WorkflowAppRunState = run.state;
 
-  // Stage 1A: Preserve authored direction or request the director plan through Pilot.
+  // Stage 1A: Plan every new script through the same director.
   if (!state.plan) {
     if (!(await ctx.store.renewRunLease(run.workspaceId, run.runId, ctx.workerId, ctx.leaseMs))) {
       return;
@@ -184,18 +184,17 @@ export async function advanceDramaAdRun(
       ? commerceSchedule(script, cfg.shotCount, run.input.timingMode, run.input.adaptationNote)
       : undefined;
     const models = product ? await preflightDramaProducts(ctx, actor, app, [run.input]) : undefined;
-    const authored = await authoredDramaPlan(script, run.input.adaptationNote);
-    if (run.input.adaptedDurationsSec && (!schedule || authored)) {
+    if (run.input.adaptedDurationsSec && !schedule) {
       throw new Error('The video estimate changed. Review the new clip count and price before generating.');
     }
-    if (schedule && !authored) {
+    if (schedule) {
       const live = models ?? await loadLiveModels(ctx, actor);
       schedule = confirmTemplateEstimate(schedule, live, cfg, run.input.adaptedDurationsSec);
     }
     const requestId = `${run.runId}_llm_plan`;
     let plan: WorkflowAppDramaPlan;
     try {
-      plan = authored ?? await ctx.llm.planDramaAd({
+      plan = await ctx.llm.planDramaAd({
         title: run.title,
         script,
         commerce: schedule,
@@ -221,7 +220,8 @@ export async function advanceDramaAdRun(
       throw new Error('The storyboard did not preserve the requested original timing.');
     }
     if (plan.sourceTimeline) {
-      verifyDramaSourceTimeline(script, cfg.shotCount, plan.beats, savedTimelineMode(plan), plan.templateId, plan.durationChoicesSec);
+      verifyDramaSourceTimeline(script, cfg.shotCount, plan.beats, savedTimelineMode(plan), plan.templateId,
+        plan.durationChoicesSec, plan.voiceReadings);
     }
     const shots: WorkflowAppShotState[] = plan.beats.map((beat) => ({
       index: beat.index,
@@ -271,7 +271,7 @@ export async function advanceDramaAdRun(
       traces: upsertTrace(state.traces, {
         id: `trace_${requestId}`,
         stepId: 'plan',
-        operation: plan.templateId === 'commerce-dialogue/yam-v1' ? 'template' : 'atomic_llm',
+        operation: 'atomic_llm',
         model: plan.modelUsed ?? plan.templateId ?? cfg.llmModel,
         requestId,
         status: 'succeeded',
@@ -303,7 +303,7 @@ export async function advanceDramaAdRun(
   if (state.plan.sourceTimeline && (needsImage || needsVideo)) {
     verifyDramaSourceTimeline(
       run.input.script || run.title, cfg.shotCount, state.shots ?? [], savedTimelineMode(state.plan), state.plan.templateId,
-      state.plan.durationChoicesSec,
+      state.plan.durationChoicesSec, state.plan.voiceReadings, state.plan.beats,
     );
   }
 

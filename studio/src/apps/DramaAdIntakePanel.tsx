@@ -395,7 +395,7 @@ export function DramaAdIntakePanel({
             />
             {activeDraft.script.trim() && plan && (
               <div className="od-wa-editor-foot" id={summaryId}>
-                {plan.roles.length > 0 && <span>{t('Cast: {roles}', { roles: plan.roles.join(', ') })}</span>}
+                {plan.roles.length > 0 && <span>{t('Estimated cast: {roles}', { roles: plan.roles.join(', ') })}</span>}
                 {plan.turns > 0 && <span>{t('Dialogue turns: {turns}', { turns: plan.turns })}</span>}
                 <ScriptTiming draft={activeDraft} />
                 {activeDraft.canUseOriginal && (
@@ -548,9 +548,10 @@ export function DramaAdIntakePanel({
             <textarea
               ref={noteAreaRef}
               className="od-wa-textarea-sm"
+              aria-label={t('Adaptation note (optional)')}
               value={adaptationNote}
               onChange={(e) => onAdaptationNoteChange(e.target.value)}
-              placeholder={t('Example: late-night convenience store, crisp warm food macro')}
+              placeholder={t('Describe any changes to the setting, characters or voices')}
             />
           )}
         </div>

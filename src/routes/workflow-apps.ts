@@ -398,10 +398,10 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
       const count = Math.max(1, Math.min(WORKFLOW_APP_LIMITS.maxCloneVariants, rawCount));
       const scenes = Array.isArray(body.scenes)
         ? body.scenes.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
-        : ['Late-night convenience store', 'Office pantry', 'Cozy living room'];
+        : [];
       const personas = Array.isArray(body.personas)
         ? body.personas.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
-        : ['Energetic shopper', 'Witty food critic', 'Friendly neighborhood host'];
+        : [];
       const mode: WorkflowAppRunMode =
         typeof body.mode === 'string' && (WORKFLOW_APP_RUN_MODES as readonly string[]).includes(body.mode)
           ? (body.mode as WorkflowAppRunMode)
@@ -411,11 +411,18 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
       const batchId = `clone_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       const actorSnapshot = buildActorSnapshotFromAuth(auth);
       const variantParams = Array.from({ length: count }, (_, idx) => {
-        const scene = scenes[idx % Math.max(1, scenes.length)] ?? 'Studio set';
-        const persona = personas[idx % Math.max(1, personas.length)] ?? 'Lead host';
-        const variantLabel = `Variant #${idx + 1} (${scene})`;
-        const lockedNote = `Clone from "${source.title}". Keep original dialogue & price words verbatim. Replace setting with "${scene}" and persona with "${persona}".`;
-        const nextTitle = `${source.title} · #${idx + 1} ${scene}`.slice(0, WORKFLOW_APP_LIMITS.maxTitleChars);
+        const scene = scenes.length ? scenes[idx % scenes.length] : undefined;
+        const persona = personas.length ? personas[idx % personas.length] : undefined;
+        const variantLabel = `Variant #${idx + 1}${scene ? ' (' + scene + ')' : ''}`;
+        const direction = [
+          source.input.adaptationNote,
+          scene && `Replace setting with "${scene}".`,
+          persona && `Replace persona with "${persona}".`,
+        ].filter(Boolean).join('\n');
+        if (direction.length > WORKFLOW_APP_LIMITS.maxNoteChars) {
+          throw new CloudError('INVALID_ARGUMENT', 'Combined adaptation notes exceed the character limit.', { status: 400 });
+        }
+        const nextTitle = `${source.title} · #${idx + 1}${scene ? ' ' + scene : ''}`.slice(0, WORKFLOW_APP_LIMITS.maxTitleChars);
         return {
           batchId,
           appSlug: slug,
@@ -424,7 +431,7 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
           input: {
             ...source.input,
             title: nextTitle,
-            adaptationNote: lockedNote,
+            ...(direction && { adaptationNote: direction }),
             clonedFromRunId: source.runId,
             variantLabel,
           },

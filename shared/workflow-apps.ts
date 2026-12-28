@@ -262,7 +262,11 @@ export interface WorkflowAppPlanBeat {
   readonly visualPrompt: string;
 }
 
+/** One director reading per source slot, before any provider retry splits. */
+export type DramaVoiceReading = { speaker: string; delivery: 'on' | 'off' | 'group' } | { direction: string };
+
 export interface WorkflowAppDramaPlan {
+  readonly voiceReadings?: readonly (readonly DramaVoiceReading[] | null)[];
   /** Server-side snapshot for replaying an approved smart timeline after catalog changes. */
   readonly durationChoicesSec?: readonly number[];
   readonly templateId?: 'commerce-dialogue/yam-v1' | 'commerce-dialogue' | 'commerce-dialogue/locked';
@@ -674,11 +678,7 @@ export function isWorkflowAppRunTerminal(status: WorkflowAppRunStatus): boolean 
   return status === 'succeeded' || status === 'failed' || status === 'cancelled';
 }
 
-/**
- * Extracts concise character names from a script dialogue prefix.
- * Handles both standard labels ("小红帽") and Chinese narrative speaker clauses
- * ("外婆对大灰狼和小红帽说道" -> ["外婆", "大灰狼", "小红帽"]).
- */
+/** Preview hints only. A listener mentioned in a cue need not be visible. */
 export function extractDramaScriptSpeakers(rawPrefix: string): string[] {
   const primary = dramaSpeakerName(rawPrefix);
   if (!primary) return [];

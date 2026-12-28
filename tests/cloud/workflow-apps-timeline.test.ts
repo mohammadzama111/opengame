@@ -73,8 +73,9 @@ describe('Dialogue in paired provider clips', () => {
 
 describe('Drama ad dialogue timeline', () => {
   it('extracts the speaking subject without clothing, stage directions or listeners', () => {
-    assert.equal(dramaSpeakerName('女记者西装，背着包在公园拿着话筒大喊道'), '女记者');
-    assert.equal(dramaSpeakerName('男生路人蓝色外套从侧面跑向女记者问道'), '男生');
+    assert.equal(dramaSpeakerName('女记者（西装）大喊道'), '女记者');
+    assert.equal(dramaSpeakerName('男生路人（蓝色外套）问道'), '男生路人');
+    assert.equal(dramaSpeakerName('小蓝色调'), '小蓝色调');
     assert.equal(dramaSpeakerName('女记者看向镜头说道'), '女记者');
     assert.equal(dramaSpeakerName('女记者笑着说'), '女记者');
     assert.equal(dramaSpeakerName('女记者说到'), '女记者');

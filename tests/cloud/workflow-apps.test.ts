@@ -6,7 +6,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import { Hono } from 'hono';
-import { workflowAppsApiPath } from '../../shared/workflow-apps.ts';
+import { workflowAppsApiPath, type WorkflowAppRunRecord } from '../../shared/workflow-apps.ts';
 import type { AuthContext } from '../../src/contracts/auth.ts';
 import type { MediaJobPort } from '../../src/routes/models.ts';
 import { createWorkflowAppRoutes, sanitizeZipFolderName } from '../../src/routes/workflow-apps.ts';
@@ -175,8 +175,26 @@ describe('Workflow Apps server-persisted batch orchestration (V1 Workbench + Cha
       }),
     });
     assert.equal(cloneRes.status, 201);
-    const cloneJson = (await cloneRes.json()) as { runs: Array<{ title: string }> };
+    const cloneJson = (await cloneRes.json()) as { runs: WorkflowAppRunRecord[] };
     assert.equal(cloneJson.runs.length, 3);
+    for (const [i, clone] of cloneJson.runs.entries()) {
+      const scene = i === 1 ? 'Office pantry' : 'Convenience store';
+      assert.equal(clone.input.clonedFromRunId, runId);
+      assert.equal(clone.input.adaptationNote, [
+        'Highlight crispy food macro',
+        `Replace setting with "${scene}".`,
+        'Replace persona with "Savvy shopper".',
+      ].join('\n'));
+    }
+
+    const replay = await app.request(workflowAppsApiPath(`/drama-ad/runs/${runId}/clone-variants`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ count: 1, scenes: ['   '], personas: [] }),
+    });
+    assert.equal(replay.status, 201);
+    const copy = (await replay.json()) as { runs: WorkflowAppRunRecord[] };
+    assert.equal(copy.runs[0].input.adaptationNote, 'Highlight crispy food macro');
   });
 
   it('validates exact timing before creating any runs and preserves the mode per script through rendering', async () => {

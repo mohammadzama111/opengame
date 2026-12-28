@@ -1,5 +1,5 @@
 import { pauseSeconds, speechUnits, type SpeechUnit as Unit } from './drama-ad-speech.ts';
-import { dialogueSubject, dramaCastMembers, isDramaDirection } from './drama-ad-cues.ts';
+import { dialogueSubject, dramaCastMembers, isDramaDirection, unwrapDialogueRow } from './drama-ad-cues.ts';
 
 /** Deterministic dialogue timing shared by the Studio preview and AMR planner. */
 type Line = { speaker: string; text: string; startSec: number; offscreen?: true };
@@ -26,7 +26,7 @@ const SECTION = /^(?:[（(]\s*\d+\s*[)）]|第\s*\d+\s*段)\s*(\d+(?:\.\d+)?)\s*
 // header lines qualify, so a price or duration mentioned in speech is untouched.
 const TOTAL = /^(?:(?:预估|预计|建议)?(?:总|视频|成片|脚本)?时长|(?:total\s+)?duration)\s*[:：]?\s*约?\s*(\d+(?:\.\d+)?)\s*(?:秒|s|sec(?:onds?)?)$/iu;
 const SPEECH_CUE = /(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$/u;
-const ACTION = /(?<=.)(?:身穿|穿着|西装|手持|拿着|看向|望向|面向|转向|跑向|走向|走进|从侧面|[红黄蓝绿白黑紫灰橙棕粉]色|[，,])/u;
+const ACTION = /(?<=.)(?:身穿|穿着|手持|拿着|看向|望向|面向|转向|跑向|走向|走进|[，,])/u;
 
 function matchSectionHeader(line: string) {
   return SECTION.exec(line.replace(/([)）]|段)\s*[:：]\s*/u, '$1'));
@@ -56,7 +56,7 @@ function speakerSubject(prefix: string): string {
   const subject = label.replace(SPEECH_CUE, '').replace(/\s+(?:says?|said|asks?|asked)(?:\s+to\s+.+)?$/iu, '');
   let name = subject.split(ACTION, 1)[0];
   if (subject !== label) name = name.replace(/(?<=.)(?:对着?|跟|向着?|冲着).+$/u, '');
-  name = name.trim().replace(/^([男女]生)路人$/u, '$1');
+  name = name.trim();
   return /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'’_-]{0,23}$/u.test(name) ? name : '';
 }
 
@@ -219,7 +219,7 @@ export function planDramaScript(
   let unparsed = false;
   let totalHint: number | undefined;
   for (const raw of script.split(/\r\n?|\n/u)) {
-    const line = raw.trim();
+    const line = unwrapDialogueRow(raw.trim());
     if (!line) continue;
     const total = current && TOTAL.exec(line);
     if (total) {

@@ -11,6 +11,13 @@ export function isDramaDirection(cue: string): boolean {
   return DIRECTION.test(cue.trim());
 }
 
+/** An outer pair of brackets can contain a complete dialogue row as well as a stage direction. */
+export function unwrapDialogueRow(row: string): string {
+  const wrapped = /^(?:（(.+)）|\((.+)\)|【(.+)】|\[(.+)\])$/u.exec(row);
+  const inner = wrapped?.slice(1).find(Boolean)?.trim();
+  return inner && /^[^：:]+[：:]\s*\S/u.test(inner) ? inner : row;
+}
+
 /** A joint line has one timing and subtitle even when several actors speak. */
 export function dramaCastMembers(speaker: string): string[] {
   if (!speaker) return [];

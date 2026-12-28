@@ -4,6 +4,7 @@ import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import {
   BUILTIN_WORKFLOW_APPS,
   isWorkflowAppRunTerminal,
+  type CloneVariantsInput,
   type WorkflowAppBootstrapInfo,
   type WorkflowAppDefinition,
   type WorkflowAppQueueScope,
@@ -27,8 +28,6 @@ import { isCloudSignOutDispatch } from '../utils/cloudRuntime';
 import {
   analyzeDraft,
   clipSummary,
-  CLONE_PERSONA_POOL,
-  CLONE_SCENE_POOL,
   DEFAULT_SLUG,
   dramaVideoWarning,
   draftRunItem,
@@ -113,8 +112,6 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
 
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [cloneCount, setCloneCount] = useState<number>(5);
-  const [cloneScenes, setCloneScenes] = useState<string[]>([...CLONE_SCENE_POOL]);
-  const [clonePersonas, setClonePersonas] = useState<string[]>([...CLONE_PERSONA_POOL]);
 
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportIncludes, setExportIncludes] = useState<string[]>(['clean', 'raw_clips', 'subs', 'film', 'cast']);
@@ -657,18 +654,13 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     activeSlug, models, applyRunChanges, sessionOwner: runActionSessionOwner, reportActionError, notify,
   });
 
-  const handleCloneVariants = async () => {
+  const handleCloneVariants = async (input: CloneVariantsInput) => {
     if (!selectedRun) return;
     try {
       const res = await cloneWorkflowAppVariants(
         activeSlug,
         selectedRun.runId,
-        {
-          count: cloneCount,
-          scenes: cloneScenes.length > 0 ? cloneScenes : [...CLONE_SCENE_POOL],
-          personas: clonePersonas.length > 0 ? clonePersonas : [...CLONE_PERSONA_POOL],
-          mode: 'auto',
-        },
+        input,
         runActionSessionOwner,
       );
       applyRunChanges(res.runs, 'insert');
@@ -760,10 +752,6 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     setCloneModalOpen,
     cloneCount,
     setCloneCount,
-    cloneScenes,
-    setCloneScenes,
-    clonePersonas,
-    setClonePersonas,
     exportModalOpen,
     setExportModalOpen,
     exportIncludes,

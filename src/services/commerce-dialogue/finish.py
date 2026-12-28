@@ -5,13 +5,15 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import unicodedata
 import wave
 
 import numpy as np
 
 RATE = 48000
-PUNCT = '，。、；：,.!?！？…'
-KEYWORDS = ['春小胖山药片', '山药片', '第一片', '咔嚓', '芝麻', '越嚼越香', '五种口味', '母星']
+PUNCT = '，。、；：,.!?！？…;:،؛؟'
+ROW_WIDTH = 12.3
+AMOUNT = r'[$€£¥￥]?\d+(?:[.,]\d+)*(?:块\d+|块钱|分钱|元|块|折|斤|克|[%％$€£¥￥])?'
 
 
 def _run(*args, cwd=None, data=None):
@@ -35,30 +37,56 @@ def _units(s):
     return sum(.58 if c.isascii() else 1 for c in s)
 
 
-def _chunks(text):
-    """Prefer clause boundaries, then potential breath groups. Keep numbers and units together."""
-    text = re.sub(r'\s+', ' ', text).strip(' ，。、；：,.')
+def _keywords(values):
+    """Use literal phrases supplied by this plan, longest first for nested names."""
+    if isinstance(values, str):
+        values = re.split('[,，、]+', values)
+    return sorted({k.strip() for k in values or () if isinstance(k, str) and k.strip()},
+                  key=len, reverse=True)
+
+
+def _protected_cuts(text, keywords):
+    """Mark cuts before stripping punctuation so decimals and literal names survive."""
+    blocked = {i for i, ch in enumerate(text) if i and (
+        unicodedata.category(ch).startswith('M') or ch == '\u200d' or text[i-1] == '\u200d'
+        or '\U0001f3fb' <= ch <= '\U0001f3ff')}
+    patterns = [AMOUNT] + [re.escape(word) for word in _keywords(keywords)]
+    for pattern in patterns:
+        for term in re.finditer(pattern, text):
+            if _units(term[0]) <= ROW_WIDTH:
+                blocked.update(range(term.start() + 1, term.end()))
+    return blocked
+
+
+def _chunks(text, keywords=()):
+    """Prefer clause and word boundaries within the portrait caption width."""
+    trim = ' ，。、；：,.'
+    text = re.sub(r'\s+', ' ', text).strip(trim)
+    blocked = _protected_cuts(text, keywords)
+    length = len(text)
     out = []
-    while _units(text) > 12.3:
+    while _units(text) > ROW_WIDTH:
         def rank(i):
             before, after = text[:i], text[i:]
             penalty = abs(_units(before) - 9.7) + 1.8 * max(0, 4 - _units(after))
             if before[-1] in PUNCT:
-                penalty -= 13 if before[-1] in '。！？!?；' else 10
-            if after[0] in PUNCT + '的了嘛吗啊呀呢块斤克元':
+                penalty -= 13 if before[-1] in '。！？!?；;؟' else 10
+            if after[0] in PUNCT:
                 penalty += 9
-            if re.match('^[0-9]', after) and before[-1] in '0123456789块.':
-                penalty += 15
-            if after.startswith(('我', '你', '这', '每', '一口', '才', '就', '全', '都', '只要',
-                                 '今天', '还', '表情', '超级', '参与', '直接', *KEYWORDS)):
-                penalty -= 3
-            for word in KEYWORDS + ['表情', '今日头条', '地球人', '外星人', '超级幸运儿']:
-                if any(m.start() < i < m.end() for m in re.finditer(word, text)):
-                    penalty += 12
-            return penalty
-        n = min((i for i in range(3, min(23, len(text))) if _units(text[:i]) <= 12.3), key=rank)
-        out.append(text[:n].rstrip(' ，。、；：,.'))
-        text = text[n:].lstrip(' ，。、；：,.')
+            if all((c.isalnum() or unicodedata.category(c).startswith('M'))
+                   and unicodedata.east_asian_width(c) not in 'WF'
+                   for c in (before[-1], after[0])):
+                penalty += 20
+            # Very short rows are preferable to splitting a name that fits on the next row.
+            return (length - len(text) + i in blocked, penalty + (6 if i < 3 else 0))
+        cuts = []
+        for i in range(1, len(text)):
+            if _units(text[:i]) > ROW_WIDTH:
+                break
+            cuts.append(i)
+        n = min(cuts, key=rank)
+        out.append(text[:n].rstrip(trim))
+        text = text[n:].lstrip(trim)
     return [s for s in out + [text] if s]
 
 
@@ -74,11 +102,8 @@ def _clock(s, ass=False):
 
 def _captions(path, cues, plan):
     font = re.sub(r'[,\r\n]', '', str(plan.get('font', 'Hiragino Sans GB W6')))
-    keys = plan.get('keywords', KEYWORDS)
-    if isinstance(keys, str):
-        keys = re.split('[,，、 ]+', keys)
-    pattern = [re.escape(k) for k in sorted(filter(None, keys), key=len, reverse=True)]
-    accent = re.compile('|'.join([r'\d+(?:[.块]\d+)?(?:元|克|斤)?'] + pattern))
+    pattern = [re.escape(k) for k in _keywords(plan.get('keywords'))]
+    accent = re.compile('|'.join(pattern + [AMOUNT]))
     ass = [f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -157,7 +182,7 @@ def _pause(x, t, radius):
     return pos[np.argmin(e / e.max() + .23 * ((pos - t) / radius) ** 2)]
 
 
-def _scene_audio(folder, i, scene, path, length, native, offset, cues, progress):
+def _scene_audio(folder, i, scene, path, length, native, offset, cues, progress, keywords=()):
     lines = [ln for ln in scene['lines'] if ln['text'].strip()]
     clips = []
     for j in range(1, len(lines) + 1):
@@ -223,7 +248,7 @@ def _scene_audio(folder, i, scene, path, length, native, offset, cues, progress)
             t, end = boundaries[j:j+2]
             if dub:
                 end = min(end, t + spans[j] + .15)
-            words = _chunks(ln['text'])
+            words = _chunks(ln['text'], keywords)
             if not words:
                 continue
             sizes = [len(word) for word in words]
@@ -356,7 +381,8 @@ def assemble(folder, plan, progress=print):
         length = float(frames / rate)
         if abs(w/h - 9/16) > .025 or dur < length - .65:
             raise ValueError(f'第 {i+1} 段视频比例或时长不符合分镜。')
-        tracks.append(_scene_audio(folder, i+1, scene, src, length, native, total, cues, progress))
+        tracks.append(_scene_audio(folder, i+1, scene, src, length, native, total, cues, progress,
+                                   plan.get('keywords', ())))
         args += ['-threads', '2', '-i', str(src)]
         filters.append(f'[{i}:v]setpts=PTS-STARTPTS,fps={rate},scale={width}:{height},setsar=1,'
                        f'format=yuv420p,tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames}[v{i}]')

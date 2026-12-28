@@ -254,22 +254,13 @@ export function compileDramaAdPlanFallback(input: {
       appearance: `Distinctive appearance faithful to character "${name}" in the story`,
       wardrobe: `Story-appropriate costume and styling matching "${name}"`,
     }));
-  const cameraPresets = [
-    'Medium close-up establishing frame with gentle push-in',
-    'Shot-reverse-shot medium frame with natural handheld energy',
-    'Shallow-depth close-up capturing expressive facial reaction',
-    'Medium two-shot showing character interaction and key story prop',
-    'Dynamic reaction close-up with snappy narrative pacing',
-    'Closing medium-wide story payoff frame with smooth pull-back',
-  ];
-
   const noteSuffix = input.adaptationNote?.trim() ? ` Adaptation note: ${input.adaptationNote.trim()}.` : '';
   const castSummary = characters.map((c) => `${c.name}(${c.appearance}, ${c.wardrobe})`).join('; ');
   const shots = timeline.shots.length ? timeline.shots : [{
     durationSec: input.config.shotDurationSec, lines: [],
   }];
   const beats: WorkflowAppPlanBeat[] = shots.map((shot, idx) => {
-    const camera = cameraPresets[idx % cameraPresets.length];
+    const camera = `Shot ${idx + 1}`;
     const action = timeline.shots.length ? camera : input.script;
     return {
       index: idx + 1,
@@ -282,25 +273,16 @@ export function compileDramaAdPlanFallback(input: {
     };
   });
 
-  const lockedKeywords = Array.from(
-    new Set(
-      (input.script.match(/(?:\$\d+(?:\.\d{1,2})?|\d+(?:\.\d+)?%|\b(?:non-fried|crispy|free|direct|zero)\b)/gi) ?? [])
-        .map((token) => token.trim())
-        .filter(Boolean),
-    ),
-  ).slice(0, 6);
-
   return {
     title: input.title,
     visualStyle: input.adaptationNote?.trim()
       ? `Story-faithful vertical short drama (${input.adaptationNote.trim()})`
       : 'Story-faithful vertical short drama (9:16)',
     continuityNote: `Cast: ${castSummary}. Original dialogue & promo terms strictly locked.`,
-    lockedKeywords,
     ...dramaPlanTiming(timeline),
     characters,
     beats,
-    srt: buildSrtFromBeats(beats, lockedKeywords),
+    srt: buildSrtFromBeats(beats),
   };
 }
 

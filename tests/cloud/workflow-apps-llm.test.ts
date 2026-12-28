@@ -243,6 +243,12 @@ describe('Workflow Apps user-billed Pilot LLM planner & prompt de-poisoning', ()
     const inputReq = pilotRequests.find((r) => r.url.endsWith('/v1/sessions/sess_drama_1/inputs') && r.method === 'POST');
     assert.ok(inputReq);
     const prompt = String((inputReq.body as Record<string, unknown>).text);
+    assert.equal(pilotRequests.filter(r => r.url.endsWith('/inputs') && r.method === 'POST').length, 1);
+    assert.ok(prompt.includes(FAIRY_TALE_SCRIPT));
+    assert.match(prompt, /"advisoryRoleRoster"/);
+    assert.match(prompt, /"voices"/);
+    assert.doesNotMatch(prompt, /key prop\/product appearance/);
+    assert.doesNotMatch([createBody.instructions, prompt].join('\n'), /requiredOnScreenSpeakers|skincare|knitwear/i);
     assert.match(prompt, /"lockedTimeline"/);
     assert.match(prompt, /"timingMode": "original"/);
     assert.match(prompt, /"requiredBeatCount": 3/);
@@ -1062,7 +1068,7 @@ describe('Script-owned dialogue and timing', () => {
     characters: [
       { name: '卖家', appearance: '短发' },
       { name: '买家', appearance: '长发' },
-      { name: '旁白', appearance: '不可见' },
+      { name: '旁白', appearance: '不可见', voiceOnly: true },
     ],
     continuityNote: '晴天路口。',
     srt: 'wrong subtitles',
@@ -1114,7 +1120,10 @@ describe('Script-owned dialogue and timing', () => {
     const plan = normalizeParsedDramaPlan(output, input);
     assert.equal(plan.sourceTimeline, true);
     assert.deepEqual(plan.characters.map(ch => ch.name), ['卖家', '买家']);
-    assert.match(plan.continuityNote ?? '', /卖家.*买家/);
+    assert.equal(plan.continuityNote, output.continuityNote);
+    const fallback = normalizeParsedDramaPlan({ ...output, continuityNote: undefined }, input);
+    assert.match(fallback.continuityNote ?? '', /卖家.*买家/);
+    assert.doesNotMatch(fallback.continuityNote ?? '', /旁白/);
     assert.deepEqual(plan.beats.map(beat => beat.durationSec), [6, 4]);
     assert.equal(plan.beats[0].dialogue, '卖家: 今天9.9元。\n买家: 真的？');
     assert.match(plan.srt, /今天9\.9元。/);
@@ -1149,18 +1158,53 @@ describe('Script-owned dialogue and timing', () => {
     assert.throws(() => verifyDramaSourceTimeline(FAIRY_TALE_SCRIPT, 6, old, 'smart'), /mismatch|no longer matches/);
   });
 
-  it('rejects missing, extra or reversed directions and missing cast before generating media', () => {
+  it('keeps the director cast independent of scene cues, aliases and shared or off-camera lines', () => {
+    const source = [
+      '(1) 6s', 'From the corridor: Doors closing!', 'Alex and Sam: Wait!',
+      '(2) 4s', 'Mia (VO): We made it.', 'Action: Mia steps inside and hugs them.',
+    ].join('\n');
+    const plan = normalizeParsedDramaPlan({
+      characters: [
+        { name: 'Alex Rivera', wardrobe: 'Red coat' },
+        { name: 'Sam', wardrobe: 'Blue sweater' },
+        { name: 'Mia', appearance: 'Curly hair' },
+        { name: 'Narrator', appearance: 'Disembodied voice', voiceOnly: true },
+      ],
+      continuityNote: 'The station announcement is heard off camera. Alex Rivera, Sam and Mia share the lift.',
+      beats: [
+        { index: 1, camera: 'Track Alex and Sam rushing in.', voices: [
+          { speaker: 'Station PA', delivery: 'off' }, { speaker: 'Alex Rivera and Sam', delivery: 'group' },
+        ] },
+        { index: 2, camera: 'Mia hugs them.', voices: [{ speaker: 'Mia', delivery: 'off' }] },
+      ],
+    }, { ...input, script: source });
+    assert.deepEqual(plan.characters.map(ch => ch.name), ['Alex Rivera', 'Sam', 'Mia']);
+    assert.doesNotMatch(plan.continuityNote!, /From the corridor|Narrator/);
+    assert.deepEqual(plan.beats.map(beat => beat.durationSec), [6, 4]);
+    assert.deepEqual(plan.beats.flatMap(beat => beat.lines!.map(line => line.text)),
+      ['Doors closing!', 'Wait!', 'We made it.']);
+    assert.deepEqual(plan.beats.flatMap(beat => beat.lines!.map(line => line.speaker)),
+      ['Station PA', 'Alex Rivera and Sam', 'Mia']);
+    assert.match(compileDramaAdVideoPrompt({ plan, shot: plan.beats[0] }), /Station PA \(V\.O\.\)/);
+    verifyDramaSourceTimeline(source, 6, plan.beats, plan.timingMode, undefined, undefined, plan.voiceReadings);
+  });
+
+  it('rejects missing, extra or reversed directions and unusable character information before generating media', () => {
     for (const beats of [output.beats.slice(1), [...output.beats, output.beats[1]], [...output.beats].reverse()]) {
       assert.throws(() => normalizeParsedDramaPlan({ ...output, beats }, input), /scheduled shots|out-of-order/);
     }
-    assert.throws(() => normalizeParsedDramaPlan({ ...output, characters: output.characters.slice(1) }, input), /missing a speaking character/);
+    for (const characters of [[], null, [{ name: 'No description' }], [{ name: '旁白', appearance: '不可见', voiceOnly: true }]]) {
+      assert.throws(() => normalizeParsedDramaPlan({ ...output, characters, turnaroundPrompt: '  ' }, input),
+        /neither character descriptions nor a turnaround prompt/);
+    }
   });
 
-  it('keeps device displays off camera even in saved directions and avoids adding screens to unrelated shots', () => {
+  it('preserves directed camera choices without keyword overrides', () => {
     const plan = { ...normalizeParsedDramaPlan(output, input), productProp: '手机、纸袋' };
     const shot = { ...plan.beats[0], camera: '手机屏幕特写', visualPrompt: '双手合拢' };
     const prompt = compileDramaAdVideoPrompt({ plan, shot, script });
-    assert.match(prompt, /只见设备背面或侧边/);
+    assert.match(prompt, /手机屏幕特写/);
+    assert.doesNotMatch(prompt, /只见设备背面或侧边/);
     assert.match(prompt, /只用空手比划/);
     assert.match(prompt, /今天九点九元/);
     const other = compileDramaAdVideoPrompt({ plan, shot: plan.beats[1], script: '她提到了手机。' });
@@ -1169,7 +1213,8 @@ describe('Script-owned dialogue and timing', () => {
       plan: { ...plan, continuityNote: '', productProp: 'tablet' },
       shot: { durationSec: 4, dialogue: '', camera: 'A tablet in the left hand', visualPrompt: '' },
     });
-    assert.match(silent, /Show only the device edge or back/);
+    assert.match(silent, /A tablet in the left hand/);
+    assert.doesNotMatch(silent, /Show only the device edge or back/);
     assert.doesNotMatch(silent, /Dialogue schedule/);
   });
 

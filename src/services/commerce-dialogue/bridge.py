@@ -10,35 +10,25 @@ import director
 def run(request):
     text = request['script'].strip()
     direction = request.get('direction', '').strip()
-    locked = request.get('locked')
-    if locked:
-        # Studio also accepts user-specified durations and short scripts.
-        scenes = locked
-        roles = {}
-        for scene in scenes:
-            for line in scene['lines']:
-                voice = line.pop('offscreen')
-                for name in line.pop('actors'):
-                    role = roles.setdefault(name, dict(name=name, cues=[], voice_only=True))
-                    if line['speaker'] not in role['cues']:
-                        role['cues'].append(line['speaker'])
-                    if not voice:
-                        role['voice_only'] = False
-        roster = list(roles.values())
-    elif request.get('example'):
-        roster = director.role_roster(text)
-        plan = director.example('\n'.join(a+'：'+b for a,b in director.source_rows(text)))
-    else:
+    scenes = request.get('locked')
+    if not scenes:
         raise ValueError('Missing script timeline.')
-    if not request.get('example'):
-        if 'answer' not in request:
-            req = director.planner_input(text, direction, scenes, roster)
-            system, user = req['messages']
-            return dict(model=req['model'], instructions=system['content'], text=user['content'])
-        plan = director.directed_plan(request['answer'], scenes, roster, text)
-    if not locked:
-        director.verify(plan, text)
-    return dict(**plan, videos=[director.compile_video(plan, scene, None) for scene in plan['scenes']])
+    if 'answer' in request:
+        plan = director.directed_plan(request['answer'], scenes, text)
+        return dict(**plan, videos=[director.compile_video(plan, scene) for scene in plan['scenes']])
+    roles = {}
+    for scene in scenes:
+        for line in scene['lines']:
+            voice = line.pop('offscreen')
+            for name in line.pop('actors'):
+                role = roles.setdefault(name, dict(name=name, cues=[], voice_only=True))
+                if line['speaker'] not in role['cues']:
+                    role['cues'].append(line['speaker'])
+                if not voice:
+                    role['voice_only'] = False
+    req = director.planner_input(text, direction, scenes, list(roles.values()))
+    system, user = req['messages']
+    return dict(model=req['model'], instructions=system['content'], text=user['content'])
 
 
 if __name__ == '__main__':

@@ -57,26 +57,6 @@ export interface PricingComparisonRow {
 
 export const DEFAULT_SLUG = 'drama-ad';
 
-export const CLONE_SCENE_POOL = [
-  'Late-night convenience store',
-  'Office pantry',
-  'Bustling street market',
-  'Warm cozy living room',
-  'Subway night food street',
-] as const;
-
-export const CLONE_PERSONA_POOL = [
-  'Savvy homemaker · crisp voice',
-  'Picky foodie · witty tone',
-  'Friendly stall boss · warm accent',
-] as const;
-
-export const CAST_QUICK_CHIPS = [
-  'Switch lead to relatable 38yo everyday shopper',
-  'Make hero product packaging larger and sharper',
-  'Warm neighborhood market lighting',
-] as const;
-
 export const PREFERRED_IMAGE_MODEL_IDS = [
   'seedream-5.0-flash',
   'nano-banana-3',

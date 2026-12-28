@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import type { Model } from '../../shared/gateway.ts';
 import { DramaClipAspectError } from '../../src/services/workflow-app-stitcher.ts';
-import { authoredDramaPlan, commercePlanner } from '../../src/services/workflow-app-drama-template.ts';
+import { commercePlanner } from '../../src/services/workflow-app-drama-template.ts';
 import type { WorkflowAppLlmPort } from '../../src/services/workflow-app-runner-helpers.ts';
 import { retryDramaSplits } from '../../shared/drama-ad-video.ts';
 import { failedClipKeys, type WorkflowAppRunRecord } from '../../shared/workflow-apps.ts';
@@ -161,6 +161,10 @@ describe('Drama ad product photos', () => {
     assert.equal(clone.status, 201);
     const { runs } = await clone.json() as { runs: WorkflowAppRunRecord[] };
     assert.deepEqual(runs.map(r => r.input.productReference), [productReference, productReference]);
+    for (const run of runs) {
+      assert.equal(run.input.script, item.script);
+      assert.equal(run.input.adaptationNote, undefined);
+    }
   });
 
   it('isolates the product to its own script in a mixed batch', async () => {
@@ -389,7 +393,7 @@ describe('Original commerce-dialogue template in the Studio runner', () => {
         assert.deepEqual(input.commerce!.timeline.shots.map(s => s.durationSec), adapted.adaptedDurationsSec);
         const planner = (await commercePlanner(input))!;
         return planner.complete({
-          title: '试茶', cast: '店主和客人三视图', continuity: '店主和客人在茶桌前。', keywords: [],
+          title: '试茶', characters: ['店主', '客人'], cast: '店主和客人三视图', continuity: '店主和客人在茶桌前。', keywords: [],
           shots: input.commerce!.timeline.shots.map(() => ({ name: '泡茶', camera: '看着茶杯。' })),
         }, planner.model);
       },
@@ -435,7 +439,7 @@ describe('Original commerce-dialogue template in the Studio runner', () => {
       async planDramaAd(input) {
         const planner = (await commercePlanner(input))!;
         return planner.complete({
-          title: '试用', cast: '店主三视图', continuity: '店主站在柜台后。', keywords: [],
+          title: '试用', characters: ['店主'], cast: '店主三视图', continuity: '店主站在柜台后。', keywords: [],
           shots: [{ name: '展示', camera: '举起杯子。' }, { name: '说明', camera: '按下杯盖。' }],
         }, planner.model);
       },
@@ -458,58 +462,72 @@ describe('Original commerce-dialogue template in the Studio runner', () => {
     assert.equal(jobs[3].prompt, jobs[2].prompt);
   });
 
-  it('reuses the approved plan for an exact match alone, never the paid footage or the source-specific edit list', async () => {
-    const { post, runner, read, jobs, paidPlans } = setup();
+  it('directs the example through one normal planner request and uses the returned cast and camera directions', async () => {
     const source = originalSample.replace(/\n+/g, '\n');
-    const sample = (await authoredDramaPlan(source))!;
-    assert.equal(sample.templateId, 'commerce-dialogue/yam-v1');
-    assert.equal(await authoredDramaPlan(source, '换一个场景'), undefined);
-    assert.equal(await authoredDramaPlan(source.replace('39块9', '38块9')), undefined);
-    assert.equal(await authoredDramaPlan('总时长：52秒\n' + source), undefined);
-    // Golden SHA of the ZIP director's cast and six complete compile_video prompts.
-    const prompts = [sample.turnaroundPrompt, ...sample.beats.map(b => b.visualPrompt)];
-    assert.equal(createHash('sha256').update(JSON.stringify(prompts)).digest('hex'),
-      '6a9f126abbc5790a648a41c575df4a7ed064039008a5a6a714c5d642737f40cb');
-    assert.deepEqual(sample.beats.map(b => b.durationSec), [9, 9, 8, 9, 10, 10]);
-    assert.deepEqual(sample.beats[0].lines?.map(l => l.startSec), [0.06, 2.12, 6.05]);
-    assert.equal(sample.beats.flatMap(b => b.lines!).map(l => l.text).join(''),
-      source.split('\n').map(turn => turn.split('：')[1]).join(''));
+    const durations = [8, 9, 10, 9, 9, 8];
+    const shots = durations.map((_, i) => ({ name: `镜头${i + 1}`, camera: `第${i + 1}镜，露台上的动作近景。` }));
+    let plans = 0;
+    const { post, runner, read, jobs } = setup(false, {
+      commerceDirector: true,
+      async planDramaAd(input) {
+        plans++;
+        assert.equal(input.script, source);
+        assert.equal(input.hasProductReference, true);
+        assert.equal(input.commerce?.templateId, 'commerce-dialogue');
+        const planner = (await commercePlanner(input))!;
+        const payload = JSON.parse(planner.text);
+        assert.equal(payload.source, source);
+        assert.equal(payload.direction, '');
+        assert.deepEqual(payload.scenes.map((scene: { duration: number }) => scene.duration), durations);
+        return planner.complete({
+          title: '露台试吃', characters: ['女孩', '外星人'], cast: '短发女孩与银衣外星人三视图。',
+          continuity: '露台日光，女孩在左，外星人在右。', shots, keywords: ['39块9', '89块9'],
+        }, planner.model);
+      },
+    });
     const response = await post('', { mode: 'auto', items: [{ ...item, script: source }] });
     assert.equal(response.status, 201);
     const { runs } = await response.json() as { runs: WorkflowAppRunRecord[] };
     for (let i = 0; i < 5; i++) await runner.tickOnce();
     const run = (await read(runs[0].runId))!;
     assert.equal(run.status, 'succeeded', run.errorMessage ?? undefined);
-    assert.deepEqual(paidPlans, []);
-    assert.equal(jobs.length, 7);
+    assert.equal(plans, 1);
+    const plan = run.state.plan!;
+    assert.equal(plan.templateId, 'commerce-dialogue');
+    assert.deepEqual(plan.beats.map(b => b.durationSec), durations);
+    assert.equal(plan.beats.flatMap(b => b.lines!).map(l => l.text).join(''),
+      source.split('\n').map(turn => turn.split('：')[1]).join(''));
+    assert.equal(jobs.length, shots.length + 1);
     assert.equal(jobs[0].modality, 'image');
-    assert.match(jobs[0].prompt, /橙色发夹/);
+    assert.match(jobs[0].prompt, /短发女孩与银衣外星人/);
     assert.deepEqual(jobs[0].references, [productReference]);
-    assert.deepEqual(jobs.slice(1).map(job => job.prompt), prompts.slice(1));
-    for (const job of jobs.slice(1)) assert.deepEqual(job.references, [{ ...jobs[0].output, role: 'reference' }]);
-    const [a, b, c, d, e, f] = jobs.slice(1);
-    assert.deepEqual(jobs.slice(1).map(j => (j.references as unknown[]).length), [1, 1, 1, 1, 1, 1]);
-    assert.match(a.prompt, /0–2秒.*牛皮纸零食.*2–6秒.*翠绿/);
-    assert.doesNotMatch(a.prompt, /图2|五色|五个不同颜色/);
-    assert.doesNotMatch(b.prompt, /图2/);
-    assert.match(c.prompt, /从桌上的一整根带皮山药/);
-    assert.match(d.prompt, /胡桃木餐桌/);
-    assert.match(d.prompt, /5.65秒 画外女孩/);
-    assert.match(e.prompt, /0.08秒 画外女孩/);
-    assert.match(f.prompt, /蓝、红、黄、棕、绿/);
+    for (const [i, job] of jobs.slice(1).entries()) {
+      assert.equal(job.modality, 'video');
+      assert.deepEqual(job.references, [{ ...jobs[0].output, role: 'reference' }]);
+      assert.ok(job.prompt.includes(shots[i].camera));
+      assert.ok(job.prompt.includes(plan.continuityNote!));
+      assert.doesNotMatch(job.prompt, /图2|胡桃木|橙色发夹/);
+    }
   });
 
-  it('retains the six original scenes and never submits split clips on a 4/5s model', async () => {
-    const { post, runner, read, settings, jobs } = setup();
-    settings.models = [image, { ...video, nativeOptions: { durations: [4, 5], ratios: ['9:16'] } }];
+  it('never splits the example into extra billable clips on a short-only model without an approved estimate', async () => {
+    let plans = 0;
+    const { post, runner, read, settings, jobs } = setup(false, {
+      commerceDirector: true,
+      async planDramaAd() { plans++; assert.fail('Unexpected planner call'); },
+    });
+    settings.models = [image, shortModel];
     const response = await post('', { mode: 'auto', items: [{ ...item, script: originalSample }] });
+    assert.equal(response.status, 201);
     const { runs } = await response.json() as { runs: WorkflowAppRunRecord[] };
-    for (let i = 0; i < 5; i++) await runner.tickOnce();
+    await runner.tickOnce();
     const run = (await read(runs[0].runId))!;
     assert.equal(run.status, 'failed');
+    assert.match(run.errorMessage ?? '', /cannot render 8s clips/);
+    assert.equal(plans, 0);
     assert.equal(jobs.length, 0);
-    assert.deepEqual(run.state.shots?.map(s => s.durationSec), [9, 9, 8, 9, 10, 10]);
-    assert.equal(retryDramaSplits(run, settings.models[1]), undefined);
+    assert.equal(run.state.plan, undefined);
+    assert.equal(retryDramaSplits(run, shortModel), undefined);
   });
 
   it('reopens only invalid footage, retains its original receipt and never charges a replacement automatically', async () => {

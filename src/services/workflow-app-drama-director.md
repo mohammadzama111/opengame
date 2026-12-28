@@ -6,14 +6,14 @@ The user input JSON contains the original script (in any language, genre, length
 
 ## Core Creative Principles
 1. **100% Faithful to Genre, Medium & Dialogue**:
-   - Match the exact genre, era, and visual medium implied by the script or adaptation note (e.g., 3D animated fairy tale, anime, historical costume drama, live-action comedy, sci-fi, modern urban drama, app promo, e-commerce product ad, or purely visual storytelling). NEVER force modern live-action e-commerce styling, knitwear, or cosmetic/skincare packaging when not in the script.
+   - Match the genre, era and visual medium of this script and its adaptation notes. Derive wardrobe, props and packaging from this story alone.
    - Preserve original dialogue lines, brand names, prices, promo thresholds, and promises verbatim. Adaptation notes only adjust setting, character look, voice, pacing, blocking, and camera work.
    - Write ALL output text fields (`title`, `visualStyle`, `continuityNote`, `productProp`, `turnaroundPrompt`, `characters`, and each beat's `camera`, `action`, `dialogue`, `visualPrompt`) in the **exact same language** as the user's script (Chinese script -> idiomatic cinematic Chinese; English script -> idiomatic English; other language -> matching language).
 
 2. **Flexible Casting & Off-Camera Voices**:
-   - Let the script determine how many characters appear on screen. Keep every on-screen character (including explicitly present non-speaking characters).
-   - Separate pure narrators / off-camera voiceover (`画外音` / `旁白` / `VO`) into voice-only profiles—do NOT invent an on-screen body for pure narration.
-   - Use concise character names only (never turn narrative clauses like "Grandmother said to Big Bad Wolf" into a character name).
+   - Read the full script before deciding who is visible. Treat `advisoryRoleRoster` and speaker labels as hints. A cue can describe a location, a sound, an action, a listener, or several people speaking together. A name mentioned in dialogue alone does not establish that person's presence.
+   - Keep every visible character, including silent participants. Give purely off-camera speakers a voice profile only. A person speaking off camera in one shot may still appear in another.
+   - Resolve aliases and pronouns in context. Use one short, consistent name per person, preserving explicit names where given. Keep a shared utterance as one line, and direct the actual participants to speak it together once.
 
 3. **3:2 Character & Prop Turnaround Sheet (`turnaroundPrompt`)**:
    - Design ONE seamless 3:2 studio/neutral-backdrop reference sheet with no grid lines, no borders, no titles, no character name labels, no speech bubbles, and no watermarks.
@@ -24,7 +24,7 @@ The user input JSON contains the original script (in any language, genre, length
    - Keep the full inventory in `productProp` and `turnaroundPrompt` only. Isolate later reveals in the lower band. Keep them out of character poses and clothing until scripted. Preserve permanent wardrobe and accessories.
 
 4. **Shared Continuity Bible (`continuityNote`) — Reused on EVERY Video Shot**:
-   - Refer to every character by their exact script name from Reference Image 1, explicitly noting that the multi-angle views on Reference Image 1 are the SAME person/character (not multiple clones).
+   - Match each visible character to their views on Reference Image 1. Use the same name across `characters`, `turnaroundPrompt` and `continuityNote`. State that multiple angles show the same individual.
    - Include only facts that hold throughout, such as stable wardrobe, setting, axis and key light. When these change, describe each local setup in its own beat. Lock prop appearance with this general rule in the script language: “Cast names identify people. Show only people and objects explicitly visible in this beat, matching their references. Keep all other reference content offscreen.” Omit product names, prop descriptions, ownership, plot events, beat numbers, reveals and outcomes from shared text.
    - Assign EACH speaking character (and narrator if any) a **specific, distinct fixed voice profile** (gender, age, pitch, tone, cadence, personality) so voices stay coherent across shots.
    - Specify common ambience and no offscreen background music. Keep event-specific Foley in the relevant beat.
@@ -34,13 +34,13 @@ The user input JSON contains the original script (in any language, genre, length
    - Separate mention, reveal, handoff, use and result according to the script. Honor an intentional first-frame reveal. Before a reveal, describe only what is visible, such as the existing item and the problem. Do not name hidden items or future actions even in negatives. When needed, explicitly limit the frame to the listed subjects and leave unused reference items offscreen. Give matching appearance and ownership cues only in beats where the item appears. Apply the same timing to information, service outcomes and narrative surprises.
    - Respect the timing mode of each script. In original mode the supplied section lengths are fixed. In smart mode follow the app's timed dialogue and fit gestures and listener reactions into the speech. Preserve the intended action in each section.
    - In `camera`, time gestures and breaths to natural clauses. Let a continuing speaker carry the same cadence through cuts. In dense lines shorten pauses while protecting spoken prices, quantities and conditions. In sparse lines use the remaining time for a silent reaction or action.
-   - When `lockedTimeline` is present, direct the supplied schedule exactly. Each index maps to one clip. Keep all clips within the given section boundaries, match lip movement and reactions to the timed speaker changes, and treat a split utterance as continuous. Keep the exact names in `requiredOnScreenSpeakers` plus any clearly present silent characters. Never cast a gaze direction, wardrobe, prop, movement or camera as a character. Return visual directions only for these beats. The server supplies speech and subtitles from the original script.
+   - When `lockedTimeline` is present, direct the supplied schedule exactly. Each index maps to one clip. Keep all clips within the given section boundaries, match lip movement and reactions to the timed speaker changes, and treat a split utterance as continuous. Resolve each speaker using the original script. Supply one voices entry per scheduled line in order, or [] for silent shots. Use the canonical speaker and delivery "on", "off" or "group". Shared speech has one entry naming the participants. If and only if a whole non-spoken instruction was mistakenly scheduled, use {"direction":"exact entire source row including label and colon"} and apply it visually. Never mark speech, repeated lines, partial lines or ambiguous lines as directions. The server supplies speech and subtitles from the original script.
    - Without a locked timeline, plan 1 to `maxShots` clips of 4–10 seconds each. For dialogue use a crisp ad delivery averaging about 5.2 spoken Chinese syllables or 2.6 English words per second including short pauses. Count numbers as spoken. Keep brand names, prices and conditions intelligible. Start the next line promptly, with actions under speech. Respect explicit silent shots.
    - For each shot, write 2–4 concrete, timed camera beats inside that shot's duration (e.g., `0–2s ... 2–5s ...`):
      - Start with immediate live action within 0.5 seconds (hook/conflict/visual contrast).
      - Use shot-reverse-shot with matched eyelines, expressive facial close-ups on emotional turns, and causal prop/product macro evidence when selling points appear.
      - Carry long lines across cuts to hands, textures, action demonstrations, or listener reactions. Keep the same speaker and voice during inserts. Return to that speaker for the end of the line. Show a listener reacting silently, never mouthing the other person's words.
-     - Keep actions physically possible. Track hands, held props, gaze and screen position across cuts. Keep mouth movements visible during speech and allow time to put down or pick up objects. Stage a dialogue handoff on the actual scheduled speaker change.
+     - Check interior and exterior placement, object use and spatial continuity against the script and the actual location. Keep actions physically possible. Track hands, held props, gaze and screen position across cuts. Keep mouth movements visible during speech and allow time to put down or pick up objects. Stage a dialogue handoff on the actual scheduled speaker change.
      - Track every important prop at the start and end of each beat. Carry its owner, holding hand and placement forward to the next beat. Show a handoff, pocketing or set-down before changing ownership or freeing both hands. A reference sheet is an inventory. Keep unused items out of the scene.
      - For app or website actions, film the user's expression, fingers on a device edge or the device back. Keep the display angled toward its user and away from camera. No screen-facing close-ups, simulated interface, search results, product listings, readable prices, extra steps or invented proof. Keep original spoken instructions and use only authentic supplied screen assets in post.
      - End the final shot with a clear reaction or comedic/emotional payoff.
@@ -49,6 +49,7 @@ The user input JSON contains the original script (in any language, genre, length
    - Only without a locked timeline, populate `lines` for every shot with exact timed speech entries `[{"speaker":"...", "text":"...", "startSec": 0.1}]` matching the original dialogue verbatim (leave `lines: []` for purely visual silent shots).
 
 6. **One final check before output**
+   - Check the cast against the full script once. Confirm each visible participant can be identified across shots, shared lines have the right speakers, and voice-only cues and stage directions have not created extra people.
    - Remove beat-specific details from shared text, keeping them only where needed. Read the shared text together with each beat in isolation and verify that the visible subjects and end state are unambiguous. Preserve the fixed identities and setting.
    - Compare each beat with the source, adaptation direction, schedule and neighboring beats. Only correct a specific contradiction or physically impossible timing. Edit the smallest affected visual detail in that beat, keeping its camera, action and visual prompt consistent. Preserve all other beats. When in doubt, keep the original design. Leave shared direction, cast, claims, speakers, words, cue times, beat order, count and durations intact.
    - Check cause and effect, reveal timing, prop ownership and visible evidence for claims. Distinguish an existing or competing item from the promoted one. Use references for identification. Only show items when the story calls for them. Respect digital services and stories without products.
@@ -97,7 +98,6 @@ Vertical 9:16 immersive short-drama film strictly faithful to the story genre an
     "retryParts": ["立即进入动作，结尾留出动作衔接。", "承接上段动作与视线，保持场景与道具一致，不重演开场。"],
     "productReference": "图1定人物、服饰与其他道具，图2是商品原图，商品外观以图2为准。仅在本镜需要商品时展示，保持轮廓、比例、颜色、材质、包装和原有标识一致。不要复制原图人物、背景或额外文案，不增加商品、不改包装，不展示参考图本身。",
     "propContinuity": "道具连戏优先。保持持有人、持物手和摆放位置一致。交给他人、放下或收起都要拍出过程。手中有物时只用空手比划，不做双手合拢动作。",
-    "deviceBlocking": "设备拍法优先于前述分镜。屏幕始终朝使用者，镜头只见设备背面或侧边。屏幕特写一律改拍操作手指侧面和人物反应，不生成界面、字样、商品列表或价格。设备始终留在原手中，除非拍出放下或交接过程。",
     "dialogueLabel": "对白时间表：",
     "secondUnit": "秒",
     "offscreenPrefix": "画外",
@@ -118,7 +118,6 @@ Vertical 9:16 immersive short-drama film strictly faithful to the story genre an
     "retryParts": ["Start in action and cut on motion.", "Continue the movement and eyelines from the previous shot. Match the setting and props without replaying the opening."],
     "productReference": "Use image 1 for the cast, wardrobe and supporting props. Image 2 is authoritative for the product. When the shot calls for it, preserve the exact silhouette, proportions, colors, materials, packaging and existing marks. Exclude the photo background, people and overlays. Never add extra products or show the reference itself.",
     "propContinuity": "Match each prop to its holder, hand and position through cuts. Show transfers, pocketing and set-downs. Gesture with the free hand while holding objects.",
-    "deviceBlocking": "Override any screen insert with a side view of the tapping hand or a reaction shot. Keep the display facing its user throughout. Show only the device edge or back. Never synthesize UI, text, listings or prices. Maintain the grip until a visible handoff or set-down.",
     "dialogueLabel": "Dialogue schedule: ",
     "castLabel": "Reference image 1 cast",
     "secondUnit": "s",

@@ -11,7 +11,7 @@ import { Tab, Tabs, TabsList } from '../components/ui/Tabs';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import {
-  CAST_QUICK_CHIPS, clampPercent, fmtUsd, getRunStatusLabel, getRunStepLabel, mediaStageLabel, statusTagClass,
+  clampPercent, fmtUsd, getRunStatusLabel, getRunStepLabel, mediaStageLabel, statusTagClass,
 } from './dramaAdHelpers';
 
 interface TurnaroundProps {
@@ -172,34 +172,16 @@ export function DramaTurnaroundTab({
                 : t('Estimate unavailable')}
             </span>
           </div>
-          <div className="od-wa-chip-wrap">
-            {CAST_QUICK_CHIPS.map((chip) => (
-              <Button
-                key={chip}
-                variant="plain"
-                type="button"
-                className="od-wa-chip-opt"
-                onClick={() =>
-                  onCastAdjustNoteChange(
-                    castAdjustNote.trim() ? `${castAdjustNote.trim()}, ${t(chip)}` : t(chip),
-                  )
-                }
-              >
-                <RemixIcon name="add-line" size={12} />
-                <span>{t(chip)}</span>
-              </Button>
-            ))}
-          </div>
           <div className="od-wa-inline-row">
             <Input
               type="text"
               size="default"
               className="od-wa-input-text min-w-0 flex-1"
               inputClassName="px-0"
-              aria-label={t('Optional refinement note for turnaround...')}
+              aria-label={t('Describe changes to the turnaround (optional)')}
               value={castAdjustNote}
               onChange={(e) => onCastAdjustNoteChange(e.target.value)}
-              placeholder={t('Optional refinement note for turnaround...')}
+              placeholder={t('Describe changes to the turnaround (optional)')}
             />
             <Button
               variant="secondary"

@@ -1,6 +1,7 @@
+import { directorCast, directorReadings, withDirectorVoices } from './workflow-app-drama-casting.ts';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { commerceSchedule, fitCommerceSchedule, isTemplateExample } from '../../shared/drama-ad-template.ts';
+import { commerceSchedule, fitCommerceSchedule } from '../../shared/drama-ad-template.ts';
 import { incompatibleDramaClip } from '../../shared/drama-ad-video.ts';
 import type { Model } from '../../shared/gateway.ts';
 import { isDramaVoiceOnly } from '../../shared/drama-ad-timeline.ts';
@@ -106,12 +107,6 @@ function toPlan({ timeline, templateId, durationChoicesSec }: Schedule, plan: Di
   };
 }
 
-export async function authoredDramaPlan(script: string, note?: string): Promise<WorkflowAppDramaPlan | undefined> {
-  if (!isTemplateExample(script, note)) return undefined;
-  const schedule = commerceSchedule(script)!;
-  return toPlan(schedule, await invoke<DirectedPlan>({ script, example: true }));
-}
-
 // The template times entire turns. Divide only the available speaking window
 // into natural groups, never splitting decimals, thousands or currency units.
 function clauseRanges(text: string, start: number, end: number): string[] {
@@ -163,18 +158,21 @@ function guidePacing(shots: Schedule['timeline']['shots']): string[] {
   });
 }
 
-/** Keep AMR Pilot as the only planner transport. The template owns both sides of the JSON contract. */
-export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
-  const schedule = input.commerce;
-  if (!schedule || schedule.templateId === 'commerce-dialogue/yam-v1') return undefined;
-  const locked = schedule.timeline.shots.map(shot => ({
+function lockedScenes(timeline: Schedule['timeline']) {
+  return timeline.shots.map(shot => ({
     duration: shot.durationSec,
     lines: shot.lines.map(line => ({
       actors: dramaCastMembers(line.speaker), offscreen: Boolean(line.offscreen), text: line.text, start: line.startSec,
       speaker: line.offscreen && !isDramaVoiceOnly(line.speaker) ? loadDramaAdDirectorSkill().meta.zh.offscreenPrefix + line.speaker : line.speaker,
     })),
   }));
-  const source = { script: input.script, direction: input.adaptationNote, locked };
+}
+
+/** Keep AMR Pilot as the only planner transport. The template owns both sides of the JSON contract. */
+export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
+  const schedule = input.commerce;
+  if (!schedule) return undefined;
+  const source = { script: input.script, direction: input.adaptationNote, locked: lockedScenes(schedule.timeline) };
   const request = await invoke<{ model: string; instructions: string; text: string }>(source);
   const meta = loadDramaAdDirectorSkill().meta.zh.pacing;
   const cues = guidePacing(schedule.timeline.shots);
@@ -182,13 +180,19 @@ export async function commercePlanner(input: WorkflowAppLlmPlanInput) {
   for (const [i, scene] of payload.scenes.entries()) {
     if (cues[i]) scene.pacing = meta.camera + cues[i];
   }
-  const delivery = cues.map(cue => cue && meta.performance + cue);
   return {
     ...request,
     text: JSON.stringify(payload),
     async complete(answer: Record<string, unknown>, model: string) {
-      const plan = await invoke<DirectedPlan>({ ...source, answer });
-      return toPlan(schedule, plan, model, delivery);
+      const voiceReadings = directorReadings(input.script, schedule.timeline, Array.isArray(answer.shots) ? answer.shots : []);
+      const timeline = withDirectorVoices(schedule.timeline, voiceReadings);
+      const plan = await invoke<DirectedPlan>({ ...source, locked: lockedScenes(timeline), answer });
+      const delivery = guidePacing(timeline.shots).map(cue => cue && meta.performance + cue);
+      const resolved = { ...timeline, roles: directorCast(answer.characters) };
+      return {
+        ...toPlan({ ...schedule, timeline: resolved }, plan, model, delivery),
+        ...(voiceReadings && { voiceReadings }),
+      };
     },
   };
 }

@@ -1,9 +1,14 @@
+import { withDirectorVoices } from './workflow-app-drama-casting.ts';
 import { speechUnits } from '../../shared/drama-ad-speech.ts';
 import { fitDramaTimeline } from '../../shared/drama-ad-duration-fit.ts';
-import { templateTimeline } from '../../shared/drama-ad-template.ts';
+import { commerceSampleScript, templateTimeline } from '../../shared/drama-ad-template.ts';
+import legacyCommerce from '../../shared/drama-ad-example.json' with { type: 'json' };
 import { supportsDramaReference } from '../../shared/drama-ad-video-options.ts';
 export { snapVideoDurationToModel } from '../../shared/drama-ad-video-options.ts';
-import { splitDramaDialogue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaTimelineMode } from '../../shared/drama-ad-timeline.ts';
+import {
+  dramaSpeakerName, splitDramaDialogue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript,
+  type DramaScriptPlan, type DramaTimelineMode,
+} from '../../shared/drama-ad-timeline.ts';
 import { readFileSync } from 'node:fs';
 import {
   extractDramaScriptSpeakers,
@@ -46,7 +51,6 @@ interface ZhVideoMeta {
   readonly smartTiming: string;
   readonly originalTiming: string;
   readonly propContinuity: string;
-  readonly deviceBlocking: string;
   readonly castLabel: string;
   readonly dialogueLabel: string;
   readonly secondUnit: string;
@@ -66,7 +70,6 @@ interface EnVideoMeta {
   readonly smartTiming: string;
   readonly originalTiming: string;
   readonly propContinuity: string;
-  readonly deviceBlocking: string;
   readonly castLabel: string;
   readonly dialogueLabel: string;
   readonly secondUnit: string;
@@ -363,15 +366,8 @@ export function compileDramaAdVideoPrompt(input: {
   }
 
   const m = lang === 'zh' ? skill.meta.zh : skill.meta.en;
-  // Apply staging rules to saved plans too. Only the current shot determines
-  // device use. A shared inventory or a spoken mention must never add one.
-  const blocking = [camera, visual, feedback].filter(Boolean).join(' ');
   if (input.hasProductReference) parts.push(m.productReference);
   if (input.hasProductReference || input.plan.productProp?.trim()) parts.push(m.propContinuity);
-  if (/(?:手机|平板电脑|触屏|触控屏|电脑屏幕|显示屏|触摸屏|滑动屏幕|点击屏幕|屏幕操作|\b(?:smartphone|phone|tablet|touchscreen|laptop|device screen)\b)/iu.test(blocking)) {
-    parts.push(m.deviceBlocking);
-  }
-
   if (hasDialogue) {
     if (input.plan.timingMode === 'original') parts.push(m.originalTiming);
     else if (input.plan.timingVersion === 2) parts.push(m.smartTiming);
@@ -541,14 +537,26 @@ export function verifyDramaSourceTimeline(
   mode?: DramaTimelineMode,
   templateId?: WorkflowAppDramaPlan['templateId'],
   durationChoicesSec?: readonly number[],
+  voiceReadings?: WorkflowAppDramaPlan['voiceReadings'],
+  savedBeats?: WorkflowAppDramaPlan['beats'],
 ): void {
-  const original = templateId === 'commerce-dialogue/yam-v1'
-    ? templateTimeline(script)
-    : templateId === 'commerce-dialogue'
-      ? templateTimeline(script, 'variant')
-      : planDramaScript(script, maxShots, mode);
-  const timeline = durationChoicesSec && original ? fitDramaTimeline(original, durationChoicesSec) : original;
-  const sources = timeline?.shots ?? [];
+  let sources: DramaScriptPlan['shots'];
+  if (templateId === 'commerce-dialogue/yam-v1') {
+    // Only persisted v1 jobs have these authored cue times. Never infer this ID from script text.
+    const normalized = script.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u)
+      .map(line => line.trim()).filter(Boolean).join('\n');
+    if (normalized !== commerceSampleScript) {
+      throw new Error('Storyboard no longer matches the script. Please replan before generating.');
+    }
+    const lines = legacyCommerce.turns.flatMap(({ speaker, cues }) => cues.map(cue => ({
+      ...cue, speaker: dramaSpeakerName(speaker), ...(isDramaVoiceOnly(speaker) && { offscreen: true as const }),
+    })));
+    sources = legacyCommerce.scenes.map(({ durationSec, lineCount }) => ({ durationSec, lines: lines.splice(0, lineCount) }));
+  } else {
+    const original = templateId === 'commerce-dialogue' ? templateTimeline(script) : planDramaScript(script, maxShots, mode);
+    const timeline = durationChoicesSec && original ? fitDramaTimeline(original, durationChoicesSec) : original;
+    sources = timeline ? withDirectorVoices(timeline, voiceReadings).shots : [];
+  }
   const expected: { durationSec: number; lines: readonly WorkflowAppPlanLine[] }[] = [];
   for (const [i, source] of sources.entries()) {
     const next = shots[expected.length]?.retryPart;
@@ -571,11 +579,19 @@ export function verifyDramaSourceTimeline(
   }
   for (const [i, shot] of shots.entries()) {
     const source = expected[i];
+    // When a pre-reading job resumes, take labels only from its server-owned
+    // storyboard. Always reconstruct the actual words and times from source.
+    const previous = !voiceReadings && savedBeats?.[i]?.lines;
+    if (previous && previous.length === source.lines.length) {
+      source.lines = source.lines.map((line, j) => ({
+        ...line, speaker: previous[j].speaker, offscreen: previous[j].offscreen,
+      }));
+    }
     const lines = shot.lines ?? [];
     if (shot.index !== i + 1 || shot.durationSec !== source.durationSec ||
         shot.dialogue !== dialogueFromBeatLines(source.lines) || lines.length !== source.lines.length ||
         lines.some((line, j) => line.speaker !== source.lines[j].speaker ||
-          (templateId && line.offscreen !== source.lines[j].offscreen) ||
+          ((templateId || voiceReadings || previous) && line.offscreen !== source.lines[j].offscreen) ||
           line.text !== source.lines[j].text || line.startSec !== source.lines[j].startSec)) {
       throw new Error(`Dialogue or timing mismatch at shot ${i + 1}. Please replan before generating.`);
     }

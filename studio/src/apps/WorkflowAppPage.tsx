@@ -234,23 +234,13 @@ export function WorkflowAppPage({ slug }: WorkflowAppPageProps) {
         selectedShotCounts={wb.selectedShotCounts}
         cloneModalOpen={wb.cloneModalOpen}
         cloneCount={wb.cloneCount}
-        cloneScenes={wb.cloneScenes}
-        clonePersonas={wb.clonePersonas}
         exportModalOpen={wb.exportModalOpen}
         exportIncludes={wb.exportIncludes}
         pricingModalOpen={wb.pricingModalOpen}
         lightboxUrl={wb.lightboxUrl}
         onCloneModalOpenChange={wb.setCloneModalOpen}
         onCloneCountChange={wb.setCloneCount}
-        onToggleCloneScene={(scene) =>
-          wb.setCloneScenes((prev) => (prev.includes(scene) ? prev.filter((s) => s !== scene) : [...prev, scene]))
-        }
-        onToggleClonePersona={(persona) =>
-          wb.setClonePersonas((prev) =>
-            prev.includes(persona) ? prev.filter((p) => p !== persona) : [...prev, persona],
-          )
-        }
-        onSubmitCloneVariants={() => void wb.handleCloneVariants()}
+        onSubmitCloneVariants={(input) => void wb.handleCloneVariants(input)}
         onExportModalOpenChange={wb.setExportModalOpen}
         onToggleExportInclude={(key, on) =>
           wb.setExportIncludes((prev) => (on ? [...prev, key] : prev.filter((k) => k !== key)))

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { commerceSampleScript } from '../../../shared/drama-ad-template';
+import { commerceSampleScript, commerceSchedule } from '../../../shared/drama-ad-template';
 import {
   BUILTIN_WORKFLOW_APPS,
   DRAMA_AD_MODEL_PRESETS,
@@ -347,7 +347,7 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     const summary = () => intake.querySelector('.od-wa-editor-foot')?.textContent;
     const estimate = () => intake.querySelector('.od-wa-pane-foot')?.textContent;
     await enterDialogue(editor, '（1）12S\n画面：站台\n店主：上车了吗？\n（2）15S\n旅客：到了。\n（3）6秒\n旁白：下一站。');
-    expect(summary()).toContain('Cast: 店主, 旅客');
+    expect(summary()).toContain('Estimated cast: 店主, 旅客');
     expect(summary()).not.toContain('旁白');
     expect(summary()).not.toContain('画面');
     expect(summary()).toContain('Dialogue turns: 3');
@@ -664,7 +664,9 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     await chooseFile(new File(['image'], 'product.png', { type: 'image/png' }));
     await selectVideo('One reference');
     const submit = button('Generate turnarounds & queue');
-    expect(container.textContent).toContain('≈ Clips: 6 · 55s');
+    const { shots } = commerceSchedule(commerceSampleScript)!.timeline;
+    const seconds = shots.reduce((sum, shot) => sum + shot.durationSec, 0);
+    expect(container.textContent).toContain(`≈ Clips: ${shots.length} · ${seconds}s`);
     expect(submit.disabled).toBe(false);
     await enterDialogue(editor, 'Shopkeeper: Hello there.');
     expect(submit.disabled).toBe(true);
