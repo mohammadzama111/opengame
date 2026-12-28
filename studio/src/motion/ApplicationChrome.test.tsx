@@ -1143,6 +1143,29 @@ it('exits workspace-scoped entity routes before broadcasting motion:account-chan
   expect(workspaceSwitchExitHref('https://example.test/studios/motion')).toBeNull();
   expect(workspaceSwitchExitHref('https://example.test/settings/account')).toBeNull();
 
+  // Merged-site prefix routes translate through studioPathname before entity matching.
+  const { renderPublicBaseMeta, resetPublicBaseCache } = await import('../../../shared/public-base');
+  document.head.insertAdjacentHTML(
+    'beforeend',
+    renderPublicBaseMeta({
+      origin: 'https://example.test',
+      pagePrefix: '/studio',
+      apiPrefix: '/studio',
+      authPrefix: '/studio',
+      assetPrefix: '/studio',
+    }),
+  );
+  resetPublicBaseCache();
+  try {
+    expect(workspaceSwitchExitHref('https://example.test/studio/design/projects/proj-123')).toBe('/studios/design');
+    expect(workspaceSwitchExitHref('https://example.test/studio/tv/proj-1/canvas')).toBe('/studios/tv');
+    expect(workspaceSwitchExitHref('https://example.test/studio/game/?game=g-1')).toBe('/studios/game');
+    expect(workspaceSwitchExitHref('https://example.test/studio/design/')).toBeNull();
+  } finally {
+    document.head.querySelector('meta[name="od-public-base"]')?.remove();
+    resetPublicBaseCache();
+  }
+
   const originalHref = window.location.href;
   window.history.replaceState(null, '', '/agent/chat-old-ws-1');
   let pathnameOnCacheInvalidation = '';
