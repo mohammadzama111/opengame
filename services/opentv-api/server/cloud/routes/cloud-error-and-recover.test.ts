@@ -163,6 +163,23 @@ test('OPEND-8424: POST /projects/:id/video-orders/:orderId/recover preserves wor
     status: 'running', recovering: true, settled: true, upstreamTaskId: 'amr-task-77',
     upstreamStatus: 'succeeded', upstreamPhase: 'completed', safeToRetry: false, waitTimedOut: false,
   });
+  // Settled transfer recovery must still report recovering/settled if AMR inspection fails during an outage.
+  const origInspect = fakeAmr.inspect;
+  fakeAmr.inspect = async () => new Response('unavailable', { status: 503 });
+  const settledOn503 = await recover();
+  assert.equal(settledOn503.status, 200);
+  assert.deepEqual(await settledOn503.json(), {
+    status: 'running', recovering: true, settled: true, upstreamTaskId: 'amr-task-77',
+    safeToRetry: false, waitTimedOut: false,
+  });
+  fakeAmr.inspect = async () => { throw new TypeError('fetch failed'); };
+  const settledOnThrow = await recover();
+  assert.equal(settledOnThrow.status, 200);
+  assert.deepEqual(await settledOnThrow.json(), {
+    status: 'running', recovering: true, settled: true, upstreamTaskId: 'amr-task-77',
+    safeToRetry: false, waitTimedOut: false,
+  });
+  fakeAmr.inspect = origInspect;
   assert.ok(!executedSql.some(sql => sql.includes('UPDATE tv_jobs') || sql.includes('SET task_id')));
 
   currentOrder = { ...currentOrder, orderStatus: 'failed', jobStatus: 'failed', errorCode: 'UPSTREAM_REQUEST_STATE_UNKNOWN' };

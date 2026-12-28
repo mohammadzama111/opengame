@@ -100,27 +100,36 @@ export async function recoverCloudVideoOrder(
   }
 
   // A late upstream success is diagnostic only. The worker owns writeback, slot release and DAG advancement.
-  if (!amr) return c.json({ error: 'Video task inspection unavailable' }, 503);
+  const settledTransfer = !failed && isSettledTransferPending(row.errorCode, row.jobStatus);
+  const settledFallback = () => c.json({
+    status: 'running',
+    recovering: true,
+    settled: true,
+    safeToRetry: false,
+    upstreamTaskId: taskId,
+    waitTimedOut: false,
+  });
+  if (!amr) return settledTransfer ? settledFallback() : c.json({ error: 'Video task inspection unavailable' }, 503);
   let upstream: Response;
   try {
     upstream = await amr.inspect(actor, taskId, 'video');
   } catch (error) {
     console.warn('[opentv-video-inspect]', { taskId, error: error instanceof Error ? error.name : 'unknown' });
-    return c.json({ error: 'Video task inspection failed' }, 502);
+    return settledTransfer ? settledFallback() : c.json({ error: 'Video task inspection failed' }, 502);
   }
   if (!upstream.ok) {
     await upstream.body?.cancel();
-    return c.json({ error: 'Video task inspection failed', upstreamHttpStatus: upstream.status }, 502);
+    return settledTransfer ? settledFallback() : c.json({ error: 'Video task inspection failed', upstreamHttpStatus: upstream.status }, 502);
   }
   const data = await upstream.json().catch(() => null);
   const upstreamStatus = diagnosticToken(data?.status);
   const upstreamPhase = diagnosticToken(data?.phase);
   const returnedId = typeof data?.task_id === 'string' ? data.task_id.trim() : '';
   if (!upstreamStatus || (returnedId && returnedId !== taskId)) {
-    return c.json({ error: 'Invalid upstream video task response' }, 502);
+    return settledTransfer ? settledFallback() : c.json({ error: 'Invalid upstream video task response' }, 502);
   }
   const recovering = !failed && upstreamPhase !== 'needs_reconciliation'
-    && (isSettledTransferPending(row.errorCode, row.jobStatus) || upstreamStatus === 'succeeded');
+    && (settledTransfer || upstreamStatus === 'succeeded');
   return c.json({
     status: failed ? 'failed' : recovering ? 'running' : 'pending',
     ...(recovering ? { recovering: true, settled: true } : {}),
