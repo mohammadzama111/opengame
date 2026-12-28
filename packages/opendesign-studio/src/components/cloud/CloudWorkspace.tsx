@@ -36,6 +36,7 @@ import {
   createDesignCloudProjectController, type DesignCloudProjectController, type DesignCloudSessionState,
 } from '../../providers/design-cloud-controller';
 import { CloudFileViewer } from '../FileViewer';
+import { DeckPositionContext } from './CloudDocument';
 import { CloudProjectView } from '../ProjectView';
 import { editorCopy } from './editor-copy';
 // Both browser entries lazy-load this module only for a cloud workspace.
@@ -594,6 +595,7 @@ function ProjectSession({
   discard.current = editorCopy[locale][3];
   const denialRechecked = useRef(false);
   const unsavedNotesRef = useRef(false);
+  const deckPosition = useRef<{ path: string; index: number } | null>(null);
   const lastExternalRevision = useRef(externalRevision);
   const lastExternalReloadKey = useRef(externalReloadKey);
   const [visibility, setVisibility] = useState<DesignProjectSummary['visibility']>();
@@ -819,5 +821,7 @@ function ProjectSession({
         workspaceBillingUrl: readOnlyState.billingUrl,
       }} />
   </CloudPilotSession>;
-  return <CommentAvatarProvider context={context} viewers={state.activeViewers}>{editor}</CommentAvatarProvider>;
+  return <CommentAvatarProvider context={context} viewers={state.activeViewers}>
+    <DeckPositionContext.Provider value={deckPosition}>{editor}</DeckPositionContext.Provider>
+  </CommentAvatarProvider>;
 }

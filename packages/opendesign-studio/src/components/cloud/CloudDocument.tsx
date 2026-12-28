@@ -1,5 +1,5 @@
 import {
-  forwardRef, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
+  createContext, forwardRef, useCallback, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties,
 } from 'react';
 import { getCloudVisualEditCopy } from './visual-edit-copy';
@@ -85,6 +85,9 @@ import { assetUrl, usePreviewAssets } from './usePreviewAssets';
 import { useRevokedDraft } from './useCloudWorkspaceSession';
 import { editorCopy } from './editor-copy';
 import styles from './CloudEditor.module.css';
+
+// A toolbar reload remounts the editor, but the project session survives.
+export const DeckPositionContext = createContext<{ current: { path: string; index: number } | null } | null>(null);
 
 export interface CloudLocateRequest {
   commentId: string;
@@ -309,6 +312,19 @@ export function CloudDocument(props: Props) {
     && !locateRequest;
   const activeSlideIndex = slideCount > 0 ? Math.max(0, Math.min(speakerNotes?.slideIndex ?? 0, slideCount - 1)) : 0;
   const showDeckSlideNav = slideCount > 1 && Boolean(speakerNotes);
+  const position = useContext(DeckPositionContext);
+  const initializedPosition = useRef(false);
+  useLayoutEffect(() => {
+    if (!position || !speakerNotes || historical) return;
+    if (!initializedPosition.current) {
+      initializedPosition.current = true;
+      if (position.current?.path === path && position.current.index !== speakerNotes.slideIndex) {
+        speakerNotes.onSlideIndexChange(position.current.index);
+        return;
+      }
+    }
+    if (slideCount) position.current = { path, index: activeSlideIndex };
+  }, [position, speakerNotes, historical, slideCount, path, activeSlideIndex]);
   const showStaticSlideNav = !interactivePreview && showDeckSlideNav;
   const showInteractiveSlideNav = interactivePreview && showDeckSlideNav;
   const { client, project: { projectId } } = cloud;
@@ -639,19 +655,35 @@ export function CloudDocument(props: Props) {
     speakerNotes.onSlideIndexChange(nextIndex);
   }, [speakerNotes, slideCount, activeSlideIndex]);
 
+  const pointerOutsideEditor = useRef(false);
   // Allow keyboard slide flipping for multi-slide decks in both interactive preview (ODC-66/174)
   // and static Comment / Visual Edit mode (OPEND-8428).
   useEffect(() => {
     if (!showDeckSlideNav) return;
+    const editor = surfaceRef.current?.closest('[data-embedded]') ?? surfaceRef.current;
+    if (!editor) return;
+    // Clicking non-focusable history text can leave the next key targeted at body.
+    const trackPointer = (event: PointerEvent) => {
+      pointerOutsideEditor.current = !editor.contains(event.target as Node);
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       const delta = slideKeyDelta(event);
       if (!delta) return;
+      const target = event.target instanceof Element && event.target !== document.body
+        ? event.target : document.activeElement;
+      if (!target || target === document.body) {
+        if (pointerOutsideEditor.current) return;
+      } else if (!editor.contains(target)) return;
       event.preventDefault();
       if (interactivePreview) stepInteractiveSlide(delta);
       else stepStaticSlide(delta);
     };
+    document.addEventListener('pointerdown', trackPointer, true);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', trackPointer, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [showDeckSlideNav, interactivePreview, stepInteractiveSlide, stepStaticSlide]);
 
   const handlePinsLayout = useCallback((pins: CanvasPinLayout[], brokenIds: Set<string>) => {
@@ -1069,7 +1101,7 @@ export function CloudDocument(props: Props) {
   const availableHeight = Math.max(1, surfaceSize.height - 24);
   const scaleX = availableWidth / targetViewportWidth;
   const fitScale = surfaceSize.width <= 0 ? 1
-    : desktopDeck ? Math.min(1, scaleX, availableHeight / deckHeight)
+    : desktopDeck ? Math.min(1, scaleX, surfaceSize.height > 0 ? availableHeight / deckHeight : 1)
     : Math.max(0.25, Math.min(1, Number(scaleX.toFixed(3))));
   const effectiveScale = zoom === 'fit' ? fitScale : zoom / 100;
   // At 1:1 a fitted deck still needs its authored aspect ratio instead of stretching to the pane.
@@ -1922,6 +1954,12 @@ const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function 
   }
   const effectiveSrcDoc = lastReadyRef.current?.scope === previewScope ? lastReadyRef.current.srcDoc : undefined;
 
+  // A new frame can report its initial page before load or while the restore command is in flight.
+  const restoringSlide = useRef(false);
+  useLayoutEffect(() => {
+    restoringSlide.current = interactivePreview && activeSlideIndexRef.current > 0;
+  }, [interactivePreview, effectiveSrcDoc, reloadSeq]);
+
   // Only a bounded page index crosses the opaque sandbox. Never accept edits from project scripts.
   const onSlideIndexChange = speakerNotes?.onSlideIndexChange;
   useEffect(() => {
@@ -1930,7 +1968,10 @@ const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function 
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow || event.origin !== 'null') return;
       const data = event.data;
       if (data?.type !== 'od:preview-slide' || !Number.isInteger(data.index)) return;
-      if (data.index >= 0 && data.index < slideCount) onSlideIndexChange?.(data.index);
+      if (data.index < 0 || data.index >= slideCount) return;
+      if (restoringSlide.current && data.index !== activeSlideIndexRef.current) return;
+      restoringSlide.current = false;
+      onSlideIndexChange?.(data.index);
     }
     window.addEventListener('message', report);
     return () => window.removeEventListener('message', report);
@@ -1982,7 +2023,7 @@ const CloudPreview = forwardRef<CloudPreviewHandle, CloudPreviewProps>(function 
                 delta: 0,
               }, '*');
             } catch {
-              // Ignore opaque sandbox postMessage failure.
+              restoringSlide.current = false;
             }
           }
           return;
