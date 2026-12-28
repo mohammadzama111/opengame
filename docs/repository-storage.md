@@ -119,10 +119,10 @@ Contribute source and large assets in the normal PR. Keep small images/fonts in 
 When enabled, every push to `main` starts `publish-template-catalog.yml`, now named **Publish and clean repository assets**. It replaces the separate game publication and manual PR preparation workflows:
 
 1. Check out current merged `main` and fetch the required LFS sources. Serialized runs reconcile the latest tree, including assets left by a failed earlier run.
-2. Upload eligible media and playable game bundles using the existing immutable SHA-256 namespaces. Verify public bytes before deleting any source. Publish the source catalog so consumers do not wait for cleanup CI.
+2. Upload eligible media and playable game bundles using the existing immutable SHA-256 namespaces. Verify public bytes before deleting any source. Publish the source catalog so consumers do not wait for cleanup CI. If an open PR from this repository targets `main` from an `automation/r2-cleanup-` branch, link it in the run summary and stop before preparing another cleanup.
 3. Replace media links, source hashes and download records together. Games retain their card, cover, Markdown documentation and licenses; Tidebreaker remains a local offline starter. Other games use `templates/game-downloads.json` to download their verified bundle when played or remixed.
 4. Validate the cleaned tree, push an automation branch and open a cleanup PR. The existing maintainer token allows its CI to run. Publication ends here. QA reviews and merges the PR manually after checks pass.
-5. The merge triggers a new main run that publishes the cleaned catalog.
+5. The merge triggers a new main run that publishes the updated catalog and recomputes outstanding cleanup.
 
 A failed upload or public readback leaves source on main. The workflow checks main again after upload. Reviewers must check for subsequent changes before merging. Retry the failed run after resolving its cause, or let the next main push reconcile outstanding source. Existing cleanup branches are reused only when their exact tree and parent match; closed PRs are not recreated. Files excluded from game bundles, including hidden files and local publication records, are also excluded from cleanup.
 

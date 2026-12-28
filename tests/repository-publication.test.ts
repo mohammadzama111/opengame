@@ -233,16 +233,16 @@ test('cleanup PR retries reuse verified branch content without forcing or bypass
     if (args[0] === 'rev-parse') return args[1].endsWith('^{tree}') ? 'tree' : source;
     return '';
   };
-  const pull = await openCleanupPullRequest(source, commit, git, 'test-token', async () => Response.json([{ number: 42, html_url: 'https://github.com/nexu-io/opengame/pull/42', state: 'open' }]));
-  assert.equal(pull.commit, existing);
+  const pull = await openCleanupPullRequest(source, async () => commit, git, 'test-token', async url => Response.json(String(url).includes('state=open') ? [] : [{ number: 42, html_url: 'https://github.com/nexu-io/opengame/pull/42', state: 'open' }]));
+  assert.equal(pull?.commit, existing);
   assert(!commands.some(command => command[0] === 'push'));
-  await assert.rejects(openCleanupPullRequest(source, commit, git, 'test-token', async () => Response.json([{ number: 42, state: 'closed' }])), /was closed/);
+  await assert.rejects(openCleanupPullRequest(source, async () => commit, git, 'test-token', async url => Response.json(String(url).includes('state=open') ? [] : [{ number: 42, state: 'closed' }])), /was closed/);
 });
 
 test('cleanup creates a PR for manual QA review and stops', async () => {
   const source = 'a'.repeat(40), commit = 'b'.repeat(40);
   const calls: string[] = [];
-  await openCleanupPullRequest(source, commit, async () => '', 'test-token', async (url, options) => {
+  await openCleanupPullRequest(source, async () => commit, async () => '', 'test-token', async (url, options) => {
     calls.push(`${options?.method} ${String(url).split('?')[0]}`);
     if (options?.method === 'GET') return Response.json([]);
     const body = JSON.parse(String(options?.body));
@@ -251,5 +251,38 @@ test('cleanup creates a PR for manual QA review and stops', async () => {
     return Response.json({ number: 42, html_url: 'https://github.com/nexu-io/opengame/pull/42' });
   });
   const pulls = 'https://api.github.com/repos/nexu-io/opengame/pulls';
-  assert.deepEqual(calls, [`GET ${pulls}`, `POST ${pulls}`]);
+  assert.deepEqual(calls, [`GET ${pulls}`, `GET ${pulls}`, `POST ${pulls}`]);
+});
+
+test('a pending cleanup for an older main skips all branch work and returns its summary link', async () => {
+  const head = { ref: 'automation/r2-cleanup-old', sha: 'b'.repeat(40), repo: { full_name: 'nexu-io/opengame' } };
+  const pending = { number: 42, html_url: 'https://github.com/nexu-io/opengame/pull/42', state: 'open', base: { ref: 'main' }, head };
+  const others = [
+    { ...pending, state: 'closed' },
+    { ...pending, base: { ref: 'other' } },
+    { ...pending, head: { ...head, repo: { full_name: 'fork/opengame' } } },
+    { ...pending, head: { ...head, repo: null } },
+    { ...pending, head: { ...head, ref: 'feature/automation/r2-cleanup-old' } },
+  ].map(pr => ({ ...pr, html_url: 'unrelated' }));
+  let pages = 0;
+  const unexpected = async () => assert.fail('must not prepare or push a cleanup branch');
+  const result = await openCleanupPullRequest('a'.repeat(40), unexpected, unexpected, 'test-token', async (url, options) => {
+    assert.equal(options?.method, 'GET');
+    assert.equal(new URL(String(url)).search, `?state=open&base=main&per_page=100&page=${++pages}`);
+    return Response.json(pages === 1 ? Array(20).fill(others).flat() : [pending]);
+  });
+  assert.equal(pages, 2);
+  assert.equal(result?.html_url, pending.html_url);
+  assert.equal(result?.commit, head.sha);
+});
+
+test('after cleanup merges the next run recomputes changes without pushing an empty branch', async () => {
+  const source = 'a'.repeat(40);
+  let prepared = false;
+  const result = await openCleanupPullRequest(source, async () => {
+    prepared = true;
+    return source;
+  }, async () => assert.fail('no branch needed'), 'test-token', async () => Response.json([]));
+  assert(prepared);
+  assert.equal(result, undefined);
 });

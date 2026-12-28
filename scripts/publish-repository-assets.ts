@@ -113,15 +113,16 @@ export function assertPublicationContext(env: NodeJS.ProcessEnv) {
   assert.equal(env.GITHUB_WORKFLOW_REF, `${repository}/.github/workflows/publish-template-catalog.yml@refs/heads/main`);
 }
 
-export async function openCleanupPullRequest(sourceSHA: string, commit: string, git: Git, token: string, request = fetch) {
-  const branch = `automation/r2-cleanup-${sourceSHA}`;
-  const existing = (await git(['ls-remote', 'origin', `refs/heads/${branch}`])).split(/\s/)[0];
-  if (existing) {
-    await git(['fetch', 'origin', `refs/heads/${branch}`]);
-    assert.equal(await git(['rev-parse', `${existing}^{tree}`]), await git(['rev-parse', `${commit}^{tree}`]), 'Existing cleanup branch has different changes; inspect its PR');
-    assert.equal(await git(['rev-parse', `${existing}^`]), sourceSHA, 'Existing cleanup branch has a different parent');
-    commit = existing;
-  } else await git(['push', 'origin', `${commit}:refs/heads/${branch}`]);
+const cleanupPrefix = 'automation/r2-cleanup-';
+type CleanupPull = {
+  number: number;
+  html_url: string;
+  state: string;
+  base: { ref: string };
+  head: { ref: string; sha: string; repo: { full_name: string } | null };
+};
+
+export async function openCleanupPullRequest(sourceSHA: string, prepareCommit: () => Promise<string>, git: Git, token: string, request = fetch) {
   const headers = { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json', 'content-type': 'application/json' };
   const api = async (route: string, body?: object) => {
     const response = await request(`https://api.github.com/repos/${repository}/${route}`, {
@@ -131,6 +132,27 @@ export async function openCleanupPullRequest(sourceSHA: string, commit: string, 
     assert(response.ok, `Cleanup PR request failed: HTTP ${response.status}`);
     return response.json();
   };
+  for (let page = 1; ; page++) {
+    const pulls = await api(`pulls?state=open&base=main&per_page=100&page=${page}`) as CleanupPull[];
+    const pending = pulls.find(pr => pr.state === 'open' && pr.base.ref === 'main'
+      && pr.head.repo?.full_name === repository && pr.head.ref.startsWith(cleanupPrefix));
+    if (pending) {
+      console.log(`Cleanup already pending: ${pending.html_url}`);
+      return { number: pending.number, html_url: pending.html_url, commit: pending.head.sha };
+    }
+    if (pulls.length < 100) break;
+  }
+
+  let commit = await prepareCommit();
+  if (commit === sourceSHA) return;
+  const branch = cleanupPrefix + sourceSHA;
+  const existing = (await git(['ls-remote', 'origin', `refs/heads/${branch}`])).split(/\s/)[0];
+  if (existing) {
+    await git(['fetch', 'origin', `refs/heads/${branch}`]);
+    assert.equal(await git(['rev-parse', `${existing}^{tree}`]), await git(['rev-parse', `${commit}^{tree}`]), 'Existing cleanup branch has different changes; inspect its PR');
+    assert.equal(await git(['rev-parse', `${existing}^`]), sourceSHA, 'Existing cleanup branch has a different parent');
+    commit = existing;
+  } else await git(['push', 'origin', `${commit}:refs/heads/${branch}`]);
   const pulls = await api(`pulls?state=all&head=nexu-io:${branch}&base=main`) as { number: number; html_url: string; state: string }[];
   assert(!pulls[0] || pulls[0].state === 'open', 'Cleanup PR was closed; inspect it before retrying');
   const pull = pulls[0] ?? await api('pulls', {
@@ -181,12 +203,11 @@ export async function publishRepositoryAssets(root: string, gameManifestPath?: s
       catalog = await publishTemplateCatalog(root, { ...storage, commit: sourceSHA });
     },
     cleanup: async () => {
-      const gameChanges = await gameCleanupChanges(root, files, games);
-      const commit = await commitPublishedCleanup(root, sourceSHA, [...media.changes, ...gameChanges], git);
-      if (commit !== sourceSHA) {
-        const pull = await openCleanupPullRequest(sourceSHA, commit, git, token);
-        cleanupUrl = pull.html_url;
-      }
+      const pull = await openCleanupPullRequest(sourceSHA, async () => {
+        const gameChanges = await gameCleanupChanges(root, files, games);
+        return commitPublishedCleanup(root, sourceSHA, [...media.changes, ...gameChanges], git);
+      }, git, token);
+      cleanupUrl = pull?.html_url;
     },
   });
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
