@@ -3,7 +3,7 @@ import { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState,
 import { Tooltip } from '../components/ui/Tooltip';
 import { ensureActiveLocaleNamespaces, useI18n, type I18nNamespace } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
-import { preloadableLazyWithChunkReload } from '../utils/chunkReload';
+import { preloadableLazyWithChunkReload, resetFailedImport } from '../utils/chunkReload';
 import type { WorkspaceSearchProps } from './WorkspaceSearch';
 import { SidebarSearch, type SidebarSearchOptions } from './SidebarSearch';
 
@@ -32,12 +32,16 @@ function hasBlockingDialogOpen(): boolean {
 }
 
 class SearchTriggerErrorBoundary extends Component<
-  { fallback: ReactNode; children: ReactNode },
+  { fallback: ReactNode; children: ReactNode; onFailure: () => void },
   { hasError: boolean }
 > {
   state = { hasError: false };
   static getDerivedStateFromError() {
     return { hasError: true };
+  }
+  componentDidCatch(error: unknown) {
+    resetFailedImport(error);
+    this.props.onFailure();
   }
   render() {
     return this.state.hasError ? this.props.fallback : this.props.children;
@@ -122,14 +126,14 @@ export function WorkspaceSearchTrigger({ sidebar, ...props }: WorkspaceSearchPro
 
   if (sidebar) {
     return (
-      <SearchTriggerErrorBoundary fallback={fallbackTrigger}>
+      <SearchTriggerErrorBoundary fallback={fallbackTrigger} onFailure={close}>
         <SidebarSearch {...props} sidebar={sidebar} close={close} initialOpenMethod={activatedMethod} />
       </SearchTriggerErrorBoundary>
     );
   }
 
   return (
-    <SearchTriggerErrorBoundary fallback={fallbackTrigger}>
+    <SearchTriggerErrorBoundary fallback={fallbackTrigger} onFailure={close}>
       <Suspense fallback={fallbackTrigger}>
         <LazyWorkspaceSearch {...props} initialOpenMethod={activatedMethod} />
       </Suspense>

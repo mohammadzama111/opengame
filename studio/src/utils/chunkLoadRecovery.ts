@@ -149,6 +149,9 @@ export function bindVitePreloadErrorReload(
     // failure so the script can still run, even when a reload is unavailable.
     if (error instanceof Error && isViteCssPreload(error.message)) {
       event.preventDefault();
+      // A cancelled CSS event does not reject the warm promise, so the
+      // rejected-import check below cannot prove this is a required load.
+      // Avoid refreshing a live editor for a speculative stylesheet.
       if (!warming) reload();
       return;
     }

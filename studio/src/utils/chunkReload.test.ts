@@ -117,6 +117,22 @@ describe('chunkReload', () => {
     }
   });
 
+  it('does not refresh a live editor when a speculative stylesheet fails', async () => {
+    const target = new EventTarget();
+    const reload = vi.fn();
+    const dispose = bindVitePreloadErrorReload(target, { storage: memoryStorage(), reload });
+    try {
+      const payload = new Error('Unable to preload CSS for /editor-assets/optional.css');
+      const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload });
+      await warmModule(async () => { target.dispatchEvent(event); });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(event.defaultPrevented).toBe(true);
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
   it.each(['cancelled', 'storage blocked', 'offline', 'cooldown'])('continues to the module after a CSS failure (%s)', async mode => {
     const reload = vi.fn();
     const deps = { storage: mode === 'storage blocked' ? null : memoryStorage(), reload };
