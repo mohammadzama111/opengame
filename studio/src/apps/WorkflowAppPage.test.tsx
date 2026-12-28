@@ -13,7 +13,7 @@ import {
   workflowAssetContentPath,
   type WorkflowAppRunRecord,
 } from '../../../shared/workflow-apps';
-import { I18nProvider } from '../i18n/I18n';
+import { I18nProvider, translate, type Locale } from '../i18n/I18n';
 import * as assetClient from '../motion/assetClient';
 import { invalidateGatewayCache } from '../motion/gatewayClient';
 import { dispatchPrivateAccountChanged } from '../motion/swrCache';
@@ -151,6 +151,7 @@ function withFinalVideo(run: WorkflowAppRunRecord): WorkflowAppRunRecord {
 async function renderWorkbench(
   initialRuns: WorkflowAppRunRecord[] = [],
   intercept?: (url: string) => Promise<Response> | Response | undefined,
+  locale?: Locale,
 ) {
   const server = { runs: initialRuns, userId: 'user-1', workspaceId: 'ws-1' };
   const requests = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -193,7 +194,7 @@ async function renderWorkbench(
   vi.stubGlobal('fetch', requests);
   await act(async () => {
     root.render(
-      <I18nProvider>
+      <I18nProvider initialLocale={locale}>
         <WorkflowAppPage slug="drama-ad" />
       </I18nProvider>,
     );
@@ -230,6 +231,50 @@ async function confirmCharge(price: string) {
 }
 
 describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
+  it.each([
+    ['zh-CN', '已取消', '2 段视频 · 共 13 秒', 'Magi 2 · 1080P 旗舰'],
+    ['en', 'Cancelled', 'Clips: 2 · 13s', 'Magi 2 · 1080P Flagship'],
+  ] as const)('localizes the cancelled queue subtitle and badge in %s', async (locale, status, clips, model) => {
+    const run = makeSampleRun({ status: 'cancelled', currentStep: 'cancelled' });
+    const saved = { ...run, input: { ...run.input, modelPresetId: 'magi2' } };
+    await renderWorkbench([saved], undefined, locale);
+    await act(async () => button(translate(locale, '24h Queue')).click());
+    const card = button(run.title, container.querySelector('#od-wa-queue')!);
+    expect(card.querySelector('.od-wa-tag')?.textContent).toBe(status);
+    expect(card.querySelector('.od-wa-q-meta')?.textContent).toBe([status, clips, model].join(' · '));
+    await act(async () => card.click());
+    const stageText = container.querySelector('.od-wa-stage')?.textContent;
+    expect(stageText).toContain(status);
+    expect(stageText).not.toContain('cancelled');
+    expect(stageText).toContain(translate(locale, 'Clip {index}', { index: '01' }));
+    expect(stageText).toContain(translate(locale, 'Turnaround') + ' V1');
+  });
+
+  it.each([
+    ['zh-CN', 'corrupted.docx', 'invalid', '无法解析 DOCX 文件“corrupted.docx”，请检查文件是否损坏后重试。'],
+    ['zh-CN', 'empty.txt', '', '未在“empty.txt”中找到可读取的脚本内容。'],
+    ['en', 'corrupted.docx', 'invalid', 'Could not parse DOCX "corrupted.docx". Check that the file is valid and try again.'],
+    ['en', 'empty.txt', '', 'No readable script text found in "empty.txt".'],
+  ] as const)('shows the %s import error toast for %s', async (locale, name, contents, message) => {
+    await renderWorkbench([], undefined, locale);
+    await chooseFile(new File([contents], name), 'input[accept*=".docx"]');
+    expect(document.body.textContent).toContain(message);
+    expect(document.body.textContent).not.toMatch(/invalid archive header|word\/document\.xml/);
+  });
+
+  it('localizes conflicts from the cancel endpoint without leaking server diagnostics', async () => {
+    const run = makeSampleRun();
+    await renderWorkbench([run], url => url === `${dramaRunsPath}/${run.runId}/cancel`
+      ? Response.json({ code: 'VERSION_CONFLICT', error: 'Run abc is already cancelled' }, { status: 409 })
+      : undefined, 'zh-CN');
+    await act(async () => button('24h 排产队列').click());
+    await act(async () => button(run.title).click());
+    await act(async () => button('成片', container.querySelector('.od-wa-stage')!).click());
+    await act(async () => button('取消任务').click());
+    expect(document.body.textContent).toContain('任务已变更，请刷新队列查看最新状态。');
+    expect(document.body.textContent).not.toContain('already cancelled');
+  });
+
   it('starts with one blank script and keeps the queue and review closed until requested', async () => {
     const { requests } = await renderWorkbench();
     const intake = container.querySelector('section[aria-label="Script Intake"]')!;
@@ -420,7 +465,7 @@ describe('WorkflowAppPage (Feed Drama Ad Workbench)', () => {
     expect(stage()?.textContent).not.toContain('Reroll');
     expect(stage()?.querySelector('.od-wa-shot-progress')).toBeNull();
     expect(stage()?.querySelector('.od-wa-shots-progress')).toBeNull();
-    expect(buildExportTreePreview(saved, ['raw_clips'])).toContain('01.mp4 .. 02.mp4');
+    expect(buildExportTreePreview(saved, ['raw_clips'], key => key)).toContain('01.mp4 .. 02.mp4');
   });
 
   it('uses workspace rates for known models only and handles scripts without a local shot plan', () => {

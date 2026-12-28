@@ -145,9 +145,9 @@ export function useDramaAdModels(
         if (matched) return matched.label;
         return explicitModelId;
       }
-      return findDramaAdModelPreset(run.input.modelPresetId).label;
+      return t(findDramaAdModelPreset(run.input.modelPresetId).label);
     },
-    [catalogVideoModels],
+    [catalogVideoModels, t],
   );
 
   return {
