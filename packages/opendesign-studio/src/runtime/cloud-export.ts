@@ -207,7 +207,7 @@ function hasEmbeddedFontData(html: string): boolean {
 
 export function sanitizeExportBaseName(raw: string | undefined, fallback = 'design'): string {
   const stripped = (raw || '')
-    .replace(/\.(?:html?|md|markdown|pdf|pptx|zip)$/i, '')
+    .replace(/\.(?:html?|md|markdown|pdf|pptx|zip|png|jpe?g)$/i, '')
     .replace(/[^\w\-. \u4e00-\u9fff]+/g, '_')
     .replace(/^[\s._-]+|[\s._-]+$/g, '')
     .slice(0, 80);
@@ -435,17 +435,17 @@ function mountStaticExportIframe(
   });
 }
 
-function flattenCanvasToJpeg(
+type CaptureImageFormat = 'png' | 'jpeg';
+
+function flattenCanvasToImage(
   source: HTMLCanvasElement,
   backgroundColor: string,
+  format: CaptureImageFormat = 'jpeg',
   crop?: { sx: number; sy: number; sw: number; sh: number; outW?: number; outH?: number },
 ): { dataUrl: string; widthPx: number; heightPx: number } {
-  const sx = crop?.sx ?? 0;
-  const sy = crop?.sy ?? 0;
-  const sw = Math.max(1, Math.round(crop?.sw ?? source.width));
-  const sh = Math.max(1, Math.round(crop?.sh ?? source.height));
-  const outW = Math.max(1, Math.round(crop?.outW ?? sw));
-  const outH = Math.max(1, Math.round(crop?.outH ?? sh));
+  const sx = crop?.sx ?? 0, sy = crop?.sy ?? 0;
+  const sw = Math.max(1, Math.round(crop?.sw ?? source.width)), sh = Math.max(1, Math.round(crop?.sh ?? source.height));
+  const outW = Math.max(1, Math.round(crop?.outW ?? sw)), outH = Math.max(1, Math.round(crop?.outH ?? sh));
   const out = document.createElement('canvas');
   out.width = outW;
   out.height = outH;
@@ -454,8 +454,7 @@ function flattenCanvasToJpeg(
   ctx.fillStyle = backgroundColor || '#ffffff';
   ctx.fillRect(0, 0, outW, outH);
   ctx.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh);
-  const dataUrl = out.toDataURL('image/jpeg', JPEG_QUALITY);
-  return { dataUrl, widthPx: outW, heightPx: outH };
+  return { dataUrl: format === 'png' ? out.toDataURL('image/png') : out.toDataURL('image/jpeg', JPEG_QUALITY), widthPx: outW, heightPx: outH };
 }
 
 type SnapdomModule = typeof import('@zumer/snapdom');
@@ -576,13 +575,15 @@ function detectDeckStageSize(html: string): { width: number; height: number } {
 }
 
 /**
- * Capture every slide of a Deck HTML document, or paginate a regular HTML document
- * into high-resolution JPEG frames.
+ * Capture every slide of a Deck HTML document, or capture/paginate a regular HTML
+ * document into high-resolution PNG or JPEG frames.
  */
 export async function captureHtmlForExport(
   html: string,
   options: {
     deck: boolean;
+    imageFormat?: CaptureImageFormat;
+    paginate?: boolean;
     signal?: AbortSignal;
     slideTimeoutMs?: number;
     onProgress?: (progress: CloudBrowserExportProgress) => void;
@@ -590,6 +591,8 @@ export async function captureHtmlForExport(
 ): Promise<{ frames: CapturedExportFrame[]; isDeck: boolean }> {
   throwIfAborted(options.signal);
   const isDeck = options.deck;
+  const imageFormat: CaptureImageFormat = options.imageFormat ?? 'jpeg';
+  const shouldPaginate = options.paginate ?? true;
   const stage = isDeck ? detectDeckStageSize(html) : { width: 1280, height: 900 };
   const { iframe, doc, sanitizedHtml } = await mountStaticExportIframe(
     html,
@@ -631,9 +634,9 @@ export async function captureHtmlForExport(
             signal: options.signal,
             label: `Slide ${i + 1}/${total}`,
           });
-          const jpeg = flattenCanvasToJpeg(rawCanvas, bg);
+          const frame = flattenCanvasToImage(rawCanvas, bg, imageFormat);
           frames.push({
-            ...jpeg,
+            ...frame,
             ...(notes[i]?.trim() ? { note: notes[i]!.trim() } : {}),
           });
           options.onProgress?.({ done: i + 1, total, phase: 'capturing' });
@@ -643,7 +646,7 @@ export async function captureHtmlForExport(
     }
 
     // Non-deck (or single-screen HTML without explicit `.slide` elements):
-    // capture full document body at desktop width and paginate cleanly if tall.
+    // capture full document body at desktop width and paginate cleanly if tall (when enabled).
     throwIfAborted(options.signal);
     options.onProgress?.({ done: 0, total: 1, phase: 'capturing' });
     const bodyEl = doc.body ?? doc.documentElement;
@@ -651,10 +654,13 @@ export async function captureHtmlForExport(
       stage.width,
       Math.min(2560, doc.documentElement?.scrollWidth ?? 0, bodyEl.scrollWidth ?? 0),
     );
-    const docH = Math.max(
-      stage.height,
-      Math.min(MAX_FULL_PAGE_HEIGHT_PX, doc.documentElement?.scrollHeight ?? 0, bodyEl.scrollHeight ?? 0),
-    );
+    const bodyHeight = Math.round(Math.max(bodyEl.scrollHeight ?? 0, bodyEl.getBoundingClientRect?.().height ?? 0));
+    const docH = !shouldPaginate && bodyHeight > 0
+      ? Math.min(MAX_FULL_PAGE_HEIGHT_PX, bodyHeight)
+      : Math.max(
+          stage.height,
+          Math.min(MAX_FULL_PAGE_HEIGHT_PX, doc.documentElement?.scrollHeight ?? 0, bodyEl.scrollHeight ?? 0),
+        );
     const maxScale = Math.min(1.5, MAX_CANVAS_HEIGHT_PX / docH, MAX_CANVAS_WIDTH_PX / docW);
     const scale = Math.max(0.75, maxScale);
     const pageBg = resolveOpaqueBackground(bodyEl, doc);
@@ -663,8 +669,7 @@ export async function captureHtmlForExport(
       scale,
       backgroundColor: pageBg,
       embedFonts,
-      width: docW,
-      height: docH,
+      ...(shouldPaginate ? { width: docW, height: docH } : {}),
       timeoutMs: options.slideTimeoutMs,
       signal: options.signal,
       label: 'Page export',
@@ -672,9 +677,9 @@ export async function captureHtmlForExport(
 
     const frames: CapturedExportFrame[] = [];
     const aspectRatio = rawCanvas.height / Math.max(1, rawCanvas.width);
-    if (aspectRatio <= 1.55) {
-      // Poster, card, or single-screen page: keep as one crisp exact-aspect page.
-      frames.push(flattenCanvasToJpeg(rawCanvas, pageBg));
+    if (!shouldPaginate || aspectRatio <= 1.55) {
+      // Poster, card, single-screen page, or direct image export: keep as one crisp full image.
+      frames.push(flattenCanvasToImage(rawCanvas, pageBg, imageFormat));
     } else {
       // Tall page: slice cleanly into uniform A4 portrait-proportioned pages
       // so the final page keeps the same physical width instead of zooming in.
@@ -684,14 +689,7 @@ export async function captureHtmlForExport(
         const sy = p * sliceH;
         const sh = Math.min(sliceH, rawCanvas.height - sy);
         if (sh <= 0) break;
-        frames.push(flattenCanvasToJpeg(rawCanvas, pageBg, {
-          sx: 0,
-          sy,
-          sw: rawCanvas.width,
-          sh,
-          outW: rawCanvas.width,
-          outH: sliceH,
-        }));
+        frames.push(flattenCanvasToImage(rawCanvas, pageBg, imageFormat, { sx: 0, sy, sw: rawCanvas.width, sh, outW: rawCanvas.width, outH: sliceH }));
       }
     }
     options.onProgress?.({ done: 1, total: 1, phase: 'capturing' });

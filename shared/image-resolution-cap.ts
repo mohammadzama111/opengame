@@ -1,5 +1,33 @@
 export type ResolutionTier = '1K' | '2K' | '4K';
 
+export interface ImageResolutionLimits {
+  default?: ResolutionTier;
+  models?: Record<string, ResolutionTier>;
+}
+
+function isTier(value: unknown): value is ResolutionTier {
+  return value === '1K' || value === '2K' || value === '4K';
+}
+
+/** The account service supplies selector hints. Unsupported values never infer a tier. */
+export function parseImageResolutionLimits(raw: unknown): ImageResolutionLimits | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const limits = raw as Record<string, unknown>;
+  const result: ImageResolutionLimits = {};
+  if (isTier(limits.default)) result.default = limits.default;
+  if (limits.models && typeof limits.models === 'object' && !Array.isArray(limits.models)) {
+    const models = Object.entries(limits.models).filter((entry): entry is [string, ResolutionTier] =>
+      Boolean(entry[0].trim()) && entry[0] !== '__proto__' && isTier(entry[1]));
+    if (models.length) result.models = Object.fromEntries(models);
+  }
+  return result.default || result.models ? result : undefined;
+}
+
+export function imageResolutionCapForModel(limits?: ImageResolutionLimits, modelId?: string): ResolutionTier | undefined {
+  if (modelId && limits?.models && Object.hasOwn(limits.models, modelId)) return limits.models[modelId];
+  return limits?.default;
+}
+
 const RESOLUTION_RANK: Record<ResolutionTier, number> = { '1K': 1, '2K': 2, '4K': 4 };
 
 export function parseResolutionScore(value: unknown): number | undefined {
@@ -31,6 +59,7 @@ export function imageResolutionCapForPlan(planName?: string | null, modelId?: st
 }
 
 export type ResolutionAccountLike = {
+  imageResolutionLimits?: ImageResolutionLimits;
   state?: string;
   billingUnavailable?: boolean;
   plan?: string | null;
@@ -38,7 +67,7 @@ export type ResolutionAccountLike = {
 
 export function imageResolutionCap(account: ResolutionAccountLike, modelId?: string): ResolutionTier | undefined {
   if (account?.state !== 'signed-in' || account.billingUnavailable) return undefined;
-  return imageResolutionCapForPlan(account.plan, modelId);
+  return imageResolutionCapForModel(account.imageResolutionLimits, modelId);
 }
 
 export function exceedsResolutionCap(selectedResolution: unknown, cap: ResolutionTier | undefined): boolean {
@@ -94,10 +123,16 @@ export function isResolutionLockedForComposer(
   accountNotIncluded: boolean,
   highResLockedForPlan: boolean,
 ): boolean {
-  const bareModelId = normalizeBareModelId(modelId);
-  const imageCap = modality === 'image'
-    ? (imageResolutionCap(account, bareModelId) ?? (!accountNotIncluded && accountPlan ? imageResolutionCapForPlan(accountPlan, bareModelId) : undefined))
-    : undefined;
-  if (imageCap) return exceedsResolutionCap(value, imageCap);
+  if (modality === 'image') {
+    const bareModelId = normalizeBareModelId(modelId);
+    if (account?.imageResolutionLimits) {
+      return exceedsResolutionCap(value, imageResolutionCap(account, bareModelId));
+    }
+    // Legacy composer callers may have only a plan, without account-service limits.
+    const cap = (account?.state === 'signed-in' && !account.billingUnavailable
+      ? imageResolutionCapForPlan(account.plan, bareModelId) : undefined)
+      ?? (!accountNotIncluded && accountPlan ? imageResolutionCapForPlan(accountPlan, bareModelId) : undefined);
+    if (cap) return exceedsResolutionCap(value, cap);
+  }
   return highResLockedForPlan && /^(2k|4k|8k|2160p|1440p)$/i.test(value.trim());
 }

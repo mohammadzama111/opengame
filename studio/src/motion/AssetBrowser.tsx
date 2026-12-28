@@ -3,46 +3,36 @@ import './assetsLibraryPolish.css';
 import { Button } from 'open-design-ui/button';
 import { Popover } from '@base-ui/react/popover';
 import { CreationEmblem, creationKinds } from './AssetCreationVisuals';
-import { Children, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode } from 'react';
+import { Children, useCallback, useEffect, useMemo, useRef, useState, type RefObject, type ReactNode } from 'react';
 import {
-  assetImagePreviewUrl,
-  assetMediaUrl,
   assetVersion,
-  DEFAULT_GALLERY_THUMBNAIL_SPEC,
   type AssetReference,
   type LibraryAsset,
-  type AssetVersion,
   type AssetVersionGame,
   type AssetVersionProject,
 } from '../../../shared/asset-library';
 import type { AudioKind } from '../../../shared/audio-kind';
 import { useI18n } from '../i18n/I18n';
 import {
+  computeGridColumns,
   DEFAULT_VIRTUALIZE_THRESHOLD,
   resolveAssetGridLayout,
   useVirtualContainerMetrics,
   useVirtualRows,
 } from '../hooks/useVirtualGridRows';
-import { Skeleton } from '../components/ui/Skeleton';
-import { VideoFrameThumbnail } from '../components/ui/VideoFrameThumbnail';
-import { MediaDurationBadge } from '../components/sidebar/MediaDurationBadge';
 import { Tab, TabPanel, Tabs, TabsIndicator, TabsList } from '../components/ui/Tabs';
 import { POPUP_LAYER } from '../components/ui/Menu';
 import { Select } from '../components/ui/Select';
-import { Tooltip } from '../components/ui/Tooltip';
-import { AssetAudioPreview } from './AssetAudioPreview';
-import { ModelAssetPreview } from './ModelAssetPreview';
-import { AssetHoverVideo } from './AssetHoverVideo';
-import { releaseMediaElement } from '../utils/releaseMediaElement';
 import { SettingsDialog } from './settingsPrimitives';
 import { useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { getPrivateCacheEpoch, subscribePrivateCacheInvalidation } from './swrCache';
 import { assetRequest } from './assetClient';
 import { invalidateAssetListCache, peekCachedAssetList, runCachedAssetList, type AssetListArgs, type AssetListResult } from './assetCache';
 import { AssetsGuestEmptyState } from './EntitlementTouchpointCards';
-import type { AssetLibraryViewMode } from './StudioProjectsSection';
+import type { AssetCardSize, AssetLibraryViewMode } from './StudioProjectsSection';
+import { ProjectCoverVisibilityBadge } from './ProjectCardPrimitives';
+import { AssetCardHoverOverlay, AssetDateGroups, AssetGallerySkeletonGrid, AssetPreview, AssetTitle } from './AssetBrowserDateGroups';
 import {
-  AssetCardActionMenu,
   AssetListView,
   AssetSearchInput,
   AssetTileSource,
@@ -51,81 +41,13 @@ import {
   UploadPickerFilterBar,
   type AssetCardActions,
 } from './AssetBrowserMenu';
-import { RiAddLine, RiArrowLeftLine, RiArrowRightLine, RiCheckLine, RiCloseLine, RiDeleteBinLine, RiErrorWarningLine, RiExternalLinkLine, RiFolderOpenLine, RiImageLine, RiLoader4Line, RiMusic2Line } from 'open-design-ui/icons';
+import { RiAddLine, RiArrowLeftLine, RiArrowRightLine, RiCheckLine, RiCloseLine, RiDeleteBinLine, RiErrorWarningLine, RiImageLine, RiLoader4Line } from 'open-design-ui/icons';
+export { AssetPreview };
 export type { AssetCardActions };
 export const assetKinds = [{ id: 'all', label: 'All assets', icon: 'folder-open-line' }, { id: 'image', label: 'Images', icon: 'image-line' }, { id: 'video', label: 'Videos', icon: 'movie-line' }, { id: 'audio', label: 'Audio', icon: 'music-2-line' }] as const;
 /** `assets.css` names these ancestors as the `asset-gallery` and `asset-workspace` containers. */
 const ASSET_GRID_CONTEXT_SELECTORS = ['.om-assets-main', '.om-assets-host'] as const;
 export type AssetKind = typeof assetKinds[number]['id'] | 'trash';
-export const AssetPreview = memo(function AssetPreview({ asset, version = assetVersion(asset)!, controls = false, previewing = false, autoPlay = false }: { asset: LibraryAsset; version?: AssetVersion; controls?: boolean; previewing?: boolean; autoPlay?: boolean }) {
-  return <AssetPreviewContent key={`${asset.id}/${version.id}`} asset={asset} version={version} controls={controls} previewing={previewing} autoPlay={autoPlay} />;
-});
-function AssetPreviewContent({ asset, version, controls, previewing, autoPlay }: { asset: LibraryAsset; version: AssetVersion; controls: boolean; previewing: boolean; autoPlay: boolean }) {
-  const { t } = useI18n(), [failed, setFailed] = useState(false), [loaded, setLoaded] = useState(false), [thumbFailed, setThumbFailed] = useState(false);
-  const image = useRef<HTMLImageElement>(null);
-  const video = useRef<HTMLVideoElement>(null);
-  const src = assetMediaUrl(asset.id, version.id);
-  const imageSrc = !controls && asset.modality === 'image' && !thumbFailed
-    ? assetImagePreviewUrl(asset.id, version, DEFAULT_GALLERY_THUMBNAIL_SPEC)
-    : src;
-  useEffect(() => { const element = video.current; return () => releaseMediaElement(element); }, [src, controls, failed]);
-  useLayoutEffect(() => { if (image.current?.complete && image.current.naturalWidth > 0) setLoaded(true); }, [imageSrc]);
-  // Transparent results sit on a checkerboard so their cut-out edges stay visible.
-  const transparent = asset.modality === 'image' && version.parameters?.background === 'transparent';
-  return <div className="om-asset-preview om-media-surface" data-kind={asset.modality} data-transparent={transparent || undefined}>
-    {failed ? <div className="om-empty"><RiErrorWarningLine size={24} /><span>{t('Preview unavailable')}</span>{controls && <Button size="sm" variant="ghost" className="om-button h-auto" onClick={e => { e.stopPropagation(); setFailed(false); }}>{t('Retry')}</Button>}</div>
-      : asset.modality === '3d' ? (controls ? <ModelAssetPreview src={src} title={asset.name} /> : <div className="om-asset-media-symbol"><RiFolderOpenLine size={40} /><span>GLB</span></div>)
-      : asset.modality === 'image' ? <>{!loaded && <Skeleton className="om-asset-poster-skeleton" />}<img ref={image} className={transparent ? 'motion-color-checkerboard' : undefined} src={imageSrc} alt={asset.name} width={version.width} height={version.height} loading={controls ? 'eager' : 'lazy'} decoding="async" onLoad={() => setLoaded(true)} onError={() => { if (imageSrc !== src) setThumbFailed(true); else setFailed(true); }} /></>
-      : controls ? asset.modality === 'video' ? <video ref={video} src={src} controls autoPlay={autoPlay} playsInline preload="metadata" onError={() => setFailed(true)} /> : <AssetAudioPreview src={src} autoPlay={autoPlay} onError={() => setFailed(true)} />
-      : <>{asset.modality === 'video' ? <><VideoFrameThumbnail src={src} fallbackLabel={t('Preview unavailable')} />{previewing && <AssetHoverVideo src={src} />}</> : <div className="om-asset-media-symbol"><RiMusic2Line size={40} /></div>}<MediaDurationBadge duration={version.duration} className="absolute top-2 right-2" /></>}
-  </div>;
-}
-const titleOverflowListeners = new Map<Element, () => void>();
-let sharedTitleObserver: ResizeObserver | null = null;
-let sharedTitleObserverCtor: typeof ResizeObserver | null = null;
-
-function observeTitleOverflow(element: Element, onMeasure: () => void) {
-  titleOverflowListeners.set(element, onMeasure);
-  if (typeof ResizeObserver !== 'undefined') {
-    if (!sharedTitleObserver || sharedTitleObserverCtor !== ResizeObserver) {
-      sharedTitleObserver?.disconnect();
-      sharedTitleObserverCtor = ResizeObserver;
-      sharedTitleObserver = new ResizeObserver(entries => {
-        if (!entries.length) {
-          for (const listener of titleOverflowListeners.values()) listener();
-          return;
-        }
-        for (const entry of entries) titleOverflowListeners.get(entry.target)?.();
-      });
-    }
-    sharedTitleObserver.observe(element);
-  }
-  return () => {
-    titleOverflowListeners.delete(element);
-    sharedTitleObserver?.unobserve(element);
-    if (!titleOverflowListeners.size) {
-      sharedTitleObserver?.disconnect();
-      sharedTitleObserver = null;
-      sharedTitleObserverCtor = null;
-    }
-  };
-}
-
-function AssetTitle({ name }: { name: string }) {
-  const ref = useRef<HTMLElement>(null), [overflow, setOverflow] = useState(false);
-  const measure = useCallback(() => {
-    const element = ref.current;
-    if (!element) return;
-    const next = element.scrollWidth > element.clientWidth;
-    setOverflow(prev => (prev === next ? prev : next));
-  }, []);
-  useEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    return observeTitleOverflow(element, measure);
-  }, [name, measure]);
-  return <Tooltip label={name} disabled={!overflow} wrap withinDialog><strong ref={ref} onPointerEnter={measure} onFocus={measure}>{name}</strong></Tooltip>;
-}
 /** The gallery and detail filmstrip share one loaded collection and filter state. */
 export function useAssetBrowser({ kind, revision = 0, active = true, lockedSource }: { kind: AssetKind; revision?: number; active?: boolean; lockedSource?: 'generated' | 'upload' }) {
   const [search, setSearch] = useState<{ query: string; submitSeq: number; submitBaseKey: string | null }>({
@@ -305,7 +227,54 @@ function UploadPickerFilters({ browser, imageOnly, setKind }: {
   return <UploadPickerFilterBar query={browser.query} setQuery={browser.setQuery} submitQuery={browser.submitQuery} sort={browser.sort} setSort={browser.setSort} kind={browser.kind} kinds={kinds} setKind={setKind} />;
 }
 
-export function AssetBrowserContent({ browser, onOpen, onOpenGame, onCreate, cardActions, selectable = false, onToggleSelect, viewMode = 'grid', onExitTrash, compact = false, minimalTiles = false, fixedColumns, selectedId, selectedIds, attachedIds, onLoadedAssets, toolbar, emptyContent, leadingTiles, hoverPreview = false }: BrowserActions & { browser: ReturnType<typeof useAssetBrowser>; cardActions?: AssetCardActions; selectable?: boolean; onToggleSelect?: (asset: LibraryAsset) => void; viewMode?: AssetLibraryViewMode; onExitTrash?: () => void; fixedColumns?: number; toolbar?: ReactNode; emptyContent?: ReactNode; leadingTiles?: ReactNode; hoverPreview?: boolean }) {
+export function AssetBrowserContent({
+  browser,
+  onOpen,
+  onOpenGame,
+  onCreate,
+  cardActions,
+  selectable = false,
+  onToggleSelect,
+  onQuickToggleSelect,
+  onToggleDaySelect,
+  cardSize = 'md',
+  groupByDate = false,
+  isTeamWorkspace = false,
+  currentUserId = null,
+  suppressEmptyWhenFiltered = false,
+  viewMode = 'grid',
+  onExitTrash,
+  compact = false,
+  minimalTiles = false,
+  fixedColumns,
+  selectedId,
+  selectedIds,
+  attachedIds,
+  onLoadedAssets,
+  toolbar,
+  emptyContent,
+  leadingTiles,
+  hoverPreview = false,
+}: BrowserActions & {
+  browser: ReturnType<typeof useAssetBrowser>;
+  cardActions?: AssetCardActions;
+  selectable?: boolean;
+  onToggleSelect?: (asset: LibraryAsset) => void;
+  onQuickToggleSelect?: (asset: LibraryAsset) => void;
+  onToggleDaySelect?: (assetIds: string[], selected: boolean) => void;
+  cardSize?: AssetCardSize;
+  groupByDate?: boolean;
+  isTeamWorkspace?: boolean;
+  currentUserId?: string | null;
+  suppressEmptyWhenFiltered?: boolean;
+  viewMode?: AssetLibraryViewMode;
+  onExitTrash?: () => void;
+  fixedColumns?: number;
+  toolbar?: ReactNode;
+  emptyContent?: ReactNode;
+  leadingTiles?: ReactNode;
+  hoverPreview?: boolean;
+}) {
   const { t } = useI18n();
   const { kind, query, setQuery, source, setSource, sort, setSort, data, stale, loading, error, page, setPage, retry } = browser;
   const sourceOptions = useAssetSourceOptions();
@@ -341,19 +310,31 @@ export function AssetBrowserContent({ browser, onOpen, onOpenGame, onCreate, car
   const assetList = data?.assets ?? [];
   const totalItems = leadingList.length + assetList.length;
   const isListView = viewMode === 'list' && !compact && !minimalTiles;
-  const shouldVirtualize = Boolean(!isListView && (data || leadingList.length > 0) && totalItems > DEFAULT_VIRTUALIZE_THRESHOLD);
+  const isDateGrouped = groupByDate && !isListView && !compact && !minimalTiles;
+  const shouldVirtualize = Boolean(!isListView && !isDateGrouped && (data || leadingList.length > 0) && totalItems > DEFAULT_VIRTUALIZE_THRESHOLD);
   // The virtual rows reuse the static grid's column recipe, so the list keeps one density
   // whether it renders above or below the virtualization threshold.
   const virtualMetrics = useVirtualContainerMetrics(shouldVirtualize || fixedColumns !== undefined, { contextSelectors: ASSET_GRID_CONTEXT_SELECTORS });
   const assetsMain = virtualMetrics.containerContext['.om-assets-main'];
   const workspace = virtualMetrics.containerContext['.om-assets-host'];
   const workspaceWidth = workspace?.matched ? workspace.width : 0;
-  const gridLayout = resolveAssetGridLayout({
+  const baseGridLayout = resolveAssetGridLayout({
     galleryWidth: virtualMetrics.containerWidth,
     workspaceWidth,
     inAssetsMain: Boolean(assetsMain?.matched),
     compact,
   });
+  const gridLayout = useMemo(() => {
+    if (compact || baseGridLayout.minColumnWidth === 0 || cardSize === 'md') return baseGridLayout;
+    const minColumnWidth = cardSize === 'sm' ? 156 : 272;
+    const gap = cardSize === 'sm' ? 14 : baseGridLayout.gap;
+    return {
+      columns: computeGridColumns(virtualMetrics.containerWidth, minColumnWidth, gap),
+      template: `repeat(auto-fill, minmax(min(${minColumnWidth}px, 100%), 1fr))`,
+      gap,
+      minColumnWidth,
+    };
+  }, [baseGridLayout, cardSize, compact, virtualMetrics.containerWidth]);
   const measuredWidth = virtualMetrics.containerWidth;
   const pickerColumns = fixedColumns && measuredWidth > 0 && measuredWidth < 400 ? 2 : fixedColumns;
   const columns = pickerColumns ?? gridLayout.columns;
@@ -406,15 +387,17 @@ export function AssetBrowserContent({ browser, onOpen, onOpenGame, onCreate, car
     const isSelected = selectedId === asset.id || Boolean(selectedIds?.has(asset.id));
     const isTrashed = Boolean(asset.trashedAt) || kind === 'trash';
     const showCardMenu = !compact && !minimalTiles && !selectable && hasVisibleAssetCardActions(cardActions, isTrashed);
-    return <div key={asset.id} className="om-asset-tile om-card" data-attached={isAttached || undefined} data-minimal={minimalTiles || undefined} data-has-menu={showCardMenu || undefined} data-selectable={selectable ? 'true' : undefined} data-selected={selectable && isSelected ? 'true' : undefined}><Button variant="plain" className="om-nav-item om-asset-open" onClick={() => (selectable && onToggleSelect ? onToggleSelect(asset) : onOpen(asset))} title={minimalTiles ? asset.name : undefined} aria-label={asset.name} aria-current={selectedId === asset.id ? 'true' : undefined} aria-pressed={selectedIds ? selectedIds.has(asset.id) : undefined}
+    const showQuickDownload = !compact && !minimalTiles && !selectable && !isTrashed && Boolean(cardActions?.onDownload);
+    const showHoverCheck = !compact && !minimalTiles && Boolean(onQuickToggleSelect || selectable);
+    return <div key={asset.id} className="om-asset-tile om-card" data-attached={isAttached || undefined} data-minimal={minimalTiles || undefined} data-has-menu={showCardMenu || undefined} data-selectable={selectable ? 'true' : undefined} data-selected={isSelected && (selectable || Boolean(onQuickToggleSelect)) ? 'true' : undefined}><Button variant="plain" className="om-nav-item om-asset-open" onClick={() => (selectable && onToggleSelect ? onToggleSelect(asset) : onOpen(asset))} title={minimalTiles ? asset.name : undefined} aria-label={asset.name} aria-current={selectedId === asset.id ? 'true' : undefined} aria-pressed={selectedIds ? selectedIds.has(asset.id) : undefined}
     onPointerEnter={event => { if (event.pointerType !== 'touch') preview(asset); }} onPointerLeave={() => setPreviewId(undefined)} onPointerCancel={() => setPreviewId(undefined)}
     onFocus={event => { if (event.currentTarget.matches(':focus-visible')) preview(asset); }} onBlur={() => setPreviewId(undefined)}>
-    <AssetPreview asset={asset} previewing={canPreview && previewId === asset.id} />
-    {selectable && (
-      <span className="om-asset-select-check" data-checked={isSelected || undefined} aria-hidden="true">
-        {isSelected && <RiCheckLine size={13} />}
-      </span>
-    )}
+    <div className="om-asset-preview-wrap">
+      <AssetPreview asset={asset} previewing={canPreview && previewId === asset.id} />
+      {!compact && !minimalTiles && isTeamWorkspace && !isTrashed && (
+        <ProjectCoverVisibilityBadge visibility={asset.visibility} isTeamWorkspace={isTeamWorkspace} />
+      )}
+    </div>
     {minimalTiles ? (
       <>
         <span className="om-sr-only">{asset.name}</span>
@@ -436,7 +419,24 @@ export function AssetBrowserContent({ browser, onOpen, onOpenGame, onCreate, car
         )}
       </span>
     )}
-  </Button>{game && !selectable && <Tooltip label={t('Open {title} in Game Studio', { title: game.title })}><Button size="sm" variant="plain" className="om-asset-game-link" aria-label={t('Open {title} in Game Studio', { title: game.title })} onClick={() => onOpenGame?.(game)}><RiExternalLinkLine size={14} /></Button></Tooltip>}{showCardMenu && cardActions && <AssetCardActionMenu asset={asset} isTrashed={isTrashed} cardActions={cardActions} triggerClassName="om-asset-card-menu-btn" />}</div>;
+  </Button>{!compact && !minimalTiles && (
+    <AssetCardHoverOverlay
+      asset={asset}
+      game={game}
+      isTrashed={isTrashed}
+      isTeamWorkspace={isTeamWorkspace}
+      currentUserId={currentUserId}
+      selectable={selectable}
+      isSelected={isSelected}
+      showHoverCheck={showHoverCheck}
+      showQuickDownload={showQuickDownload}
+      showCardMenu={showCardMenu}
+      cardActions={cardActions}
+      onToggleSelect={onToggleSelect}
+      onQuickToggleSelect={onQuickToggleSelect}
+      onOpenGame={onOpenGame}
+    />
+  )}</div>;
   };
 
   return <section data-compact={compact} aria-label={t('Asset library')}>
@@ -490,35 +490,19 @@ export function AssetBrowserContent({ browser, onOpen, onOpenGame, onCreate, car
     </div>}
     <div className="om-asset-results" aria-busy={loading} inert={stale && !error}>
       {browser.authRequired ? <AssetsGuestEmptyState /> : error && !leadingTiles ? <div className="om-empty"><RiErrorWarningLine size={32} /><p>{t('Could not load assets')}</p><Button size="sm" variant="secondary" onClick={retry}>{t('Retry')}</Button></div>
-        : !data && !leadingTiles ? <>
-          {!compact && <Skeleton className="om-asset-count-skeleton" />}
-          <div ref={virtualMetrics.containerRef} className="om-asset-grid" style={{ gridTemplateColumns: fixedGridTemplate }}>
-            {Array.from({ length: 6 }, (_, i) => (
-              <div key={i} className="om-asset-tile om-card om-asset-skeleton-tile" aria-hidden="true">
-                <div className="om-asset-open">
-                  <div className="om-asset-preview om-media-surface">
-                    <Skeleton className="om-asset-poster-skeleton om-asset-loading-card" />
-                  </div>
-                  {!minimalTiles && (
-                    <span className="om-asset-tile-caption">
-                      <Skeleton className="om-asset-skeleton-line" style={{ width: `${64 + (i % 3) * 10}%` }} />
-                      {!compact && <Skeleton className="om-asset-skeleton-subline" style={{ width: `${42 + (i % 2) * 12}%` }} />}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-        : !data?.assets.length && !leadingTiles && emptyContent && !query && source === 'all' ? emptyContent
-        : !data?.assets.length && !leadingTiles && onCreate && !query && source === 'all' && kind !== 'trash' ? <div className="om-asset-welcome"><span className="om-creation-kicker">{t('YOUR NEXT CREATION STARTS HERE')}</span><h2 className="om-title">{t('One idea. Endless possibilities.')}</h2><p className="om-muted">{t('Upload your own media or create an image, video or audio asset.')}</p><div className="om-asset-starters">{creationKinds.filter(k => kind === 'all' || kind === k.id).map(item => <Button variant="plain" className="om-creation-suggestion om-asset-starter" key={item.id} onClick={() => onCreate(item.id)}><CreationEmblem kind={item.id} /><strong>{t(item.title)}</strong><span className="om-muted">{t(item.hint)}</span><span className="om-asset-starter-action">{t(item.action)}<RiArrowRightLine size={16} /></span></Button>)}</div></div>
-        : !data?.assets.length && !leadingTiles ? <div className="om-empty om-asset-empty">{kind === 'trash' ? <RiDeleteBinLine size={40} /> : <RiImageLine size={40} />}<h2 className="om-subtitle">{t(query || source !== 'all' ? 'No matching assets' : kind === 'trash' ? 'Trash is empty' : 'Your next idea starts here')}</h2><p className="om-muted">{t(kind === 'trash' ? 'Assets moved to trash can be restored.' : 'Upload your own media or create an image, video or audio asset.')}</p>{kind === 'trash' && onExitTrash && <Button size="sm" variant="secondary" onClick={onExitTrash}><RiArrowLeftLine size={15} />{t('Back to assets')}</Button>}</div>
+        : !data && !leadingTiles ? <AssetGallerySkeletonGrid containerRef={virtualMetrics.containerRef} compact={compact} minimalTiles={minimalTiles} fixedGridTemplate={fixedGridTemplate} />
+        : !assetList.length && !leadingTiles && suppressEmptyWhenFiltered ? null
+        : !assetList.length && !leadingTiles && emptyContent && !query && source === 'all' ? emptyContent
+        : !assetList.length && !leadingTiles && onCreate && !query && source === 'all' && kind !== 'trash' ? <div className="om-asset-welcome"><span className="om-creation-kicker">{t('YOUR NEXT CREATION STARTS HERE')}</span><h2 className="om-title">{t('One idea. Endless possibilities.')}</h2><p className="om-muted">{t('Upload your own media or create an image, video or audio asset.')}</p><div className="om-asset-starters">{creationKinds.filter(k => kind === 'all' || kind === k.id).map(item => <Button variant="plain" className="om-creation-suggestion om-asset-starter" key={item.id} onClick={() => onCreate(item.id)}><CreationEmblem kind={item.id} /><strong>{t(item.title)}</strong><span className="om-muted">{t(item.hint)}</span><span className="om-asset-starter-action">{t(item.action)}<RiArrowRightLine size={16} /></span></Button>)}</div></div>
+        : !assetList.length && !leadingTiles ? <div className="om-empty om-asset-empty">{kind === 'trash' ? <RiDeleteBinLine size={40} /> : <RiImageLine size={40} />}<h2 className="om-subtitle">{t(query || source !== 'all' ? 'No matching assets' : kind === 'trash' ? 'Trash is empty' : 'Your next idea starts here')}</h2><p className="om-muted">{t(kind === 'trash' ? 'Assets moved to trash can be restored.' : 'Upload your own media or create an image, video or audio asset.')}</p>{kind === 'trash' && onExitTrash && <Button size="sm" variant="secondary" onClick={onExitTrash}><RiArrowLeftLine size={15} />{t('Back to assets')}</Button>}</div>
         : <>{data && data.total > 0 && <p className="om-muted">{t('{count} assets', { count: data.total })}</p>}{isListView ? (
           <AssetListView
             assetList={assetList}
             leadingTiles={leadingTiles}
             kind={kind}
             selectable={selectable}
+            isTeamWorkspace={isTeamWorkspace}
+            currentUserId={currentUserId}
             selectedId={selectedId}
             selectedIds={selectedIds}
             cardActions={cardActions}
@@ -526,6 +510,18 @@ export function AssetBrowserContent({ browser, onOpen, onOpenGame, onCreate, car
             onToggleSelect={onToggleSelect}
             renderPreview={asset => <AssetPreview asset={asset} previewing={false} />}
             renderTitle={name => <AssetTitle name={name} />}
+          />
+        ) : isDateGrouped ? (
+          <AssetDateGroups
+            containerRef={virtualMetrics.containerRef}
+            assetList={assetList}
+            leadingTiles={leadingTiles}
+            hasLeadingTiles={leadingList.length > 0}
+            cardSize={cardSize}
+            fixedGridTemplate={fixedGridTemplate}
+            selectedIds={selectedIds}
+            onToggleDaySelect={onToggleDaySelect}
+            renderAssetTile={renderAssetTile}
           />
         ) : virtualRows.virtualized ? (
           <div
@@ -566,7 +562,7 @@ export function AssetBrowserContent({ browser, onOpen, onOpenGame, onCreate, car
             })}
           </div>
         ) : (
-          <div ref={virtualMetrics.containerRef} className="om-asset-grid" style={{ gridTemplateColumns: fixedGridTemplate }}>
+          <div ref={virtualMetrics.containerRef} className="om-asset-grid" data-card-size={cardSize} style={{ gridTemplateColumns: fixedGridTemplate }}>
             {!virtualRows.pending && <>{leadingTiles}{assetList.map(renderAssetTile)}</>}
           </div>
         )}{data && (page > 0 || data.nextOffset !== null) && <div className="om-asset-pagination"><Button size="sm" variant="ghost" className="om-button h-auto" disabled={!page || loading} onClick={() => setPage(v => v - 1)}>{t('Previous')}</Button><span className="om-muted">{page + 1}</span><Button size="sm" variant="ghost" className="om-button h-auto" disabled={data.nextOffset === null || loading} onClick={() => setPage(v => v + 1)}>{t('Next')}</Button></div>}</>}

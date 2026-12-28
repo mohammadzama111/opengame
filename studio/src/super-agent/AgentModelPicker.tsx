@@ -331,7 +331,7 @@ export function AgentModelPicker({
   const footerPlan = previews[0]?.minPlan;
   const mixedPlans = !onGuestPick && previews.some(model => model.minPlan !== footerPlan);
   const showYearEnd = campaign && !locked.length && !query && runtimeOnline && activeRailChoice?.ready;
-  const markMixedPlanCheckoutReturn = useCheckoutReturnRefresh('creative_studio', 'header_pricing', { studioId, modality: 'all' }, { enabled: mixedPlans && !isUltra && !isTeamNonOwner && !cloudWeb });
+  const markMixedPlanCheckoutReturn = useCheckoutReturnRefresh('creative_studio', 'model_picker_upgrade', { studioId, modality: 'all' }, { enabled: mixedPlans && !isUltra && !isTeamNonOwner && !cloudWeb });
   const canBookmarkCurrent = Boolean(!query && currentEngineChoice?.ready && selectedModelMeta);
 
   // Favorites / Cross-agent model entries when viewing Favorites tab
@@ -892,17 +892,17 @@ export function AgentModelPicker({
         {!isUltra && !isTeamNonOwner && mixedPlans && (() => {
           const yearEndSource = productCampaignSource('header_pricing');
           const pricingHref = (persistAuthContext = false) => pickerPricingHref({
-            locale, source: yearEndSource, entryId: campaignEntryId, studioId, account, cloudWeb, persistAuthContext,
+            locale, source: yearEndSource, hookId: 'model_picker_upgrade', entryId: campaignEntryId, studioId, account, cloudWeb, persistAuthContext,
           });
           const openPricingBar = (event: MouseEvent<HTMLAnchorElement>) => {
             const clickedId = campaignEntryId;
             trackGate(clickedId);
             event.currentTarget.href = pricingHref(cloudWeb);
             // Cloud Web has no local account refresh: the hosted checkout return is followed through markExternalCheckoutPending.
-            if (cloudWeb) markExternalCheckoutPending('header_pricing', clickedId, { studioId });
+            if (cloudWeb) markExternalCheckoutPending('model_picker_upgrade', clickedId, { studioId });
             else markMixedPlanCheckoutReturn(clickedId);
             // Cloud Web opens Pricing in a new tab from the link itself.
-            if (!cloudWeb) routeUpgradeClick(event, yearEndSource, clickedId, { context: { studioId, modality: 'all' } });
+            if (!cloudWeb) routeUpgradeClick(event, yearEndSource, clickedId, { context: { hookId: 'model_picker_upgrade', studioId, modality: 'all' } });
             onOpenChange(false);
             window.setTimeout(() => setCampaignEntryId(newCampaignEntryId()), 0);
           };

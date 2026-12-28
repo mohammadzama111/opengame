@@ -27,6 +27,7 @@ export type PendingTvCanvasFocus = {
 };
 
 type TvCanvasArtifactViewProps = {
+  active?: boolean;
   url: string;
   title: string;
   reloadKey: number;
@@ -39,6 +40,7 @@ type TvCanvasArtifactViewProps = {
 };
 
 export function TvCanvasArtifactView({
+  active = true,
   url,
   title,
   reloadKey,
@@ -196,8 +198,8 @@ export function TvCanvasArtifactView({
   }, [isInteractiveTarget, parsedStudioTarget, interactiveStableKey, interactiveRevisionToken, artifact?.revision]);
 
   useEffect(
-    () => bindTvHostSync(() => frameRef.current, locale, effectiveWorkspaceId, effectiveWriteAccess),
-    [url, iframeSrc, locale, effectiveWorkspaceId, effectiveWriteAccess, reloadKey],
+    () => bindTvHostSync(() => frameRef.current, locale, effectiveWorkspaceId, effectiveWriteAccess, { visible: active }),
+    [active, url, iframeSrc, locale, effectiveWorkspaceId, effectiveWriteAccess, reloadKey],
   );
 
   // Handle auth renewal, node-to-composer attachment, and AI Chat focus requests from the embedded canvas.

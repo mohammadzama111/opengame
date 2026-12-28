@@ -253,6 +253,48 @@ export async function applyWorkspaceBlobRefDeltas(
   }
 }
 
+/**
+ * Registers already-uploaded S3 CAS blobs at `ref_count = 0` (`zero_ref_since = now()`) when no
+ * `workspace_blobs` row exists yet, so standard CAS GC reclaims unreachable objects after a failed
+ * or cancelled commit without disturbing any existing live reference (`ON CONFLICT DO NOTHING`).
+ */
+export async function registerUnreferencedWorkspaceBlobs(
+  db: DbExecutor,
+  workspaceId: string,
+  blobs: readonly Pick<BlobRefDelta, 'sha256' | 'sizeBytes' | 'mimeType' | 's3Key' | 'metadata'>[],
+): Promise<void> {
+  assertWorkspaceId(workspaceId);
+  if (blobs.length === 0) return;
+  const deduped = new Map<string, Pick<BlobRefDelta, 'sha256' | 'sizeBytes' | 'mimeType' | 's3Key' | 'metadata'>>();
+  for (const item of blobs) {
+    if (!isSha256Hex(item.sha256)) continue;
+    if (item.sizeBytes === undefined || !Number.isSafeInteger(item.sizeBytes) || item.sizeBytes < 0) continue;
+    if (!deduped.has(item.sha256)) deduped.set(item.sha256, item);
+  }
+  const ordered = [...deduped.values()].sort((a, b) => (a.sha256 < b.sha256 ? -1 : a.sha256 > b.sha256 ? 1 : 0));
+  if (ordered.length === 0) return;
+  const now = new Date();
+  for (let i = 0; i < ordered.length; i += MAX_BLOB_REF_BATCH) {
+    const batch = ordered.slice(i, i + MAX_BLOB_REF_BATCH).map((item) =>
+      asInsert(workspaceBlobs, {
+        workspaceId,
+        sha256: item.sha256,
+        sizeBytes: item.sizeBytes!,
+        mimeType: item.mimeType ?? 'application/octet-stream',
+        s3Key: item.s3Key ?? `workspaces/${workspaceId}/blobs/${item.sha256}`,
+        metadata: item.metadata ?? null,
+        refCount: 0,
+        zeroRefSince: now,
+        gcState: 'active',
+      }),
+    );
+    await db
+      .insert(workspaceBlobs)
+      .values(batch)
+      .onConflictDoNothing({ target: [workspaceBlobs.workspaceId, workspaceBlobs.sha256] });
+  }
+}
+
 export async function updateWorkspaceBlobMetadata(
   tx: DbExecutor,
   workspaceId: string,

@@ -242,6 +242,19 @@ export function MediaStep(props: StepProps) {
     return { ...defaults, ...paramOverrides };
   }, [briefAspect, briefDuration, musicDuration, paramFields, paramOverrides, modality]);
 
+  const hasVisibleLockedResolution = Boolean(
+    resolutionMenuOpen
+      && paramFields.some(field =>
+        field.kind === 'choice'
+        && isResolutionParameterField(field)
+        && (field.choices ?? []).some(ch => tierGate.isLockedResolution(selectedModel, String(ch.value))),
+      ),
+  );
+  const { notifyLockedResolutionViewed } = tierGate;
+  useEffect(() => {
+    if (hasVisibleLockedResolution) notifyLockedResolutionViewed();
+  }, [hasVisibleLockedResolution, notifyLockedResolutionViewed]);
+
   // Generation / upload / workspace picker state
   const [providerUnavailable, setProviderUnavailable] = useState(false);
   const [generating, setGenerating] = useState(false);

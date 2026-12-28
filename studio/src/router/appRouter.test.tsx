@@ -28,7 +28,10 @@ import {
   workspaceHistoryIndex,
   writeWorkspaceHistory,
 } from '../utils/workspaceHistory';
-import { I18nProvider, ensureLocaleLoaded } from '../i18n/I18n';
+import { I18nProvider, ensureLocaleLoaded, useI18n } from '../i18n/I18n';
+import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
+import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -45,14 +48,18 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  setCloudFeatureOverridesForTest(null);
+  setCachedCloudDisklessMode(null);
+  document.head.querySelectorAll('meta[name="od-public-base"]').forEach(node => node.remove());
+  resetPublicBaseCache();
   vi.restoreAllMocks();
   history.replaceState(null, '', '/');
 });
 
 describe('createAppRouter semantic route handles', () => {
   const cases: readonly [string, WorkspaceRouteId, boolean, boolean][] = [
-    ['/explore', 'explore', true, true],
-    ['/explore/product-films', 'explore', true, true],
+    ['/explore', 'explore', false, true],
+    ['/explore/product-films', 'explore', false, true],
     ['/create/text-to-image', 'studio', false, true],
     ['/motion', 'motion', false, true],
     ['/short-drama', 'short-drama', false, true],
@@ -69,8 +76,8 @@ describe('createAppRouter semantic route handles', () => {
     ['/studios/game/text-to-video', 'studio', false, true],
     ['/studios/game/image-to-video', 'studio', false, true],
     ['/game/app', 'game', false, true],
-    ['/studios/game/app/explore', 'explore', true, true],
-    ['/studios/game/explore', 'explore', true, true],
+    ['/studios/game/app/explore', 'explore', false, true],
+    ['/studios/game/explore', 'explore', false, true],
     ['/game/app/editor/book-1', 'editor', true, false],
     ['/studios/game/editor/book-1', 'editor', true, false],
     ['/game/play/lantern', 'game', false, true],
@@ -100,9 +107,15 @@ describe('createAppRouter semantic route handles', () => {
     ['/settings/providers', 'settings', false, true],
     ['/mcp-setup', 'mcp', false, true],
     ['/mcp-setup/claude', 'mcp', false, true],
-    ['/pricing', 'explore', true, true],
-    ['/en/pricing', 'explore', true, true],
+    ['/pricing', 'explore', false, true],
+    ['/en/pricing', 'explore', false, true],
+    ['/zh-cn/pricing', 'explore', false, true],
+    ['/pt-br/pricing', 'explore', false, true],
+    ['/Pricing', 'not-found', false, true],
+    ['/JA/pricing', 'not-found', false, true],
     ['/en/studios/agent', 'agent', true, true],
+    ['/zh-cn/studios/game', 'agent', true, true],
+    ['/JA/studios/game', 'not-found', false, true],
     ['/templates', 'templates', false, true],
     ['/editor', 'editor', true, false],
     ['/editor/proj-123', 'editor', true, false],
@@ -142,6 +155,9 @@ describe('createAppRouter semantic route handles', () => {
     expect(isPricingRedirectPath('/pricing')).toBe(true);
     expect(isPricingRedirectPath('/pricing/')).toBe(true);
     expect(isPricingRedirectPath('/zh/pricing')).toBe(true);
+    expect(isPricingRedirectPath('/ja/pricing')).toBe(true);
+    expect(isPricingRedirectPath('/pt-br/pricing')).toBe(true);
+    expect(isPricingRedirectPath('/pt-BR/pricing')).toBe(true);
     expect(isPricingRedirectPath('/en/pricing')).toBe(true);
     expect(isPricingRedirectPath('/unknown/pricing')).toBe(false);
     expect(isPricingRedirectPath('/studios/agent')).toBe(false);
@@ -149,8 +165,253 @@ describe('createAppRouter semantic route handles', () => {
     expect(isLocalizedStudioRedirectPath('/en/studios/agent')).toBe(true);
     expect(isLocalizedStudioRedirectPath('/zh/studios/tv')).toBe(true);
     expect(isLocalizedStudioRedirectPath('/ja/studios/game')).toBe(true);
+    expect(isLocalizedStudioRedirectPath('/pt-br/studios/tv')).toBe(true);
     expect(isLocalizedStudioRedirectPath('/studios/agent')).toBe(false);
     expect(isLocalizedStudioRedirectPath('/xx/studios/agent')).toBe(false);
+  });
+
+  it('redirects localized studio routes in place and updates locale, including merged-site paths', async () => {
+    await ensureLocaleLoaded('ja');
+    await ensureLocaleLoaded('zh-CN');
+    let observedHref = '';
+    let observedLocale = '';
+    function Probe() {
+      const loc = useLocation();
+      const { locale } = useI18n();
+      observedHref = `${loc.pathname}${loc.search}${loc.hash}`;
+      observedLocale = locale;
+      return null;
+    }
+
+    await act(async () =>
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/ja/studios/game?tab=1#top']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/studios/game?tab=1#top');
+    expect(observedLocale).toBe('ja');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    // /en/studios/agent normalizes to canonical /agent (and preserves nested chat path)
+    await act(async () =>
+      root.render(
+        <I18nProvider key="agent-direct" initialLocale="ja">
+          <StudioRouterProvider memory initialEntries={['/en/studios/agent/chat-1?a=1#h']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/agent/chat-1?a=1#h');
+    expect(observedLocale).toBe('en');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    // Lowercase zh-cn prefix resolves identically to zh-CN
+    await act(async () =>
+      root.render(
+        <I18nProvider key="zh-cn-direct" initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/zh-cn/studios/game']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/studios/game');
+    expect(observedLocale).toBe('zh-CN');
+
+    // Unknown localized studio redirects directly to /404 without mutating locale
+    await act(async () =>
+      root.render(
+        <I18nProvider key="unknown-studio" initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/ja/studios/unknown-foo']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/404');
+    expect(observedLocale).toBe('en');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio',
+        authPrefix: '/studio',
+        assetPrefix: '/studio',
+      }),
+    );
+    resetPublicBaseCache();
+
+    await act(async () =>
+      root.render(
+        <I18nProvider key="merged" initialLocale="en">
+          <StudioRouterProvider memory initialEntries={['/ja/studios/tv/projects/p1/canvas/c1?mode=edit#sec']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/tv/projects/p1/canvas/c1?mode=edit#sec');
+    expect(workspaceHistoryIndex()).toBe(0);
+
+    await act(async () =>
+      root.render(
+        <I18nProvider key="merged-agent" initialLocale="ja">
+          <StudioRouterProvider memory initialEntries={['/en/studios/agent']}>
+            <Probe />
+          </StudioRouterProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/agent');
+    expect(observedLocale).toBe('en');
+    expect(workspaceHistoryIndex()).toBe(0);
+  });
+
+  it('rewrites PricingRedirectRoute hosted upgrade handoff through publicUrl on the merged host', async () => {
+    const replaceSpy = vi.fn();
+    vi.stubGlobal('location', Object.assign(new URL('/studio/pricing', location.origin), { replace: replaceSpy }));
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio/_api/site',
+        authPrefix: '/studio/_api/game',
+        assetPrefix: '/studio-assets/game/b1',
+      }),
+    );
+    resetPublicBaseCache();
+    setCachedCloudDisklessMode(true);
+    try {
+      await act(async () =>
+        root.render(
+          <I18nProvider initialLocale="en">
+            <StudioRouterProvider memory initialEntries={['/ja/pricing']}>
+              <div>Shell</div>
+            </StudioRouterProvider>
+          </I18nProvider>,
+        ),
+      );
+      expect(replaceSpy).toHaveBeenCalledTimes(1);
+      const destination = new URL(replaceSpy.mock.calls[0][0], location.origin);
+      expect(destination.pathname).toBe('/studio/_api/game/auth/upgrade-handoff');
+      expect(destination.searchParams.get('targetPath')).toBe('/ja/pricing');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('matches merged-site /tv and /tv/* routes with tv keepAlive handles', async () => {
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio',
+        authPrefix: '/studio',
+        assetPrefix: '/studio',
+      }),
+    );
+    resetPublicBaseCache();
+
+    for (const pathname of ['/tv', '/tv/', '/tv/projects/p1/canvas/c1']) {
+      let leafHandle: AppRouteHandle | undefined;
+      function Inspector() {
+        const matches = useMatches();
+        leafHandle = matches.at(-1)?.handle as AppRouteHandle | undefined;
+        return null;
+      }
+      const router = createAppRouter(<Inspector />, { memory: true, initialEntries: [pathname] });
+      try {
+        await act(async () => root.render(<RouterProvider router={router} />));
+        expect(leafHandle, pathname).toMatchObject({ id: 'tv', keepAlive: true, standalone: true });
+      } finally {
+        router.dispose();
+      }
+    }
+  });
+
+  it('redirects /short-drama to /studios/tv (or /tv/ on merged site) only when opentvCloud is enabled', async () => {
+    let observedHref = '';
+    let observedState: unknown = null;
+    function Probe() {
+      const loc = useLocation();
+      observedHref = `${loc.pathname}${loc.search}${loc.hash}`;
+      observedState = loc.state;
+      return null;
+    }
+
+    // opentvCloud disabled in cloud mode: stay on /short-drama and resolve legacy ?page=short-drama to /short-drama
+    setCachedCloudDisklessMode(true);
+    setCloudFeatureOverridesForTest({ opentvCloud: false });
+    expect(resolveLegacyQueryRedirect('/', '?page=short-drama&from=legacy#h')).toBe('/short-drama?from=legacy#h');
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider memory initialEntries={['/short-drama?from=nav#s1']}>
+          <Probe />
+        </StudioRouterProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/short-drama?from=nav#s1');
+
+    // opentvCloud enabled: replace-navigate to /studios/tv preserving search, hash, and state without mounting shell on /short-drama
+    setCloudFeatureOverridesForTest({ opentvCloud: true });
+    expect(resolveLegacyQueryRedirect('/', '?page=short-drama&from=legacy#h')).toBe('/studios/tv?from=legacy#h');
+    const seenShellPaths: string[] = [];
+    function ShellProbe() {
+      const loc = useLocation();
+      seenShellPaths.push(loc.pathname);
+      observedHref = `${loc.pathname}${loc.search}${loc.hash}`;
+      observedState = loc.state;
+      return null;
+    }
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider key="enabled" memory initialEntries={['/explore']}>
+          <ShellProbe />
+        </StudioRouterProvider>,
+      ),
+    );
+    await act(async () => {
+      await navigateWorkspaceHistory('/short-drama?from=nav&x=1#s1', false, {
+        page: { href: `${location.origin}/explore`, index: 0 },
+        settings: null,
+      });
+    });
+    expect(observedHref).toBe('/studios/tv?from=nav&x=1#s1');
+    expect(seenShellPaths).not.toContain('/short-drama');
+    expect(workspaceHistoryIndex()).toBe(1);
+    expect(readLocationWorkspaceSource(observedState)?.href).toBe(`${location.origin}/explore`);
+
+    // opentvCloud enabled with merged-site basename: replace-navigate to /tv/
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      renderPublicBaseMeta({
+        origin: location.origin,
+        pagePrefix: '/studio',
+        apiPrefix: '/studio',
+        authPrefix: '/studio',
+        assetPrefix: '/studio',
+      }),
+    );
+    resetPublicBaseCache();
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider key="merged-enabled" memory initialEntries={['/short-drama?from=merged#h']}>
+          <Probe />
+        </StudioRouterProvider>,
+      ),
+    );
+    expect(observedHref).toBe('/tv/?from=merged#h');
+    expect(workspaceHistoryIndex()).toBe(0);
   });
 });
 
@@ -196,31 +457,34 @@ describe('KeepAliveSlot and useKeepAliveVisited', () => {
     const exploreInput = container.querySelector<HTMLInputElement>('[aria-label="Explore filter"]')!;
     exploreInput.value = 'kept-explore';
 
-    // Visit Settings (non-KeepAlive) — Explore stays mounted but hidden + inert.
+    // Visit Settings (non-KeepAlive) — Explore also unmounts when leaving /explore.
     await act(async () => setActive('settings'));
-    expect(exploreSlot.hidden).toBe(true);
-    expect(exploreSlot.getAttribute('aria-hidden')).toBe('true');
-    expect(exploreSlot.inert).toBe(true);
+    expect(container.querySelector('.slot-explore')).toBeNull();
     const settingsInput = container.querySelector<HTMLInputElement>('[aria-label="Settings input"]')!;
     settingsInput.value = 'ephemeral';
 
-    // Switch to Assets — Settings must unmount, Explore stays preserved.
+    // Switch to Assets (KeepAlive) — Settings unmounts; Assets mounts active.
     await act(async () => setActive('assets'));
     expect(container.querySelector('.slot-settings')).toBeNull();
-    expect(container.querySelector('[aria-label="Explore filter"]')).toBe(exploreInput);
-    expect(exploreInput.value).toBe('kept-explore');
     const assetsSlot = container.querySelector<HTMLElement>('.slot-assets')!;
     expect(assetsSlot.hidden).toBe(false);
+    const assetsInput = container.querySelector<HTMLInputElement>('[aria-label="Assets filter"]')!;
+    assetsInput.value = 'kept-assets';
 
-    // Return to Settings — fresh input mounted (non-KeepAlive).
+    // Return to Settings — Assets stays mounted hidden + inert while Settings mounts fresh.
     await act(async () => setActive('settings'));
     expect(assetsSlot.hidden).toBe(true);
+    expect(assetsSlot.getAttribute('aria-hidden')).toBe('true');
+    expect(assetsSlot.inert).toBe(true);
+    expect(container.querySelector('[aria-label="Assets filter"]')).toBe(assetsInput);
+    expect(assetsInput.value).toBe('kept-assets');
     expect(container.querySelector<HTMLInputElement>('[aria-label="Settings input"]')?.value).toBe('initial');
   });
 
-  it('suspends effects via React Activity on explore while keeping agent and assets effects alive when hidden', async () => {
+  it('suspends effects via React Activity when suspendWhenHidden is enabled while keeping agent and assets effects alive when hidden', async () => {
     const events: string[] = [];
     let setActive!: (id: WorkspaceRouteId) => void;
+    let setExploreOverlayOpen!: (open: boolean) => void;
     let bumpExploreCounter!: () => void;
 
     function TrackedChild({ id, onExpose }: { id: string; onExpose?: (inc: () => void) => void }) {
@@ -237,11 +501,20 @@ describe('KeepAliveSlot and useKeepAliveVisited', () => {
 
     function Harness() {
       const [activeId, setActiveId] = useState<WorkspaceRouteId>('explore');
+      const [overlayOpen, setOverlayOpen] = useState(false);
       setActive = setActiveId;
+      setExploreOverlayOpen = setOverlayOpen;
       const visited = useKeepAliveVisited(activeId);
       return (
         <>
-          <KeepAliveSlot routeId="explore" active={activeId === 'explore'} visited={visited} className="slot-explore">
+          <KeepAliveSlot
+            routeId="explore"
+            active={activeId === 'explore' && !overlayOpen}
+            visited={visited}
+            keepMounted={activeId === 'explore'}
+            suspendWhenHidden
+            className="slot-explore"
+          >
             <TrackedChild id="explore" onExpose={fn => { bumpExploreCounter = fn; }} />
           </KeepAliveSlot>
           <KeepAliveSlot routeId="agent" active={activeId === 'agent'} visited={visited} className="slot-agent">
@@ -266,29 +539,40 @@ describe('KeepAliveSlot and useKeepAliveVisited', () => {
     await act(async () => bumpExploreCounter());
     expect(container.querySelector('[data-tracked="explore"]')?.textContent).toBe('1');
 
-    // Hiding explore cleans up its effects via <Activity mode="hidden">, while preserving its state.
-    await act(async () => setActive('agent'));
-    expect(events).toEqual(['mount:explore', 'cleanup:explore', 'mount:agent']);
+    // Covering explore with an overlay suspends its effects via <Activity mode="hidden"> while preserving state.
+    await act(async () => setExploreOverlayOpen(true));
+    expect(events).toEqual(['mount:explore', 'cleanup:explore']);
 
-    // Hiding agent (and visiting assets) must NOT tear down agent's live effects.
-    await act(async () => setActive('assets'));
-    expect(events).toEqual(['mount:explore', 'cleanup:explore', 'mount:agent', 'mount:assets']);
-
-    // Returning to explore re-attaches explore's effects, keeps preserved state, and leaves assets effects intact.
-    await act(async () => setActive('explore'));
-    expect(events).toEqual(['mount:explore', 'cleanup:explore', 'mount:agent', 'mount:assets', 'mount:explore']);
+    // Dismissing the overlay re-attaches explore's effects and keeps preserved state.
+    await act(async () => setExploreOverlayOpen(false));
+    expect(events).toEqual(['mount:explore', 'cleanup:explore', 'mount:explore']);
     expect(container.querySelector('[data-tracked="explore"]')?.textContent).toBe('1');
+
+    // Leaving explore for agent unmounts explore cleanly; hiding agent when visiting assets keeps agent's live effects.
+    await act(async () => setActive('agent'));
+    expect(events).toEqual(['mount:explore', 'cleanup:explore', 'mount:explore', 'cleanup:explore', 'mount:agent']);
+    expect(container.querySelector('.slot-explore')).toBeNull();
+
+    await act(async () => setActive('assets'));
+    expect(events).toEqual(['mount:explore', 'cleanup:explore', 'mount:explore', 'cleanup:explore', 'mount:agent', 'mount:assets']);
   });
 
-  it('remounts a disposed ScaledPreviewThumb iframe when Activity re-attaches explore effects', async () => {
-    let setActive!: (id: WorkspaceRouteId) => void;
+  it('remounts a disposed ScaledPreviewThumb iframe when Activity re-attaches explore effects under an overlay', async () => {
+    let setOverlayOpen!: (open: boolean) => void;
 
     function Harness() {
-      const [activeId, setActiveId] = useState<WorkspaceRouteId>('explore');
-      setActive = setActiveId;
-      const visited = useKeepAliveVisited(activeId);
+      const [overlayOpen, setOverlay] = useState(false);
+      setOverlayOpen = setOverlay;
+      const visited = useKeepAliveVisited('explore');
       return (
-        <KeepAliveSlot routeId="explore" active={activeId === 'explore'} visited={visited} className="slot-explore">
+        <KeepAliveSlot
+          routeId="explore"
+          active={!overlayOpen}
+          visited={visited}
+          keepMounted
+          suspendWhenHidden
+          className="slot-explore"
+        >
           <ScaledPreviewThumb src="/design/raw/demo" title="Demo preview" />
         </KeepAliveSlot>
       );
@@ -309,12 +593,12 @@ describe('KeepAliveSlot and useKeepAliveVisited', () => {
       expect(initialIframe?.getAttribute('src')).toBe('/design/raw/demo');
       const postMessage = vi.spyOn(initialIframe!.contentWindow!, 'postMessage');
 
-      // Hiding explore suspends its effects: the preserved frame stops its rAF/WebGL work.
-      await act(async () => setActive('assets'));
+      // Covering explore suspends its effects: the preserved frame stops its rAF/WebGL work.
+      await act(async () => setOverlayOpen(true));
       expect(postMessage).toHaveBeenCalledWith({ type: 'om:thumb-dispose' }, '*');
 
       // Re-attaching effects must mount a live frame instead of reusing the disposed one.
-      await act(async () => setActive('explore'));
+      await act(async () => setOverlayOpen(false));
       const restoredIframe = container.querySelector<HTMLIFrameElement>('iframe');
       expect(restoredIframe).toBeTruthy();
       expect(restoredIframe).not.toBe(initialIframe);

@@ -1,6 +1,5 @@
 import { hasOneTapGuestEvidence, pauseAutomaticOneTap, probeBrowserSession, publishOneTapAccount } from './oneTapAccountCheck';
 import { type ResolutionTier } from '../../../shared/image-resolution-cap';
-export { parseResolutionScore, imageResolutionCap, exceedsResolutionCap } from '../../../shared/image-resolution-cap';
 import { normalizeAccountSummary, privateAccountIdentity } from './normalizeAccountSummary';
 import { takeBillingAccountRefresh } from './billingReturn';
 import { deferLogoutNavigation, motionLaneEnabled, redirectAfterLogout } from '../utils/motionLane';
@@ -11,7 +10,7 @@ import { newTrackingId } from './reporting';
 import { activeSignupGrant, defaultSignupGrantImageModel } from '../../../shared/signup-grant';
 import {
   dispatchCloudSignOutAccountChanged, hasDocumentCloudAuthMeta, isCloudSignOutDispatch, isKnownCloudGuest, markInitialAccountHydrationEvent,
-  resolvePendingCloudDisklessMode, setCloudAuthHint, useCloudDisklessMode, useIsKnownCloudGuest,
+  resolvePendingCloudDisklessMode, setCloudAuthHint, subscribeStudioWindowEvent, useCloudDisklessMode, useIsKnownCloudGuest,
 } from '../utils/cloudRuntime';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { finishLaneLogout, markOdSilentSignInResolved, pendingGameLogout, resetOdSilentSignInAfterSignIn, startOdSilentSignInIfEligible } from './odSilentSignIn';
@@ -51,6 +50,7 @@ import { AccountOfferBadge } from './AccountOfferBadge';
 import { MultimodalUpgradeButton } from './MultimodalOfferCard';
 import { activeAccountOffer, buildCloudSubscriptionUrl, DEFAULT_CONSOLE_URL, MULTIMODAL_CAPABILITIES, setHostedSubscriptionAccount } from './accountOffer';
 import { ModelAvatar, SettingsError, SettingsLoading } from './settingsPrimitives';
+import { UserAvatar } from './UserAvatar';
 import offerStyles from './GenerationOffer.module.css';
 import { clearActiveTemplateAttribution, consumePendingAttribution, evaluateEntitlementRefresh, peekPendingAttribution, readAccountPlan, resolveSettingsAttribution, type EntryAttribution } from './entitlementAttribution';
 import { McpAccountRecoveryBanner } from './McpAccountRecoveryBanner';
@@ -858,13 +858,9 @@ export function useAccountSummary(options?: { eager?: boolean; enabled?: boolean
       }
       void refresh(false, true);
     };
-    window.addEventListener('motion:account-changed', update);
-    window.addEventListener('motion:account-resync', resync);
-    return () => {
-      request.current++;
-      window.removeEventListener('motion:account-changed', update);
-      window.removeEventListener('motion:account-resync', resync);
-    };
+    const unsubChanged = subscribeStudioWindowEvent('motion:account-changed', update);
+    const unsubResync = subscribeStudioWindowEvent('motion:account-resync', resync);
+    return () => { request.current++; unsubChanged(); unsubResync(); };
   }, [enabled, eager, cloud, refresh]);
   useEffect(() => {
     if (!enabled || account?.state !== 'authorizing') return;
@@ -905,6 +901,7 @@ export function useAccountSignIn(area: GuideArea, showToast: ShowToast, provider
     const { billingOk, planChanged } = evaluateEntitlementRefresh(prevPlan, updated);
     const stateOrBillingChanged = Boolean(updated && (updated.state !== account?.state || updated.plan?.trim().toLowerCase() !== account?.plan?.trim().toLowerCase()
       || Boolean(updated.billingUnavailable) !== Boolean(account?.billingUnavailable)
+      || JSON.stringify(updated.imageResolutionLimits) !== JSON.stringify(account?.imageResolutionLimits)
       || JSON.stringify(updated.signupGrantUsage) !== JSON.stringify(account?.signupGrantUsage)
       || JSON.stringify(updated.signupGrant) !== JSON.stringify(account?.signupGrant)));
     if (stateOrBillingChanged) notifyProvidersChanged();
@@ -1122,12 +1119,24 @@ export function AccountSettings({ subscription = false, openProviders, openFreeI
     )}
     {state.error ? <SettingsError retry={() => void state.refresh(true)} /> : !account ? <SettingsLoading /> : <>
       <div className="om-account-identity" data-clarity-mask="true">
-        <Avatar
-          size="xl"
-          variant="neutral"
-          className={showGuestAvatar ? 'om-avatar om-account-guest-avatar' : 'om-avatar'}
-          icon={<RiUser3Line size={showGuestAvatar ? 26 : 36} />}
-        />
+        {signedIn ? (
+          <UserAvatar
+            size={56}
+            tone="self"
+            seed={name || email || account.userId}
+            label={name || email}
+            src={account.user?.avatarUrl ?? null}
+            className="om-avatar"
+            aria-hidden="true"
+          />
+        ) : (
+          <Avatar
+            size="xl"
+            variant="neutral"
+            className={showGuestAvatar ? 'om-avatar om-account-guest-avatar' : 'om-avatar'}
+            icon={<RiUser3Line size={showGuestAvatar ? 26 : 36} />}
+          />
+        )}
         <h1 className="om-title">{subscription ? t('Subscription & usage') : named ? name : email || t('Your OpenDesign account')}</h1>
         <p className="om-muted">{(subscription || named) && email ? email : t('Your creative workspace, connected.')}</p>
       </div>

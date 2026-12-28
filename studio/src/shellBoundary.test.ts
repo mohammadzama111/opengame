@@ -443,9 +443,9 @@ describe("Studio entry shell dependency boundary", () => {
 });
 
 describe("workspace route registry", () => {
-  it("marks only agent, editor, explore, assets, and tv as keepAlive", () => {
+  it("marks only agent, editor, assets, and tv as keepAlive", () => {
     const keepAliveIds = workspaceRouteRegistry.filter((r) => r.keepAlive).map((r) => r.id);
-    expect(keepAliveIds.sort()).toEqual(["agent", "assets", "editor", "explore", "tv"]);
+    expect(keepAliveIds.sort()).toEqual(["agent", "assets", "editor", "tv"]);
   });
 
   it("resolves active routes, tracking pages, and arrival views consistently", () => {
@@ -609,6 +609,8 @@ describe("workspace route registry", () => {
       ["/scenarios/product-launch", ""],
       ["/scenarios/nonexistent", ""],
       ["/assets", ""],
+      ["/apps", ""],
+      ["/apps/drama-ad", ""],
       ["/skills", ""],
       ["/plugins", ""],
       ["/brand-kit", ""],
@@ -627,6 +629,10 @@ describe("workspace route registry", () => {
       ["/zh-CN/models/nano-banana-3", ""],
       ["/zh/models/nano-banana-3", ""],
       ["/ja/models/nano-banana-3", ""],
+      ["/pricing", ""],
+      ["/ja/pricing", ""],
+      ["/ja/studios/game", ""],
+      ["/zh/studios/tv", ""],
       ["/404", ""],
       ["/nonexistent-route-404", ""],
     ];

@@ -4,16 +4,24 @@ import type { jobs } from '../db/schema/jobs.ts';
 import type { Model, Modality } from '../../shared/gateway.ts';
 import { buildCloudBalanceLowGuidance, isInsufficientBalanceError } from '../services/media-balance-circuit.ts';
 
+export type ResolvedGenerationMode =
+  | 'text-to-image'
+  | 'text-to-video'
+  | 'image-to-video'
+  | 'text-to-audio'
+  | 'text-to-speech';
+
 export function resolveGenerationModeAndModel(input: {
   modality: Modality;
-  requestedMode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+  requestedMode: ResolvedGenerationMode;
   modelId: string;
   matchedCatalogModel?: Model;
+  hasImageInputs?: boolean;
 }): {
-  mode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+  mode: ResolvedGenerationMode;
   modelForValidation: Model;
 } {
-  const { modality, requestedMode, modelId, matchedCatalogModel } = input;
+  const { modality, requestedMode, modelId, matchedCatalogModel, hasImageInputs } = input;
   const resolvedAudioKind =
     modality === 'audio'
       ? matchedCatalogModel
@@ -26,10 +34,12 @@ export function resolveGenerationModeAndModel(input: {
           )
         : classifyAudioKind(modelId, requestedMode)
       : undefined;
-  const mode =
+  const mode: ResolvedGenerationMode =
     modality === 'audio' && requestedMode === 'text-to-audio' && resolvedAudioKind === 'speech'
       ? 'text-to-speech'
-      : requestedMode;
+      : modality === 'video' && requestedMode === 'text-to-video' && hasImageInputs
+        ? 'image-to-video'
+        : requestedMode;
   const modelForValidation: Model = matchedCatalogModel ?? {
     id: `opendesign:${modelId}`,
     provider: 'opendesign',

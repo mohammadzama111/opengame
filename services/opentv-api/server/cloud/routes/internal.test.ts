@@ -18,9 +18,9 @@ import {
 import { media as pilotMedia } from '../pilot/media.ts';
 import { pilot as openTvPilotRouter } from '../pilot/index.ts';
 import { storySchema } from './interactive/schema.ts';
-import type { Transport } from '../workers/gen/queue.ts';
+import { jobDiagnosticView, jobResponse, type Transport } from '../workers/gen/queue.ts';
 import type { Plan } from '../workers/gen/plan.ts';
-import { dispatch as dispatchVideoOrder } from '../workers/gen/orders.ts';
+import { dispatch as dispatchVideoOrder, inspectDue } from '../workers/gen/orders.ts';
 import { writeTake } from '../workers/gen/media.ts';
 import type { Amr } from '../auth/amr.ts';
 import { migrate } from '../../db/migrate.ts';
@@ -1762,7 +1762,8 @@ describe('OpenTV Internal SuperAgent Contract #2 Routes & Hardening', () => {
     assert.equal(wfCreateRes.status, 201);
     assert.equal(lastCreatedCanvasGraph?.aspectRatio, '16:9');
     assert.equal(lastCreatedCanvasGraph?.templateId, 'tpl-comic-changan-16x9');
-    assert.ok(Array.isArray(lastCreatedCanvasGraph?.nodes) && (lastCreatedCanvasGraph?.nodes as unknown[]).length >= 8);
+    const createdNodes = lastCreatedCanvasGraph?.nodes;
+    assert.ok(Array.isArray(createdNodes) && createdNodes.length >= 8);
 
     const interactiveCreateRes = await app.request('/canvases', {
       method: 'POST',
@@ -3737,6 +3738,75 @@ function subsetGraph(batchCount = 1, completed = true): TvCanvasGraphDocument {
   };
 }
 
+it('settles ambiguous PostgreSQL video orders once and skips the dependent editor', { skip: !testDatabaseUrl }, async t => {
+  for (const direct of [true, false]) {
+    const f = await postgresProduction(t, { graph: subsetGraph(), scope: 'shot' });
+    assert.equal((await f.produce()).status, 202);
+    const [shot] = f.tickets;
+    const released: string[] = [];
+    const removed: string[] = [];
+    f.bus.release = async (_ws, job) => released.push(job);
+    f.bus.queue = { remove: async (id: string) => removed.push(id) } as unknown as Transport['queue'];
+    const submit = t.mock.fn(async () => direct
+      ? Response.json({ error: 'request_state_unknown', task_id: 'vwt_original' }, { status: 409 })
+      : Response.json({ status: 'queued', task_id: 'vwt_original' }, { status: 202 }));
+    const inspect = t.mock.fn(async () => Response.json({
+      task_id: 'vwt_original', status: 'running', phase: 'needs_reconciliation',
+    }));
+    const api = {
+      membership: async () => ({ ...f.request, appUserId: 'app', role: 'editor', writable: true }),
+      submit, inspect,
+    } as unknown as Amr;
+    const services = { bus: f.bus } as Parameters<typeof dispatchVideoOrder>[2];
+    const ticket = { workspaceId: 'ws', jobId: shot };
+    const before = await f.ledger();
+    await dispatchVideoOrder(f.pool, api, services, ticket);
+    await f.pool.query('UPDATE tv_video_orders SET inspect_at = now()');
+    assert.equal(await inspectDue(f.pool, api, services), direct ? 0 : 1);
+    await dispatchVideoOrder(f.pool, api, services, ticket);
+    assert.equal(await inspectDue(f.pool, api, services), 0);
+    const jobs = (await f.pool.query(jobDiagnosticView + ' ORDER BY j.node_id', ['ws'])).rows.map(jobResponse);
+    assert.deepEqual(jobs.map(job => [job.nodeId, job.status]), [['edit', 'skipped_upstream_failed'], ['shot', 'failed']]);
+    assert.equal(jobs[1].upstreamTaskId, 'vwt_original');
+    assert.equal(jobs[1].upstreamStatus, 'needs_reconciliation');
+    assert.equal(jobs[1].errorCode, 'UPSTREAM_REQUEST_STATE_UNKNOWN');
+    const { rows: [canvas] } = await f.pool.query('SELECT graph FROM tv_canvases');
+    assert.equal(canvas.graph.nodes[0].data.errorCode, jobs[1].errorCode);
+    assert.equal((await f.pool.query('SELECT status FROM tv_dag_runs')).rows[0].status, 'failed');
+    assert.equal(submit.mock.callCount(), 1);
+    assert.equal(inspect.mock.callCount(), direct ? 0 : 1);
+    assert.deepEqual(released, [shot]);
+    assert.equal(removed.length, 1);
+    assert.deepEqual(f.tickets, [shot]);
+    assert.deepEqual(await f.ledger(), before);
+  }
+});
+
+it('commits the paid take and asset in PostgreSQL after video cancellation is refused', { skip: !testDatabaseUrl }, async t => {
+  for (const outcome of ['not_found', 'not_cancellable'] as const) {
+    const f = await postgresProduction(t);
+    assert.equal((await f.produce()).status, 202);
+    const [job] = f.tickets;
+    await f.dispatch(job);
+    await f.pool.query("UPDATE tv_jobs SET status = 'cancelling'");
+    await f.pool.query("UPDATE tv_video_orders SET status = 'cancelling', inspect_at = now()");
+    const sha = 'c'.repeat(64);
+    const cancel = t.mock.fn(async () => outcome);
+    const api = { inspect: async () => Response.json({ task_id: 'paid-task', status: 'succeeded' }) } as unknown as Amr;
+    const services = { bus: f.bus, media: { cancel, save: async () => ({ sha, size: 123 }) } };
+    assert.equal(await inspectDue(f.pool, api, services), 1);
+    assert.equal(await inspectDue(f.pool, api, services), 0);
+    assert.equal(cancel.mock.callCount(), 1);
+    assert.equal(f.submit.mock.callCount(), 1);
+    const { rows } = await f.pool.query(`SELECT j.status, o.status AS order_status, a.blob_sha256
+      FROM tv_jobs j JOIN tv_video_orders o USING (workspace_id, job_id)
+      JOIN tv_project_assets a ON a.workspace_id=j.workspace_id AND a.asset_id=j.job_id`);
+    assert.deepEqual(rows, [{ status: 'succeeded', order_status: 'succeeded', blob_sha256: sha }]);
+    const { rows: [canvas] } = await f.pool.query('SELECT graph FROM tv_canvases');
+    assert.deepEqual(canvas.graph.nodes[0].data.takes.map((take: { id: string }) => take.id), [job]);
+  }
+});
+
 it('adds only the newly ready editor to a paid PostgreSQL subset on replay', { skip: !testDatabaseUrl }, async t => {
   const f = await postgresProduction(t, { graph: subsetGraph(), scope: 'shot' });
   assert.equal((await f.produce()).status, 202);
@@ -3873,6 +3943,32 @@ it('returns a retryable error while the winning PostgreSQL producer fails to pub
     await f.dispatch(f.tickets[0]);
     assert.equal(f.submit.mock.callCount(), 1);
     assert.deepEqual(await f.ledger(), before);
+  });
+
+it('serializes batchCount=2 image completions and safely replays a worker after an acknowledgement loss',
+  { skip: !testDatabaseUrl }, async t => {
+    const f = await postgresProduction(t, { graph: {
+      nodes: [{ id: 'shot', type: 'image', data: { batchCount: 2 } }], edges: [],
+    } });
+    await f.pool.query(`INSERT INTO tv_dag_runs (workspace_id, project_id, canvas_id, run_id, revision)
+      VALUES ('ws', 'project', 'canvas', 'batch', 1)`);
+    await f.pool.query(`INSERT INTO tv_jobs (workspace_id, job_id, run_id, node_id, amr_workspace_member_id, amr_workspace_role)
+      VALUES ('ws', 'first', 'batch', 'shot', 'member', 'editor'), ('ws', 'second', 'batch', 'shot', 'member', 'editor')`);
+    async function complete(job: string, seq: string) {
+      const client = await f.pool.connect();
+      try {
+        await writeTake(client, 'ws', job, seq, undefined, 'image');
+      } finally {
+        client.release();
+      }
+    }
+    await Promise.all([complete('first', '1'), complete('second', '2')]);
+    await complete('first', '1');
+    const { rows: [canvas] } = await f.pool.query('SELECT graph FROM tv_canvases');
+    const data = canvas.graph.nodes[0].data;
+    assert.deepEqual(data.takeHistory.map((take: { id: string }) => take.id).sort(), ['first', 'second']);
+    assert.deepEqual(data.takes, data.takeHistory);
+    assert.equal(data.outputAssets[0].id, 'second');
   });
 
 it('replays a PostgreSQL subset after a sibling worker writes its completed take',
@@ -4105,4 +4201,89 @@ it('OPEND-9236: GET /models returns live model capability hints and fails open w
   });
   assert.equal(emptyRes.status, 200);
   assert.deepEqual(await emptyRes.json(), { models: [] });
+});
+
+it('SHD-1074: returns non-retryable 403 UNAVAILABLE_CLOUD_MODEL on empty workspace catalog for canvas_author and quotes/preview instead of misleading INVALID_BATCH hints', async () => {
+  const token = 'test-internal-service-token-shd-1074';
+  const unpricedGraph = {
+    nodes: [
+      { id: 'img-1', type: 'image', data: { label: 'Shot 1', prompt: 'Dawn skyline' } },
+      { id: 'vid-1', type: 'video', data: { label: 'Motion 1', prompt: 'Slow pan' } },
+    ],
+    edges: [{ id: 'e1', source: 'img-1', target: 'vid-1' }],
+  };
+  const seenActors: Array<{ role: string; appUserId?: string }> = [];
+  const fakeQuery = async (sql: string) => {
+    if (sql.includes('SELECT p.owner_member_id, p.visibility FROM tv_projects')) {
+      return { rows: [{ owner_member_id: 'm-1', visibility: 'team' }], rowCount: 1 };
+    }
+    if (sql.includes('FROM tv_canvases')) {
+      return { rows: [{ canvas_id: 'c1', graph: unpricedGraph, graph_text: JSON.stringify(unpricedGraph), node_positions: {}, revision: '1' }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 0 };
+  };
+  const mockDb = {
+    query: fakeQuery,
+    async connect() { return { query: fakeQuery, release() {} }; },
+  } as unknown as Pool;
+  const textOnly = [{
+    id: 'gemini-3.8-flash', name: 'Gemini', displayName: 'Gemini',
+    providerId: 'opendesign-account' as const, providerKind: 'opendesign-account' as const,
+    modality: 'text' as const, categories: ['LLM'], description: '', supportedModes: ['chat'], source: 'live' as const,
+  }];
+  const app = internalSuperAgentRoutes(mockDb, token, {
+    listCloudModels: async (actor) => {
+      seenActors.push({ role: actor.role, appUserId: actor.appUserId });
+      return textOnly;
+    },
+  });
+  const headers = {
+    [INTERNAL_SERVICE_TOKEN_HEADER]: token,
+    'content-type': 'application/json',
+    'x-od-member-role': 'owner',
+    'x-od-app-user-id': 'app-user-1074',
+  };
+
+  // 1. Quote preview on unpriced nodes when workspace has no image/video models returns 403 UNAVAILABLE_CLOUD_MODEL (not INVALID_BATCH suggesting nano-banana-3/happywan)
+  const previewRes = await app.request('/projects/p1/quotes/preview', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'ws-1', memberId: 'm-1', projectId: 'p1', canvasId: 'c1', expectedRevision: '1', batchId: 'b-1' }),
+  });
+  assert.equal(previewRes.status, 403);
+  const previewBody = (await previewRes.json()) as { error?: string; retryable?: boolean; unavailableModalities?: string[]; message?: string };
+  assert.equal(previewBody.error, 'UNAVAILABLE_CLOUD_MODEL');
+  assert.equal(previewBody.retryable, false);
+  assert.deepEqual(previewBody.unavailableModalities, ['image', 'video']);
+  assert.doesNotMatch(previewBody.message ?? '', /nano-banana-3|happywan/);
+
+  // 2. canvas_author with model="nano-banana-3" against empty-media catalog returns 403 UNAVAILABLE_CLOUD_MODEL with retryable=false
+  const authorRes = await app.request('/projects/p1/canvas/author', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      requestId: 'req-1074', workspaceId: 'ws-1', memberId: 'm-1', projectId: 'p1', canvasId: 'c1', expectedRevision: '1',
+      graph: { nodes: [{ id: 'img-1', type: 'image', data: { label: 'Shot', prompt: 'Dawn', model: 'nano-banana-3' } }], edges: [] },
+    }),
+  });
+  assert.equal(authorRes.status, 403);
+  const authorBody = (await authorRes.json()) as { error?: string; retryable?: boolean; unavailableModalities?: string[] };
+  assert.equal(authorBody.error, 'UNAVAILABLE_CLOUD_MODEL');
+  assert.equal(authorBody.retryable, false);
+  assert.deepEqual(authorBody.unavailableModalities, ['image']);
+  assert.deepEqual(seenActors[0], { role: 'owner', appUserId: 'app-user-1074' });
+
+  // 3. Static bound media anchor without data.model stays 400 INVALID_BATCH even on empty-media catalog
+  unpricedGraph.nodes.push({
+    id: 'static-anchor',
+    type: 'image',
+    data: { label: 'Uploaded Ref', prompt: '', outputAssets: [{ id: 'asset-1', kind: 'image' }] } as unknown as { label: string; prompt: string },
+  });
+  const staticRes = await app.request('/projects/p1/quotes/preview', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ workspaceId: 'ws-1', memberId: 'm-1', projectId: 'p1', canvasId: 'c1', expectedRevision: '1', batchId: 'b-static', nodeId: 'static-anchor' }),
+  });
+  assert.equal(staticRes.status, 400);
+  assert.equal(((await staticRes.json()) as { error?: string }).error, 'INVALID_BATCH');
 });

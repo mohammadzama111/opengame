@@ -22,6 +22,7 @@ import {
 import { ModelParameterPills } from './ModelParameterPills';
 import { DEFAULT_MODE_COMPOSER_OPTIONS, ModeComposerTopBar } from './ModeComposerControls';
 import { LiveMediaShelf } from './SupportingAssetsSection';
+import { useComposerMonetizationGates } from './useComposerMonetizationGates';
 
 const mocks = vi.hoisted(() => ({
   account: { state: 'signed-in', appUserId: 'u-free', plan: 'free', balance: 50, billingUnavailable: false } as Record<string, unknown> | null,
@@ -294,8 +295,9 @@ describe('Super Agent P0 monetization gates', () => {
       trigger!.click();
     });
 
-    const lockBadge = document.querySelector('[data-testid="sa-model-picker-lock-pro"], [data-testid="sa-model-picker-lock-plus"]');
+    const lockBadge = document.querySelector('[data-testid="sa-model-picker-lock-upgrade"]');
     expect(lockBadge).not.toBeNull();
+    expect(lockBadge!.hasAttribute('data-tier')).toBe(false);
     expect(document.querySelector('.om-picker-yearend-footer')).toBeNull();
 
     const lockedRow = document.querySelector<HTMLButtonElement>('.om-sa-mode-model-row[data-locked="true"]');
@@ -439,15 +441,56 @@ describe('Super Agent P0 monetization gates', () => {
         );
       });
       await vi.waitFor(() => {
-        expect(document.querySelector('[data-testid="web-publish-unlisted-hook"]')).not.toBeNull();
         expect(document.querySelector('[data-testid="first-export-upsell-bar"]')).not.toBeNull();
       });
 
-      const unlistedCard = document.querySelector('[data-testid="web-publish-unlisted-hook"]');
-      expect(unlistedCard?.textContent).toContain('Unlisted link');
+      // Unlisted private share is unlaunched and must not be sold as a paid perk.
+      expect(document.querySelector('[data-testid="web-publish-unlisted-hook"]')).toBeNull();
     } finally {
       fetchMock.mockRestore();
     }
+  });
+
+  it('uses scoped image access and configured resolution caps independently of plan names', async () => {
+    const model: Model = { ...SAMPLE_IMAGE_MODELS[0]!, provider: 'opendesign', id: 'opendesign:custom', modelId: 'custom' };
+    const hosted = {
+      ...mocks.catalog.status.providers[0]!, id: 'opendesign', credentialSource: 'environment',
+      entitledModelIds: [model.id], signupGrantOnlyModelIds: [], mediaEntitlement: 'included',
+    } satisfies GatewayStatus['providers'][number];
+    function Probe({ provider }: { provider: GatewayStatus['providers'][number] }) {
+      const gates = useComposerMonetizationGates({ modeId: 'image', providers: [provider], openMenu: null, setOpenMenu: vi.fn() });
+      const image = provider.id === 'account' ? SAMPLE_IMAGE_MODELS[0]! : model;
+      const tier = gates.modelTierFor(image);
+      const locked = gates.isLockedHighResForModel(image);
+      return <div data-locked={tier.locked} data-2k={locked('2K')} data-4k={locked('4K')}>{tier.badge}</div>;
+    }
+    const check = async (provider: GatewayStatus['providers'][number], expected: boolean[]) => {
+      await act(async () => { root.render(<I18nProvider><Probe provider={provider} /></I18nProvider>); });
+      const row = container.querySelector('[data-locked]')!;
+      expect(['locked', '2k', '4k'].map(key => row.getAttribute('data-' + key) === 'true')).toEqual(expected);
+    };
+    mocks.account = { state: 'signed-in', plan: 'pro' };
+    await check(hosted, [false, false, false]);
+    mocks.account.imageResolutionLimits = { default: '1K', models: { custom: '2K' } };
+    await check({ ...hosted }, [false, false, true]);
+    await check({ ...hosted, entitledModelIds: [] }, [true, false, true]);
+    const grant = { ...hosted, signupGrantOnlyModelIds: [model.id], signupGrantState: 'active' as const };
+    await check(grant, [false, false, false]);
+    expect(container.querySelector('[data-testid="sa-model-picker-free-badge"]')).not.toBeNull();
+    mocks.account.signupGrantUsage = {
+      enabled: true, status: 'active', balanceUsd: '1', expiresAt: null, defaultImageModelId: 'custom',
+      models: [{
+        publicModelId: 'custom', requestKind: 'image_generations', textToImage: false, imageToImage: true, maxInputImages: 1,
+        parameters: { size: { defaultValue: '1K', allowedValues: ['1K', '2k'] } },
+      }],
+    };
+    await check(grant, [false, false, true]);
+    mocks.account.imageResolutionLimits = { default: '4K' };
+    await check(grant, [false, false, true]);
+    await check({ ...hosted }, [false, false, false]);
+    await check({ ...grant, signupGrantExpiresAt: '2000-01-01T00:00:00Z' }, [true, false, false]);
+    await check({ ...hosted, credentialSource: 'stored', entitledModelIds: [] }, [false, false, false]);
+    await check({ ...mocks.catalog.status.providers[0]!, imageResolutionLimits: { default: '1K' } }, [false, true, true]);
   });
 
   it('locks paid video and audio models for signed-in Free accounts when provider is available but mediaEntitlement is not-included', async () => {
@@ -640,7 +683,7 @@ describe('Super Agent P0 monetization gates', () => {
     expect(btn?.textContent?.trim()).toBe('Top up credits');
   });
 
-  it('hides WebPublishPopover unlisted upgrade card while account is null or billingUnavailable, and translates copy in zh-CN', async () => {
+  it('never renders the unlaunched unlisted upgrade card in WebPublishPopover and shows FirstExportUpsellBar for published Free accounts in zh-CN', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({
         accountSignedIn: true,
@@ -667,6 +710,7 @@ describe('Super Agent P0 monetization gates', () => {
       });
       await act(async () => { await Promise.resolve(); });
       expect(document.querySelector('[data-testid="web-publish-unlisted-hook"]')).toBeNull();
+      expect(document.querySelector('[data-testid="first-export-upsell-bar"]')).toBeNull();
 
       mocks.account = { state: 'signed-in', appUserId: 'u-free', plan: 'free', balance: 50, billingUnavailable: false };
       await act(async () => {
@@ -677,11 +721,11 @@ describe('Super Agent P0 monetization gates', () => {
         );
       });
       await vi.waitFor(() => {
-        expect(document.querySelector('[data-testid="web-publish-unlisted-hook"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="first-export-upsell-bar"]')).not.toBeNull();
       });
-      const card = document.querySelector('[data-testid="web-publish-unlisted-hook"]');
-      expect(card?.textContent).toContain('仅链接可见（私密预览）');
-      expect(card?.textContent).toContain('Free 用户的分享链接默认公开至社区；升级 Go+ 可设为仅链接可见，方便私密预览。');
+      expect(document.querySelector('[data-testid="web-publish-unlisted-hook"]')).toBeNull();
+      const bar = document.querySelector('[data-testid="first-export-upsell-bar"]');
+      expect(bar?.textContent).not.toContain('3 次云端部署');
     } finally {
       fetchMock.mockRestore();
     }
@@ -718,6 +762,11 @@ describe('Super Agent P0 monetization gates', () => {
       }),
     );
 
+    const originalProviders = mocks.catalog.status.providers;
+    mocks.catalog.status.providers = originalProviders.map(provider => ({
+      ...provider,
+      imageResolutionLimits: { default: '2K' },
+    }));
     try {
       // 1. FailureCardGateButton v2 view + click with paired entry_id and normalized studio ('ads' -> 'motion').
       const failedJob = {
@@ -793,17 +842,19 @@ describe('Super Agent P0 monetization gates', () => {
       expect(resClick).toMatchObject({ studio: 'design', properties: { area: 'composer', element: 'upgrade', option_value: '4k', entry_id: resView?.properties.entry_id } });
       expect(getMonetizationGateSnapshot()?.entryId).toBe(resView?.properties.entry_id);
 
-      // 3. WebPublishUpsellSection sets nav_target: 'pricing' and keeps entry_id stable under v2.
+      // 3. WebPublishUpsellSection renders real FirstExportUpsellBar when published (never fake unlisted card).
       sent.length = 0;
+      mocks.account = { state: 'signed-in', appUserId: 'u-free-v2', plan: 'free', billingUnavailable: false };
       await act(async () => {
         root.render(
           <I18nProvider>
             <WebPublishUpsellSection
               open
               signedIn
-              account={{ state: 'signed-in', plan: 'free', billingUnavailable: false } as never}
+              account={{ state: 'signed-in', appUserId: 'u-free-v2', plan: 'free', billingUnavailable: false } as never}
               targetKind="design"
-              isPublished={false}
+              isPublished
+              publishedUrl="https://open-design.ai/share/proj-v2-1"
               publishStudio="design"
               publishWorkType="design"
               validWorkId="proj-v2-1"
@@ -811,30 +862,24 @@ describe('Super Agent P0 monetization gates', () => {
           </I18nProvider>,
         );
       });
-      const link = container.querySelector<HTMLAnchorElement>('.om-web-publish-unlisted-link')!;
-      link.addEventListener('click', event => event.preventDefault());
-      const hrefBefore = link.href;
-      await act(async () => link.click());
-      await act(async () => new Promise(resolve => setTimeout(resolve, 10)));
+      expect(container.querySelector('[data-testid="web-publish-unlisted-hook"]')).toBeNull();
+      const exportUpsellBtn = container.querySelector<HTMLButtonElement>('[data-testid="first-export-upsell-bar"] button')!;
+      await act(async () => exportUpsellBtn.click());
       await flushTrackingV2();
 
-      expect(new URL(link.href).searchParams.get('entry_id')).toBe(
-        new URL(hrefBefore).searchParams.get('entry_id'),
-      );
-      const pubView = sent.find(e => e.event_name === 'element_viewed' && e.properties.area === 'publish_popover');
-      const pubClick = sent.find(e => e.event_name === 'element_clicked' && e.properties.area === 'publish_popover');
+      const pubView = sent.find(e => e.event_name === 'element_viewed' && e.properties.area === 'entitlement_gate');
+      const pubClick = sent.find(e => e.event_name === 'element_clicked' && e.properties.area === 'entitlement_gate');
       expect(pubClick).toMatchObject({
         studio: 'design',
         properties: {
-          area: 'publish_popover',
+          area: 'entitlement_gate',
           element: 'upgrade',
-          nav_target: 'pricing',
-          hook_id: 'plan_tier_gate',
+          hook_id: 'artifact_upgrade',
           entry_id: pubView?.properties.entry_id,
-          work_id: 'proj-v2-1',
         },
       });
     } finally {
+      mocks.catalog.status.providers = originalProviders;
       resetTrackingV2ForTests();
       vi.unstubAllGlobals();
     }

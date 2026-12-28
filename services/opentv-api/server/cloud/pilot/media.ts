@@ -115,7 +115,7 @@ async function readBoundedErrorBody(response: Response): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export async function parseUpstreamErrorBody(response: Response): Promise<{ rawCode: unknown; rawMessage: string }> {
+export async function parseUpstreamErrorBody(response: Response): Promise<{ rawCode: unknown; rawMessage: string; payload: Record<string, unknown> | null }> {
   const rawText = await readBoundedErrorBody(response);
   let parsed: Record<string, unknown> | null = null;
   if (rawText.trim().startsWith('{')) {
@@ -147,7 +147,7 @@ export async function parseUpstreamErrorBody(response: Response): Promise<{ rawC
     || (Array.isArray(parsed?.issues) && typeof parsed.issues[0]?.message === 'string' && parsed.issues[0].message)
     || (typeof parsed?.error === 'string' && parsed.error)
     || (!parsed && rawText && !isRawStructuredOrHtml ? rawText : '');
-  return { rawCode, rawMessage };
+  return { rawCode, rawMessage, payload: parsed };
 }
 
 async function parseUpstreamClientError(response: Response): Promise<Denied> {
@@ -387,6 +387,7 @@ function isUnsupported3dCatalogRow(row: Record<string, unknown>, bare: string, k
 }
 
 export function normalizeCloudCatalogRow(row: Record<string, unknown>, env: NodeJS.ProcessEnv): CloudCatalogModelEntry | null {
+  if (row.enabled === false) return null;
   const rawCandidate = typeof row.model === 'string' ? row.model : typeof row.id === 'string' ? row.id : '';
   const rawModel = rawCandidate.trim();
   if (!rawModel) return null;
@@ -446,7 +447,7 @@ export function normalizeCloudCatalogRow(row: Record<string, unknown>, env: Node
           : ['text-to-image', 'image-to-image'];
   const mergedCapabilities = speechVoices && (speechVoices.voices.length > 0 || speechVoices.defaultVoice)
     ? {
-        ...(extractedCaps ?? {}),
+        ...extractedCaps,
         ...(speechVoices.voices.length > 0 ? { voices: speechVoices.voices } : {}),
         ...(speechVoices.defaultVoice ? { defaultVoice: speechVoices.defaultVoice } : {}),
       }
@@ -494,6 +495,14 @@ const DEFAULT_CLOUD_TEXT_MODELS: CloudCatalogModelEntry[] = [
     source: 'live',
   },
 ];
+
+export function hasCloudMediaModels(catalog: readonly CloudCatalogModelEntry[] | undefined): boolean {
+  return Boolean(
+    catalog?.some(
+      (entry) => entry.modality === 'image' || entry.modality === 'video' || entry.modality === 'audio',
+    ),
+  );
+}
 
 const DEFAULT_AMR_REQUEST_TIMEOUT_MS = 15_000;
 const TRANSIENT_AMR_RETRY_DELAY_MS = 250;
@@ -678,7 +687,7 @@ export function prepareMediaEstimateSpec(
 export function mediaRequest(
   env: NodeJS.ProcessEnv,
   request = fetch,
-  monitor?: Pick<CloudMonitor, 'recordMultimodal'>,
+  monitor?: Pick<CloudMonitor, 'recordMultimodal'> & Partial<Pick<CloudMonitor, 'logMultimodalFailure'>>,
   callerSource: OpenTvCallerSource = 'web',
 ) {
   const timeoutMs = resolveAmrRequestTimeoutMs(env);
@@ -701,6 +710,7 @@ export function mediaRequest(
     let response: Response | undefined;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
+        const appUserId = typeof actor.appUserId === 'string' ? actor.appUserId.trim() : '';
         response = await request(new URL(standaloneApiPrefix + '/v1/media/' + path, origin), {
           method: body ? 'POST' : 'GET',
           body: body ? JSON.stringify(body) : undefined,
@@ -709,8 +719,12 @@ export function mediaRequest(
           headers: {
             'x-internal-token': env.AMR_INTERNAL_TOKEN,
             'x-workspace-team-id': actor.workspaceId,
+            'x-vela-workspace-id': actor.workspaceId,
             'x-workspace-member-id': actor.memberId,
             'x-workspace-role': actor.role,
+            ...(appUserId && actor.workspaceId && actor.memberId
+              ? { 'x-vela-product-app-user-id': appUserId }
+              : {}),
             ...(body ? { 'Content-Type': 'application/json' } : {}),
           },
         });
@@ -721,11 +735,21 @@ export function mediaRequest(
         }
         const isTimeout = error instanceof Error && error.name === 'TimeoutError';
         if (modality) {
+          const failureCode = isTimeout ? 'timeout' : 'upstream_error';
           monitor?.recordMultimodal({
             callerSource,
             modality,
             outcome: 'error',
-            failureCode: isTimeout ? 'timeout' : 'upstream_error',
+            failureCode,
+          });
+          monitor?.logMultimodalFailure?.({
+            event: 'multimodal_upstream_failure',
+            callerSource,
+            modality,
+            failureCode,
+            upstreamErrorCode: isTimeout ? 'upstream_timeout' : 'media_unavailable',
+            attempt,
+            workspaceId: actor.workspaceId,
           });
         }
         throw new Denied(503, 'MEDIA_UNAVAILABLE');
@@ -746,11 +770,21 @@ export function mediaRequest(
         const { rawCode, rawMessage } = await parseUpstreamErrorBody(response);
         const normalizedCode = normalizeUpstreamCode(rawCode, '');
         if (modality) {
+          const failureCode = normalizedCode === 'INSUFFICIENT_BALANCE' ? 'insufficient_balance' : 'service_unavailable';
           monitor?.recordMultimodal({
             callerSource,
             modality,
             outcome: 'error',
-            failureCode: normalizedCode === 'INSUFFICIENT_BALANCE' ? 'insufficient_balance' : 'service_unavailable',
+            failureCode,
+          });
+          monitor?.logMultimodalFailure?.({
+            event: 'multimodal_upstream_failure',
+            callerSource,
+            modality,
+            failureCode,
+            upstreamErrorCode: normalizedCode || 'MEDIA_UNAVAILABLE',
+            httpStatus: response.status,
+            workspaceId: actor.workspaceId,
           });
         }
         if (normalizedCode === 'INSUFFICIENT_BALANCE') {
@@ -765,11 +799,21 @@ export function mediaRequest(
           ? await parseUpstreamClientError(response)
           : await parseUpstreamServerError(response);
       if (modality) {
+        const failureCode = mapStatusToFailureCode(denied.status, denied.message);
         monitor?.recordMultimodal({
           callerSource,
           modality,
           outcome: 'error',
-          failureCode: mapStatusToFailureCode(denied.status, denied.message),
+          failureCode,
+        });
+        monitor?.logMultimodalFailure?.({
+          event: 'multimodal_upstream_failure',
+          callerSource,
+          modality,
+          failureCode,
+          upstreamErrorCode: denied.message,
+          httpStatus: response.status,
+          workspaceId: actor.workspaceId,
         });
       }
       throw denied;
@@ -784,6 +828,15 @@ export function mediaRequest(
           modality,
           outcome: 'error',
           failureCode: 'upstream_error',
+        });
+        monitor?.logMultimodalFailure?.({
+          event: 'multimodal_upstream_failure',
+          callerSource,
+          modality,
+          failureCode: 'upstream_error',
+          upstreamErrorCode: 'MEDIA_UPSTREAM_INVALID',
+          httpStatus: response.status,
+          workspaceId: actor.workspaceId,
         });
       }
       throw new Denied(503, 'MEDIA_UPSTREAM_INVALID');
@@ -800,11 +853,21 @@ export function mediaRequest(
     } catch (error) {
       if (error instanceof Denied) {
         if (modality) {
+          const failureCode = mapStatusToFailureCode(error.status, error.message);
           monitor?.recordMultimodal({
             callerSource,
             modality,
             outcome: 'error',
-            failureCode: mapStatusToFailureCode(error.status, error.message),
+            failureCode,
+          });
+          monitor?.logMultimodalFailure?.({
+            event: 'multimodal_upstream_failure',
+            callerSource,
+            modality,
+            failureCode,
+            upstreamErrorCode: error.message,
+            httpStatus: response.status,
+            workspaceId: actor.workspaceId,
           });
         }
         throw error;
@@ -815,6 +878,15 @@ export function mediaRequest(
           modality,
           outcome: 'error',
           failureCode: 'upstream_error',
+        });
+        monitor?.logMultimodalFailure?.({
+          event: 'multimodal_upstream_failure',
+          callerSource,
+          modality,
+          failureCode: 'upstream_error',
+          upstreamErrorCode: 'MEDIA_UPSTREAM_INVALID',
+          httpStatus: response.status,
+          workspaceId: actor.workspaceId,
         });
       }
       throw new Denied(503, 'MEDIA_UPSTREAM_INVALID');
@@ -830,7 +902,7 @@ export function mediaRequest(
 export function media(
   env: NodeJS.ProcessEnv,
   request = fetch,
-  monitor?: Pick<CloudMonitor, 'recordMultimodal'>,
+  monitor?: Pick<CloudMonitor, 'recordMultimodal'> & Partial<Pick<CloudMonitor, 'logMultimodalFailure'>>,
   callerSource: OpenTvCallerSource = 'web',
 ) {
   const call = mediaRequest(env, request, monitor, callerSource);

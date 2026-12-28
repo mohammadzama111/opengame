@@ -4,17 +4,21 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n/I18n';
+import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { ProjectPresenceBar, ProjectVisibilityControl } from './ProjectCollabControls';
 
 const mockAccountState = vi.hoisted(() => ({
   account: {
     signedIn: true,
+    state: undefined as 'signed-in' | undefined,
+    consoleUrl: undefined as string | undefined,
     user: { name: 'Elian Yang', email: 'elian@example.com', avatarUrl: null as string | null },
     activeWorkspace: {
       id: 'ws-team-1',
       name: 'Design Team',
       workspaceType: 'team' as 'team' | 'personal',
       role: 'owner',
+      externalWorkspaceId: undefined as string | undefined,
     },
   },
 }));
@@ -46,7 +50,11 @@ async function flush() {
 
 describe('ProjectCollabControls', () => {
   beforeEach(() => {
+    setCachedCloudDisklessMode(null);
+    mockAccountState.account.state = undefined;
+    mockAccountState.account.consoleUrl = undefined;
     mockAccountState.account.activeWorkspace.workspaceType = 'team';
+    mockAccountState.account.activeWorkspace.externalWorkspaceId = undefined;
   });
 
   afterEach(() => {
@@ -97,9 +105,11 @@ describe('ProjectCollabControls', () => {
 
     const trigger = host.querySelector<HTMLButtonElement>('[data-testid="project-presence-trigger"]');
     expect(trigger).not.toBeNull();
-    expect(trigger!.textContent).toContain('EY');
-    expect(trigger!.textContent).toContain('YQ');
-    expect(trigger!.textContent).toContain('YH');
+    const avatarTitles = [...trigger!.querySelectorAll<HTMLElement>('.om-presence-avatar')].map((el) => el.title);
+    expect(avatarTitles).toEqual(['Elian Yang', 'Yaxin Qi', 'Yuanxi Han']);
+    expect(trigger!.querySelectorAll('[data-avatar-kind="silk-mesh"]')).toHaveLength(3);
+    const glyphs = [...trigger!.querySelectorAll<HTMLElement>('[data-slot="avatar-fallback"]')].map((el) => el.textContent);
+    expect(glyphs).toEqual(['E', 'Y', 'Y']);
 
     act(() => {
       trigger!.click();
@@ -141,5 +151,27 @@ describe('ProjectCollabControls', () => {
     mockAccountState.account.activeWorkspace.workspaceType = 'personal';
     mount(<ProjectVisibilityControl visibility="private" isOwner={true} onChangeVisibility={onChange} />);
     expect(host.querySelector('[data-testid="project-visibility-control"]')).toBeNull();
+  });
+
+  it('shows self avatar + circular invite button in hosted personal workspaces', async () => {
+    setCachedCloudDisklessMode(true);
+    mockAccountState.account.state = 'signed-in';
+    mockAccountState.account.consoleUrl = 'https://account.example.test';
+    mockAccountState.account.activeWorkspace.workspaceType = 'personal';
+    mockAccountState.account.activeWorkspace.externalWorkspaceId = 'ext-ws-personal';
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+
+    const host = mount(<ProjectPresenceBar kind="design" projectId="proj-p1" visibility="private" />);
+    await flush();
+
+    expect(host.querySelector('[data-testid="project-solo-avatar"]')).not.toBeNull();
+    const inviteBtn = host.querySelector<HTMLButtonElement>('[data-testid="project-header-invite-btn"]');
+    expect(inviteBtn).not.toBeNull();
+    act(() => inviteBtn!.click());
+    expect(openSpy).toHaveBeenCalledWith(
+      'https://account.example.test/team?workspaceId=ext-ws-personal&invite=auto&workspaceScope=invite&source=project_header',
+      '_blank',
+      'noopener,noreferrer',
+    );
   });
 });

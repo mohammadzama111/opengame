@@ -1,5 +1,7 @@
 import type { Context, Env, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { isEditorDraftLostContext } from '../../shared/editor-stability.ts';
+import type { Logger } from '../infra/logger.ts';
 import { resolveTrustedClientIp } from '../infra/request-rate-limit.ts';
 import {
   initBrowserMemorySignals,
@@ -30,6 +32,7 @@ export interface TrackingSignalRoutesDeps {
   readonly isTrackingEnabled: () => boolean;
   readonly allowsBrowserOrigin: (origin: string) => boolean;
   readonly checkTrackingRateLimit: (ip: string) => Promise<boolean>;
+  readonly stabilityLogger?: Logger;
 }
 
 type SignalPreflightOutcome =
@@ -108,7 +111,16 @@ export function registerTrackingSignalRoutesForPrefix<E extends Env>(
     if (outcome.kind === 'response') return outcome.response;
     const keys = Object.keys(outcome.record);
     const signal = outcome.record.signal;
-    if (keys.length !== 1 || keys[0] !== 'signal' || !isBrowserStabilitySignal(signal)) {
+    // Older clients and auth beacons send only the signal. Only draft loss can add context.
+    const context = outcome.record.context;
+    const legacy = keys.length === 1 && keys[0] === 'signal';
+    const enriched =
+      keys.length === 2 &&
+      Object.hasOwn(outcome.record, 'signal') &&
+      Object.hasOwn(outcome.record, 'context') &&
+      signal === 'editor_draft_lost' &&
+      isEditorDraftLostContext(context);
+    if (!isBrowserStabilitySignal(signal) || (!legacy && !enriched)) {
       return c.json({ error: 'Invalid stability signal' }, 400);
     }
     if (!outcome.synthetic) {
@@ -117,6 +129,7 @@ export function registerTrackingSignalRoutesForPrefix<E extends Env>(
         product: deps.appProduct,
         surface: deps.stabilitySurface,
       });
+      if (enriched) deps.stabilityLogger?.info('editor_draft_lost', context);
     }
     return c.body(null, 204);
   });

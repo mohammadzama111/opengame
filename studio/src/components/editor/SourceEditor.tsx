@@ -6,7 +6,7 @@ import {
   highlightActiveLine,
   highlightActiveLineGutter,
 } from "@codemirror/view";
-import { EditorState, Annotation, type Text } from "@codemirror/state";
+import { Compartment, EditorState, Annotation, type Text } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching, foldGutter, indentOnInput } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
@@ -52,6 +52,8 @@ function detectLanguage(filePath: string): string {
     json: "javascript",
     md: "markdown",
     markdown: "markdown",
+    svg: "html",
+    xml: "html",
   };
   return map[ext] ?? "html";
 }
@@ -61,10 +63,14 @@ interface SourceEditorProps {
   submitted?: string;
   filePath?: string;
   language?: string;
+  ariaLabel?: string;
+  className?: string;
   onChange?: (content: string) => void;
   onFlush?: () => void;
+  onSave?: () => void;
   hasPendingChange?: () => boolean;
   readOnly?: boolean;
+  lineWrapping?: boolean;
   revealOffset?: number | null;
 }
 
@@ -73,10 +79,14 @@ export const SourceEditor = memo(function SourceEditor({
   submitted,
   filePath,
   language,
+  ariaLabel,
+  className = "h-full w-full overflow-hidden",
   onChange,
   onFlush,
+  onSave,
   hasPendingChange,
   readOnly = false,
+  lineWrapping = false,
   revealOffset,
 }: SourceEditorProps) {
   const editorRef = useRef<EditorView | null>(null);
@@ -86,9 +96,15 @@ export const SourceEditor = memo(function SourceEditor({
   onChangeRef.current = onChange;
   const onFlushRef = useRef(onFlush);
   onFlushRef.current = onFlush;
+  const onSaveRef = useRef(onSave);
+  onSaveRef.current = onSave;
 
   const contentRef = useRef(content);
   contentRef.current = content;
+  const readOnlyCompartmentRef = useRef<Compartment | null>(null);
+  if (!readOnlyCompartmentRef.current) readOnlyCompartmentRef.current = new Compartment();
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   // fallow-ignore-next-line complexity
   const mountEditor = useCallback(
@@ -149,19 +165,36 @@ export const SourceEditor = memo(function SourceEditor({
           closeBrackets(),
           highlightSelectionMatches(),
           typingEvents,
-          keymap.of([{ key: "Mod-s", run: () => { if (!composition.current) onFlushRef.current?.(); return true; } }]),
+          keymap.of([{ key: "Mod-s", run: () => { if (!composition.current) (onSaveRef.current ?? onFlushRef.current)?.(); return true; } }]),
           keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap]),
           getLanguageExtension(lang),
           studioCodeTheme,
           updateListener,
-          EditorState.readOnly.of(readOnly),
+          readOnlyCompartmentRef.current!.of([
+            EditorState.readOnly.of(readOnlyRef.current),
+            EditorView.editable.of(!readOnlyRef.current),
+          ]),
+          ...(lineWrapping ? [EditorView.lineWrapping] : []),
+          ...(ariaLabel ? [EditorView.contentAttributes.of({ "aria-label": ariaLabel })] : []),
         ],
       });
 
       editorRef.current = new EditorView({ state, parent: node });
     },
-    [filePath, language, readOnly],
+    [ariaLabel, filePath, language, lineWrapping],
   );
+
+  useEffect(() => {
+    const view = editorRef.current;
+    const compartment = readOnlyCompartmentRef.current;
+    if (!view || !compartment) return;
+    view.dispatch({
+      effects: compartment.reconfigure([
+        EditorState.readOnly.of(readOnly),
+        EditorView.editable.of(!readOnly),
+      ]),
+    });
+  }, [readOnly]);
 
   // Sync external content changes into the editor without recreating it.
   // Only applies when the new content differs from the current document
@@ -195,5 +228,5 @@ export const SourceEditor = memo(function SourceEditor({
     });
   }, [revealOffset]);
 
-  return <div ref={mountEditor} className="h-full w-full overflow-hidden" />;
+  return <div ref={mountEditor} className={className} />;
 });

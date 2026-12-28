@@ -5,10 +5,12 @@ import type { DramaAdModelPreset, WorkflowAppRunRecord } from '../../../shared/w
 import { Checkbox } from '../components/ui/Checkbox';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
+import { DramaResilientImage } from './DramaResilientImage';
 import {
   buildExportTreePreview,
   CLONE_PERSONA_POOL,
   CLONE_SCENE_POOL,
+  estimateDraftBatch,
   fmtUsd,
   type PricingComparisonRow,
 } from './dramaAdHelpers';
@@ -17,7 +19,8 @@ import { workflowExportZipUrl } from './workflowAppsClient';
 interface DramaAdModalsProps {
   readonly activeSlug: string;
   readonly selectedRun: WorkflowAppRunRecord | null;
-  readonly selectedRunPreset: DramaAdModelPreset;
+  readonly selectedRunPreset: DramaAdModelPreset | undefined;
+  readonly selectedShotCounts: readonly number[];
   readonly concurrencyLimit: number;
   readonly pricingRows: readonly PricingComparisonRow[];
   readonly cloneModalOpen: boolean;
@@ -43,6 +46,7 @@ export function DramaAdModals({
   activeSlug,
   selectedRun,
   selectedRunPreset,
+  selectedShotCounts,
   concurrencyLimit,
   pricingRows,
   cloneModalOpen,
@@ -136,9 +140,15 @@ export function DramaAdModals({
           </div>
           <div className="od-wa-modal-ft">
             <span className="od-wa-mono">
-              {t('Est. {usd}', {
-                usd: fmtUsd(cloneCount * (selectedRunPreset.castUsd + selectedRunPreset.videoUsd)),
-              })}
+              {selectedRunPreset
+                ? t('Est. {usd}', {
+                    usd: fmtUsd(estimateDraftBatch(
+                      selectedRunPreset,
+                      Array(cloneCount).fill(selectedRun?.state.shots?.length ?? 0),
+                      'auto',
+                    ).totalUsd),
+                  })
+                : t('Estimate unavailable')}
             </span>
             <div className="od-wa-head-actions">
               <Button variant="secondary" size="sm" type="button" onClick={() => onCloneModalOpenChange(false)}>
@@ -165,7 +175,7 @@ export function DramaAdModals({
           <div className="od-wa-modal-bd">
             {[
               { key: 'clean', label: t('Clean cut clean.mp4 (subtitle-free, editor primary)') },
-              { key: 'raw_clips', label: t('All raw clips (raw_clips/01..06.mp4)') },
+              { key: 'raw_clips', label: t('All raw clips (raw_clips/)') },
               { key: 'film', label: t('Final subtitled reference film.mp4') },
               { key: 'subs', label: t('Timecoded subtitles subs.srt') },
               { key: 'cast', label: t('3:2 turnaround sheet cast.png') },
@@ -223,7 +233,8 @@ export function DramaAdModals({
                 <thead>
                   <tr>
                     <th scope="col">{t('Video engine')}</th>
-                    <th scope="col">{t('Est. per ad')}</th>
+                    <th scope="col">{t('Est. per clip')}</th>
+                    <th scope="col">{selectedShotCounts.length ? t('Est. per batch') : t('Est. per ad')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -236,8 +247,13 @@ export function DramaAdModals({
                         </div>
                       </td>
                       <td>
+                        {preset ? fmtUsd(preset.shotUsd) : '—'}
+                      </td>
+                      <td>
                         {preset
-                          ? <span className="od-wa-mono">{fmtUsd(preset.castUsd + preset.videoUsd)}</span>
+                          ? <span className="od-wa-mono">
+                              {fmtUsd(estimateDraftBatch(preset, selectedShotCounts.length ? selectedShotCounts : [0], 'auto').totalUsd)}
+                            </span>
                           : <span className="od-wa-field-dim">{t('Estimate unavailable')}</span>}
                       </td>
                     </tr>
@@ -262,7 +278,7 @@ export function DramaAdModals({
           <Dialog.Backdrop className="od-wa-dialog-backdrop" />
           <Dialog.Popup className="od-wa-lightbox-popup" aria-label={t('Zoom preview')}>
             {lightboxUrl && (
-              <img
+              <DramaResilientImage
                 src={lightboxUrl}
                 alt={t('Zoom preview')}
                 className="od-wa-lightbox-img"

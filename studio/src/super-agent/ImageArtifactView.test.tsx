@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,7 +10,7 @@ import { ArtifactBrowserPane } from './ArtifactBrowserPane';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-describe('ImageArtifactView via ArtifactBrowserPane (OPEND-8621)', () => {
+describe('ImageArtifactView via ArtifactBrowserPane', () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
@@ -57,6 +59,34 @@ describe('ImageArtifactView via ArtifactBrowserPane (OPEND-8621)', () => {
       );
     });
   }
+
+  it('keeps the transparency grid on the zoomable image and out of the surrounding canvas', async () => {
+    const styles = document.createElement('style');
+    styles.textContent = readFileSync(path.resolve(__dirname, 'superAgent.css'), 'utf8')
+      + readFileSync(path.resolve(__dirname, '../../../packages/design-system/studio/propertyPanelControls.css'), 'utf8');
+    document.head.append(styles);
+    try {
+      const artifact: SuperAgentArtifact = {
+        id: 'asset:poster:v1',
+        kind: 'asset-image',
+        title: 'Poster',
+        url: '/cloud-api/test/poster.png',
+        createdAt: 1000,
+        updatedAt: 1000,
+      };
+      await renderViewer([artifact], artifact.id, false);
+      const stage = container!.querySelector('.om-sa-media-stage')!;
+      const image = stage.querySelector('img')!;
+      expect(getComputedStyle(image.parentElement!).backgroundImage).not.toContain('gradient');
+      expect(getComputedStyle(image).backgroundImage).toContain('gradient');
+
+      await act(async () => stage.querySelector<HTMLButtonElement>('[aria-label="Zoom out"]')!.click());
+      expect(image.style.transform).toBe('scale(0.75)');
+      expect(getComputedStyle(image).backgroundImage).toContain('gradient');
+    } finally {
+      styles.remove();
+    }
+  });
 
   it('shows a saving status instead of an image load error for uncommitted mid-turn pilot images while chat is running', async () => {
     const midTurnUrl = '/cloud-api/super-agent/file-content?chatId=chat-8621&rootKey=workspace%3Achat-8621&path=assets%2Fwitch_sparks.png&raw=1&v=mjob_witch';

@@ -224,6 +224,26 @@ describe('TvCanvasArtifactView', () => {
     },
   );
 
+  it('forwards visibility to the same TV artifact frame on activation and load', () => {
+    const view = (active: boolean) => (
+      <I18nProvider>
+        <TvCanvasArtifactView url={canvasUrl} title="Canvas" reloadKey={0} active={active} />
+      </I18nProvider>
+    );
+    const { container } = mountWithMessageCapture(view(false));
+    const frame = container.querySelector('iframe')!;
+    const postMessage = vi.fn();
+    Object.defineProperty(frame, 'contentWindow', { configurable: true, value: { postMessage } });
+    frame.dispatchEvent(new Event('load'));
+    for (const visible of [false, true, false]) {
+      act(() => activeRoot?.render(view(visible)));
+      expect(container.querySelector('iframe')).toBe(frame);
+      expect(postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'opentv:host-sync', visible }), window.location.origin,
+      );
+    }
+  });
+
   it('syncs effectiveWriteAccess on iframe load for matching workspace and omits it for foreign workspaceId', () => {
     mockedAccount = {
       activeWorkspace: {

@@ -5,6 +5,7 @@ import { saveProjectFilesWithHistory } from "../utils/studioFileHistory";
 import {
   StudioFileConflictError,
   buildStudioSaveFailureProperties,
+  isPersistedStudioSaveFailure,
   trackStudioSaveFailure,
   type StudioSaveDrainResult,
 } from "../utils/studioSaveDiagnostics";
@@ -19,6 +20,7 @@ interface RecordEditInput {
 }
 
 interface UseEditorSaveOptions {
+  onSourceConflict?: (error: StudioFileConflictError, projectId: string) => boolean;
   editingFileRef: React.RefObject<{ path: string; content: string | null } | null>;
   projectIdRef: React.RefObject<string | null>;
   writeProjectFile: (path: string, content: string, expectedContent?: string) => Promise<void>;
@@ -31,6 +33,7 @@ export interface EditorSaveCandidate {
   projectId: string;
   path: string;
   content: string;
+  recoverySaved?: boolean;
 }
 
 // Keystrokes buffered behind an in-flight save share the last accepted source.
@@ -50,14 +53,15 @@ export interface EditorSaveHandle {
   handleContentChange: (content: string) => void;
   acknowledgeSource: (projectId: string, path: string, submitted: string, accepted: string) => void;
   /** Read by the external-reload reconciliation introduced in stack PR #2993. */
-  getPendingCandidate: () => EditorSaveCandidate | null;
+  getPendingCandidate: (path?: string) => EditorSaveCandidate | null;
   /** Wired into the external-reload drain by stack PR #2993. */
   flushPendingSave: () => Promise<EditorSaveDrainResult>;
   /** Used by PR #2993 when the external version wins. */
-  discardPendingSave: () => void;
+  discardPendingSave: (path?: string) => void;
 }
 
 export function useEditorSave({
+  onSourceConflict,
   editingFileRef,
   projectIdRef,
   writeProjectFile,
@@ -151,18 +155,27 @@ export function useEditorSave({
         if (refreshRafRef.current != null) cancelAnimationFrame(refreshRafRef.current);
         refreshRafRef.current = requestAnimationFrame(() => setRefreshKey(k => k + 1));
       } catch (error) {
-        if (error instanceof StudioFileConflictError && error.syncLatest) {
+        // An explicit discard or a replacement session owns the outcome of a late write.
+        if (sessions.current.get(key) !== session) return;
+        if (error instanceof StudioFileConflictError && error.syncLatest && session.draft) {
           session.queue.cancel();
-          if (sessions.current.get(key) === session) sessions.current.delete(key);
-          reportEditorSaveFailed({
-            studio: "motion",
-            saveMode: "autosave",
-            statusCode: 409,
-            errorCode: "SYNC_LATEST_DISCARDED",
-            error,
-            unsavedChangesLost: true,
+          const latest = session.draft;
+          if (latest.content === error.currentContent || latest.content === session.baseline) {
+            sessions.current.delete(key);
+            return;
+          }
+          // Never replay queued typing against the new base. Offer the latest text to
+          // the existing conflict resolver, retaining it even if snapshot storage fails.
+          const conflict = new StudioFileConflictError({
+            filePath: open.path, currentVersion: error.currentVersion,
+            currentContent: error.currentContent, attemptedContent: latest.content, syncLatest: true,
           });
-          showToast(error.message, "error");
+          session.failure = { status: "conflict", error: conflict };
+          session.failedDraft = latest;
+          if (!onSourceConflict?.(conflict, pid)) showToast(error.message, "error");
+          reportEditorSaveFailed({
+            studio: "motion", saveMode: "autosave", statusCode: 409, unsavedChangesLost: false,
+          });
           return;
         }
         reportFailure(open.path, error);
@@ -174,22 +187,23 @@ export function useEditorSave({
         session.writing = undefined;
       }
     });
-  }, [editingFileRef, projectIdRef, recordEdit, reportFailure, setRefreshKey, showToast, writeProjectFile]);
+  }, [editingFileRef, onSourceConflict, projectIdRef, recordEdit, reportFailure, setRefreshKey, showToast, writeProjectFile]);
 
-  const getPendingCandidate = useCallback(() =>
-    sessions.current.get(JSON.stringify([projectIdRef.current, editingFileRef.current?.path]))?.draft ?? null,
+  const getPendingCandidate = useCallback((path = editingFileRef.current?.path) =>
+    sessions.current.get(JSON.stringify([projectIdRef.current, path]))?.draft ?? null,
   [projectIdRef, editingFileRef]);
 
   const flushPendingSave = useCallback(async (): Promise<EditorSaveDrainResult> => {
     const session = sessions.current.get(JSON.stringify([projectIdRef.current, editingFileRef.current?.path]));
     if (!session) return { status: "clean" };
+    if (session.failure?.status === "conflict" && session.failure.error.syncLatest) return session.failure;
     if (session.failure && session.draft && !session.queue.busy()) handleContentChange(session.draft.content);
     await session.queue.flush();
     return session.failure ?? { status: "clean" };
   }, [projectIdRef, editingFileRef, handleContentChange]);
 
-  const discardPendingSave = useCallback(() => {
-    const key = JSON.stringify([projectIdRef.current, editingFileRef.current?.path]);
+  const discardPendingSave = useCallback((path = editingFileRef.current?.path) => {
+    const key = JSON.stringify([projectIdRef.current, path]);
     sessions.current.get(key)?.queue.cancel();
     sessions.current.delete(key);
   }, [projectIdRef, editingFileRef]);
@@ -207,6 +221,10 @@ export function useEditorSave({
           session.failure.status === "clean" ||
           !session.draft ||
           session.failedDraft !== session.draft ||
+          session.draft.recoverySaved ||
+          session.draft.content === session.baseline ||
+          !isPersistedStudioSaveFailure(session.failure.error) ||
+          (session.failure.status === "conflict" && session.failure.error.currentContent === session.draft.content) ||
           session.queue.busy() ||
           session.lostReported
         ) continue;
@@ -215,6 +233,8 @@ export function useEditorSave({
           studio: "motion",
           saveMode: "autosave",
           error: session.failure.error,
+          ...(session.failure.status === "conflict" && session.failure.error.syncLatest
+            ? { errorCode: "SYNC_LATEST_DISCARDED" } : {}),
           unsavedChangesLost: true,
         });
       }

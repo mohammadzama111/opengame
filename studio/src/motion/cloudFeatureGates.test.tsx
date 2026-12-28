@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { I18nProvider } from '../i18n/I18n';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { CLOUD_P1_FEATURES, setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
@@ -104,7 +104,7 @@ const integrationInfo = {
 
 let root: Root;
 let container: HTMLDivElement;
-let fetcher: ReturnType<typeof vi.fn>;
+let fetcher: Mock<(input: string, init?: RequestInit) => Promise<Response>>;
 
 beforeAll(() => preloadAllWorkspacePages());
 
@@ -259,6 +259,32 @@ describe('Cloud Phase 1 feature gates', () => {
     }
   });
 
+  it.each([
+    ['/studios/tv', 1280, 800, true],
+    ['/studios/tv/interactive', 390, 844, true],
+    ['/studios/tv/projects/demo/canvas/c1', 1280, 800, false],
+  ] as const)('moves host Help to navigation only for embedded TV on %s at %d × %d', async (path, width, height, embedded) => {
+    vi.stubGlobal('innerWidth', width);
+    vi.stubGlobal('innerHeight', height);
+    setCloudFeatureOverridesForTest({ opentvCloud: true });
+    const set = HTMLIFrameElement.prototype.setAttribute;
+    vi.spyOn(HTMLIFrameElement.prototype, 'setAttribute').mockImplementation(function (this: HTMLIFrameElement, key, value) {
+      set.call(this, key === 'src' ? 'data-src' : key, value);
+    });
+    vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockReturnValue({ postMessage: vi.fn() } as unknown as Window);
+    await mountApp(path);
+    expect(Boolean(container.querySelector('.om-tv-studio-host:not([hidden]) iframe.om-tv-studio-frame'))).toBe(embedded);
+    expect(Boolean(document.querySelector('[data-testid="floating-help-widget"]'))).toBe(!embedded);
+    if (!embedded) return;
+    if (width === 390) {
+      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Open sidebar"]')!.click());
+    }
+    const help = [...document.querySelectorAll<HTMLButtonElement>('.om-app-sidebar-foot button')]
+      .find(button => button.textContent?.trim() === 'Help');
+    await act(async () => help!.click());
+    expect(document.querySelector('[role="menu"][aria-label="Help"]')?.textContent).toContain('Help Center');
+  });
+
   it.each([[1440, 900], [1280, 800], [390, 844]])('keeps Help in navigation without covering workflow actions at %d × %d', async (width, height) => {
     vi.stubGlobal('innerWidth', width);
     vi.stubGlobal('innerHeight', height);
@@ -378,7 +404,8 @@ describe('Cloud Phase 1 feature gates', () => {
 
     const footer = container.querySelector('.om-capability-index')!;
     expect(footer.textContent).toContain('Workflows');
-    expect(footer.textContent).toContain('Ad Studio');
+    expect(footer.textContent).toContain('Marketing Studio');
+    expect(footer.textContent).not.toContain('Ad Studio');
     expect(footer.textContent).not.toContain('Design Studio');
     expect(footer.textContent).not.toContain('Game Studio');
     expect(footer.textContent).not.toContain('Brand Kit');

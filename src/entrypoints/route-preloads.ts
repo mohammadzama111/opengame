@@ -1,7 +1,7 @@
 import { isDesignScenario } from '../../shared/design-project.ts';
 import { parseLocalizedModelHubPath } from '../../shared/localized-model-hub.ts';
 import { scenarioDefinitions } from '../../shared/scenarios.ts';
-import { isNotFoundSpaPath, spaPathnameToSearch } from '../../shared/spa-routes.ts';
+import { isNotFoundSpaPath, isPricingRedirectPath, spaPathnameToSearch } from '../../shared/spa-routes.ts';
 import { findLandingScene, findMediaStudio, findTechniqueStudio } from '../../shared/studio-catalog.ts';
 import { workspacePageName } from '../../shared/workspace-page-name.ts';
 
@@ -103,7 +103,7 @@ export function resolvePreloadLocaleNamespaces(
   query?: URLSearchParams,
 ): readonly string[] {
   const searchStr = query && query.toString() ? `?${query.toString()}` : '';
-  if (isNotFoundSpaPath(pathname, searchStr)) return ['core'];
+  if (isNotFoundSpaPath(pathname, searchStr) || isPricingRedirectPath(pathname)) return ['core'];
 
   const effectiveSearch = pathname && pathname !== '/' ? spaPathnameToSearch(pathname, searchStr) : searchStr;
   const effectiveQuery = new URLSearchParams(effectiveSearch);
@@ -121,6 +121,7 @@ export function resolvePreloadLocaleNamespaces(
     if (page === 'agent') return ROUTE_LOCALE_NAMESPACES.agent;
     if (page === 'short-drama') return ['core'];
     if (page === 'motion') return ['core', 'assets', 'skills'];
+    if (page === 'apps') return ['core', 'assets'];
     if (page === 'assets') return CREATIVE_STUDIO_NAMESPACES;
     if (page === 'skills') return ['core', 'skills', 'assets'];
     if (page === 'plugins') return ['core', 'mcp', 'skills', 'settings', 'assets'];
@@ -166,6 +167,7 @@ export function resolvePreloadLocaleNamespaces(
       if (collection.scenes.some((id) => id === sceneId)) return CREATIVE_STUDIO_NAMESPACES;
       if (collection.id === 'game') return ROUTE_LOCALE_NAMESPACES.agent;
       if (collection.id === 'ads') return ['core', 'scenario'];
+      if (collection.id === 'tv') return ['core'];
       return ['core', 'skills', 'assets'];
     }
     if (findMediaStudio(page)) {
@@ -189,7 +191,7 @@ export function resolvePreloadLocaleNamespaces(
  */
 export function routePreloadKeyForPath(pathname: string, query?: URLSearchParams): RoutePreloadKey | null {
   const searchStr = query && query.toString() ? `?${query.toString()}` : '';
-  if (isNotFoundSpaPath(pathname, searchStr)) return null;
+  if (isNotFoundSpaPath(pathname, searchStr) || isPricingRedirectPath(pathname)) return null;
   const effectiveSearch = pathname && pathname !== '/' ? spaPathnameToSearch(pathname, searchStr) : searchStr;
   const effectiveQuery = new URLSearchParams(effectiveSearch);
   if (effectiveQuery.get('templates') === '1' || query?.get('hostChrome') === '1') return null;

@@ -10,6 +10,12 @@ import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../../../packages/opentv-shared/brand.ts';
 export const en = {
+  videoRecovery: {
+    check: (id: string) => `Check original order ${id} before submitting again to avoid a second charge.`,
+    uncertain: (id: string) => `The outcome of order ${id} is unconfirmed. Check the original order before submitting again to avoid a second charge.`,
+    ended: (id: string) => `Cloud task ${id} ended without a video. Check the original order before deciding whether to reshoot.`,
+    succeeded: (id: string) => `Task ${id} succeeded upstream. Check the original video before submitting again to avoid a second charge.`,
+  },
   quoteSpec: quoteSpec['en-US'],
   review: { captions: 'Subtitles', version: 'Version', download: 'Download' },
   exportTask: enExportTask, editorSave: enEditorSave, stageActors: enStageActors,
@@ -62,7 +68,7 @@ export const en = {
     upgrade: 'Upgrade plan',
     topUp: 'Top up',
     tierTitle: 'Plan limit reached',
-    balanceTitle: 'Insufficient credits',
+    balanceTitle: 'Insufficient balance',
     tier: 'Plan limit reached. Upgrade your plan or try again after the reset.',
     balance: 'Insufficient plan allowance or account balance. Top up or choose another model.',
     reset: 'Allowance resets at ',
@@ -70,7 +76,7 @@ export const en = {
     importFailed: 'Could not import the file. Try again.',
     ask: 'Ask before edits',
     auto: 'Confirm additional charges and deletions',
-    charge: 'This action may use credits. The cost depends on the model and the amount generated.',
+    charge: 'This action may incur usage charges. The cost depends on the model and the amount generated.',
     audioEnabled: 'Audio generation on',
     audioDisabled: 'Audio generation off',
     chargeChanged: 'Account, workspace or settings changed. Confirm again.',
@@ -309,7 +315,7 @@ export const en = {
     cloudBalanceTooltip: (kind: string, name: string, bal: string, spend: string) =>
       `OpenDesign Cloud Balance (${kind}: ${name} ${bal}) · Est. project spend ${spend}`,
     projectSpendTooltip: (spend: string) => `Estimated local project spend ${spend} (not cloud balance)`,
-    creditsBreakdown: (plan: string, credits: string) => `Plan ${plan} · Credits ${credits}`,
+    creditsBreakdown: (plan: string, credits: string) => `Plan ${plan} · Top-up ${credits}`,
     billedToWorkspace: (kind: string, name: string) => `Billed to: ${kind} “${name}”`,
     switchedWorkspaceToast: (kind: string, name: string, bal: string) => `Switched to ${kind}: ${name}${bal}`,
     moreActions: 'More actions',

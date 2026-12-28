@@ -108,10 +108,12 @@ export function ModelParameterPills({
 
   const hasVisibleLockedResolution = Boolean(
     isLockedResolution
-      && (inline || openMenu === 'param-all')
+      && (inline
+        || openMenu === 'param-all'
+        || (openMenu === 'param-geometry' && Boolean(geometryField && isResolutionParameterField(geometryField))))
       && schema.fields.some(field =>
         field.kind === 'choice'
-        && (field.key === 'resolution' || field.standardKey === 'resolution')
+        && isResolutionParameterField(field)
         && (field.choices ?? []).some(option => typeof option.value === 'string' && isLockedResolution(option.value)),
       ),
   );
