@@ -8526,6 +8526,7 @@ export class SuperAgentConversations {
       onGameBound: (gameId, game) => this.ensurePilotBuildStage(active, gameId, game),
       ...(active.pilotAttachments ? { attachments: active.pilotAttachments } : {}),
       ...pilotTurnIdentity(this.store.directory, runtimeEnv.get('dataDir'), active.pilotGrant?.grant),
+      hasAmrGrant: Boolean(active.pilotGrant?.grant),
       stopConfirmMs: this.options.pilotStopConfirmMs,
       log: (message, detail) => console.warn(`[super-agent] ${message}`, detail ?? {}),
     };

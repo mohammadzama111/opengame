@@ -182,6 +182,8 @@ export type PilotTurnDeps = {
    */
   turnToken?: PilotTurnTokenAccess;
   owner?: CloudDataOwner;
+  /** Only grant-backed turns attest media routing. A local store owner alone is insufficient. */
+  hasAmrGrant?: boolean;
   appOrigin?: string;
   readPublishRevision?: (shelfProjectId: string) => Promise<string | undefined>;
   /** Resolves the current policy at each gateway send attempt; it may tighten but never widen a snapshot. */
@@ -822,7 +824,7 @@ export async function runPilotTurn(
   turn: PilotTurn,
   input: PilotTurnInput,
   deps: PilotTurnDeps,
-  replacement?: { requestId: string; summarySessionId?: string },
+  replacement?: { requestId: string; summarySessionId?: string; mediaProduct?: SuperAgentPilotInput['mediaProduct'] },
 ): Promise<PilotResumeOutcome> {
   const { chat } = turn;
   const { signal, sessions } = deps;
@@ -893,6 +895,7 @@ export async function runPilotTurn(
       ...(nextTimeout !== undefined ? { approvalTimeoutMs: nextTimeout } : {}),
     }, deps, {
       requestId: next,
+      mediaProduct: record.mediaProduct,
       // An absent first input never delivered the previous conversation to the new session.
       ...(settled.kind === 'absent' && record.needsSessionSummary ? { summarySessionId: record.sessionId } : {}),
     });
@@ -945,7 +948,7 @@ export async function runPilotTurn(
     { text, attachments, workId }: { text: string; attachments: AttachmentRef[]; workId?: string },
     requestId: string,
     mediaPolicy: PilotMediaPolicy,
-    control: { approvalUiEnabled?: true; failFastOnApproval?: boolean; approvalTimeoutMs?: number },
+    control: Pick<SuperAgentPilotInput, 'approvalUiEnabled' | 'failFastOnApproval' | 'approvalTimeoutMs' | 'mediaProduct'>,
   ): Promise<SendResult> => {
     const { sessionId } = session;
     // Stop may have been requested while the turn got here (OPEND-6671); nothing has reached Pilot yet.
@@ -961,7 +964,9 @@ export async function runPilotTurn(
     let restrictedByTransport: PilotMediaPolicy | undefined;
     let stoppedByTransport = false;
     let attempted = false;
+    const { mediaProduct } = control;
     const sharedOptions = {
+      ...(mediaProduct ? { mediaProduct } : {}),
       observationContext: {
         chatId: chat.id,
         ...(workId ? { workId } : {}),
@@ -1203,7 +1208,7 @@ export async function runPilotTurn(
         clarification,
         current.outputs ? { path: projectMountPath(OUTPUTS_MOUNT, current.outputs), access: current.outputs } : undefined,
       );
-      return { text, workId: activeRecord?.projectId };
+      return { text, workId: activeRecord?.projectId, activeRecord };
     };
 
     // Step 2: the input. Attachments go into a project mounted into the session first, where Pilot reads them: the
@@ -1235,7 +1240,14 @@ export async function runPilotTurn(
         turnContext: context.text,
         summary,
       });
-      return { text, attachments: handed?.attachments ?? [], workId: context.workId };
+      const target = current.mediaTarget;
+      const studio = deps.hasAmrGrant && deps.owner?.userId && deps.owner.workspaceId && target
+        && target.studio === context.activeRecord?.studio && target.projectId === context.activeRecord.projectId
+        && target.shelfProjectId && target.shelfProjectId === context.activeRecord.shelfProjectId
+        && context.activeRecord.access === 'rw'
+        ? target.studio : undefined;
+      const mediaProduct: SuperAgentPilotInput['mediaProduct'] = studio === 'design' || studio === 'game' ? studio : undefined;
+      return { text, attachments: handed?.attachments ?? [], workId: context.workId, mediaProduct };
     };
     let built: Awaited<ReturnType<typeof buildInput>>;
     try {
@@ -1270,15 +1282,19 @@ export async function runPilotTurn(
       : undefined;
     const failFastOnApproval = sameInput ? earlier.failFastOnApproval : input.failFastOnApproval;
     const approvalTimeoutMs = sameInput ? earlier.approvalTimeoutMs : input.approvalTimeoutMs;
+    // Replaying a legacy input must not enable a new route. A lost target must never silently switch products.
+    const mediaProduct = sameInput ? earlier.mediaProduct : replacement ? replacement.mediaProduct : built.mediaProduct;
+    if (mediaProduct && mediaProduct !== built.mediaProduct) return failedTurn(PILOT_MESSAGES.mediaPolicyChanged);
     const record: SuperAgentPilotInput = {
       requestId, sessionId: session.sessionId, startedAt: Date.now(), mediaPolicy,
+      ...(mediaProduct ? { mediaProduct } : {}),
       ...(approvalUiEnabled ? { approvalUiEnabled } : {}),
       ...(failFastOnApproval !== undefined ? { failFastOnApproval } : {}),
       ...(approvalTimeoutMs !== undefined ? { approvalTimeoutMs } : {}),
       ...(requestId !== originalRequestId ? { originalRequestId } : {}),
       ...(summarySessionId === session.sessionId ? { needsSessionSummary: true } : {}),
     };
-    const control = { approvalUiEnabled, failFastOnApproval, approvalTimeoutMs };
+    const control = { approvalUiEnabled, failFastOnApproval, approvalTimeoutMs, mediaProduct };
     chat.remote = {
       ...chat.remote,
       activeInput: record,
@@ -1311,6 +1327,7 @@ export async function runPilotTurn(
         return fail(handOverErrorMessage(error), true, errorCode(error));
       }
       checkStopped();
+      if (mediaProduct && mediaProduct !== built.mediaProduct) return fail(PILOT_MESSAGES.mediaPolicyChanged, true);
       result = await deliver(client, session, built, requestId, mediaPolicy, control);
       if (result.kind === 'policy-tightened') return await replaceAndRetry(client, record, result.policy);
       if (result.kind === 'session-missing') return fail(PILOT_MESSAGES.sessionLost, true, 'session_missing');
