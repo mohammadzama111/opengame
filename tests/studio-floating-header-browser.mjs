@@ -54,3 +54,18 @@ test('Create keeps template search and categories together below the stage heade
   await page.keyboard.type('game');
   assert.equal(await input.inputValue(), 'game');
 });
+
+test('Scrolling Create dismisses the model menu before the trigger reaches the header', async t => {
+  const page = await openStudio(t, '/agent');
+  const picker = page.locator('.om-sa-home .om-sa-model-trigger');
+  const menu = page.locator('.om-sa-model-popover');
+  await picker.click();
+  await menu.waitFor();
+  await page.locator('.om-sa-messages').evaluate(el => { el.scrollTop += 24; });
+  await menu.waitFor({ state: 'hidden', timeout: 3000 });
+  assert.equal(await picker.getAttribute('aria-expanded'), 'false');
+  await picker.click();
+  await menu.waitFor();
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+});
