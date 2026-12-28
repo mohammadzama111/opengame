@@ -94,7 +94,7 @@ describe('editor language resources', () => {
         const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
         expect(placeholders(translation), `${locale}: ${message}`).toEqual(placeholders(message));
       }
-      for (const label of [...creativeStudios.map(studio => studio.title), 'More Studio']) {
+      for (const label of [...creativeStudios.map(studio => studio.title), 'Marketing Studio', 'More Studio']) {
         const translated = translate(locale, label);
         expect(translated.trim(), `${locale}: ${label}`).not.toBe('');
         // Brand proper noun OpenAds stays "OpenAds" in non-Chinese locales and localizes to "广告工作室" in zh-CN.

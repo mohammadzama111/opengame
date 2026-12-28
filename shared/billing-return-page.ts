@@ -1,5 +1,5 @@
 import { parseLocalizedModelHubPath } from './localized-model-hub.ts';
-import { isSpaRoutePath } from './spa-routes.ts';
+import { isPricingRedirectPath, isSpaRoutePath } from './spa-routes.ts';
 
 const navigationKeys = ['game', 'id', 'project', 'task', 'chat', 'model', 'template', 'view', 'section', 'tab', 'scene', 'skill', 'mode'];
 // Keep the Studio routes within AMR's business-only return contract.
@@ -20,7 +20,7 @@ export function billingReturnPage(path: string | undefined): string | undefined 
   }
   if (!/^\/(?:[A-Za-z0-9_.:-]+\/)*[A-Za-z0-9_.:-]*$/.test(rawPath) ||
     rawPath.split('/').some(part => part === '.' || part === '..' || authSegment.test(part)) ||
-    !isSpaRoutePath(rawPath) || /^\/(?:404|plugins)(?:\/|$)/.test(rawPath)) return;
+    !isSpaRoutePath(rawPath) || isPricingRedirectPath(rawPath) || /^\/(?:404|plugins)(?:\/|$)/.test(rawPath)) return;
 
   const localized = parseLocalizedModelHubPath(rawPath);
   const pathname = localized ? `/models/hub/${localized.slug}` : rawPath;

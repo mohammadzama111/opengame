@@ -11,6 +11,7 @@ import { mediaGenerationIdentity, splitCloudModelIdentity } from './media-job-re
 import { resolveGenerationModeAndModel, serializeJob, serializeListedJob } from './media-job-response.ts';
 import { sanitizeTelemetryIdentifier } from '../services/media-job-telemetry.ts';
 import { createPageRollout } from './legacy-page-rollout.ts';
+import { registerLegacyPageRedirects } from './legacy-redirect-routes.ts';
 import { buildCompressedStaticResponse, encodeHtmlResponsePayload } from './static-compression.ts';
 import { cloudDesignStudioEnabled, externalOpenDesignConfigured, externalOpenTvConfigured, isolatedPreviewOrigin, normalizeHostForOrigin, resolveApiCorsAllowedOrigins, resolveIncomingRequestHost } from './api-origins.ts';
 import { runCloudScenario, registerScenarioBundleRoutes } from './cloud-scenarios.ts';
@@ -4533,16 +4534,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
   app.get('/api/github-stars', respondGithubStars);
   app.get('/motion-api/github-stars', respondGithubStars);
 
-  // Preserve legacy `/super-agent` bookmarks from OpenMotion by redirecting to `/agent`.
   const preparePage = createPageRollout(config, authStore, authCache);
-  app.on('GET', ['/super-agent', '/super-agent/*'], async (c) => {
-    const page = await preparePage(c, true);
-    if (page.redirect) return page.redirect;
-    const reqUrl = new URL(c.req.url);
-    const suffix = reqUrl.pathname.slice('/super-agent'.length);
-    // A cached alias could bypass later rollout or rollback decisions.
-    return page.finish(c.redirect(`/agent${suffix}${reqUrl.search}`, page.eligible ? 302 : 301));
-  });
+  registerLegacyPageRedirects(app, { config, preparePage });
 
   // -------------------------------------------------------------------------
   // 2. Auth & OAuth 2.1 Routes (`/auth/*`, `/.well-known/*`, `/oauth/*`, `/motion-api/tokens*`)
