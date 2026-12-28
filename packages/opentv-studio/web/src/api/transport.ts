@@ -124,7 +124,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   const host = mounted;
   const url = apiUrl(path);
   if (isCloud()) {
-    init = scopedRequest(init);
+    init = scopedRequest(init, path.startsWith('/public/') && (init?.method ?? 'GET') === 'GET');
     init.signal?.throwIfAborted();
     if (host === undefined) {
       const response = await standaloneFetch(url, { ...init, credentials: 'same-origin', redirect: 'error' });

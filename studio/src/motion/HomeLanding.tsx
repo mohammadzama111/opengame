@@ -49,7 +49,7 @@ function AgentCard({ cloudMode, onSubmit }: { cloudMode: boolean; onSubmit: (han
   const chrome = useOptionalWorkspaceChrome();
   const [draft, setDraft] = useState(() => readInitialPendingBrief(cloudMode));
   usePendingBriefAutoResume({
-    enabled: cloudMode, chrome, page: 'explore', studio: 'super_agent', viewKeyPrefix: 'home_brief_autosend',
+    enabled: cloudMode, chrome, draft, page: 'explore', studio: 'super_agent', viewKeyPrefix: 'home_brief_autosend',
     onResume: (prompt, key) => { setDraft(''); onSubmit(homeBriefHandoff(prompt, key)); },
   });
   const hint = AGENT_HINTS[useRotatingIndex(AGENT_HINTS.length) % AGENT_HINTS.length];
@@ -357,7 +357,7 @@ export function HomeLanding({ showCampaignHero, modelsFirst = false, exploreConf
         </section>
       )}
       {afterModelsSlot}
-      <SectionErrorBoundary><HomeModelGrid active={active} showCampaign={showCampaignHero} exploreConfig={exploreConfig} onExpireCampaign={onExpireCampaign} onMarkCheckoutReturn={onMarkGridCheckoutReturn} onNavigate={onOpenModel} /></SectionErrorBoundary>
+      <SectionErrorBoundary section="home-model-grid"><HomeModelGrid active={active} showCampaign={showCampaignHero} exploreConfig={exploreConfig} onExpireCampaign={onExpireCampaign} onMarkCheckoutReturn={onMarkGridCheckoutReturn} onNavigate={onOpenModel} /></SectionErrorBoundary>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, type MutableRefObject } from "react";
 import { changedFilePaths, changedFileVersion, changedFileVersions, readFileChangeAffectsPreview, readFileTreeChanged } from "../components/editor/manualEditsParsing";
 import { isUnrelatedPreviewHtmlChange } from "../player/lib/previewHtmlSources";
 import { presentPendingCanvasChange } from "./submitIsolatedCanvasEdit";
@@ -26,6 +26,7 @@ import type { usePreviewPersistence } from "./usePreviewPersistence";
 
 type FileManager = Pick<
   ReturnType<typeof useFileManager>,
+  | "sourceConflictRef"
   | "editingFile"
   | "flushPendingSourceSave"
   | "discardPendingSourceSave"
@@ -155,13 +156,31 @@ export function useStudioExternalFileChanges({
     return drainPendingDomEditSaves();
   }, [drainPendingDomEditSaves, flushPendingSourceSave]);
 
-  const discardPendingChanges = useCallback(() => {
-    discardPendingSourceSave();
+  const discardPendingChanges = useCallback((path: string) => {
+    discardPendingSourceSave(path);
     resetDomEditSaveQueueBreaker();
     if (projectId) clearStudioSaveFailures(projectId);
   }, [discardPendingSourceSave, resetDomEditSaveQueueBreaker, projectId]);
 
-  return useExternalFileChangeCoordinator({
+  // Only a completed write for the same candidate makes a draft recoverable after pagehide.
+  const { getPendingSourceCandidate, sourceConflictRef } = fileManager;
+  const persistConflictSnapshot = useCallback<typeof persistExternalConflictSnapshot>(async (pid, conflict) => {
+    const draft = getPendingSourceCandidate(conflict.filePath);
+    await persistExternalConflictSnapshot(pid, conflict);
+    if (draft?.projectId === pid && draft.path === conflict.filePath && draft.content === conflict.attemptedContent) {
+      draft.recoverySaved = true;
+    }
+  }, [getPendingSourceCandidate]);
+  const persistFailureSnapshot = useCallback<typeof persistExternalFailureSnapshot>(async (...args) => {
+    const [pid, path, content] = args;
+    const draft = getPendingSourceCandidate(path);
+    await persistExternalFailureSnapshot(...args);
+    if (draft?.projectId === pid && draft.path === path && draft.content === content) {
+      draft.recoverySaved = true;
+    }
+  }, [getPendingSourceCandidate]);
+
+  const coordinator = useExternalFileChangeCoordinator({
     projectId,
     activeCompPath,
     recoveryFilePath: fileManager.editingFile?.path ?? activeCompPath ?? masterCompPath,
@@ -172,8 +191,8 @@ export function useStudioExternalFileChanges({
     reloadPreview,
     refreshFileViews,
     presentPendingPeerChange,
-    persistConflictSnapshot: persistExternalConflictSnapshot,
-    persistFailureSnapshot: persistExternalFailureSnapshot,
+    persistConflictSnapshot,
+    persistFailureSnapshot,
     loadConflictSnapshot: loadExternalConflictSnapshot,
     deleteConflictSnapshot: deleteExternalConflictSnapshot,
     overwriteConflict: fileManager.overwriteExternalConflict,
@@ -185,4 +204,9 @@ export function useStudioExternalFileChanges({
     refreshFileTree: fileManager.refreshFileTree,
     onHistoryChanged,
   });
+  useEffect(() => {
+    sourceConflictRef.current = coordinator.reportConflict ?? null;
+    return () => { sourceConflictRef.current = null; };
+  }, [sourceConflictRef, coordinator.reportConflict]);
+  return coordinator;
 }

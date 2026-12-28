@@ -4,7 +4,6 @@ import { Input } from 'open-design-ui/input';
 import { useId, useRef, type ChangeEvent, type DragEvent } from 'react';
 import { assetMediaUrl } from '../../../shared/asset-library';
 import type { Model, ProviderState } from '../../../shared/gateway';
-import type { activeSignupGrant } from '../../../shared/signup-grant';
 import { MAX_BATCH_ITEMS, type DramaAdCostEstimate, type WorkflowAppRunMode } from '../../../shared/workflow-apps';
 import { Select, type SelectOption } from '../components/ui/Select';
 import { Tab, Tabs, TabsList } from '../components/ui/Tabs';
@@ -33,7 +32,6 @@ interface DramaAdIntakePanelProps {
   readonly catalogProviders: readonly ProviderState[];
   readonly unifiedCloudOnly: boolean;
   readonly accountPrompt: 'sign-in' | 'upgrade' | undefined;
-  readonly activeGrant: ReturnType<typeof activeSignupGrant>;
   readonly account: CloudAccountSummary | null;
   readonly modelProvidersEnabled: boolean;
   readonly adaptationNote: string;
@@ -170,7 +168,7 @@ function ScriptTiming({ draft }: { draft: PlannedDraft }) {
   if (!shots.length) return <span>{t('The director will plan the clips and timing.')}</span>;
 
   const adjusted = requestedSec !== undefined && requestedSec !== sec && !plan.warnings.length;
-  const formatSections = (times: number[]) => times.map((seconds) => `${seconds}s`).join(' + ');
+  const formatSections = (times: number[]) => times.map((duration) => t('{duration}s', { duration })).join(' + ');
   const original = requestedSections?.length === sections.length ? formatSections(requestedSections) : '';
   const planned = formatSections(sections);
   const timing = original && original !== planned ? `${original} → ${planned}` : planned;
@@ -207,7 +205,6 @@ export function DramaAdIntakePanel({
   catalogProviders,
   unifiedCloudOnly,
   accountPrompt,
-  activeGrant,
   account,
   modelProvidersEnabled,
   adaptationNote,
@@ -332,7 +329,7 @@ export function DramaAdIntakePanel({
                   {(item.plan.warnings.length > 0 || item.productPhoto?.status === 'invalid' || item.productPhoto?.status === 'failed') && (
                     <RemixIcon name="error-warning-line" size={13} />
                   )}
-                  {item.sec > 0 && <span className="od-wa-draft-dur od-wa-mono">{`≈${item.sec}s`}</span>}
+                  {item.sec > 0 && <span className="od-wa-draft-dur od-wa-mono">{`≈${t('{duration}s', { duration: item.sec })}`}</span>}
                 </Button>
               </div>
             ))}
@@ -434,8 +431,7 @@ export function DramaAdIntakePanel({
                 models={[...pickerImageModels]}
                 providers={[...catalogProviders]}
                 selected={selectedImageModel}
-                runnableModels={previewCatalogNeeded ? [...liveImageModels] : undefined}
-                signupOffer={activeGrant}
+                runnableModels={unifiedCloudOnly ? liveImageModels : undefined}
                 account={account}
                 appearance="boxed"
                 hideProvider={unifiedCloudOnly}

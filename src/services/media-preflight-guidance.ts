@@ -1,11 +1,14 @@
 import { SIGNUP_RESTRICTED, signupRestrictionMessage } from './signup-restriction.ts';
-import { signupGrantUpgradeUrl, signupImageParameters, type SignupGrantModel } from '../../shared/signup-grant.ts';
+import { OPEN_DESIGN_MAX_SOURCE_REFERENCE_BYTES } from '../../shared/asset-limits.ts';
+import { signupGrantSupportsImage, signupGrantUpgradeUrl, signupImageParameters, type SignupGrantModel } from '../../shared/signup-grant.ts';
 import { randomUUID } from 'node:crypto';
-import type { Model, Modality } from '../../shared/gateway.ts';
+import { findCapability, imageReferenceHint, imageToolReferenceRange } from '../../shared/capability-registry.ts';
+import { modelReferenceLimit, type Model, type Modality } from '../../shared/gateway.ts';
 import { getAmrImageReferenceCap } from '../../shared/amr-media-contract.ts';
 import {
   assertOpenDesignMediaRequestParameters,
   generationOptions,
+  imageToolModel,
   resolveGenerationParameters,
   validateGenerationOptions,
 } from '../../shared/generation-options.ts';
@@ -65,7 +68,10 @@ function nonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function liveImageRefCap(model: Model): number | undefined {
+function liveImageRefCap(model: Model, grant = false): number | undefined {
+  if (model.supportsSignupGrantReference) return grant ? 1 : 0;
+  if (model.nativeOptions?.edits === false || model.supportsImageReference === false) return 0;
+  if (model.supportsImageReference) return modelReferenceLimit(model);
   if (typeof model.maxInputImages === 'number') return model.maxInputImages;
   if (typeof model.nativeOptions?.max_input_images === 'number') return model.nativeOptions.max_input_images;
   return getAmrImageReferenceCap(model.modelId);
@@ -160,13 +166,14 @@ export function validateCatalogModelExists(input: {
 
 /** Synchronously reject reference counts above the live model's cap and dynamically recommend models supporting that count. */
 export function validateImageReferencesWithGuidance(input: {
+  readonly grant?: boolean;
   readonly model: Model;
   readonly refCount: number;
   readonly catalogModels: readonly Model[];
 }): void {
   const { model, refCount, catalogModels } = input;
   if (model.modality !== 'image' || refCount <= 0) return;
-  const refCap = liveImageRefCap(model);
+  const refCap = liveImageRefCap(model, input.grant);
   if (refCap === undefined || (refCap > 0 && refCount <= refCap)) return;
 
   const suggestedModels: SuggestedAlternativeModel[] = catalogModels
@@ -207,10 +214,49 @@ export function validateImageReferencesWithGuidance(input: {
   });
 }
 
+/** Synchronously reject image reference inputs above OpenDesign's 30 MiB source cap before queueing worker jobs. */
+export function validateReferenceSizesWithGuidance(input: {
+  readonly resolvedRefs: readonly {
+    readonly assetId?: string;
+    readonly modality?: string;
+    readonly sizeBytes?: number;
+  }[];
+  readonly maxSourceBytes?: number;
+}): void {
+  const maxBytes = input.maxSourceBytes ?? OPEN_DESIGN_MAX_SOURCE_REFERENCE_BYTES;
+  const maxMiB = Math.round((maxBytes / (1024 * 1024)) * 10) / 10;
+  for (const ref of input.resolvedRefs) {
+    if (ref.modality !== undefined && ref.modality !== 'image') continue;
+    if (typeof ref.sizeBytes !== 'number' || !Number.isFinite(ref.sizeBytes) || ref.sizeBytes <= 0) continue;
+    if (ref.sizeBytes > maxBytes) {
+      const actualMiB = (ref.sizeBytes / (1024 * 1024)).toFixed(1);
+      throw new CloudError(
+        'ASSET_TOO_LARGE',
+        `Reference image (${actualMiB} MiB) exceeds the ${maxMiB} MiB OpenDesign reference limit. Resize or compress the image before retrying.`,
+        {
+          status: 413,
+          applied: false,
+          retryable: false,
+          details: {
+            rejectedField: 'references',
+            invalidField: 'references',
+            errorCode: 'asset_too_large',
+            errorReason: 'reference_exceeds_max_bytes',
+            maxBytes,
+            actualBytes: ref.sizeBytes,
+            ...(ref.assetId ? { assetId: ref.assetId } : {}),
+          },
+        },
+      );
+    }
+  }
+}
+
 function findAlternativeModelsForAspectRatio(input: {
   readonly currentModelId: string;
   readonly aspectRatio: string;
   readonly resolution?: string;
+  readonly requireExactResolution?: boolean;
   readonly hasInputs: boolean;
   readonly refCount: number;
   readonly catalogModels: readonly Model[];
@@ -228,6 +274,7 @@ function findAlternativeModelsForAspectRatio(input: {
     const ratioProfiles = envelope.profiles.filter((p) => p.aspect_ratio === aspectRatio);
     if (ratioProfiles.length === 0) continue;
     const exactRes = Boolean(resolution && ratioProfiles.some((p) => p.resolution === resolution));
+    if (input.requireExactResolution && !exactRes) continue;
     matches.push({
       model: candidate,
       exactRes,
@@ -373,6 +420,7 @@ export function validateImageProfileWithGuidance(input: {
         currentModelId: model.modelId,
         aspectRatio: requestedRatio,
         resolution: requestedResolution,
+        requireExactResolution: true,
         hasInputs,
         refCount,
         catalogModels,
@@ -384,6 +432,7 @@ export function validateImageProfileWithGuidance(input: {
       const message =
         `Resolution '${requestedResolution}' is not supported for aspect_ratio '${requestedRatio}' on ${model.id}.`
         + ` Supported resolutions for ${requestedRatio}: ${legalForRatio.join(', ')}.`
+        + ` Use parameters.output=${JSON.stringify({ aspect_ratio: requestedRatio, resolution: legalForRatio[0] })} or omit sizing.`
         + ` All supported profiles: ${supportedProfiles.join(', ')}.${altHint}`;
       throw new CloudError('INVALID_ARGUMENT', message, {
         status: 400,
@@ -396,6 +445,7 @@ export function validateImageProfileWithGuidance(input: {
           errorReason: 'resolution_not_supported_for_ratio',
           requestedAspectRatio: requestedRatio,
           requestedResolution,
+          supportedResolutions: legalForRatio,
           supportedProfiles: envelope.profiles,
           suggestedModels,
         },
@@ -441,7 +491,10 @@ export function extractInvalidInputTrackingFields(errorOrCode: unknown): Structu
   if (upperCode.includes('RESOLUTION')) {
     return { errorCode: 'unsupported_resolution', invalidField: 'resolution', errorReason: 'resolution_not_supported' };
   }
-  if (upperCode.includes('SIZE') || upperCode === 'ASSET_TOO_LARGE') {
+  if (upperCode === 'ASSET_TOO_LARGE') {
+    return { errorCode: 'asset_too_large', invalidField: 'references', errorReason: 'reference_exceeds_max_bytes' };
+  }
+  if (upperCode.includes('SIZE')) {
     return { errorCode: 'unsupported_size', invalidField: 'size', errorReason: 'size_not_supported' };
   }
   if (upperCode.includes('PROMPT')) {
@@ -517,18 +570,18 @@ function emitPreflightFailure(ctx: PreflightTrackingContext | undefined, error: 
 /** Run full synchronous pre-queue validation (live catalog model, reference cap, profile normalization & out-of-bounds guidance). */
 export function runMediaGenerationPreflight(input: {
   readonly modelForValidation: Model;
+  readonly toolRequest?: { capabilityId?: string };
   readonly matchedCatalogModel?: Model;
   readonly catalogModels: readonly Model[];
   readonly parameters: Record<string, unknown>;
   readonly prompt: string;
-  readonly resolvedRefs: readonly { role?: string }[];
+  readonly resolvedRefs: readonly { role?: string; assetId?: string; modality?: string; sizeBytes?: number }[];
   readonly requireSignupGrant?: boolean;
   readonly signupGrantModelIds?: readonly string[];
   readonly signup?: { rule: SignupGrantModel; consoleUrl: string };
   readonly tracking?: PreflightTrackingContext;
 }): Record<string, unknown> {
   const {
-    modelForValidation,
     matchedCatalogModel,
     catalogModels,
     prompt,
@@ -537,6 +590,7 @@ export function runMediaGenerationPreflight(input: {
     signupGrantModelIds,
     tracking,
   } = input;
+  const modelForValidation = input.toolRequest ? imageToolModel(input.modelForValidation) : input.modelForValidation;
   const hasInputRefs = resolvedRefs.length > 0;
   try {
     if (!matchedCatalogModel && catalogModels.length > 0) {
@@ -548,25 +602,54 @@ export function runMediaGenerationPreflight(input: {
         signupGrantModelIds,
       });
     }
+    const verifiedGrant = Boolean(requireSignupGrant && input.signup);
+    if (modelForValidation.modality === 'image' && modelForValidation.imageAccess === 'grant' && !verifiedGrant) {
+      throw new CloudError('FORBIDDEN', 'This model requires signup credit.', {
+        status: 403, applied: false, retryable: false, details: { legacyCode: SIGNUP_RESTRICTED },
+      });
+    }
     validateImageReferencesWithGuidance({
+      grant: verifiedGrant,
       model: modelForValidation,
       refCount: resolvedRefs.length,
       catalogModels,
     });
+    const capability = input.toolRequest?.capabilityId && findCapability(input.toolRequest.capabilityId);
+    if (capability && modelForValidation.modality === 'image' && matchedCatalogModel) {
+      const { min, max } = imageToolReferenceRange(capability, modelForValidation);
+      if (resolvedRefs.length < min || resolvedRefs.length > max) {
+        throw new CloudError('INVALID_ARGUMENT',
+          `Model ${modelForValidation.id} capability ${capability.id} requires ${min}..${max} reference images.`
+          + imageReferenceHint(capability.id, resolvedRefs.length, modelForValidation), {
+            status: 400, applied: false, retryable: false,
+            details: {
+              invalidField: 'references',
+              errorCode: resolvedRefs.length < min ? 'reference_required' : 'reference_count_exceeded',
+              minReferences: min,
+              maxReferences: max,
+            },
+          });
+      }
+    }
+    validateReferenceSizesWithGuidance({ resolvedRefs });
     // Resolve pixel aliases before checking grant tiers, but prefer grant defaults over catalog defaults.
     let parameters = normalizeImagePixelSize(modelForValidation, input.parameters, hasInputRefs);
-    if (input.signup) {
+    function applyGrantLimits(candidate: Record<string, unknown>): Record<string, unknown> {
+      if (!input.signup) return candidate;
       const { rule, consoleUrl } = input.signup;
       const options = modelForValidation.generationOptions ?? generationOptions(modelForValidation);
-      const eligible = signupImageParameters(rule, parameters, !!options?.fields.some(field => field.key === 'resolution'));
-      if (!eligible) {
-        throw new CloudError('FORBIDDEN', signupRestrictionMessage(rule.parameters), {
-          status: 403, applied: false, retryable: false,
-          details: { legacyCode: SIGNUP_RESTRICTED, upgradeUrl: signupGrantUpgradeUrl(consoleUrl) },
-        });
-      }
-      parameters = eligible;
+      const eligible = signupImageParameters(rule, candidate, !!options?.fields.some(field => field.key === 'resolution'), resolvedRefs.length);
+      if (eligible) return eligible;
+      const invalidCount = [candidate.n, candidate.num_images].some(count => count !== undefined && count !== 1);
+      const message = invalidCount || !signupGrantSupportsImage(rule, resolvedRefs.length) || candidate.images !== undefined
+        ? 'Signup credit requires one output and a supported input. Use only pinned references for image-to-image.'
+        : signupRestrictionMessage(rule.parameters);
+      throw new CloudError('FORBIDDEN', message, {
+        status: 403, applied: false, retryable: false,
+        details: { legacyCode: SIGNUP_RESTRICTED, upgradeUrl: signupGrantUpgradeUrl(consoleUrl) },
+      });
     }
+    parameters = applyGrantLimits(parameters);
     const isProfileDependentUnmatchedImage =
       modelForValidation.modality === 'image'
       && !matchedCatalogModel
@@ -587,6 +670,8 @@ export function runMediaGenerationPreflight(input: {
       catalogModels,
     });
     const resolvedParams = resolveGenerationParameters(modelForValidation, normalizedParameters, resolvedRefs);
+    // Catalog defaults must not add raw image IDs or change the funded output after validation.
+    applyGrantLimits(resolvedParams);
     validateGenerationOptions(modelForValidation, resolvedParams, hasInputRefs);
     assertOpenDesignMediaRequestParameters(modelForValidation, resolvedParams, prompt);
     return normalizedParameters;

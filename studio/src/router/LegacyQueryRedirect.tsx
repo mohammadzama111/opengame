@@ -4,6 +4,7 @@ import { Navigate, useLocation } from 'react-router';
 import type { CapabilityDefinition } from '../../../shared/capability-registry';
 import { gameBookmarkRedirect } from '../../../shared/spa-routes';
 import { findLandingScene } from '../../../shared/studio-catalog';
+import { isCloudFeatureEnabled, useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { gameShellTarget } from '../utils/gameShell';
 import { peekCachedGateway } from '../motion/gatewayClient';
 import { useMediaCatalog } from '../motion/useMediaCatalog';
@@ -30,6 +31,7 @@ const MIGRATED_LEGACY_QUERY_PAGES = new Set([
   'scenarios',
   'scenario',
   'apps',
+  'short-drama',
   'sound',
   'shorts',
   'ads',
@@ -89,6 +91,9 @@ export function resolveLegacyQueryRedirect(
   const canonical = workspacePageHref(`${origin}${current}`, {}, capabilities);
   const parsedCanonical = new URL(canonical, origin);
   if (parsedCanonical.pathname === '/' || canonical === current) return null;
+  if (parsedCanonical.pathname === '/short-drama' && isCloudFeatureEnabled('opentvCloud')) {
+    return `/studios/tv${parsedCanonical.search}${parsedCanonical.hash}`;
+  }
   return canonical;
 }
 
@@ -99,6 +104,7 @@ export function resolveLegacyQueryRedirect(
  */
 export function LegacyQueryRedirect() {
   const routerLocation = useLocation();
+  useCloudFeatureEnabled('opentvCloud');
   const pendingCreateScene = unresolvedCreateSceneId(routerLocation.search, routerLocation.hash, routerLocation.pathname);
   const dynamicRouteCatalog = useMediaCatalog(Boolean(pendingCreateScene));
   const capabilities = dynamicRouteCatalog.catalog?.capabilities ?? peekCachedGateway()?.capabilities;

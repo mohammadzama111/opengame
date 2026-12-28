@@ -813,6 +813,8 @@ button.om-app-brand {
   padding-block-start: var(--stage-inset, 0px);
   scroll-padding-block-start: var(--stage-inset, 0px);
 }
+/* A stacked game preview already sits below the composer. Split and expanded previews start at the stage top. */
+.om-app-stage-body .om-super-agent-host:not([hidden]) .om-super-agent:not(:has(> .om-sa-resizer--horizontal)) .om-sa-viewer[data-studio-mode='game'],
 .om-app-stage-body .om-super-agent-host:not([hidden]) .om-super-agent:not([data-viewer-open]) .om-sa-stream[data-mode]:not(:has(.om-sa-home)):not(:has(.om-sa-mode-showcase)),
 .om-app-stage-body .om-assets-host:not([hidden]) .om-assets-page:is([data-image-dock="true"], [data-create-video-layout]) .om-assets-library,
 .om-app-stage-body .om-assets-host:not(.om-creative-workspace):not([hidden]) .om-assets-page:not([data-image-dock="true"]):not([data-create-video-layout]),

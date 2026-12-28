@@ -1,29 +1,28 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button } from 'open-design-ui/button';
 import Check from 'open-design-ui/icons/check-line';
 import Loader from 'open-design-ui/icons/loader-4-line';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
-import { canvasKey, useAppStore, type AppState } from '@/store/useAppStore';
+import { canvasKey, canvasSaveStatus, retryCanvasSave, useAppStore, useCanvasSaveStatus, type AppState } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 
 export function useEditorSave(projectId: string | null, canvasId: string | undefined, modal: AppState['modal'], close: () => void) {
-  const saves = useAppStore(s => s.canvasSaves);
   const key = canvasKey(projectId ?? '', canvasId ?? '');
-  const status = useSyncExternalStore(saves.subscribe, () => saves.statusFor(key));
+  const status = useCanvasSaveStatus(key);
   const [closing, setClosing] = useState(false);
   const [recovery, setRecovery] = useState(false);
-  const retry = useCallback(() => { void saves.flush(key); }, [key, saves]);
+  const retry = useCallback(() => { void retryCanvasSave(key); }, [key]);
   const requestClose = useCallback(() => {
     setClosing(true);
-    if (saves.statusFor(key) === 'error') setRecovery(true);
+    if (canvasSaveStatus(useAppStore.getState(), key) === 'error') setRecovery(true);
     else retry();
-  }, [key, retry, saves]);
+  }, [key, retry]);
   useEffect(() => {
     if (!closing || useAppStore.getState().modal !== modal) return;
-    const current = saves.statusFor(key);
+    const current = canvasSaveStatus(useAppStore.getState(), key);
     if (current === 'synced') close();
     else if (current === 'error') setRecovery(true);
-  }, [closing, close, key, modal, saves, status]);
+  }, [closing, close, key, modal, status]);
   function resume() {
     setClosing(false);
     setRecovery(false);

@@ -18,7 +18,7 @@ import {
   type WorkflowAppShotState,
 } from '../../../shared/workflow-apps';
 import { formatGenerationJobError } from '../motion/jobErrors';
-import type { Translate } from '../i18n/manifest';
+import { isKnownMessage, type Translate } from '../i18n/messages';
 
 export type DraftProductPhoto =
   | { readonly status: 'uploading'; readonly controller: AbortController }
@@ -130,11 +130,21 @@ export function productPhotoWarning(
   return undefined;
 }
 
+export function dramaMediaLabel(label: string, t: Translate): string {
+  const clip = /^Clip (\d+)$/.exec(label);
+  if (clip) return t('Clip {index}', { index: clip[1] });
+  const cast = /^Turnaround (V\d+)$/.exec(label);
+  if (cast) return `${t('Turnaround')} ${cast[1]}`;
+  return t(label, undefined, 'drama ad');
+}
+
 export function dramaJobError(error: string | null | undefined, t: Translate): string | undefined {
   if (!error) return undefined;
-  const prefix = error.match(/^Clip \d+:\s*/u)?.[0] ?? '';
-  const details = formatGenerationJobError(error.slice(prefix.length), t);
-  return details ? prefix + details : error;
+  const prefix = /^(Clip \d+):\s*/u.exec(error);
+  const raw = error.slice(prefix?.[0].length ?? 0);
+  const message = formatGenerationJobError(raw, key => isKnownMessage(key) ? t(key) : t('Generation failed'))
+    ?? t('Generation failed');
+  return prefix ? `${dramaMediaLabel(prefix[1], t)}: ${message}` : message;
 }
 
 function totalSeconds(clips: readonly TimedClip[]): number {
@@ -326,8 +336,8 @@ export function dramaRunLabel(run: WorkflowAppRunRecord, t: Translate): string {
   return getRunStatusLabel(run.status, t);
 }
 
-export function getRunStepLabel(step: string, t: Translate): string {
-  switch (step) {
+export function getRunStepLabel(run: Pick<WorkflowAppRunRecord, 'currentStep' | 'status'>, t: Translate): string {
+  switch (run.currentStep) {
     case 'queued':
       return t('Step: Queued');
     case 'plan':
@@ -343,7 +353,8 @@ export function getRunStepLabel(step: string, t: Translate): string {
     case 'completed':
       return t('Step: Completed');
     default:
-      return step;
+      // Cancellation and unrecognized steps must never expose the server's step ID.
+      return getRunStatusLabel(run.status, t);
   }
 }
 
@@ -411,19 +422,47 @@ export function buildPricingComparisonRows(
 export function buildExportTreePreview(
   selectedRun: WorkflowAppRunRecord | null,
   exportIncludes: readonly string[],
+  t: Translate,
 ): string {
   if (!selectedRun) return '';
   const folder = `${selectedRun.title.replace(/[\s/]+/g, '_')}/`;
   const lines = [folder];
-  if (exportIncludes.includes('clean')) lines.push('  |-- clean.mp4     (Subtitle-free clean cut for editors)');
-  if (exportIncludes.includes('film')) lines.push('  |-- film.mp4      (Subtitled final reference)');
-  if (exportIncludes.includes('subs')) lines.push('  |-- subs.srt      (Timecoded subtitles)');
-  if (exportIncludes.includes('cast')) lines.push('  |-- cast.png      (3:2 character & product turnaround)');
-  if (exportIncludes.includes('plan')) lines.push('  |-- plan.json     (Director storyboard & prompts)');
+  if (exportIncludes.includes('clean')) lines.push(`  |-- clean.mp4     (${t('Subtitle-free clean cut for editors')})`);
+  if (exportIncludes.includes('film')) lines.push(`  |-- film.mp4      (${t('Subtitled final reference')})`);
+  if (exportIncludes.includes('subs')) lines.push(`  |-- subs.srt      (${t('Timecoded subtitles')})`);
+  if (exportIncludes.includes('cast')) lines.push(`  |-- cast.png      (${t('3:2 character & product turnaround')})`);
+  if (exportIncludes.includes('plan')) lines.push(`  |-- plan.json     (${t('Director storyboard & prompts')})`);
   if (exportIncludes.includes('raw_clips')) {
     const n = selectedRun.state.shots?.length;
     const range = n && n > 1 ? `01.mp4 .. ${String(n).padStart(2, '0')}.mp4` : n === 1 ? '01.mp4' : '*.mp4';
     lines.push(`  +-- raw_clips/    (${range})`);
   }
   return lines.join('\n');
+}
+
+export const INITIAL_WORKFLOW_RUNS_LIMIT = 30;
+
+/**
+ * Decides whether a signed-in account transition should force-reload `/apps`, `/bootstrap`, and `/runs`.
+ * Skips redundant double-fetches when initial cookie-authenticated mount requests already succeeded
+ * while `useAccountSummary` was still in its initial `'loading'` state.
+ */
+export function shouldReloadWorkbenchOnAuth(input: {
+  readonly prevIdentity: string | null;
+  readonly nextIdentity: string | null;
+  readonly prevAccountState?: string;
+  readonly authRequired: boolean;
+  readonly lastRecoveryIdentity: string | null;
+  readonly bootstrapIdentity: string | null;
+}): { readonly reload: boolean; readonly force: boolean } {
+  const { prevIdentity, nextIdentity, prevAccountState, authRequired, lastRecoveryIdentity, bootstrapIdentity } = input;
+  if (!nextIdentity) return { reload: false, force: false };
+  const hydratedFromInitialLoad =
+    prevIdentity === null &&
+    (prevAccountState === undefined || prevAccountState === 'loading') &&
+    !authRequired &&
+    (!bootstrapIdentity || bootstrapIdentity === nextIdentity);
+  const newlySignedIn = prevIdentity !== nextIdentity && !hydratedFromInitialLoad;
+  const recoveringBanner = authRequired && lastRecoveryIdentity !== nextIdentity;
+  return { reload: newlySignedIn || recoveringBanner, force: newlySignedIn };
 }

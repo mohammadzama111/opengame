@@ -1,5 +1,6 @@
 import type { CreativePage } from '../motion/exploreTracking';
 import type { SettingsSection, WorkspacePage } from '../motion/workspacePageRouting';
+import type { ProductDomain } from '@openmotion/observability/browser';
 import type { V2Page, V2PageScene, V2Studio, V2WorkType } from '../../../tracking/v2/enums.ts';
 import { normalizeStudio, normalizeWorkType, sanitizeV2EntityId } from '../../../tracking/v2/contract.ts';
 import { designScenarioToV2WorkType } from '../../../shared/cloud-tracking-bridge.ts';
@@ -103,6 +104,7 @@ export type WorkspaceRouteDefinition = {
   /** Standalone surfaces do not require a local native project session to render. */
   standalone: boolean;
   trackingPage: CreativePage;
+  productDomain: ProductDomain;
   matches: (page: WorkspacePage, context: WorkspaceRouteMatchContext) => boolean;
 };
 
@@ -117,6 +119,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'studio',
+    productDomain: 'platform',
     matches: (_page, { templatesPage }) => templatesPage,
   },
   {
@@ -124,6 +127,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'explore',
+    productDomain: 'platform',
     matches: page => page.notFound,
   },
   {
@@ -131,6 +135,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'explore',
+    productDomain: 'platform',
     matches: page => page.explore,
   },
   {
@@ -138,6 +143,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: true, keepAlivePolicy: 'evictable',
     standalone: true,
     trackingPage: 'creative_studio',
+    productDomain: 'agent',
     matches: page => page.superAgent,
   },
   {
@@ -145,6 +151,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'mcp',
+    productDomain: 'platform',
     matches: (_page, { standaloneMcp }) => standaloneMcp,
   },
   {
@@ -152,6 +159,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'brand_kit',
+    productDomain: 'design',
     matches: page => page.settings === 'brand-kit',
   },
   {
@@ -159,6 +167,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'settings',
+    productDomain: 'agent',
     matches: page => Boolean(page.odi),
   },
   {
@@ -166,6 +175,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'settings',
+    productDomain: 'platform',
     matches: page => Boolean(page.settings),
   },
   {
@@ -173,6 +183,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'model_overview',
+    productDomain: 'platform',
     matches: page => Boolean(page.modelOverview),
   },
   {
@@ -180,6 +191,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'model_hub',
+    productDomain: 'platform',
     matches: page => Boolean(page.modelHub),
   },
   {
@@ -187,6 +199,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'creative_studio',
+    productDomain: 'media',
     matches: page => Boolean(page.studio),
   },
   {
@@ -194,6 +207,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'creative_studio',
+    productDomain: 'motion',
     matches: page => page.motion,
   },
   {
@@ -201,6 +215,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'creative_studio',
+    productDomain: 'opentv',
     matches: page => Boolean(page.shortDrama),
   },
   {
@@ -208,6 +223,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'creative_studio',
+    productDomain: 'media',
     matches: page => Boolean(page.cinemaLanding),
   },
   {
@@ -215,6 +231,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'creative_studio',
+    productDomain: 'design',
     matches: page => Boolean(page.designScene),
   },
   {
@@ -222,6 +239,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'creative_studio',
+    productDomain: 'platform',
     matches: page => page.scenarioHub,
   },
   {
@@ -229,6 +247,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'creative_studio',
+    productDomain: 'platform',
     matches: page => Boolean(page.scenario),
   },
   {
@@ -236,6 +255,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'creative_studio',
+    productDomain: 'platform',
     matches: page => Boolean(page.workflowApps),
   },
   {
@@ -243,6 +263,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'skills',
+    productDomain: 'game',
     matches: page => page.specialty?.id === 'game' && !page.skills,
   },
   {
@@ -250,6 +271,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: true, keepAlivePolicy: 'pinned',
     standalone: true,
     trackingPage: 'creative_studio',
+    productDomain: 'opentv',
     matches: page => page.specialty?.id === 'tv' && !page.skills,
   },
   {
@@ -257,6 +279,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'skills',
+    productDomain: 'platform',
     matches: page => page.skills || Boolean(page.specialty),
   },
   {
@@ -264,6 +287,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: false,
     standalone: true,
     trackingPage: 'skills',
+    productDomain: 'platform',
     matches: page => page.plugins,
   },
   {
@@ -271,6 +295,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: true, keepAlivePolicy: 'evictable',
     standalone: true,
     trackingPage: 'assets',
+    productDomain: 'platform',
     matches: page => page.assets,
   },
   {
@@ -278,6 +303,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     keepAlive: true, keepAlivePolicy: 'pinned',
     standalone: false,
     trackingPage: 'studio',
+    productDomain: 'motion',
     matches: () => true,
   },
 ];
@@ -314,6 +340,27 @@ export function resolveNavTrackingPage(
   context: WorkspaceRouteMatchContext,
 ): CreativePage {
   return resolveActiveWorkspaceRoute(page, context).trackingPage;
+}
+
+export function resolveWorkspaceRouteDomain(
+  page: WorkspacePage,
+  context: WorkspaceRouteMatchContext,
+): ProductDomain {
+  const route = resolveActiveWorkspaceRoute(page, context);
+  if (route.id === 'studio') {
+    if (page.studio?.studio.id === 'tv') return 'opentv';
+    if (page.studio?.studio.id === 'game') return 'game';
+    if (page.studio?.studio.id === 'design') return 'design';
+  }
+  if (route.id === 'skills' && page.specialty?.id === 'ads') {
+    return 'media';
+  }
+  if (route.id === 'apps') {
+    if (page.workflowAppSlug === 'drama-ad') return 'opentv';
+    if (page.workflowAppSlug === 'game') return 'game';
+    return 'platform';
+  }
+  return route.productDomain;
 }
 
 export function isWorkspacePageOpen(page: WorkspacePage, templatesPage: boolean): boolean {

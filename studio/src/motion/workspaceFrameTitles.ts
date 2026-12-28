@@ -12,14 +12,23 @@ export function resolveWorkspaceActivePage(
   if (page.odi) return 'odi';
   if (assetsOpen) return 'assets';
   if (skillsOpen) return 'skills';
+  if (page.plugins) return 'plugins';
   if (templatesPage) return 'templates';
   if (page.notFound) return 'not_found';
+  if (page.specialty?.id === 'tv') return 'tv';
+  if (page.specialty?.id === 'game') return 'game';
+  if (page.superAgent) return 'agent';
+  if (page.scenario) return `scenario:${page.scenario}`;
+  if (page.scenarioHub) return 'scenario_hub';
+  if (page.workflowApps) return 'apps';
+  if (page.cinemaLanding) return 'cinema';
   if (page.motion) return 'motion';
   if (page.explore) return 'explore';
   if (page.modelOverview) return 'model_overview';
   if (page.modelHub) return 'model_hub';
   if (page.designScene) return 'design_scene';
-  if (page.studio || page.shortDrama) return 'creative_studio';
+  if (page.shortDrama) return 'short_drama';
+  if (page.studio) return 'creative_studio';
   return 'editor';
 }
 

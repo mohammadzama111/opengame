@@ -8,6 +8,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { requiredPlanForResolution } from '../../../../shared/image-resolution-cap';
+import type { GenerationJob, Modality } from '../../../../shared/gateway';
 import {
   classifyMonetizationGateError,
   type MonetizationGateClassification,
@@ -17,6 +18,7 @@ import {
 import type { EntitlementHookId } from '../../../../tracking/events.ts';
 import { buildCloudSubscriptionUrl, getHostedSubscriptionAccount, type HostedSubscriptionAccount } from '../accountOffer';
 import type { CloudAccountSummary, CloudWorkspaceSummary } from '../cloudAccountTypes';
+import { readGenerationJobErrorCode } from '../../../../shared/failure-card-gate';
 import type { Fields } from '../reporting';
 import * as trackingV2 from '../trackingV2';
 import { notifyProvidersChanged } from '../useProviderDirectory';
@@ -37,6 +39,7 @@ export interface MonetizationGateRequest {
   hubId?: string;
   skillId?: string;
   subGate?: string;
+  placementId?: string;
   /** Optional contextual detail from a failed generation or publish call (never raw stack traces). */
   reason?: MonetizationGateReason;
   /** Uses media-job recovery actions for balance and plan quota errors. */
@@ -57,7 +60,7 @@ export interface MonetizationGateRequest {
 
 export type MonetizationGateContext = Pick<
   MonetizationGateRequest,
-  'pageName' | 'studioId' | 'modality' | 'entryId' | 'hookId' | 'gameId' | 'templateId' | 'hubId' | 'skillId' | 'subGate' | 'activeCount' | 'limitCount' | 'onRecovered'
+  'pageName' | 'studioId' | 'modality' | 'entryId' | 'hookId' | 'gameId' | 'templateId' | 'hubId' | 'skillId' | 'subGate' | 'placementId' | 'activeCount' | 'limitCount' | 'onRecovered'
 > & {
   /** Route provider ID (e.g. `account`, `opendesign`, `fal`). Non-OpenDesign BYOK providers never open an OpenDesign paywall. */
   provider?: string | null;
@@ -185,6 +188,7 @@ export function detectMonetizationGateFromError(
     ...(context.hubId !== undefined ? { hubId: context.hubId } : {}),
     ...(context.skillId !== undefined ? { skillId: context.skillId } : {}),
     ...(context.subGate !== undefined ? { subGate: context.subGate } : {}),
+    ...(context.placementId !== undefined ? { placementId: context.placementId } : {}),
     ...(context.activeCount !== undefined ? { activeCount: context.activeCount } : {}),
     ...(context.limitCount !== undefined ? { limitCount: context.limitCount } : {}),
     ...(context.onRecovered !== undefined ? { onRecovered: context.onRecovered } : {}),
@@ -228,22 +232,47 @@ export function resolveWorkspaceBillingNotice(
   account?: CloudAccountSummary | HostedSubscriptionAccount | null,
 ): WorkspaceBillingNotice {
   const stored = getHostedSubscriptionAccount();
-  const ws = account?.activeWorkspace ?? stored?.activeWorkspace ?? null;
-  if (!ws || ws.workspaceType !== 'team') {
+  const ws = (account?.activeWorkspace ?? stored?.activeWorkspace ?? null) as (Partial<CloudWorkspaceSummary> & { workspaceType?: string | null }) | null;
+  const workspaces = account?.workspaces ?? stored?.workspaces ?? [];
+  const matchedWs = ws
+    ? workspaces.find(item => (ws.id && item.id === ws.id) || (ws.externalWorkspaceId && item.externalWorkspaceId === ws.externalWorkspaceId))
+    : undefined;
+  const workspaceType = ws?.workspaceType ?? matchedWs?.workspaceType ?? null;
+  const role = (ws?.role ?? matchedWs?.role ?? null) as CloudWorkspaceSummary['role'] | null;
+  const workspaceName = (ws?.name ?? matchedWs?.name)?.trim() || null;
+  if (!ws || workspaceType !== 'team') {
     return {
       isTeamNonOwner: false,
-      workspaceName: ws?.name?.trim() || null,
-      role: ws?.role ?? null,
+      workspaceName,
+      role,
     };
   }
-  const role = ws.role ?? null;
   return {
     isTeamNonOwner: role !== null && role !== 'owner',
-    workspaceName: ws.name?.trim() || null,
+    workspaceName,
     role,
   };
 }
 
+/** Merges live account summary with the hosted fallback snapshot and resolves team billing permissions. */
+export function resolveHostedWorkspaceBillingNotice(
+  account?: CloudAccountSummary | HostedSubscriptionAccount | null,
+) {
+  const stored = getHostedSubscriptionAccount();
+  const raw = account as CloudAccountSummary | null | undefined;
+  const hostedAccount = raw
+    ? {
+        ...stored,
+        ...raw,
+        appUserId: raw.appUserId ?? stored?.appUserId,
+        activeWorkspace: raw.activeWorkspace ?? stored?.activeWorkspace,
+        workspaces: raw.workspaces ?? stored?.workspaces,
+        authMode: raw.authMode ?? stored?.authMode,
+      }
+    : stored;
+  const billingNotice = resolveWorkspaceBillingNotice(hostedAccount);
+  return { hostedAccount, billingNotice, isTeamNonOwner: billingNotice.isTeamNonOwner };
+}
 /** Reads an optional `?previewGate=plan|balance|concurrency|resolution` query parameter for QA and PM preview. */
 export function readPreviewGateFromSearch(search: string): MonetizationGateRequest | null {
   const param = new URLSearchParams(search).get('previewGate');
@@ -265,6 +294,7 @@ export function readPreviewGateFromSearch(search: string): MonetizationGateReque
 export function gateTemplateContextExtras(
   activeTpl: { gameId?: string; templateId?: string; hubId?: string; skillId?: string } | null | undefined,
   subGate?: string,
+  placementId?: string,
 ) {
   return {
     ...(activeTpl?.gameId ? { gameId: activeTpl.gameId } : {}),
@@ -272,6 +302,38 @@ export function gateTemplateContextExtras(
     ...(activeTpl?.hubId ? { hubId: activeTpl.hubId } : {}),
     ...(activeTpl?.skillId ? { skillId: activeTpl.skillId } : {}),
     ...(subGate ? { subGate } : {}),
+    ...(placementId ? { placementId } : {}),
+  };
+}
+
+export function resolveFailureCardGate(
+  job: Pick<GenerationJob, 'state' | 'error' | 'errorCode' | 'result' | 'modality' | 'model'>,
+  context: {
+    pageName: NonNullable<Fields<'surface_view'>['page_name']>;
+    studioId?: string;
+    fallbackModality?: Modality;
+  },
+) {
+  if (job.state !== 'failed') return null;
+  const modality: Modality =
+    job.modality === 'image' || job.modality === 'video' || job.modality === 'audio'
+      ? job.modality
+      : (context.fallbackModality ?? 'image');
+  const code = readGenerationJobErrorCode(job);
+  const gate = detectMonetizationGateFromError(
+    { code, message: !code || code === 'rate_limited' ? job.error : undefined },
+    {
+      pageName: context.pageName,
+      studioId: context.studioId,
+      modality,
+      provider: job.model.provider,
+    },
+  );
+  if (!gate) return null;
+  return {
+    gate,
+    modality,
+    hookId: gate.reason === 'quota_exceeded' ? ('failure_card_tier_upgrade' as const) : failureCardHookId(gate),
   };
 }
 

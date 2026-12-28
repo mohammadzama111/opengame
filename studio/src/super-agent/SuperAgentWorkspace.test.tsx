@@ -1636,7 +1636,7 @@ it('displays active conversation, tool steps, approvals, and multi-tab Artifact 
   const imgTab = [...viewer.querySelectorAll('[role="tab"]')].find(t => t.textContent?.includes('Hero Backdrop')) as HTMLButtonElement;
   await act(async () => imgTab.click());
   await flush();
-  expect(viewer.querySelector('.om-sa-image-checkerboard img')?.getAttribute('src')).toContain('/motion-api/assets/asset-img-1');
+  expect(viewer.querySelector('.om-sa-media-stage[data-kind="image"] img')?.getAttribute('src')).toContain('/motion-api/assets/asset-img-1');
   expect(workspace.getAttribute('data-stage-viewer')).toBe('true');
 
   // The opening tab controls the sidebar breakpoint, but both layouts use the same split.

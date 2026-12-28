@@ -445,34 +445,23 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): MiddlewareHandle
         let auth: AuthContext;
         try {
           auth = await finalizeAuthContext(deps, resolved.auth, 'web');
+          if (resolved.auth.externalWorkspaceId && auth.externalWorkspaceId !== resolved.auth.externalWorkspaceId) {
+            // An upstream default is not evidence of revocation. Never dispatch
+            // a request (especially a write) in a different workspace.
+            throw new CloudError('WORKSPACE_FORBIDDEN', 'Workspace selection could not be verified.', { status: 403 });
+          }
           if (missingTeamWorkspaceId && auth.sessionId && auth.workspaceId !== missingTeamWorkspaceId) {
-            await deps.store
-              .updateSessionWorkspace(auth.sessionId, auth.workspaceId, missingTeamWorkspaceId)
-              .catch(() => {});
-            await syncSessionCachesAfterWorkspaceSwitch(
-              deps.cache,
-              resolved.tokenHash,
-              auth.externalWorkspaceId,
-            );
-            c.header('X-OpenMotion-Workspace-Recovered', '1');
-          } else if (
-            canAutoRecoverRevokedTeam &&
-            resolved.auth.workspaceType === 'team' &&
-            auth.workspaceType === 'personal' &&
-            auth.workspaceId !== resolved.auth.workspaceId &&
-            resolved.auth.sessionId
-          ) {
-            await deps.store
-              .updateSessionWorkspace(resolved.auth.sessionId, auth.workspaceId, resolved.auth.workspaceId)
-              .catch(() => {});
-            await syncSessionCachesAfterWorkspaceSwitch(
-              deps.cache,
-              resolved.tokenHash,
-              auth.externalWorkspaceId,
-            );
+            const changed = await deps.store.updateSessionWorkspace(auth.sessionId, auth.workspaceId, missingTeamWorkspaceId);
+            if (!changed) {
+              throw new CloudError('WORKSPACE_FORBIDDEN', 'Workspace selection changed concurrently.', { status: 409 });
+            }
+            await syncSessionCachesAfterWorkspaceSwitch(deps.cache, resolved.tokenHash, auth.externalWorkspaceId);
             c.header('X-OpenMotion-Workspace-Recovered', '1');
           }
         } catch (finalizeError) {
+          if (requestedWorkspaceId && isCloudError(finalizeError) && finalizeError.code === 'PROJECT_NOT_FOUND') {
+            throw new CloudError('WORKSPACE_FORBIDDEN', 'Workspace membership not found.', { status: 403 });
+          }
           if (
             canAutoRecoverRevokedTeam &&
             isCloudError(finalizeError) &&

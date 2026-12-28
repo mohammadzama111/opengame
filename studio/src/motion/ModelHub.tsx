@@ -1,5 +1,5 @@
 import { aspectRatioLabel } from './showcaseAspectRatio';
-import { NB3_LITE_MODEL, signupGrantState } from '../../../shared/signup-grant';
+import { nanoBananaHubNotice } from './nanoBananaHubNotice';
 import '../../../packages/design-system/studio/discovery.css';
 import './sceneDiscovery.css';
 import { createPortal } from 'react-dom';
@@ -22,7 +22,6 @@ import { mediaLabels, sceneDestination, type StudioDestination } from './creativ
 import { hasOpenDesignPreviewForHub, selectModelForHub } from './creationModels';
 import type { GameCard } from '../../../shared/game-contract';
 import { isModelRunnableOnProvider } from '../../../shared/gateway';
-import { isNb3FreeView } from './useComposerGrant';
 import { isOpenDesignProvider } from './imageMenuModels';
 import type { AssetDraft } from './AssetComposer';
 import { FableModelHubView } from './FableModelHubView';
@@ -35,6 +34,7 @@ import { reportHubCardImpression, reportHubClick, reportHubPageView, reportHubPr
 import { openPlansDialogWith, routeUpgradeClick } from './upgradeRouting';
 import { campaignPricingUrl, newCampaignEntryId, pricingLinkTargetProps, useBlackFridayActive } from './campaignAttribution';
 import { hasEntitlementModalListeners, openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
+import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import { isUltraPlanTier } from './yearEndFlagships';
 import { newTrackingId } from './pageTracking';
 import { send, slugField } from './reporting';
@@ -291,7 +291,8 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   const markPlansCheckoutReturn = useCheckoutReturnRefresh('model_hub', 'model_hub_upgrade');
   const bfPillReportedRef = useRef<string | null>(null);
   const bfPillImpressionEntryRef = useRef<{ hubId: string; entryId: string } | null>(null);
-  const showBfPill = Boolean(hub && bfActive && !isUltra && ((isShowcaseHub && promoBadgeText) || hub.kind === 'game'));
+  const isTeamNonOwner = resolveWorkspaceBillingNotice(account.account).isTeamNonOwner;
+  const showBfPill = Boolean(hub && bfActive && !isUltra && !isTeamNonOwner && ((isShowcaseHub && promoBadgeText) || hub.kind === 'game'));
   useEffect(() => {
     if (!hub || !showBfPill) { bfPillImpressionEntryRef.current = null; return; }
     if (bfPillImpressionEntryRef.current?.hubId !== hub.id) {
@@ -463,24 +464,8 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   };
 
   const eyebrowText = t(hub.eyebrow);
-  const nb3FreeView = isNb3FreeView({ cloudWeb, hubId: hub.id, signedIn, gateway, account: account.account });
-  const grant = account.account?.signupGrant;
-  const grantState = account.error || account.account?.billingUnavailable || gateway?.signupGrantState === 'unknown'
-    ? 'unknown' : signupGrantState(grant);
-  const summaryText = nb3FreeView
-    ? t('Nano Banana 3 Lite generates 1K images. Upgrade for the flagship model and up to 4K resolution.')
-    : t(hub.summary);
-  const nb3GrantText = !nb3FreeView || (signedIn && account.account?.plan === 'go') || account.error ? undefined
-    : account.account?.state === 'signed-out'
-    ? t('Standard Free signup gift: $0.10 for 3 days, up to 100 Lite images at $0.001 each, shared with other eligible models.')
-    : grantState === 'active' && grant && grant.allowedModels.includes(NB3_LITE_MODEL)
-      ? t('Shared signup gift remaining: ${amount}. Expires {date}.', {
-        amount: new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(Number(grant.remainingUsd)), date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(grant.expiresAt)),
-      })
-      : !signedIn || grantState === 'unknown' ? undefined
-      : grantState === 'active'
-        ? t('This signup gift does not cover Nano Banana 3 Lite.')
-        : t('No active signup gift remains.');
+  const notice = cloudWeb && hub.id === 'nano-banana-3' ? nanoBananaHubNotice(account, catalog, locale, t) : undefined;
+  const summaryText = t(hub.summary);
 
   if (hub.kind === 'nano-banana-3') {
     const nb3PreferredModel = cloudWeb ? `hub:${hub.id}` : primaryMatchedModel?.id;
@@ -489,7 +474,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
         hub={hub}
         preferredModelId={nb3PreferredModel}
         pinDestinationModel={!cloudWeb}
-        cloudNotice={nb3FreeView ? { summary: summaryText, gift: nb3GrantText } : undefined}
+        cloudNotice={notice ? { summary: summaryText, gift: notice.gift } : undefined}
         onLaunchDraft={(destination, draft) => {
           track('hub_hero', 'open_in_studio', { model: primaryMatchedModel?.id ?? hub.id });
           if (onScene) onScene(destination, draft);
@@ -501,6 +486,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   const primaryCtaText = hub.primaryCta ? t(hub.primaryCta) : t('Open in {studio}', { studio: t('Motion Studio') });
   const pricingHref = campaignPricingUrl(locale, 'opengame_model_hub_bf_pill', entryId);
   const claimBfOffer = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (isTeamNonOwner) { event.preventDefault(); return; }
     const clickedId = entryId;
     if (bfPillImpressionEntryRef.current?.hubId !== hub.id) {
       bfPillImpressionEntryRef.current = { hubId: hub.id, entryId: clickedId };
@@ -526,14 +512,9 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
       onSettings('account');
       return;
     }
-    if (cloudWeb) {
-      setPendingAttribution('subscription', 'model_hub_upgrade', entryId);
-      track('hub_availability', 'view_plans', { hookId: 'model_hub_upgrade', entryId });
-      onSettings('subscription');
-      return;
-    }
+    if (isTeamNonOwner) return;
     markPlansCheckoutReturn(entryId);
-    void openPlansDialogWith({ hookId: 'model_hub_upgrade', entryId, studioId: 'model_hub', modality: 'all' }).then(
+    void openPlansDialogWith({ hookId: 'model_hub_upgrade', entryId, studioId: 'model_hub', modality: 'all', billing: 'plan' }).then(
       () => track('hub_availability', 'view_plans', { hookId: 'model_hub_upgrade', entryId, destination: 'amr_plans' }),
       () => {
         // The local service could not open it: fall back to Settings › Subscription, as before (no plans destination).
@@ -552,6 +533,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
   const masonryColumns = packMasonryColumns(filteredCases, Math.min(masonryCount, Math.max(1, filteredCases.length)));
 
   const claimPromo = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (isTeamNonOwner) { event.preventDefault(); return; }
     const clickedEntryId = entryId;
     markBfPillCheckoutReturn(clickedEntryId);
     track('hub_header', 'claim_offer', {
@@ -580,7 +562,7 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
               <div className="om-hub-editorial-title-block">
                 <div className="om-hub-editorial-heading-row">
                   <h1>{hub.latestModel}</h1>
-                  {bfActive && !isUltra && promoBadgeText && (
+                  {bfActive && !isUltra && !isTeamNonOwner && promoBadgeText && (
                     <a
                       className="om-hub-promo-pill"
                       href={pricingHref}
@@ -593,7 +575,6 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
                   )}
                 </div>
                 <p>{summaryText}</p>
-                {nb3GrantText && <p className="om-muted">{nb3GrantText}</p>}
               </div>
 
               <div className="om-hub-editorial-controls">
@@ -1081,8 +1062,8 @@ export function ModelHub({ id, backLabel, onExplore, onProvider, onOpenMcp, onMo
               <span className="om-model-hub-path-label">{t('Recommended')}</span>
               {/* Signed-in people are never asked to sign in again; they see what their plan needs instead. */}
               <strong><RiAccountCircleLine size={16} />{t(signedIn ? 'Use it with your OpenDesign plan' : 'Sign in and subscribe')}</strong>
-              <p>{t(signedIn ? '{model} appears here as soon as OpenDesign serves it on your plan. No API key needed.' : 'Sign in to OpenDesign with a paid plan and use {model} right away. No API key needed.', { model: hub.modelName })}</p>
-              <Button size="sm" variant="ghost" className="om-button h-auto" data-primary onClick={viewPlans}>{t(signedIn ? 'View plans' : 'Sign in')}<RiArrowRightLine size={16} /></Button>
+              <p>{t(signedIn && isTeamNonOwner ? 'Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.' : signedIn ? '{model} appears here as soon as OpenDesign serves it on your plan. No API key needed.' : 'Sign in to OpenDesign with a paid plan and use {model} right away. No API key needed.', { model: hub.modelName })}</p>
+              {!(signedIn && isTeamNonOwner) && <Button size="sm" variant="ghost" className="om-button h-auto" data-primary onClick={viewPlans}>{t(signedIn ? 'View plans' : 'Sign in')}<RiArrowRightLine size={16} /></Button>}
             </div>
             {providersEnabled && <div className="om-model-hub-path">
               <strong><RiPlugLine size={16} />{t('Connect your own API key')}</strong>

@@ -15,6 +15,7 @@ import { useI18n } from '../i18n/I18n';
 import { isLocale, type Locale } from '../i18n/manifest';
 import { campaignPricingUrl, newCampaignEntryId, productCampaignSource } from '../motion/campaignAttribution';
 import { gameShellEnabled, gameShellTarget } from '../utils/gameShell';
+import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { motionLaneEnabled, motionLaneTarget } from '../utils/motionLane';
 import { publicUrl, registerStudioRoutes, studioHref, studioPathname, studioRouterBasename } from '../utils/publicBase';
 import { registerWorkspaceHistoryBridge, type WorkspaceLocationState } from '../utils/workspaceHistory';
@@ -22,10 +23,18 @@ import { LOCALIZED_MODEL_HUB_SLUGS, MODEL_HUB_LOCALES, localizedModelHubPath } f
 import { LocalizedModelHubRoute } from './LocalizedModelHubRoute';
 import { LegacyQueryRedirect } from './LegacyQueryRedirect';
 import { getRouteDefinition, type WorkspaceRouteId } from './routeRegistry';
-import { isSpaRoutePath, openTemplateTarget } from '../../../shared/spa-routes';
+import {
+  isLocalizedStudioRedirectPath,
+  isNotFoundSpaPath,
+  isPricingRedirectPath,
+  isSpaRoutePath,
+  openTemplateTarget,
+} from '../../../shared/spa-routes';
+
+export { isLocalizedStudioRedirectPath, isPricingRedirectPath };
 
 // Only the SPA routes move under the merged-site page prefix; public-site pages such as /pricing stay at the root.
-registerStudioRoutes(isSpaRoutePath);
+registerStudioRoutes(pathname => isSpaRoutePath(pathname) && !isPricingRedirectPath(pathname));
 
 export type AppRouteHandle = {
   id: WorkspaceRouteId;
@@ -53,38 +62,27 @@ const LOCALIZED_STUDIO_PREFIXES: readonly (readonly [string, Locale])[] = [
   ['en', 'en'],
   ['zh', 'zh-CN'],
   ['zh-CN', 'zh-CN'],
+  ['zh-cn', 'zh-CN'],
   ['ja', 'ja'],
   ['ko', 'ko'],
   ['de', 'de'],
   ['fr', 'fr'],
   ['es', 'es'],
   ['pt-BR', 'pt-BR'],
+  ['pt-br', 'pt-BR'],
   ['it', 'it'],
   ['ru', 'ru'],
   ['tr', 'tr'],
 ];
-
-const LOCALIZED_STUDIO_PREFIX_SET = new Set(LOCALIZED_STUDIO_PREFIXES.map(([prefix]) => prefix));
-
-export function isPricingRedirectPath(pathname: string): boolean {
-  const normalized = pathname.replace(/\/+$/, '') || '/';
-  if (normalized === '/pricing') return true;
-  const parts = normalized.split('/').filter(Boolean);
-  return parts.length === 2 && LOCALIZED_STUDIO_PREFIX_SET.has(parts[0]) && parts[1] === 'pricing';
-}
-
-export function isLocalizedStudioRedirectPath(pathname: string): boolean {
-  const parts = pathname.split('/').filter(Boolean);
-  return parts.length >= 2 && LOCALIZED_STUDIO_PREFIX_SET.has(parts[0]) && parts[1] === 'studios';
-}
 
 function PricingRedirectRoute({ targetLocale }: { targetLocale?: Locale }) {
   const { locale } = useI18n();
   const effectiveLocale = targetLocale ?? locale;
   useEffect(() => {
     const target = campaignPricingUrl(effectiveLocale, productCampaignSource('header_pricing'), newCampaignEntryId());
-    if (typeof window !== 'undefined' && target && window.location.href !== target) {
-      window.location.replace(target);
+    const destination = target ? publicUrl(target) : '';
+    if (typeof window !== 'undefined' && destination && window.location.href !== destination) {
+      window.location.replace(destination);
     }
   }, [effectiveLocale]);
   return null;
@@ -93,11 +91,30 @@ function PricingRedirectRoute({ targetLocale }: { targetLocale?: Locale }) {
 function LocalizedStudioRedirectRoute({ targetLocale, prefix }: { targetLocale: Locale; prefix: string }) {
   const { pathname, search, hash, state } = useLocation();
   const { setLocale } = useI18n();
+  const prefixSegment = `/${prefix}/`;
+  const rawStripped = pathname.startsWith(prefixSegment)
+    ? pathname.slice(prefix.length + 1)
+    : '/agent';
+  const stripped = /^\/studios\/agent(?:\/|$)/.test(rawStripped)
+    ? rawStripped.slice('/studios'.length)
+    : rawStripped;
+  const notFound = isNotFoundSpaPath(stripped, search, hash);
   useEffect(() => {
-    if (isLocale(targetLocale)) setLocale(targetLocale);
-  }, [targetLocale, setLocale]);
-  const stripped = pathname.startsWith(`/${prefix}/`) ? pathname.slice(prefix.length + 1) : '/studios/agent';
-  return <Navigate to={`${stripped}${search}${hash}`} replace state={state} />;
+    if (!notFound && isLocale(targetLocale)) setLocale(targetLocale);
+  }, [notFound, targetLocale, setLocale]);
+  if (notFound) {
+    return <Navigate to="/404" replace state={state} />;
+  }
+  const target = studioRouterBasename() ? mergedStudioPath(stripped) : stripped;
+  return <Navigate to={`${target}${search}${hash}`} replace state={state} />;
+}
+
+function ShortDramaRedirectRoute() {
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
+  const { search, hash, state } = useLocation();
+  if (!opentvCloudEnabled) return null;
+  const target = studioRouterBasename() ? mergedStudioPath('/studios/tv') : '/studios/tv';
+  return <Navigate to={`${target}${search}${hash}`} replace state={state} />;
 }
 
 export function createAppRouteObjects(shellElement: ReactNode): RouteObject[] {
@@ -138,7 +155,7 @@ export function createAppRouteObjects(shellElement: ReactNode): RouteObject[] {
         leaf('agent/:chatId', 'agent'),
         leaf('create/:scene', 'studio'),
         ...(motionLaneEnabled() && !studioRouterBasename() ? [] : [leaf('motion', 'motion')]),
-        leaf('short-drama', 'short-drama'),
+        leaf('short-drama', 'short-drama', <ShortDramaRedirectRoute />),
         leaf('cinema', 'cinema'),
         leaf('cinema/:scene', 'studio'),
         leaf('design', 'design'),
@@ -201,17 +218,19 @@ export function createAppRouteObjects(shellElement: ReactNode): RouteObject[] {
         ...(studioRouterBasename() ? [
           leaf('mcp/', 'mcp'),
           leaf('game/:scene', 'studio'),
-          ...specialtyStudios.filter(id => id !== 'game').flatMap(id => [
+          leaf('tv', 'tv'),
+          leaf('tv/*', 'tv'),
+          ...specialtyStudios.filter(id => id !== 'game' && id !== 'tv').flatMap(id => [
             leaf(id, 'skills'),
             leaf(id + '/:scene', 'studio'),
           ]),
         ] : []),
         leaf('mcp-setup', 'mcp'),
         leaf('mcp-setup/:client', 'mcp'),
-        leaf('pricing', 'explore', <PricingRedirectRoute />),
+        { ...leaf('pricing', 'explore', <PricingRedirectRoute />), caseSensitive: true },
         ...LOCALIZED_STUDIO_PREFIXES.flatMap(([prefix, targetLocale]) => [
-          leaf(`${prefix}/studios/*`, 'agent', <LocalizedStudioRedirectRoute targetLocale={targetLocale} prefix={prefix} />),
-          leaf(`${prefix}/pricing`, 'explore', <PricingRedirectRoute targetLocale={targetLocale} />),
+          { ...leaf(`${prefix}/studios/*`, 'agent', <LocalizedStudioRedirectRoute targetLocale={targetLocale} prefix={prefix} />), caseSensitive: true },
+          { ...leaf(`${prefix}/pricing`, 'explore', <PricingRedirectRoute targetLocale={targetLocale} />), caseSensitive: true },
         ]),
         leaf('templates', 'templates'),
         leaf('editor', 'editor'),
@@ -267,6 +286,7 @@ const ShellSlotContext = createContext<ReactNode>(null);
 function ShellSlot() {
   const children = useContext(ShellSlotContext);
   const route = useLocation();
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
   const target = motionLaneEnabled()
     ? motionLaneTarget(new URL(route.pathname + route.search + route.hash, location.origin), new URL(studioHref()))
     : null;
@@ -275,6 +295,13 @@ function ShellSlot() {
     if (target && target !== studioPathname() + location.search + location.hash) location.replace(publicUrl(target));
   }, [target]);
   if (target) return null;
+  if (
+    isPricingRedirectPath(route.pathname)
+    || isLocalizedStudioRedirectPath(route.pathname)
+    || (opentvCloudEnabled && /^\/short-drama\/?$/.test(route.pathname))
+  ) {
+    return <Outlet />;
+  }
   return (
     <>
       {children}

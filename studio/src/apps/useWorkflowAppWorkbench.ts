@@ -33,6 +33,8 @@ import {
   DEFAULT_SLUG,
   dramaVideoWarning,
   estimateDraftBatch,
+  INITIAL_WORKFLOW_RUNS_LIMIT,
+  shouldReloadWorkbenchOnAuth,
   productPhotoWarning,
   runPricingPreset,
   turnaroundUnitUsd,
@@ -43,6 +45,7 @@ import {
   type DramaAdQueueFilter,
   type DramaAdStageTab,
 } from './dramaAdHelpers';
+import { scriptImportErrorMessage } from './workflowAppErrors';
 import { useDramaAdModels } from './useDramaAdModels';
 import { useDramaClipRecovery } from './useDramaClipRecovery';
 import { useWorkflowAppActionError, useWorkflowAppSessionOwners } from './useWorkflowAppSessionOwners';
@@ -167,9 +170,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
         setAuthRequired(true);
         return;
       }
-      showToast(error instanceof Error ? error.message : String(error));
+      reportActionError(error);
     }
-  }, [showToast]);
+  }, [reportActionError]);
 
   const refreshBootstrap = useCallback(async () => {
     const version = ++bootstrapVersion.current;
@@ -185,7 +188,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   const pollRuns = useCallback(async () => {
     const version = ++refreshVersion.current;
     try {
-      const list = await listWorkflowAppRuns(activeSlug, { limit: 100, scope: queueScope });
+      const list = await listWorkflowAppRuns(activeSlug, { limit: INITIAL_WORKFLOW_RUNS_LIMIT, scope: queueScope });
       if (version !== refreshVersion.current) return;
       setAuthRequired(false);
       setRuns(list);
@@ -196,9 +199,9 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
         setAuthRequired(true);
         return;
       }
-      showToast(error instanceof Error ? error.message : String(error));
+      reportActionError(error);
     }
-  }, [activeSlug, queueScope, showToast]);
+  }, [activeSlug, queueScope, reportActionError]);
 
   const reloadWorkspace = useCallback(
     (force = false) => {
@@ -239,27 +242,26 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   }, [pollRuns]);
 
   const signedInIdentity = account?.state === 'signed-in'
-    ? `${account.userId ?? account.user?.email ?? 'signed-in'}:${account.activeWorkspace?.id ?? ''}`
-    : null;
-  const prevSignedInIdentityRef = useRef<string | null>(signedInIdentity);
+    ? `${account.userId ?? account.user?.email ?? 'signed-in'}:${account.activeWorkspace?.id ?? ''}` : null;
+  const accountState = account?.state;
+  const prevAuthRef = useRef<{ identity: string | null; state: typeof accountState }>({ identity: signedInIdentity, state: accountState });
   const lastAuthRecoveryIdentityRef = useRef<string | null>(null);
+  const bootstrapIdentityRef = useRef<string | null>(null);
+  bootstrapIdentityRef.current = bootstrap?.userId ? `${bootstrap.userId}:${bootstrap.workspaceId ?? ''}` : null;
 
   useEffect(() => {
-    const prev = prevSignedInIdentityRef.current;
-    prevSignedInIdentityRef.current = signedInIdentity;
-    if (!signedInIdentity) {
-      lastAuthRecoveryIdentityRef.current = null;
-      return;
-    }
-    const newlySignedIn = prev !== signedInIdentity;
-    const recoveringBanner = authRequired && lastAuthRecoveryIdentityRef.current !== signedInIdentity;
-    if (newlySignedIn || recoveringBanner) {
-      lastAuthRecoveryIdentityRef.current = signedInIdentity;
-      setAuthRequired(false);
-      // An in-flight focus refresh may still belong to the guest.
-      void reloadWorkspace(newlySignedIn);
-    }
-  }, [signedInIdentity, authRequired, reloadWorkspace]);
+    const prev = prevAuthRef.current;
+    prevAuthRef.current = { identity: signedInIdentity, state: accountState };
+    if (!signedInIdentity) { lastAuthRecoveryIdentityRef.current = null; return; }
+    const decision = shouldReloadWorkbenchOnAuth({
+      prevIdentity: prev.identity, nextIdentity: signedInIdentity, prevAccountState: prev.state,
+      authRequired, lastRecoveryIdentity: lastAuthRecoveryIdentityRef.current, bootstrapIdentity: bootstrapIdentityRef.current,
+    });
+    if (!decision.reload) return;
+    lastAuthRecoveryIdentityRef.current = signedInIdentity;
+    setAuthRequired(false);
+    void reloadWorkspace(decision.force);
+  }, [signedInIdentity, accountState, authRequired, reloadWorkspace]);
 
   useEffect(() => subscribePrivateStorageInvalidation((leavingAccount) => {
     if (!leavingAccount) return;
@@ -380,7 +382,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   // default retry model compatible with its saved timeline in that case.
   const modelClips = stageOpen && !baseSelectedDrafts.length && selectedRun?.state.plan?.sourceTimeline
     ? selectedRun.state.shots ?? baseSelectedClips : baseSelectedClips;
-  const models = useDramaAdModels(account, bootstrap?.modelPresets, modelClips);
+  const models = useDramaAdModels(bootstrap?.modelPresets, modelClips);
   const drafts = useMemo(
     () => analyzeDraftsForVideoModel(draftInputs, baseDrafts, models.selectedVideoModel, maxShots, adaptationNote),
     [draftInputs, baseDrafts, models.selectedVideoModel, maxShots, adaptationNote],
@@ -439,7 +441,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
     const parsed: DraftScriptItem[] = [];
     for (const file of fileArray) {
       try {
-        const scripts = await importScriptsLocally(file);
+        const scripts = await importScriptsLocally(file, t('Untitled Script'));
         for (const script of scripts) {
           parsed.push({
             id: `draft_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -448,7 +450,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
           });
         }
       } catch (error) {
-        showToast(error instanceof Error ? error.message : String(error), 'error', 'feedback');
+        showToast(scriptImportErrorMessage(error, file.name, t), 'error', 'feedback');
       }
     }
     if (parsed.length > 0) {
@@ -487,10 +489,10 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   };
 
   const triggerSignIn = useCallback((hookId: 'header_signin' | 'studio_generate' = 'header_signin') => {
-    void startAccountLogin({ hookId, entryId: newTrackingId() }).catch((err) => {
-      showToast(err instanceof Error ? err.message : String(err));
+    void startAccountLogin({ hookId, entryId: newTrackingId() }).catch(() => {
+      showToast(t('Sign-in failed. Choose another sign-in method or try again.'), 'error', 'feedback');
     });
-  }, [showToast]);
+  }, [showToast, t]);
 
   const handleProductPhoto = async (files: readonly File[] | null) => {
     if (!activeDraft || submitting || files?.length === 0) return;
@@ -547,7 +549,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
       showToast(batchWarning);
       return;
     }
-    if (models.selectedImageModel && models.catalogProviders.length > 0 && !isModelRunnableOnProvider(models.selectedImageModel, models.catalogProviders)) {
+    if (models.selectedImageModel && models.catalogProviders.length > 0 && !models.liveImageModels.some(model => model.id === models.selectedImageModel?.id)) {
       models.openLockedModelGate(models.selectedImageModel, 'image');
       return;
     }
