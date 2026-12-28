@@ -152,7 +152,7 @@ export function CreativeWorkspace({ destination, soundTab, studioTab, communityH
       ...reference,
       reference: { ...reference.reference, role: 'first_frame' },
     };
-    drafts.current.set(key, { ...previous, modality: 'video', prompt: previous?.prompt ?? '', references: [firstFrameRef] });
+    drafts.current.set(key, { ...previous, submittedJobIds: undefined, modality: 'video', prompt: previous?.prompt ?? '', references: [firstFrameRef] });
     onOpenStudio(next);
   } : undefined;
   const reuseInScene = (sceneId: StudioScene['id'], nextDraft: AssetDraft, model: string | null = null) => {
@@ -169,6 +169,7 @@ export function CreativeWorkspace({ destination, soundTab, studioTab, communityH
       const previous = drafts.current.get(key) ?? readPersistedStudioDrafts<AssetDraft>()[key];
       const draft: AssetDraft = {
         ...previous,
+        submittedJobIds: undefined,
         modality: 'audio',
         prompt,
         references: previous?.references ?? [],

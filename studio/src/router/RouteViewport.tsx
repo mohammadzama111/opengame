@@ -10,6 +10,7 @@ import { findScenarioRouting } from '../motion/routingMeta';
 import { useI18n } from '../i18n/I18n';
 import { DeferredHomeTemplateGallery } from './DeferredHomeTemplateGallery';
 import type { AssetDraft } from '../motion/AssetComposer';
+import { hasUnsentStudioDrafts } from '../motion/studioDraftContent';
 import { useUnsentContent } from '../motion/unsentContent';
 import type { LibraryAssetTab } from '../motion/AssetsPage';
 import { mediaEditorDestination, motionStudio, type StudioDestination } from '../motion/studioDestinations';
@@ -211,7 +212,7 @@ export function RouteViewport({
   const gameStudioActive = gameStudioEnabled && page.specialty?.id === 'game' && !skillsOpen && !settings && !templatesPage;
   const adsStudioActive = openAdsEnabled && page.specialty?.id === 'ads' && !skillsOpen && !settings && !templatesPage;
   // Media pages unmount for Settings, but the workspace still owns their drafts.
-  useUnsentContent(() => Array.from(studioDrafts.current.values()).some(draft => draft.prompt.trim() || draft.references.length));
+  useUnsentContent(() => hasUnsentStudioDrafts(studioDrafts.current, keepAliveVisited.has('assets')));
   // Retain the brief and the last template form without keeping the media-heavy hub mounted.
   const accountEpoch = usePrivateCacheEpoch();
   const adsDraft = useMemo<AdsStudioDraft>(() => ({

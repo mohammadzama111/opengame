@@ -1,6 +1,6 @@
 import { Badge } from 'open-design-ui-studio/badge';
 import { RiAddLine, RiDeleteBinLine, RiFolderOpenLine, RiLoginBoxLine, RiUpload2Line } from 'open-design-ui-studio/icons';
-import { useUnsentContent } from './unsentContent';
+import { recordSubmission, useAssetDraftContent } from './studioDraftContent';
 import { useHubModelMatch } from './useHubModelMatch';
 import { hasUnseenJobOutput } from './unseenJobOutput';
 import { communityDraftSource } from './seedanceTracking';
@@ -56,14 +56,13 @@ import { isFeatureScene, usesCreateVideoLayout } from './creativeStudios';
 import { type MediaShowcaseHubId } from './mediaHubTargets';
 import { resolveCommunityRemixModelSelection, useUnavailableHubModelFallback } from './hubModelFallback';
 import type { ShowcaseCaseEntry, ShowcaseRemixMeta } from './ModelShowcaseGallery';
-import type { StudioRouteTab } from './workspacePageRouting';
 import { isSupportedReferenceMime, OPEN_DESIGN_MAX_REFERENCE_BYTES, prepareReferenceImage, ReferenceImageError } from './compressReferenceImage';
 import { isOpenDesignProvider, modelFamilyLabel } from './imageMenuModels';
 import { AssetGalleryToolbar } from './AssetGalleryToolbar';
 import { assetPromptForReuse } from './assetPromptForReuse';
 import { useAccountSummary } from './AccountSettings';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
-import { workspacePageHref } from './workspacePageRouting';
+import { workspacePageHref, type StudioRouteTab } from './workspacePageRouting';
 import { AssetsGuestEmptyState } from './EntitlementTouchpointCards';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
@@ -157,6 +156,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     }
   }
   const [conversations, setConversations] = useState<AssetChatSummary[]>(() => initialHistory?.conversations ?? []), [historyLoading, setHistoryLoading] = useState(() => !initialHistory), [historyError, setHistoryError] = useState<string>(), [historyRetry, setHistoryRetry] = useState(0), [selectingTask, setSelectingTask] = useState(false);
+  const referenceUploadPending = useAssetDraftContent(draft, setDraft, jobs, !studio && creating, uploading);
   const studioForm = studio && !selected ? studio : undefined;
   const scoped = Boolean(studio), lastStudioDraft = useRef(draft);
   useLayoutEffect(() => {
@@ -436,11 +436,9 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     }).catch(error => { if (!cancelled && request === assetReadRequest.current) onError(error.message); });
     return () => { cancelled = true; };
   }, [active, selected?.id, revision, onError, closePreview, refresh]);
-  const referenceUploadPending = useRef(false);
-  useUnsentContent(() => uploading && referenceUploadPending.current);
   const importFiles = async (files: File[], newVersion = false, entry: 'library_button' | 'library_drop' | 'library_new_version' | 'other' = newVersion ? 'library_new_version' : 'library_button', onImported?: (asset: LibraryAsset) => void, shouldContinue?: () => boolean) => {
-    if (!uploadingRef.current) referenceUploadPending.current = Boolean(onImported);
     const targetId = newVersion ? selected?.id : undefined, parentVersionId = newVersion ? versionId : undefined, request = selectionRequest.current;
+    if (!uploadingRef.current) referenceUploadPending.current = Boolean(onImported);
     if (newVersion && !targetId) return;
     if (uploadingRef.current || !files.length) return;
     uploadingRef.current = true;
@@ -1009,6 +1007,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     }} onChatChanged={chatChanged}
     onChatStarted={id => setTaskIds(current => ({ ...current, agent: id }))}
     onCancel={cancelJob} onRetrySave={retrySave} onResume={resumeJob} onRetryJob={retryFailedJob} onView={viewJob} uploadingReferences={uploading} onUploadReference={studioForm ? () => { if (hostedGuest) openEntitlementModal({ mode: 'guest', hookId: 'studio_generate' }); else referenceUpload.current?.click(); } : undefined} onUploadFiles={studioForm ? (files, source, framesTarget) => { void uploadReferenceFiles(files, source === 'paste' ? 'other' : 'library_drop', undefined, framesTarget); } : undefined} onReference={openReferencePicker} onCreated={job => {
+      recordSubmission(setDraft, draft, job);
       if (!studio) clearPersistedStudioDraft('assets/create');
       registerGeneratedJob(job);
     }} onError={onError} onInfo={onInfo} onClose={() => {

@@ -7,8 +7,11 @@ import { preloadAllWorkspacePages } from '../router/lazyPages';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { claimHostedPopup } from '../utils/hostedPopup';
+import { navigateWorkspaceHistory } from '../utils/workspaceHistory';
 import { isDesktopApp } from '../utils/platformHost';
-import { savePersistedStudioDraft } from './authRecoveryStore';
+import { STUDIO_DRAFT_OWNER_KEY } from '../../../shared/draft-carry';
+import { STUDIO_LOGOUT_REVISION } from './privateAccountStorage';
+import { readPersistedStudioDrafts, savePersistedStudioDraft, STUDIO_DRAFTS_STORAGE_KEY } from './authRecoveryStore';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { $getRoot, getNearestEditorFromDOMNode } from 'lexical';
 import { getHostedAccountState, markHostedAccountSignedOut, resetAccountSummaryCacheForTest } from './AccountSettings';
@@ -29,7 +32,7 @@ vi.mock('./swrCache', async original => ({
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const chat = {
-  id: '22222222-2222-4222-8222-222222222222', title: 'Logo animation', state: 'idle',
+  id: '22222222-2222-4222-8222-222222222222', title: 'Logo animation', state: 'idle', engine: 'pilot',
   createdAt: 1000, updatedAt: 2000, artifacts: [], approvals: [],
   messages: [{ id: 'one', role: 'user', text: 'Already sent', status: 'completed', createdAt: 1001 }],
 };
@@ -44,17 +47,36 @@ const editors = [
 let root: Root, host: HTMLDivElement, pending: AbortController;
 const logout = vi.fn(() => Response.json({ ok: true }));
 const account = { authenticated: true, user: { id: 'ada', name: 'Ada' }, activeWorkspace: { id: 'ws' } };
+const models = ['image', 'video', 'audio'].map(modality => ({
+  id: 'opendesign:' + modality, provider: 'opendesign', modelId: modality, label: modality, modality,
+  source: 'live', mode: 'text-to-' + modality, ...(modality === 'image' && { supportsImageReference: true, maxInputImages: 3 }),
+}));
+type GenerationInput = { modality: string; prompt: string };
+function generation(args: GenerationInput, state: string) {
+  return {
+    id: 'new-job', state, modality: args.modality, prompt: args.prompt, parameters: {}, assets: [],
+    model: models.find(model => model.modality === args.modality), createdAt: Date.now(), updatedAt: Date.now(),
+  };
+}
+const generate = vi.fn((args: GenerationInput) => generation(args, 'completed'));
+const jobs = vi.fn((): ReturnType<typeof generation>[] => []);
 const api = vi.fn(async (input: string, init?: RequestInit) => {
   const { pathname } = new URL(input, location.origin);
   if (pathname.endsWith('/account/summary') || pathname === '/auth/session') return Response.json(account);
   if (pathname === '/auth/logout' && init?.method === 'POST') return logout();
   if (pathname.endsWith('/models/status')) return Response.json({ providers: [{ id: 'opendesign', available: true }], routes: {} });
-  if (pathname.endsWith('/models/catalog')) return Response.json({ models: [{
-    id: 'opendesign:image', provider: 'opendesign', modelId: 'image', label: 'Image', modality: 'image',
-    source: 'live', mode: 'text-to-image', supportsImageReference: true, maxInputImages: 3,
-  }] });
+  if (pathname.endsWith('/models/catalog')) return Response.json({ models });
+  if (pathname.endsWith('/phase1/call')) {
+    const args = JSON.parse(String(init?.body)).arguments;
+    if (args?.action === 'generate') return Response.json({ job: generate(args) });
+    if (args?.action === 'jobs') return Response.json({ jobs: jobs() });
+    if (args?.action === 'list' && location.pathname === '/assets') return Response.json({ total: 1, nextOffset: null, assets: [{
+      id: 'lake', name: 'Lake', currentVersionId: 'v1', modality: 'image', createdAt: 1, updatedAt: 1,
+      versions: [{ id: 'v1', source: 'upload', filename: 'lake.png', mimeType: 'image/png', bytes: 1024, references: [] }],
+    }] });
+  }
   if (pathname.endsWith('/chats/' + chat.id)) return Response.json({ conversation: chat });
-  return Response.json({ items: [], total: 0, counts: {}, projects: [], sessions: [], agents: [], runtimes: [],
+  return Response.json({ assets: [], items: [], total: 0, counts: {}, projects: [], sessions: [], agents: [], runtimes: [],
     providers: [], models: [], defaults: {}, conversations: [chat], games: [], jobs: [], preferences: {} });
 });
 beforeAll(() => preloadAllWorkspacePages());
@@ -99,7 +121,7 @@ async function waitFor<T>(get: () => T | null | undefined, name: string) {
   }
   throw new Error('Missing ' + name + ' on ' + location.pathname + ': ' + document.body.textContent?.slice(-350));
 }
-async function mount([path, selector]: typeof editors[number], desktop = false) {
+async function mount([path, selector]: readonly [string, string], desktop = false) {
   if (desktop) vi.stubGlobal('__OPENMOTION_HOST__', {
     info: async () => ({ platform: 'darwin' }), capabilities: async () => ({}),
     invoke: async () => ({}), subscribe: () => () => {},
@@ -279,4 +301,115 @@ it('dismisses a pending confirmation when the account changes', async () => {
   await act(async () => { setPrivateSwrIdentity({ userId: 'other', workspaceId: 'other' }); });
   expect(dialog()).toBeNull();
   expect(logout).not.toHaveBeenCalled();
+});
+
+const mediaRoutes = editors.slice(3).flatMap(editor =>
+  [false, true].map(settings => ({ editor, path: editor[0], settings })));
+async function reloadAt(editor: typeof editors[number]) {
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  return mount(editor);
+}
+
+async function expectSignout(settings: boolean, guarded: boolean) {
+  await click((await entry(settings)).action);
+  expect(Boolean(dialog())).toBe(guarded);
+  expect(logout).toHaveBeenCalledTimes(guarded ? 0 : 1);
+}
+
+it.each([false, true])('guards library text (settings=%s)', async settings => {
+  await click(await mount(['/assets', '.om-assets-heading [data-primary]']));
+  await type(await waitFor(() => host.querySelector<HTMLElement>('.om-creation-prompt textarea'), 'library prompt'));
+  await expectSignout(settings, true);
+});
+
+it.each([false, true])('guards a library reference alone (settings=%s)', async settings => {
+  await click(await mount(['/assets', '.om-assets-heading [data-primary]']));
+  await click(await find('button', 'Reference asset'));
+  await click(await waitFor(() => document.querySelector<HTMLElement>('.om-asset-picker [aria-label="Lake"]'), 'Lake'));
+  await click(await waitFor(() => document.querySelector<HTMLElement>('.om-asset-picker-selection [data-primary]'), 'attach'));
+  await waitFor(() => host.querySelector('[aria-label="Remove reference: Lake"]'), 'reference');
+  await expectSignout(settings, true);
+});
+
+it.each(mediaRoutes)('guards a stored $path draft on a fresh page (settings=$settings)', async ({ editor, settings }) => {
+  await type(await mount(editor));
+  await reloadAt(editors[1]);
+  expect(Object.values(readPersistedStudioDrafts()).some(draft => draft.prompt === 'Work in progress')).toBe(true);
+  await expectSignout(settings, true);
+});
+
+async function submit(editor: typeof editors[number]) {
+  const input = await mount(editor);
+  await type(input);
+  await click(await waitFor(() => host.querySelector<HTMLButtonElement>('.om-creation-submit-button:not([disabled])'), 'generate'));
+  expect(generate).toHaveBeenCalledTimes(1);
+  expect((input as HTMLTextAreaElement).value).toBe('Work in progress');
+}
+
+it.each(mediaRoutes)('ignores submitted $path content (settings=$settings)', async ({ editor, settings }) => {
+  await submit(editor);
+  await expectSignout(settings, false);
+});
+
+it.each(mediaRoutes)('remembers a successful $path submission across reload (settings=$settings)', async ({ editor, settings }) => {
+  await submit(editor);
+  const restored = await reloadAt(editor);
+  expect((restored as HTMLTextAreaElement).value).toBe('Work in progress');
+  await expectSignout(settings, false);
+});
+
+it.each(mediaRoutes)('ignores submitted $path content after leaving (settings=$settings)', async ({ editor, settings }) => {
+  await submit(editor);
+  await act(async () => navigateWorkspaceHistory(editors[2][0]));
+  await waitFor(() => host.textContent?.includes('Already sent'), 'existing chat');
+  expect(host.querySelector(editor[1])).toBeNull();
+  await expectSignout(settings, false);
+});
+
+it.each(mediaRoutes)('guards edits after submitting on $path (settings=$settings)', async ({ editor, settings }) => {
+  await submit(editor);
+  await type(await reloadAt(editor), 'Another idea');
+  await reloadAt(editors[1]);
+  await expectSignout(settings, true);
+});
+
+it.each(['failed', 'cancelled'])('keeps a %s generation unsent', async state => {
+  generate.mockImplementationOnce(args => generation(args, state));
+  await submit(editors[3]);
+  await expectSignout(false, true);
+});
+
+it.each(['failed', 'cancelled'])('guards a queued job reported as %s after reload', async state => {
+  generate.mockImplementationOnce(args => generation(args, 'queued'));
+  await submit(editors[3]);
+  jobs.mockReturnValueOnce([generation(generate.mock.calls[0][0], state)]);
+  await reloadAt(editors[3]);
+  await expectSignout(true, true);
+});
+
+it('ignores submitted content stored for another page', async () => {
+  await submit(editors[4]);
+  await reloadAt(editors[1]);
+  await expectSignout(false, false);
+});
+
+it('guards changed references even when the submitted prompt is unchanged', async () => {
+  setPrivateSwrIdentity({ userId: 'ada', workspaceId: 'ws' });
+  savePersistedStudioDraft('design/text-to-image', {
+    modality: 'image', prompt: '', references: [{ reference: { assetId: 'asset', versionId: 'one' }, name: 'Lake' }],
+  });
+  await submit(editors[3]);
+  await click(await waitFor(() => host.querySelector<HTMLElement>('[aria-label="Remove reference: Lake"]'), 'remove reference'));
+  await expectSignout(false, true);
+});
+
+it.each(['another owner', 'an expired session'])('ignores stored drafts from %s', async reason => {
+  await mount(editors[1]);
+  const storage = safeSessionStorage()!;
+  savePersistedStudioDraft('design/text-to-image', { modality: 'image', prompt: 'Old', references: [] });
+  expect(storage.getItem(STUDIO_DRAFTS_STORAGE_KEY)).toContain('Old');
+  if (reason === 'another owner') storage.setItem(STUDIO_DRAFT_OWNER_KEY, JSON.stringify(['other', 'other', null]));
+  else safeLocalStorage()!.setItem(STUDIO_LOGOUT_REVISION, 'new-login');
+  await expectSignout(true, false);
 });

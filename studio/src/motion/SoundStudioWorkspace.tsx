@@ -18,6 +18,7 @@ import { formatTime } from '../utils/formatTime';
 import type { useAssetBrowser } from './AssetBrowser';
 import { AssetsGuestEmptyState } from './EntitlementTouchpointCards';
 import { openEntitlementModal } from './entitlementModalBus';
+import { recordSubmission } from './studioDraftContent';
 import type { AssetDraft } from './AssetComposer';
 import type { StudioCreation } from './CreativeWorkspace';
 import { emptyParameters, type ParameterDraft } from './GenerationParameters';
@@ -43,9 +44,7 @@ import {
   findResolvedSoundTab,
   findSoundTab,
   isSfxModel,
-  type SoundLiveTabId,
-  type SoundTabDefinition,
-  type SoundTabId,
+  type SoundLiveTabId, type SoundTabDefinition, type SoundTabId,
 } from './soundTabs';
 import { ComingSoonGuide } from './ComingSoonGuide';
 import { dayKey } from './generationLabels';
@@ -1210,7 +1209,7 @@ export function SoundStudioWorkspace({
               voicePreview={voicePreview}
               onPickReference={guestLibrary ? requestLibrarySignIn : onPickReference}
               onUploadReference={guestLibrary ? requestLibrarySignIn : onUploadReference}
-              onCreated={handleCreated}
+              onCreated={job => { recordSubmission(setDraft, draft, job); handleCreated(job); }}
               onError={onError}
             />
           </ResizablePane>
