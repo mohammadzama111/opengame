@@ -77,9 +77,8 @@ export function SidebarAnimatedIcon({ name, size = 18 }: { name: string; size?: 
       return (
         <svg {...common} className="om-sidebar-anim-icon om-ic-game" data-sidebar-icon={name}>
           <rect x="2.5" y="6" width="19" height="12" rx="6" />
-          <path className="om-ic-dpad" d="M7 12h3.6M8.8 10.2v3.6" />
-          <circle className="om-ic-ab-1" cx="15" cy="11" r="1" fill="currentColor" stroke="none" />
-          <circle className="om-ic-ab-2" cx="17.4" cy="13.2" r="1" fill="currentColor" stroke="none" />
+          <path className="om-ic-dpad" d="M6.8 12h3.6M8.6 10.2v3.6" />
+          <circle className="om-ic-ab-1" cx="15.6" cy="12" r="1.45" fill="currentColor" stroke="none" />
         </svg>
       );
 
@@ -156,18 +155,13 @@ export function SidebarAnimatedIcon({ name, size = 18 }: { name: string; size?: 
     case 'film-line':
       return (
         <svg {...common} className="om-sidebar-anim-icon om-ic-video" data-sidebar-icon={name}>
-          <defs>
-            <clipPath id={`${uid}-vid-inner`}>
-              <rect x="3.5" y="4" width="17" height="16" rx="2.5" />
-            </clipPath>
-          </defs>
-          <rect x="3.5" y="4" width="17" height="16" rx="2.5" />
-          <path d="M7.5 4v16M16.5 4v16" />
-          <g clipPath={`url(#${uid}-vid-inner)`}>
-            <g className="om-ic-strip-inner">
-              <path d="M3.5 9.5h4M16.5 9.5h4M3.5 15.5h4M16.5 15.5h4M3.5 21.5h4M16.5 21.5h4M7.5 12h9M7.5 18h9" />
-            </g>
-          </g>
+          <rect x="3.5" y="4.5" width="17" height="15" rx="3.2" />
+          <path
+            className="om-ic-play"
+            d="M10.2 9.2 15.2 12l-5 2.8V9.2Z"
+            fill="currentColor"
+            stroke="none"
+          />
         </svg>
       );
 

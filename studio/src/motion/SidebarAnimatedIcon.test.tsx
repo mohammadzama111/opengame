@@ -55,7 +55,7 @@ describe('SidebarAnimatedIcon', () => {
     }
 
     const clipIds = [...host.querySelectorAll<SVGClipPathElement>('clipPath')].map(el => el.id);
-    expect(clipIds.length).toBeGreaterThanOrEqual(4);
+    expect(clipIds.length).toBeGreaterThanOrEqual(3);
     expect(new Set(clipIds).size).toBe(clipIds.length);
   });
 
