@@ -11,6 +11,7 @@ import { generateDeterministicPng } from '../../src/services/mock-model-adapter.
 import { clearMediaBalanceCircuit, isMediaBalanceCircuitOpen, tripMediaBalanceCircuit } from '../../src/services/media-balance-circuit.ts';
 import { processMediaGenerateJob } from '../../src/workers/media-generate.ts';
 import { accountPaths, phaseOneCallPath } from '../../gateway/account-paths.ts';
+import { registerAuthCacheCases } from './auth-cache-api-cases.ts';
 import type { createApiFixture as createFixture } from './api-integration.test.ts';
 import type { createLogger } from '../../src/infra/logger.ts';
 
@@ -44,7 +45,12 @@ export async function connectMcp(app: ReturnType<typeof createFixture>['app'], h
   };
 }
 
-export function registerSignupGrantCases(createApiFixture: typeof createFixture, logger: ReturnType<typeof createLogger>, product: string) {
+export function registerAccountApiCases(createApiFixture: typeof createFixture, logger: ReturnType<typeof createLogger>, product: string) {
+  registerAuthCacheCases(createApiFixture, product);
+  registerSignupGrantCases(createApiFixture, logger, product);
+}
+
+function registerSignupGrantCases(createApiFixture: typeof createFixture, logger: ReturnType<typeof createLogger>, product: string) {
   it('replays the original MCP signup job after exhaustion and leaves reference edits on ordinary funding', async (t) => {
     const { app, queues, pgClient, gateway, library, config: { DEV_WORKSPACE_ID: workspaceId } } = createApiFixture();
     const enqueue = t.mock.method(queues, 'enqueueMediaGenerate', async () => undefined);

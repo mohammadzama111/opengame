@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import type { Model } from '../../../shared/gateway';
 import type { useCreationModels } from './useCreationModels';
 import type { useAccountSummary } from './AccountSettings';
@@ -8,6 +8,9 @@ import { campaignPricingUrl, studioFreeGateSource } from './campaignAttribution'
 import { openExternalUrl } from '../utils/platformHost';
 import * as tracking from './pageTracking';
 import { send } from './reporting';
+import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './trackingV2';
+import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
+import type { V2Page, V2PageScene, V2Studio, V2WorkType } from '../../../tracking/v2/enums.ts';
 import { signupUsageState, signupGrantImageModel, signupGrantSupportsImage, signupImageParameters, SIGNUP_GRANT_LOW_BALANCE_USD } from '../../../shared/signup-grant';
 
 type ComposerGrantOptions = Pick<ReturnType<typeof useCreationModels>, 'grant' | 'activeGrant'> & {
@@ -19,10 +22,17 @@ type ComposerGrantOptions = Pick<ReturnType<typeof useCreationModels>, 'grant' |
   trackingPage: 'creative_studio' | 'assets';
   effectiveStudioId: string;
   onError: (message: string) => void;
+  freeGenerateVisible: boolean;
+  selectedModelKey?: string;
+  v2Page: V2Page;
+  v2Scene: V2PageScene;
+  v2Studio: V2Studio;
+  v2WorkType: V2WorkType;
 };
 
 export function useComposerGrant({
   grant, activeGrant, account, model, referenceCount, available, locale, trackingPage, effectiveStudioId, onError,
+  freeGenerateVisible, selectedModelKey, v2Page, v2Scene, v2Studio, v2WorkType,
 }: ComposerGrantOptions) {
   const eligibleGrantModel = (model?: Model) => model?.provider === 'opendesign' && model.source === 'live'
     ? signupGrantImageModel(activeGrant, model.modelId) : undefined;
@@ -70,7 +80,50 @@ export function useComposerGrant({
     });
   }, [showGrantWarning, exhaustedGrant, trackingPage, grantWarningEntryId, grantExhaustedEntryId, effectiveStudioId]);
 
+  const freeGenerateEntryIdRef = useRef<string | null>(null);
+  const prevFreeGrantViewKeyRef = useRef<string | null>(null);
+  const freeGrantSubmit = Boolean(freeGenerateVisible && !exhaustedGrant && currentGrantModel
+    && signupGrantSupportsImage(currentGrantModel, referenceCount));
+  useEffect(() => {
+    if (!freeGrantSubmit) {
+      prevFreeGrantViewKeyRef.current = null;
+      freeGenerateEntryIdRef.current = null;
+      return;
+    }
+    const viewKey = `free_generate:${selectedModelKey ?? ''}`;
+    if (prevFreeGrantViewKeyRef.current === viewKey) return;
+    prevFreeGrantViewKeyRef.current = viewKey;
+    const candidateEntryId = tracking.newTrackingId();
+    const v2Result = trackV2ElementViewedWithEntryId(
+      {
+        page: v2Page,
+        scene: v2Scene,
+        area: 'composer',
+        element: 'free_generate',
+        hook_id: 'free_limit_gate',
+        entry_id: candidateEntryId,
+      },
+      { studio: v2Studio, workType: v2WorkType, viewKey },
+    );
+    freeGenerateEntryIdRef.current = v2Result?.entryId ?? candidateEntryId;
+  }, [freeGrantSubmit, selectedModelKey, v2Page, v2Scene, v2Studio, v2WorkType]);
+  const trackFreeGenerateClick = (modelId: string) => {
+    const freeGenerateEntryId = freeGenerateEntryIdRef.current ?? tracking.newTrackingId();
+    trackV2ElementClicked(
+      {
+        page: v2Page,
+        scene: v2Scene,
+        area: 'composer',
+        element: 'free_generate',
+        option_value: sanitizeSnakeEnum(modelId),
+        hook_id: 'free_limit_gate',
+        entry_id: freeGenerateEntryId,
+      },
+      { studio: v2Studio, workType: v2WorkType },
+    );
+  };
+
   return {
-    currentGrantModel, grantLimit, hasGrantModel, imageGrantState, exhaustedGrant, openGrantPricing, isLockedGrantParameter, showGrantWarning,
+    currentGrantModel, grantLimit, hasGrantModel, imageGrantState, exhaustedGrant, openGrantPricing, isLockedGrantParameter, showGrantWarning, trackFreeGenerateClick,
   };
 }
