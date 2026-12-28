@@ -175,7 +175,8 @@ import { currentReturnToPath } from '../motion/authRecoveryStore';
 import {
   buildGuestSendDraftSnapshot,
   clearMatchingGuestSendDraft,
-  prepareSignInDraft,
+  trackGuestSignIn,
+  type GuestSendDraftBuildInput,
   consumeGuestSendDraft,
   saveGuestSendDraft,
   useGuestSendDraftLifecycle,
@@ -1303,7 +1304,7 @@ export function ConversationStream({
     attachments, inlineMentions,
   ]);
   const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
-  const buildGuestDraftSnapshot = (options?: { autoSend?: boolean; idempotencyKey?: string }) => buildGuestSendDraftSnapshot({
+  const buildGuestDraftSnapshot = (options?: Partial<GuestSendDraftBuildInput>) => buildGuestSendDraftSnapshot({
     text, exampleText: exampleDraftRef.current?.text, gameTemplate, projectStarterId: projectStarter?.id,
     motionGallery, modeId: activeMode?.id ?? null, modeOptions,
     appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current, cloneUrl, ...options,
@@ -1313,7 +1314,7 @@ export function ConversationStream({
       : t('Account changed. Nothing was sent. Switch back to the original account to retry.')));
   const incompleteUploads = () => uploading || pendingSampleUploadRef.current || uploadBatchItemsRef.current.some(item => item.status !== 'uploaded');
   const reportIncomplete = () => onError(t('Check your attachments before sending. Your message was not sent.'));
-  const { hosted, startAutoSend, clearPendingAutoSend, onGuestDraftRestored, isUnchanged } = useGuestSendDraftLifecycle({
+  const { hosted, canRedirect, startAutoSend, clearPendingAutoSend, onGuestDraftRestored, isUnchanged } = useGuestSendDraftLifecycle({
     active, cloudGuest, awaitingCloudIdentity, hasMessages: Boolean(chat?.messages.length),
     canSubmit, submittingRef, content: guestDraftContent, localMotionFiles, activeModeId: activeMode?.id, gameTemplateId: modeOptionsRef.current.gameTemplate?.id,
     routeCtx, getPageHideSnapshot: () => guestOwner.privateDraft ? { hasSavedDraft: false, serializedDraft: '' } : buildGuestDraftSnapshot({ autoSend: false }),
@@ -1348,12 +1349,22 @@ export function ConversationStream({
       activeChoiceCardDraft: activeChoiceCardDraftRef.current, text, gameTemplate, activeModeId: activeMode?.id ?? null,
       modeOptions, designScenarioOptionsPatch, newTrackingId,
     });
-    const { resolvedInstantHandoff, instantTracking, hookId, entryId, studioId, mediaDraft, modalAttribution } = signInCtx;
-    const { draft, hasSavedDraft, serializedDraft, shouldAutoSend } = prepareSignInDraft(
-      signInCtx, routeCtx, pickerEntryId, hasDraft && !guestOwner.privateDraft, buildGuestDraftSnapshot,
-      { projectStarterId: projectStarter?.id, motionGallery, appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current, cloneUrl },
-      localMotionFiles.length > 0,
-    );
+    const { resolvedInstantHandoff, instantTracking, instantTrackingAlreadyReported, effectiveDraftText, effectiveGameTemplate, instantTemplateAttachment, effectiveModeIdForDraft, effectiveModeOptionsForDraft, hookId, entryId, studioId, mediaDraft, modalAttribution } = signInCtx;
+    if (!pickerEntryId && !instantTrackingAlreadyReported) trackGuestSignIn(signInCtx, routeCtx);
+    const shouldAutoSend = !guestOwner.privateDraft && !pickerEntryId && !resolvedInstantHandoff && hasDraft;
+    const { draft, hasSavedDraft, serializedDraft } = resolvedInstantHandoff
+      ? buildGuestDraftSnapshot({
+          text: effectiveDraftText, example: false,
+          gameTemplate: effectiveGameTemplate,
+          templateAttachment: instantTemplateAttachment ?? undefined,
+          instantHandoffRestore: true,
+          hiddenInstructions: resolvedInstantHandoff.contextInstructions,
+          supportsChoiceCard: resolvedInstantHandoff.supportsChoiceCard,
+          modeId: effectiveModeIdForDraft, modeOptions: effectiveModeOptionsForDraft,
+          idempotencyKey: entryId,
+        })
+      // A redirect cannot restore local files. Keep the text for manual submission.
+      : buildGuestDraftSnapshot({ autoSend: shouldAutoSend && !localMotionFiles.length, idempotencyKey: entryId });
     const saveRedirectDraft = () => saveGuestSendDraft(hasSavedDraft && !guestOwner.privateDraft, serializedDraft);
     const confirm = shouldAutoSend ? startAutoSend(entryId) : null;
     saveRedirectDraft();
@@ -1366,12 +1377,7 @@ export function ConversationStream({
         ...(modalAttribution ? { attribution: modalAttribution } : {}),
         ...(hosted && confirm && isHomeComposer && !gameTemplate ? {
           resumeNotice: 'message' as const,
-          canRedirect: () => {
-            if (!isCurrentDraft()) return false;
-            if (!attachments.length && !inlineMentions.length && !localMotionFiles.length && !incompleteUploads()) return true;
-            reportIncomplete();
-            return false;
-          },
+          canRedirect: () => isCurrentDraft() && canRedirect(attachments.length + inlineMentions.length, Boolean(incompleteUploads()), reportIncomplete),
         } : {}),
         onBeforeAuthRedirect: () => { if (isCurrentDraft()) saveRedirectDraft(); },
         ...(resolvedInstantHandoff ? {

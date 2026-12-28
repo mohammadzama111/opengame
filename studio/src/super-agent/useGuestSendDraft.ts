@@ -276,42 +276,25 @@ export function useGuestSendDraftLifecycle(params: {
     }, { viewKey: `guest_draft_resumed:${restoredEntryId ?? restoredWorkId ?? saved.modeId ?? 'default'}`, studio: picked ? 'game' : routeCtx.studio });
   }
 
-  return { hosted: permission?.hosted ? permission : null, startAutoSend, clearPendingAutoSend, onGuestDraftRestored, isUnchanged: () => latest.current === identity };
+  function canRedirect(references: number, uploading: boolean, reportIncomplete: () => void) {
+    if (!references && !localMotionFiles.length && !uploading) return true;
+    reportIncomplete();
+    return false;
+  }
+
+  return { hosted: permission?.hosted ? permission : null, canRedirect, startAutoSend, clearPendingAutoSend, onGuestDraftRestored, isUnchanged: () => latest.current === identity };
 }
 
-export function prepareSignInDraft(
-  signInCtx: ReturnType<typeof resolveInstantSignInContext>,
-  routeCtx: { page: V2Page; scene?: V2PageScene }, pickerEntryId: string | undefined, hasDraft: boolean,
-  buildGuestDraftSnapshot: (options: { autoSend: boolean; idempotencyKey: string }) => ReturnType<typeof buildGuestSendDraftSnapshot>,
-  extras: Pick<GuestSendDraftBuildInput, 'projectStarterId' | 'motionGallery' | 'appliedMoneyDefaultPortrait' | 'cloneUrl'>,
-  hasLocalFiles: boolean,
+export function trackGuestSignIn(
+  { hookId, entryId, studioId }: ReturnType<typeof resolveInstantSignInContext>,
+  routeCtx: { page: V2Page; scene?: V2PageScene },
 ) {
-  const { resolvedInstantHandoff, instantTrackingAlreadyReported, effectiveDraftText, effectiveGameTemplate, instantTemplateAttachment, effectiveModeIdForDraft, effectiveModeOptionsForDraft, hookId, entryId, studioId } = signInCtx;
-  if (!pickerEntryId && !instantTrackingAlreadyReported) {
-    sendMotionReport('ui_click', {
-      page_name: 'creative_studio', area: studioId ? 'game_composer' : 'asset_create',
-      element: 'sign_in', hook_id: hookId, entry_id: entryId, ...(studioId ? { studio_id: studioId } : {}),
-    });
-    trackV2ElementClicked({
-      page: routeCtx.page, ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
-      area: 'composer', element: 'sign_in', hook_id: 'onboarding_signin', entry_id: entryId,
-    }, { studio: studioId ?? 'super_agent', workType: studioId === 'game' ? 'game' : 'none' });
-  }
-  const shouldAutoSend = !pickerEntryId && !resolvedInstantHandoff && hasDraft;
-  const { draft, hasSavedDraft, serializedDraft } = resolvedInstantHandoff
-    ? buildGuestSendDraftSnapshot({
-        text: effectiveDraftText,
-        example: false,
-        gameTemplate: effectiveGameTemplate,
-        templateAttachment: instantTemplateAttachment ?? undefined,
-        instantHandoffRestore: true,
-        hiddenInstructions: resolvedInstantHandoff.contextInstructions,
-        supportsChoiceCard: resolvedInstantHandoff.supportsChoiceCard,
-        ...extras,
-        modeId: effectiveModeIdForDraft,
-        modeOptions: effectiveModeOptionsForDraft,
-        idempotencyKey: entryId,
-      })
-    : buildGuestDraftSnapshot({ autoSend: shouldAutoSend && !hasLocalFiles, idempotencyKey: entryId });
-  return { draft, hasSavedDraft, serializedDraft, shouldAutoSend };
+  sendMotionReport('ui_click', {
+    page_name: 'creative_studio', area: studioId ? 'game_composer' : 'asset_create',
+    element: 'sign_in', hook_id: hookId, entry_id: entryId, ...(studioId ? { studio_id: studioId } : {}),
+  });
+  trackV2ElementClicked({
+    page: routeCtx.page, ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
+    area: 'composer', element: 'sign_in', hook_id: 'onboarding_signin', entry_id: entryId,
+  }, { studio: studioId ?? 'super_agent', workType: studioId === 'game' ? 'game' : 'none' });
 }

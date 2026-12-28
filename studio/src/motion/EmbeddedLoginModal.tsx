@@ -73,7 +73,7 @@ function isAutoResumeDraftAction(pending: EntitlementPromoModalProps['pendingRed
 
 function isResumableAuthAction(props: EntitlementPromoModalProps): boolean {
   return isAutoResumeDraftAction(props.pendingRedirectDraft)
-    || (props.hookId === 'studio_generate' && !props.pendingRedirectDraft)
+    || (props.hookId === 'studio_generate' && (!hostedPopupApi || !props.pendingRedirectDraft))
     || props.hookId === 'template_use';
 }
 
@@ -323,7 +323,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
     const saved = readAuthPendingDraft();
     if (!pending || !isAutoResumeDraftAction(pending)) return;
     // Preserve an unrelated authoring draft over a game like/favorite click.
-    if (isGameInteraction(pending) && saved && !isGameInteraction(saved)) return;
+    if (isGameInteraction(pending) && saved && !isGameInteraction(saved)) return cancelAuthPendingIntent();
     saveAuthPendingDraft({ ...pending, returnTo, autoResume: true });
   };
   saveForRedirect.current = () => {
@@ -356,6 +356,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
   };
   const hosted = async () => {
     if (redirectIntent.current || closed.current || committed.current) return;
+    if (props.canRedirect?.() === false) return close();
     const keepAuto = interactionOwner.current === 'guest' && isResumableAuthAction(props);
     preserveDraft(props, returnTo, !isGameInteraction(props.pendingRedirectDraft), keepAuto);
     setRedirecting(true);

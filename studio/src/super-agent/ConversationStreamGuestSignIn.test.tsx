@@ -925,11 +925,15 @@ it.each(['remove', 'replace', 'same metadata', 'add', 'redirect', 'unchanged'])(
   },
 );
 
+const cloudSend = {
+  runtimes: [readyRuntime],
+  selection: { runtimeId: PILOT_RUNTIME_ID, engine: PILOT_AGENT_ID, model: 'vela/claude-haiku-5.5', reasoning: 'default' } satisfies AgentSelection,
+};
+
 it.each(['confirmed', 'insufficient balance', 'dismissed', 'edited', 'workspace', 'account', 'reload', 'attached', 'lost attachment', 'blocked attachment'])(
   'resumes the original Agent send only after a confirmed popup (%s)', async outcome => {
     const popup = await import('../utils/hostedPopup');
     const api = vi.spyOn(popup, 'hostedPopupApi', 'get').mockReturnValue('https://accounts.example.test');
-    const { setPrivateSwrIdentity } = await import('../motion/swrCache');
     const requests: EntitlementModalRequest[] = [];
     const unsubscribe = subscribeEntitlementModal(request => requests.push(request));
     const attachments: SuperAgentResourceAttachment[] = [{ id: 'asset', title: 'Image', kind: 'asset' }];
@@ -966,12 +970,7 @@ it.each(['confirmed', 'insufficient balance', 'dismissed', 'edited', 'workspace'
       cloudState.guest = false;
       const options = {
         key: outcome === 'reload' ? 91 : 90, mode: null, attachments: outcome === 'attached' ? attachments : [],
-        selection: { runtimeId: PILOT_RUNTIME_ID, engine: PILOT_AGENT_ID, model: 'default', reasoning: 'default' },
-        runtimes: [{
-          id: PILOT_RUNTIME_ID, kind: 'remote-service', name: 'Cloud', status: 'online',
-          agents: [{ id: PILOT_AGENT_ID, label: 'Cloud', bin: PILOT_AGENT_ID, icon: 'cloud', website: '', installed: true, auth: 'signed-in', models: [] }],
-          runnableAgentIds: [PILOT_AGENT_ID],
-        }] as AgentRuntimeInfo[],
+        ...cloudSend,
       };
       const { onSend } = render(undefined, undefined, options);
       await flush();
@@ -1000,18 +999,6 @@ const reload = () => {
   act(() => { root!.unmount(); });
   root = createRoot(container!);
 };
-const cloudSend = {
-  runtimes: [{
-    id: PILOT_RUNTIME_ID, kind: 'remote-service', name: 'Cloud', status: 'online',
-    agents: [{
-      id: PILOT_AGENT_ID, label: 'Cloud', bin: PILOT_AGENT_ID, icon: 'cloud', website: '', installed: true, auth: 'signed-in',
-      models: [{ id: 'cloud-model', label: 'Cloud model', source: 'cli', default: true }],
-    }],
-    runnableAgentIds: [PILOT_AGENT_ID],
-  } satisfies AgentRuntimeInfo],
-  selection: { runtimeId: PILOT_RUNTIME_ID, engine: PILOT_AGENT_ID, model: 'cloud-model', reasoning: 'default' } satisfies AgentSelection,
-};
-
 it('keeps the prompt when a guest refreshes repeatedly behind the sign-in dialog', async () => {
   const requests: EntitlementModalRequest[] = [];
   const unsubscribe = subscribeEntitlementModal(request => requests.push(request));

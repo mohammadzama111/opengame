@@ -53,7 +53,10 @@ export function confirmedSubmission(submission = captureChatSubmission(true)) {
   const owner = submission?.binding.owner;
   if (!submission || !owner?.workspace || getPrivateSwrIdentity() !== `${owner.user}:${owner.workspace}`) return;
   const epoch = getPrivateStorageEpoch();
-  return { ...submission, canDispatch: () => isCurrentPrivateStorageEpoch(epoch) };
+  return {
+    ...submission,
+    canDispatch: () => isCurrentPrivateStorageEpoch(epoch) && submission.canDispatch?.(submission) !== false,
+  };
 }
 
 export function captureHandoffSubmission() {
