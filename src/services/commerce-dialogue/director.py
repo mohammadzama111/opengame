@@ -47,6 +47,8 @@ def example(text):
                 continuity='原木色现代公寓厨房，同一张胡桃木餐桌，奶油色橱柜、暖色吊灯和窗边自然侧逆光，浅景深。左边坐着图1中的中国成年女孩，黑短发橙发夹白毛衣，声音清亮活泼；右边站着图1中高个淡紫光头尖耳女外星人，银白太空服，胸前青蓝圆灯，声音为偏低沉的冷静成熟女声。图1下方是春小胖山药片，绿色主包装白色大字。注意正反打视线匹配。',scenes=shots,
                 keywords=['春小胖山药片','地球人','眼睛变大','咔嚓','芝麻','39块9','五种口味','380克','89块9','母星'])
 
+SPEECH_CUE=re.compile(r'(?<=.)(?:大声|轻声|笑着|哭着|生气地|急忙|激动地)?(?:大?喊道?|问道|说道|说到|答道|回答道?|说|问|道)$')
+
 def source_rows(text):
     rows=[]
     text=text.strip()
@@ -64,8 +66,12 @@ def source_rows(text):
         # Retain unabridged stage instructions in the director input.
         directed=re.fullmatch(r'(.+?)(?:对着|对|向)(.+?)(?:大喊道|问道|说道|回答道|说|问)',who)
         simplified=directed[1].strip() if directed else re.split(r'(?<=记者)(?:西装|看向|说道)|(?<=路人)(?:蓝色|从侧面)',who)[0]
-        if simplified==who: simplified=re.sub(r'(?:大喊道|问道|说道|回答道)$','',who)
-        if simplified=='男生路人' and '男生说' in text:simplified='男生'
+        if simplified==who and simplified not in ('解说','解说员'):
+            stripped=SPEECH_CUE.sub('',who).strip()
+            if stripped:
+                simplified=re.sub(r'(?<=.)(?:对着?|跟|向着?|冲着).+$','',stripped).strip() or stripped
+        if simplified in ('男生路人','女生路人'):
+            simplified=simplified[:2]
         rows.append((simplified or who,words))
     if not rows:raise ValueError('请使用“角色：台词”，每行一轮对话。')
     return rows
@@ -153,10 +159,6 @@ def directed_plan(out, scenes, roster, text):
             s.update(name=field(shot,'name',60),camera=field(shot,'camera',800))
         cast=field(out,'cast',2000)
         continuity=field(out,'continuity',800)
-        missing=[r['name'] for r in roster if not r['voice_only']
-                 and (r['name'] not in cast or r['name'] not in continuity)]
-        if missing:
-            raise RuntimeError('定妆或连戏说明缺少角色名 '+ '、'.join(missing)+'，未提交图片和视频。')
         return dict(title=field(out,'title',100),cast=cast,roster=roster,
                     continuity=continuity,scenes=scenes,
                     keywords=[k for k in out.get('keywords',[]) if isinstance(k,str) and k and k in text][:16])

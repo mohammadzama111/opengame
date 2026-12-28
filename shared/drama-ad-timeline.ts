@@ -66,7 +66,7 @@ function speechSeconds(units: Unit[]): number {
 }
 
 // Prefer a change of speaker, then a clause boundary near the target time.
-function cutIndex(units: Unit[], remaining: number, target: number, smart: boolean): number {
+function cutIndex(units: Unit[], remaining: number, target: number, smart: boolean, clipCap = 10): number {
   let best = 1;
   let bestCost = Infinity;
   let elapsed = 0;
@@ -76,7 +76,7 @@ function cutIndex(units: Unit[], remaining: number, target: number, smart: boole
     // Allow about two seconds of imbalance to finish a clause before cutting.
     const penalty = unit.turn !== units[i].turn ? 0 : /[。！？、，；,.!?;…]/u.test(unit.text) ? 0.4 : 2.5;
     // Avoid saving a clause at the cost of overloading a later clip.
-    const ceiling = Math.max(10, target);
+    const ceiling = Math.max(clipCap, target);
     const excess = Math.max(0, elapsed - ceiling, target * (remaining + 1) - elapsed - remaining * ceiling);
     const cost = Math.abs(target - elapsed) + penalty + (smart ? 3 * excess : 0);
     if (cost < bestCost) {
@@ -154,15 +154,21 @@ export function splitDramaDialogue(lines: readonly Line[], totalSec: number, fir
   return [timedLines(units.slice(0, cut), firstSec), timedLines(units.slice(cut), secondSec)];
 }
 
-function schedule(section: Section, sectionIndex?: number, smart = false): Shot[] {
+function fitSecondsToClipCap(seconds: number, clipCap: number): number {
+  const minForCount = Math.ceil(seconds / clipCap) * 4;
+  return Math.max(4, seconds, minForCount);
+}
+
+function schedule(section: Section, sectionIndex?: number, smart = false, clipCap = 10): Shot[] {
   const shots: Shot[] = [];
   let { seconds, units } = section;
-  for (let count = Math.ceil(seconds / 10); count > 0; count--) {
+  if (clipCap < 10) seconds = fitSecondsToClipCap(seconds, clipCap);
+  for (let count = Math.ceil(seconds / clipCap); count > 0; count--) {
     const total = speechSeconds(units);
-    const cut = count === 1 ? units.length : cutIndex(units, count - 1, total / count, smart);
+    const cut = count === 1 ? units.length : cutIndex(units, count - 1, total / count, smart, clipCap);
     const spoken = units.slice(0, cut);
     const ideal = units.length >= count ? Math.round(seconds * speechSeconds(spoken) / total) : Math.round(seconds / count);
-    const durationSec = Math.max(4, seconds - 10 * (count - 1), Math.min(10, seconds - 4 * (count - 1), ideal));
+    const durationSec = Math.max(4, seconds - clipCap * (count - 1), Math.min(clipCap, seconds - 4 * (count - 1), ideal));
     shots.push({ durationSec, lines: timedLines(spoken, durationSec), ...(sectionIndex && { sectionIndex }) });
     units = units.slice(cut);
     seconds -= durationSec;
@@ -172,44 +178,57 @@ function schedule(section: Section, sectionIndex?: number, smart = false): Shot[
 
 // The script suggests pacing. Leave room for staging and a final reaction,
 // retaining modest extra time for a gesture but never padding an entire ad.
-function suggestedSeconds(section: Section, final: boolean, brisk: boolean): number {
-  if (!section.units.length) return Math.min(10, Math.max(4, Math.round(section.seconds)));
+function suggestedSeconds(section: Section, final: boolean, brisk: boolean, clipCap = 10): number {
+  if (!section.units.length) return Math.min(clipCap, Math.max(4, Math.round(section.seconds)));
   const staging = (section.visual ? 0.5 : 0.25) + (final ? (brisk ? 0.25 : 0.5) : 0);
   const minimum = Math.max(4, Math.ceil(speechSeconds(section.units) + staging - 1e-6));
-  if (brisk) return minimum;
+  if (brisk) return clipCap < 10 ? fitSecondsToClipCap(minimum, clipCap) : minimum;
   const suggested = Math.round(section.seconds);
-  return suggested >= minimum && suggested <= minimum + 2 && suggested <= Math.ceil(minimum / 10) * 10
+  const chosen = suggested >= minimum && suggested <= minimum + 2 && suggested <= Math.ceil(minimum / clipCap) * clipCap
     ? suggested : minimum;
+  return clipCap < 10 ? fitSecondsToClipCap(chosen, clipCap) : chosen;
 }
 
-function planNaturalShots(plan: DramaScriptPlan, units: Unit[], sections: Section[], limit: number, brisk: boolean): Shot[] {
+function planNaturalShots(
+  plan: DramaScriptPlan,
+  units: Unit[],
+  sections: Section[],
+  limit: number,
+  brisk: boolean,
+  clipCap = 10,
+): Shot[] {
+  const effectiveLimit = clipCap < 10 ? Math.min(12, Math.max(limit, Math.ceil((limit * 10) / clipCap))) : limit;
   const structured = sections.find(section => section.units.length)?.units[0] === units[0] &&
     sections.every(section => section.units.length || section.visual);
   if (structured) {
     const parts = sections.map((section, i) => ({
-      units: section.units, seconds: suggestedSeconds(section, i === sections.length - 1, brisk),
+      units: section.units, seconds: suggestedSeconds(section, i === sections.length - 1, brisk, clipCap),
     }));
-    const count = parts.reduce((sum, part) => sum + Math.ceil(part.seconds / 10), 0);
-    if (count <= limit) return parts.flatMap((part, i) => schedule(part, i + 1, true));
+    const count = parts.reduce((sum, part) => sum + Math.ceil(part.seconds / clipCap), 0);
+    if (count <= effectiveLimit) return parts.flatMap((part, i) => schedule(part, i + 1, true, clipCap));
     plan.warnings.push('overflow');
   } else if (sections.length && !plan.warnings.includes('timing')) {
     plan.warnings.push('timing');
   }
-  const seconds = suggestedSeconds({ seconds: 0, units }, true, brisk);
-  if (seconds > limit * 10) {
+  const seconds = suggestedSeconds({ seconds: 0, units }, true, brisk, clipCap);
+  if (seconds > effectiveLimit * clipCap) {
     if (!plan.warnings.includes('overflow')) plan.warnings.push('overflow');
     plan.warnings.push('dense');
   }
-  return schedule({ seconds: Math.min(seconds, limit * 10), units }, undefined, true);
+  return schedule({ seconds: Math.min(seconds, effectiveLimit * clipCap), units }, undefined, true, clipCap);
 }
 
 export function planDramaScript(
   script: string,
   maxShots = 6,
   mode?: DramaTimelineMode,
+  maxClipSec?: number,
 ): DramaScriptPlan {
   const smart = mode !== 'legacy';
   const current = smart && mode !== 'smart-v1';
+  const clipCap = typeof maxClipSec === 'number' && Number.isFinite(maxClipSec)
+    ? Math.max(4, Math.min(10, Math.floor(maxClipSec)))
+    : 10;
   const plan: DramaScriptPlan = {
     timingMode: 'smart', canUseOriginal: false, roles: [], turns: 0, warnings: [], shots: [],
   };
@@ -309,7 +328,7 @@ export function planDramaScript(
       // Sections reference these same units. Preserve their boundaries when possible.
       for (const unit of units) unit.seconds = unit.adSeconds;
     }
-    plan.shots = planNaturalShots(plan, units, sections, limit, current);
+    plan.shots = planNaturalShots(plan, units, sections, limit, current, clipCap);
     return plan;
   }
   // Retain the original scheduling and token weights for persisted plans.

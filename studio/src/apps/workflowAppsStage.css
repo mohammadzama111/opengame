@@ -74,6 +74,18 @@
   cursor: zoom-in;
 }
 
+.od-wa-shots-concurrency-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--wa-muted);
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--wa-border);
+  background: var(--wa-inset);
+}
+
 .od-wa-stage-empty {
   padding: 28px 24px;
   text-align: center;
