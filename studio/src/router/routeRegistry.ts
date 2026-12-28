@@ -10,6 +10,7 @@ export type WorkspaceRouteId =
   | 'explore'
   | 'agent'
   | 'mcp'
+  | 'odi'
   | 'brand-kit'
   | 'settings'
   | 'model-overview'
@@ -152,6 +153,13 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     standalone: true,
     trackingPage: 'brand_kit',
     matches: page => page.settings === 'brand-kit',
+  },
+  {
+    id: 'odi',
+    keepAlive: false,
+    standalone: true,
+    trackingPage: 'settings',
+    matches: page => Boolean(page.odi),
   },
   {
     id: 'settings',
@@ -312,6 +320,7 @@ export function isWorkspacePageOpen(page: WorkspacePage, templatesPage: boolean)
   return templatesPage
     || page.superAgent
     || page.notFound
+    || Boolean(page.odi)
     || page.motion
     || Boolean(page.shortDrama)
     || Boolean(page.cinemaLanding)
@@ -774,6 +783,13 @@ export function resolveV2PageArrival(
         scene: 'design',
         studio: 'design',
         workType: 'design',
+      };
+    case 'odi':
+      return {
+        arrivalKey: 'settings:odi',
+        page: 'settings',
+        studio: 'none',
+        workType: 'none',
       };
     case 'settings':
       if (page.settings === 'account' || page.settings === 'subscription') {
