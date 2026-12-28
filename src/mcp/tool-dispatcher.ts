@@ -1,3 +1,5 @@
+import { externalMediaTools } from '../../shared/external-media-mcp.ts';
+import { LOCAL_TURN_PREFIX } from '../../shared/local-agent-turn.ts';
 import { requireToolScopes } from './tool-scopes.ts';
 import { balanceStopResult, isBalanceRefusal, isFailedBalanceJob } from './media-balance-result.ts';
 import { pilotGameToolError } from './tool-errors.ts';
@@ -360,9 +362,10 @@ export class McpToolDispatcher {
     const name: string = publicToolName(rawToolName);
     let argsObj = isArgumentObject(rawArgs) ? { ...rawArgs } : {};
     let accepted = false;
+    const localMedia = ctx.auth.pilotTurn?.turnId.startsWith(LOCAL_TURN_PREFIX) && externalMediaTools.some(tool => tool.name === name);
     const pilotTurn = ctx.auth.authMethod === 'pilot_turn' ? ctx.auth.pilotTurn : undefined;
     const externalTool = ctx.externalGame?.definition;
-    const definition = pilotTurn ? pilotTurnToolsByName.get(name)
+    const definition = pilotTurn && !localMedia ? pilotTurnToolsByName.get(name)
       : externalTool?.name === name ? externalTool : this.phase1ByName.get(name);
     // Studio's manual phase-one bridge checks project locks against the original arguments.
     const agentCall = pilotTurn || ctx.auth.entry === 'mcp' || ctx.externalGame;
@@ -497,7 +500,7 @@ export class McpToolDispatcher {
       );
     };
     const isAssetsUseTool = name === 'openmotion_assets_use' || name === 'openmotion_assets';
-    const externalMediaCall = ctx.auth.entry === 'mcp' && ctx.auth.authMethod !== 'pilot_turn'
+    const externalMediaCall = ctx.auth.entry === 'mcp' && (localMedia || ctx.auth.authMethod !== 'pilot_turn')
       && isAssetsUseTool && (argsObj.action === 'generate' || argsObj.action === 'status');
     const stopMediaBatch = (result?: Record<string, unknown>, error?: unknown): McpToolCallResponse => {
       // A successful status lookup can still report a terminal funding refusal.
@@ -505,10 +508,7 @@ export class McpToolDispatcher {
       return balanceStopResult(result, error);
     };
     const execute = async (): Promise<McpToolCallResponse> => {
-      // Cloud Pilot turns run strictly against the unified OpenDesign Kernel v2 surface (`opendesign_*`):
-      // Game operations run against the Shelf revision Pilot committed (OPEND-6188/OPEND-6489), Motion operations
-      // run against workspace project/export services, and Catalog queries serve read-only Motion/Design/Game catalogs.
-      if (pilotTurn) {
+      if (pilotTurn && !localMedia) {
         if (!definition) {
           throw new CloudError('NOT_FOUND', `MCP_TOOL_NOT_EXPOSED: ${rawToolName}`, {
             status: 404,

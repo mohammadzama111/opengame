@@ -1,3 +1,5 @@
+import { workspaceAgentStatus } from './workspaceAgentStatus';
+import { useLocalAgent } from './useLocalAgent';
 import { artifactKindFromContentType } from './artifactContentType';
 import { SessionActionsInViewer } from '../contexts/SessionActions';
 import { SectionErrorBoundary } from '../components/SectionErrorBoundary';
@@ -1508,6 +1510,7 @@ export function SuperAgentWorkspace({
     prevBusyRef.current = busy;
   }, [refreshResources, setConversations, upsertGlobalConversation]);
 
+  const localAgent = useLocalAgent(cloud && !cloudGuest, chatOwner, presentedChat, applyChatSnapshot);
   const backgroundActiveChatId = !active && activeChat && (activeChat.state === 'running' || activeChat.state === 'waiting')
     ? activeChat.id
     : null;
@@ -2110,6 +2113,15 @@ export function SuperAgentWorkspace({
         ? crypto.randomUUID()
         : `sa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       const outgoingAttachments = meta?.overrideAttachments ?? attachmentsRef.current;
+      if (localAgent.running) return false;
+      if (localAgent.selected) {
+        if (activeChatRunning) return false;
+        const target = await ensureChatCreated({ intent: modeChatIntent(meta?.mode), initialArtifact: meta?.initialArtifact });
+        meta?.onTargetChat?.(target.id);
+        await localAgent.start({ chatId: target.id, requestId, prompt: text, attachments: outgoingAttachments });
+        if (!meta?.keepDraftAttachments && scopeStillOwned()) setAttachments([]);
+        return true;
+      }
       const turnPayload: SuperAgentTurnInput = {
         requestId,
         text,
@@ -2181,7 +2193,7 @@ export function SuperAgentWorkspace({
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code === 'MODEL_UNAVAILABLE') refreshRuntimes();
       const activeRunning = conversations.filter(item => item.state === 'running').length;
-      const gateHandled = handleMonetizationGateError(error, {
+      const gateHandled = !localAgent.selected && handleMonetizationGateError(error, {
         provider: selection.runtimeId === PILOT_RUNTIME_ID ? 'opendesign' : undefined,
         pageName: activeChat ? 'creative_studio' : 'explore',
         ...(activeRunning > 0 ? { activeCount: activeRunning } : {}),
@@ -2213,6 +2225,7 @@ export function SuperAgentWorkspace({
       return copy;
     });
     try {
+      if (localAgent.running) return await localAgent.control('stop');
       const result = await stopSuperAgentChat(targetId);
       applyChatSnapshot(result.conversation, false);
     } catch (error) {
@@ -2234,6 +2247,7 @@ export function SuperAgentWorkspace({
     if (!activeChat) return;
     beginSending();
     try {
+      if (localAgent.running) return await localAgent.control('approve', { approvalId, allow: accepted });
       const result = await approveSuperAgentAction(activeChat.id, approvalId, accepted, alwaysAllow);
       if (accepted && alwaysAllow) {
         setPermissionMode('auto');
@@ -3559,72 +3573,9 @@ export function SuperAgentWorkspace({
     onOpenAgentSettings();
   }, [onOpenAgentSettings]);
 
-  const agentStatus = useMemo(() => {
-    if (isCloudOnly) {
-      if (runtimesLoading && !runtimesDir) {
-        return { label: t('Cloud models'), detail: t('Loading cloud models…'), ready: false, count: 0, loading: true };
-      }
-      const pilotRuntime = availableRuntimes.find(rt => rt.id === PILOT_RUNTIME_ID);
-      const readyAgents = pilotRuntime && pilotRuntime.status === 'online'
-        ? pilotRuntime.agents.filter(item => item.installed && item.auth !== 'signed-out')
-        : [];
-      const modelCount = readyAgents.reduce((total, agent) => total + agent.models.length, 0);
-      return modelCount > 0
-        ? { label: t('Cloud models'), detail: t('{count} models available', { count: modelCount }), ready: true, count: readyAgents.length, loading: false }
-        : { label: t('Cloud models'), detail: t('Cloud models are temporarily unavailable.'), ready: false, count: 0, loading: false };
-    }
-    if (!agentsLoaded) {
-      return { label: t('Local Agents'), detail: t('Checking Agent runtimes…'), ready: false, count: 0, loading: true };
-    }
-    const readyOnlineRuntimes = availableRuntimes.filter(rt => rt.status === 'online' && rt.runnableAgentIds.length > 0);
-    const selectedRuntime = availableRuntimes.find(rt => rt.id === selection.runtimeId && rt.status === 'online');
-    const targetRuntime = selectedRuntime ?? readyOnlineRuntimes[0] ?? availableRuntimes.find(rt => rt.status === 'online');
-    const readyAgents = targetRuntime
-      ? targetRuntime.agents.filter(item => item.installed && item.auth !== 'signed-out')
-      : [];
-
-    if (targetRuntime?.id === PILOT_RUNTIME_ID || runtimesDir?.deploymentMode === 'cloud') {
-      // The cloud has one runtime (Pilot); report its models rather than Agents and machines (OPEND-5964).
-      const modelCount = readyAgents.reduce((total, agent) => total + agent.models.length, 0);
-      return modelCount > 0
-        ? { label: t('Cloud models'), detail: t('{count} models available', { count: modelCount }), ready: true, count: readyAgents.length, loading: false }
-        : { label: t('Cloud models'), detail: t('Cloud models are temporarily unavailable.'), ready: false, count: 0, loading: false };
-    }
-    if (readyOnlineRuntimes.length > 0 && readyAgents.length > 0) {
-      const activeFirst = [
-        ...readyAgents.filter(item => item.id === selection.engine),
-        ...readyAgents.filter(item => item.id !== selection.engine),
-      ];
-      const label = activeFirst.length <= 2
-        ? activeFirst.map(a => a.label).join(' · ')
-        : `${activeFirst[0].label} · +${activeFirst.length - 1}`;
-      const detail =
-        readyOnlineRuntimes.length > 1
-          ? t('{count} runtimes connected', { count: readyOnlineRuntimes.length })
-          : targetRuntime?.kind === 'local-bridge'
-            ? t('Bridge · {name}', { name: targetRuntime.name })
-            : targetRuntime?.kind === 'remote-service'
-              ? t('Hosted · {name}', { name: targetRuntime.name })
-              : t('Local Agent connected');
-      return {
-        label,
-        detail,
-        ready: true,
-        count: readyAgents.length,
-        loading: false,
-      };
-    }
-
-    return {
-      label: t('No Agent connected'),
-      detail: runtimesDir && !runtimesDir.localDirectAvailable
-        ? t('Connect local machine or service')
-        : t('Configure Local Agent'),
-      ready: false,
-      count: 0,
-      loading: false,
-    };
-  }, [availableRuntimes, agentsLoaded, selection.runtimeId, selection.engine, runtimesDir, t]);
+  const agentStatus = useMemo(() => workspaceAgentStatus(
+    isCloudOnly, runtimesLoading, runtimesDir, availableRuntimes, agentsLoaded, selection, t,
+  ), [isCloudOnly, runtimesLoading, runtimesDir, availableRuntimes, agentsLoaded, selection, t]);
 
   useEffect(() => {
     if (!active || !pendingAutoSend || sending) return;
@@ -4052,7 +4003,8 @@ export function SuperAgentWorkspace({
           <ConversationStream
             catalogComposerRef={catalogComposerRef}
             active={active}
-            chat={presentedChat}
+            chat={localAgent.chat}
+            localAgent={localAgent.picker}
             externalPendingSubmission={externalPendingSubmission}
             routedChatId={chatId}
             composerScopeKey={composerScopeKey}
