@@ -87,3 +87,68 @@ for (const outcome of ['404', 'pending', 'invalid id', 'unavailable', 'wrong key
     assert.deepEqual(calls, refused || outcome === 'wrong key' || outcome === 'cancelled' ? ['submit'] : ['submit', 'recover']);
   });
 }
+
+it('bounds receipt lookups and never retries a paid request when AMR stays pending', async () => {
+  let submissions = 0;
+  let reads = 0;
+  const gateway = gatewayFor({
+    prepare,
+    async submitPrepared(_prepared, controls) {
+      submissions++;
+      await controls.onSubmissionKey?.(key);
+      throw new TypeError('connection lost');
+    },
+    videos: { async recover() {
+      reads++;
+      throw { status: 409, code: 'video_submission_pending', retryAfterMs: 1 };
+    } },
+  });
+  await assert.rejects(gateway.submitTask({ ...ctx, mediaSdkEnabled: true }, video), { code: 'request_state_unknown' });
+  assert.equal(submissions, 1);
+  assert.equal(reads, 5);
+});
+
+it('does not retry before a Retry-After that exceeds the receipt budget', async () => {
+  let reads = 0;
+  const gateway = gatewayFor({
+    prepare,
+    async submitPrepared(_prepared, controls) {
+      await controls.onSubmissionKey?.(key);
+      throw new TypeError('connection lost');
+    },
+    videos: { async recover() {
+      reads++;
+      throw { status: 409, code: 'video_submission_pending', retryAfterMs: 60_000 };
+    } },
+  });
+  await assert.rejects(gateway.submitTask({ ...ctx, mediaSdkEnabled: true }, video), { code: 'request_state_unknown' });
+  assert.equal(reads, 1);
+});
+
+it('cancels only the scoped queued video and checks the returned task ID', async () => {
+  const calls: string[] = [];
+  const gateway = new OpenDesignModelGateway({
+    apiUrl: 'https://api.example.test', linkUrl: 'https://link.example.test', internalToken: 'fixture',
+    fetcher: async (url, init) => {
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get('x-workspace-team-id'), 'team');
+      assert.equal(headers.get('x-workspace-member-id'), 'member');
+      assert.equal(headers.get('x-internal-token'), 'fixture');
+      assert.equal(init?.redirect, 'error');
+      calls.push(init?.method + ' ' + new URL(String(url)).pathname);
+      return Response.json({ task_id: 'original', status: 'cancelled' });
+    },
+  });
+  const scoped = {
+    ...ctx, mediaSdkEnabled: true, externalWorkspaceId: 'team',
+    amrWorkspaceMemberId: 'member', amrWorkspaceRole: 'member' as const,
+  };
+  const task = { modality: 'video' as const, remoteTaskId: 'original' };
+  assert.equal(await gateway.cancelQueuedTask(ctx, task), false);
+  assert.equal(await gateway.cancelQueuedTask({ ...scoped, mediaSdkEnabled: false }, task), false);
+  assert.equal(await gateway.cancelQueuedTask({ ...scoped, amrWorkspaceMemberId: undefined }, task), false);
+  assert.equal(await gateway.cancelQueuedTask(scoped, { ...task, remoteTaskId: '../bad' }), false);
+  assert.equal(await gateway.cancelQueuedTask(scoped, task), true);
+  assert.equal(await gateway.cancelQueuedTask(scoped, { ...task, remoteTaskId: 'other' }), false);
+  assert.deepEqual(calls, ['DELETE /api/v1/media/videos/tasks/original', 'DELETE /api/v1/media/videos/tasks/other']);
+});

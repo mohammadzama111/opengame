@@ -697,28 +697,52 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       },
     };
     const balanceActorId = spec.accountId ?? spec.appUserId ?? spec.externalUserId ?? 'anon';
-    if (claimedFromRunning && claimedJob.state === 'cancelling') {
-      const cancelNow = new Date();
-      await deps.db
-        .update(jobs)
-        .set(
-          asUpdate(jobs, {
-            state: 'cancelled',
-            stage: 'cancelled',
-            savePending: false,
-            workerId: null,
-            claimToken: null,
-            terminalAt: cancelNow,
-            updatedAt: cancelNow,
-          }),
-        )
-        .where(and(eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId), eq(jobs.claimToken, claimToken)));
+    const finishCancellation = async (receiptId: string | null, reconcile = false) => {
+      const now = new Date();
+      // The API keeps the worker lease when it switches running -> cancelling.
+      // Attach the accepted ID in the same fenced write that releases that lease.
+      const [cancelled] = await deps.db.update(jobs)
+        .set(asUpdate(jobs, {
+          state: 'cancelled', stage: 'cancelled', savePending: false,
+          ...(reconcile ? {
+            remoteTerminal: false,
+            ...(receiptId ? { remoteId: receiptId } : { errorCode: 'request_state_unknown' }),
+          } : {}),
+          workerId: null, claimToken: null, terminalAt: now, updatedAt: now,
+        }))
+        .where(and(
+          eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId), eq(jobs.claimToken, claimToken),
+          eq(jobs.state, 'cancelling'),
+          reconcile ? or(isNull(jobs.remoteId), receiptId ? eq(jobs.remoteId, receiptId) : undefined) : undefined,
+        ))
+        .returning({ id: jobs.id });
+      if (!cancelled) throw new ClaimTokenLostError();
+      terminalHandled = true;
+      if (reconcile && receiptId && deps.gateway.cancelQueuedTask) {
+        // AMR only allows cancellation while queued. Keep the ID for accounting
+        // even if generation started before the cancellation reached AMR.
+        try {
+          const confirmed = await deps.gateway.cancelQueuedTask(
+            { ...callCtx, signal: AbortSignal.timeout(3_000) },
+            { modality: spec.modality, remoteTaskId: receiptId },
+          );
+          if (confirmed) {
+            await deps.db.update(jobs).set(asUpdate(jobs, { remoteTerminal: true }))
+              .where(and(eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId),
+                eq(jobs.state, 'cancelled'), eq(jobs.remoteId, receiptId)));
+          }
+        } catch {
+          deps.logger.warn('Remote cancellation not confirmed for accepted media task', { jobId, workspaceId });
+        }
+      }
       await publishProgress('cancelled', 'cancelled', 0);
       emitMediaResult('cancelled', 0);
       // fail-open: cleanup must not hide the cancellation result.
       await settleGenerationReservation(deps.db, 'released').catch(() => {});
-      terminalHandled = true;
-      return { jobId, state: 'cancelled', ...(claimedJob.remoteId ? { remoteId: claimedJob.remoteId } : {}) };
+      return { jobId, state: 'cancelled', ...(receiptId ? { remoteId: receiptId } : {}) };
+    };
+    if (claimOutcome.kind === 'claimed' && claimedJob.state === 'cancelling' && !claimOutcome.recovering) {
+      return await finishCancellation(claimedJob.remoteId);
     }
     const recordBalanceCircuitIfApplicable = async (err: unknown) => {
       if (spec.billingRoute !== 'platform' || spec.requireSignupGrant || !deps.coordination) return;
@@ -801,16 +825,17 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     if (claimOutcome.recovering) {
       const saved = claimOutcome.recovering;
       if (saved.attemptNo === spec.attemptNo && saved.accountId === spec.accountId
-        && saved.idempotencyKey === activeSubmitIdempotencyKey && !callCtx.signal.aborted) {
+        && saved.idempotencyKey === activeSubmitIdempotencyKey) {
         try {
-          remoteId = await deps.gateway.recoverTask?.(callCtx, {
+          remoteId = await deps.gateway.recoverTask?.({ ...callCtx, signal: AbortSignal.timeout(8_000) }, {
             jobId, modality: spec.modality, modelId: spec.modelId, requireSignupGrant: spec.requireSignupGrant,
           }, saved) ?? null;
         } catch {
           deps.logger.warn('Unable to initialize media receipt recovery', { jobId, workspaceId });
         }
       }
-      callCtx.signal.throwIfAborted();
+      if (claimedJob.state === 'cancelling' && !remoteId) return await finishCancellation(null, true);
+      if (!remoteId) callCtx.signal.throwIfAborted();
       if (!remoteId) throw new GatewayError('request_state_unknown', undefined, { outcomeUnknown: true, retryable: false });
     }
     if (name === 'generate_media' && !savePending && !remoteId) {
@@ -1002,7 +1027,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       try {
         persisted = await persistReceipt();
       } catch (error) {
-        if (!checkpointed || callCtx.signal.aborted) throw error;
+        if (!checkpointed) throw error;
         // An interrupted write may already have committed. Repeat only this fenced
         // update, never the upstream request, accepting the same receipt on replay.
         try {
@@ -1018,6 +1043,12 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         }
       }
       if (persisted.length === 0) {
+        if (checkpointed) {
+          // A failed cancellation write must not fall through to the generic
+          // abort handler, which releases the lease without storing a receipt.
+          terminalHandled = true;
+          return await finishCancellation(receiptId, true);
+        }
         throw new ClaimTokenLostError();
       }
       claimedJob = { ...claimedJob, remoteId, deadlineAt: persistedDeadline };

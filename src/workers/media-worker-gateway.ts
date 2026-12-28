@@ -37,6 +37,7 @@ export interface PlatformModelGateway {
     ctx: GatewayCallContext,
     input: ReferenceUpload,
   ): Promise<{ remoteAssetId: string }>;
+  cancelQueuedTask?(ctx: GatewayCallContext, input: { modality: AssetModality; remoteTaskId: string }): Promise<boolean>;
   recoverTask?(ctx: GatewayCallContext, input: GatewayRecoveryInput, key: GatewaySubmissionKey): Promise<string | undefined>;
   submitTask(
     ctx: GatewayCallContext,

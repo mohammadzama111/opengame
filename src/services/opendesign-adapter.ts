@@ -694,6 +694,20 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     ])).digest('hex');
   }
 
+  async cancelQueuedTask(ctx: GatewayCallContext, { modality, remoteTaskId }: { modality: Modality; remoteTaskId: string }) {
+    if (!this.usesSdk(ctx) || !VALID_REMOTE_ID_REGEX.test(remoteTaskId)) return false;
+    if (modality === 'image') {
+      const result = await this.velaClient(ctx).images?.cancel?.(remoteTaskId, { signal: ctx.signal, headers: {} });
+      return result?.taskId === remoteTaskId && result.status === 'cancelled';
+    }
+    // The pinned SDK exposes cancellation only for images.
+    if (modality !== 'video' || !this.internalToken || !ctx.externalWorkspaceId || !ctx.amrWorkspaceMemberId || !ctx.amrWorkspaceRole) return false;
+    const result = await this.requestJson(this.apiUrl + amrMediaRoot + '/videos/tasks/' + remoteTaskId, {
+      method: 'DELETE', headers: this.buildHeaders(ctx), signal: ctx.signal, redirect: 'error',
+    });
+    return result.task_id === remoteTaskId && result.status === 'cancelled';
+  }
+
   async recoverTask(ctx: GatewayCallContext, input: GatewayRecoveryInput, key: GatewaySubmissionKey) {
     if (!this.usesSdk(ctx) || ctx.signal?.aborted || key.idempotencyKey !== ctx.idempotencyKey
       || !/^[a-f0-9]{64}$/.test(key.fingerprint) || key.binding !== this.submissionBinding(ctx, input, key)) return;

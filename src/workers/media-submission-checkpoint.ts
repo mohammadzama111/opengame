@@ -52,12 +52,16 @@ export async function claimInterruptedSubmission(
   if (!stale) return;
   // Acquire the stale lease before looking up the receipt. A second interruption
   // leaves the same checkpoint eligible for another GET, never another POST.
-  if (checkpoint && snapshot.state === 'running') {
+  // Cancellation uses SQL now(), which can retain microseconds lost in JS Date.
+  const leaseTimestamp = snapshot.state === 'cancelling'
+    ? lte(jobs.updatedAt, new Date(now.getTime() - staleClaimTimeoutMs))
+    : eq(jobs.updatedAt, snapshot.updatedAt);
+  if (checkpoint) {
     const [claimed] = await db.update(jobs)
       .set(asUpdate(jobs, { workerId, claimToken, updatedAt: now }))
       .where(and(
-        eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId), eq(jobs.state, 'running'),
-        eq(jobs.claimToken, snapshot.claimToken!), isNull(jobs.remoteId), eq(jobs.updatedAt, snapshot.updatedAt),
+        eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId), eq(jobs.state, snapshot.state),
+        eq(jobs.claimToken, snapshot.claimToken!), isNull(jobs.remoteId), leaseTimestamp,
       ))
       .returning();
     return claimed ? { kind: 'claimed', row: claimed, recovering: checkpoint } as const : { kind: 'skipped' } as const;
@@ -88,10 +92,7 @@ export async function claimInterruptedSubmission(
         eq(jobs.state, snapshot.state),
         eq(jobs.claimToken, snapshot.claimToken!),
         isNull(jobs.remoteId),
-        // SQL now() on cancellation can retain microseconds lost in JS Date.
-        snapshot.state === 'cancelling'
-          ? lte(jobs.updatedAt, new Date(now.getTime() - staleClaimTimeoutMs))
-          : eq(jobs.updatedAt, snapshot.updatedAt),
+        leaseTimestamp,
       ),
     )
     .returning();

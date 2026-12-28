@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { blockedPreflight, type BillingGuidance, type VelaBlock } from './vela-preflight.ts';
 import { createLogger } from '../infra/logger.ts';
 import { signupRestrictionError } from './amr-error.ts';
@@ -31,7 +32,10 @@ type SubmitOptions = PrepareOptions & { idempotencyKey: string; onSubmissionKey?
 /** Structural dependency so public installations do not need the private SDK. */
 export interface VelaPrepareClient {
   guidanceFor?: BillingGuidance;
-  images?: { recover(key: SubmissionKey & { operation: 'generations' | 'edits' }, options: PrepareOptions): Promise<RecoveredReceipt> };
+  images?: {
+    cancel?(id: string, options: PrepareOptions): Promise<RecoveredReceipt>;
+    recover(key: SubmissionKey & { operation: 'generations' | 'edits' }, options: PrepareOptions): Promise<RecoveredReceipt>;
+  };
   videos?: { recover(key: SubmissionKey, options: PrepareOptions): Promise<RecoveredReceipt> };
   preflight?(
     input: { operation: Operation; request: WireRequest },
@@ -197,37 +201,58 @@ export async function submitPreparedTask(
       }
       if (!failure.outcomeUnknown) throw failure;
     }
-    if (rawCode === 'aborted' || rawCode === 'cancelled') key = undefined;
+    if (!onSubmissionKey && (rawCode === 'aborted' || rawCode === 'cancelled')) key = undefined;
   }
-  if (key && !signal?.aborted) {
-    const recovered = await recoverPreparedTask(client, prepared.operation, key, { signal, headers });
+  if (key && (onSubmissionKey || !signal?.aborted)) {
+    // Once the checkpoint is durable, a local cancellation can interrupt the POST
+    // after AMR has accepted it. Only the read-only lookup may outlive cancellation.
+    const lookupSignal = onSubmissionKey ? AbortSignal.timeout(8_000) : signal;
+    const recovered = await recoverPreparedTask(client, prepared.operation, key, { signal: lookupSignal, headers });
     if (recovered) return recovered;
   }
   throw failure ?? new GatewayError('request_state_unknown', undefined, { outcomeUnknown: true });
 }
 
-/** Read the original receipt once. An inconclusive lookup never authorizes a new submission. */
+// A receipt can trail a successful POST. Retry only AMR's explicit visibility
+// errors, never a generic 404, a fingerprint conflict or the paid request.
+const RECEIPT_DELAYS_MS = [250, 500, 1_000, 2_000];
+
 export async function recoverPreparedTask(
   client: VelaPrepareClient,
   operation: Operation,
   key: SubmissionKey,
   options: PrepareOptions,
 ): Promise<string | undefined> {
-  try {
-    let receipt: RecoveredReceipt | undefined;
-    if (operation === 'videos.tasks') {
-      receipt = await client.videos?.recover(key, options);
-    } else if (operation === 'images.generations' || operation === 'images.edits') {
-      receipt = await client.images?.recover({
-        ...key, operation: operation === 'images.edits' ? 'edits' : 'generations',
-      }, options);
+  const video = operation === 'videos.tasks';
+  if (!video && operation !== 'images.generations' && operation !== 'images.edits') return;
+  const prefix = video ? 'video_submission_' : 'image_submission_';
+  const deadline = Date.now() + 8_000;
+  for (let attempt = 0; !options.signal?.aborted && Date.now() < deadline; attempt++) {
+    try {
+      const receipt = video
+        ? await client.videos?.recover(key, options)
+        : await client.images?.recover({
+            ...key, operation: operation === 'images.edits' ? 'edits' : 'generations',
+          }, options);
+      return receipt?.status === 'queued' && typeof receipt.taskId === 'string' && VALID_REMOTE_ID_REGEX.test(receipt.taskId)
+        ? receipt.taskId : undefined;
+    } catch (error) {
+      const details = isRecord(error) ? error : {};
+      const status = typeof details.status === 'number' ? details.status : undefined;
+      const pending = (status === 409 && details.code === prefix + 'pending')
+        || (status === 404 && details.code === prefix + 'not_found');
+      const backoff = RECEIPT_DELAYS_MS[attempt];
+      const waitMs = Math.max(backoff ?? 0, typeof details.retryAfterMs === 'number' ? details.retryAfterMs : 0);
+      if (!pending || backoff === undefined || !Number.isFinite(waitMs) || Date.now() + waitMs >= deadline) {
+        logger.warn('Media receipt lookup inconclusive', { operation, status, attempts: attempt + 1 });
+        return;
+      }
+      try {
+        await sleep(waitMs, undefined, { signal: options.signal });
+      } catch (error) {
+        if (!options.signal?.aborted) throw error;
+        return;
+      }
     }
-    return receipt?.status === 'queued' && typeof receipt.taskId === 'string' && VALID_REMOTE_ID_REGEX.test(receipt.taskId)
-      ? receipt.taskId : undefined;
-  } catch (error) {
-    // Never log provider text, request contents, receipt keys or credentials.
-    const status = isRecord(error) && typeof error.status === 'number' ? error.status : undefined;
-    logger.warn('Media receipt lookup failed after an ambiguous submission', { operation, status });
-    return undefined;
   }
 }

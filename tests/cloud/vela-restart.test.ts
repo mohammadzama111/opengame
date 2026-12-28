@@ -45,6 +45,7 @@ function fixture(video = false) {
       return receipt;
     } },
   };
+  let cancel = () => {};
   const run = (enabled = true, terminalBusy = false, canDelay = true) => {
     const gateway = new OpenDesignModelGateway({
       apiUrl: 'https://amr-api.open-design.ai', linkUrl: 'https://link.example.test',
@@ -66,7 +67,7 @@ function fixture(video = false) {
     };
     return processMediaGenerateJob({
       db, storage: {} as never, gateway, workerId: 'worker', logger: SILENT_LOGGER,
-      eventBus: { publish: async () => 1, subscribe: async () => async () => {} },
+      eventBus: { publish: async () => 1, subscribe: async (channel, callback) => { cancel = () => callback({}, channel); return async () => {}; } },
       ...(canDelay ? { delayJob: async (ms: number) => { delays.push(ms); } } : {}), staleClaimTimeoutMs: 60_000,
     }, 'generate_media', { jobId: JID, workspaceId: WID });
   };
@@ -81,7 +82,7 @@ function fixture(video = false) {
     assert.ok(row.claimToken);
     assert.equal((row.inputPayload.__velaSubmission as typeof key).fingerprint, key.fingerprint);
   };
-  return { row, db, run, calls, delays, interrupt, client };
+  return { row, db, run, calls, delays, interrupt, client, cancel: () => cancel() };
 }
 
 for (const video of [false, true]) {
@@ -144,7 +145,7 @@ it('discards the old checkpoint when a confirmed terminal busy response rotates 
 });
 
 for (const reason of [
-  'workspace', 'actor', 'member', 'attempt', 'key', 'grant', 'nested', 'route', 'disabled', 'conflict', 'pending', 'cancelled',
+  'workspace', 'actor', 'member', 'attempt', 'key', 'grant', 'nested', 'route', 'disabled', 'conflict', 'pending',
   'fingerprint', 'operation',
 ]) {
   it(`never re-submits after interruption with ${reason} change`, async () => {
@@ -161,7 +162,6 @@ for (const reason of [
     if (reason === 'attempt') input.attemptNo = 2;
     if (reason === 'key') input.__submitIdempotencyKey = 'new';
     if (reason === 'grant') input.requireSignupGrant = false;
-    if (reason === 'cancelled') row.state = 'cancelling';
     if (reason === 'route') delete input.__velaRoute;
     if (reason === 'nested') {
       input.parameters = { __velaSubmission: input.__velaSubmission };
@@ -215,5 +215,95 @@ for (const failures of [1, 2, 4]) {
       assert.ok(row.inputPayload.__velaSubmission);
       assert.equal(row.state, 'running');
     }
+  });
+}
+
+for (const video of [false, true]) {
+  const domain = video ? 'video' : 'image';
+  for (const restart of [false, true]) {
+    for (const status of [404, 409]) {
+      it(`recovers a delayed ${domain} receipt after ${status} (restart=${restart}) without a second submission`, async () => {
+        const { row, run, calls, interrupt, client } = fixture(video);
+        if (restart) await interrupt();
+        else client.submitPrepared = async (_request, controls) => {
+          await controls.onSubmissionKey!(key);
+          calls.push('POST');
+          throw new TypeError('connection lost');
+        };
+        const seen: unknown[] = [];
+        const recover = async (sent: typeof key) => {
+          seen.push(sent);
+          if (seen.length === 1) throw {
+            status, code: domain + (status === 409 ? '_submission_pending' : '_submission_not_found'),
+          };
+          return receipt;
+        };
+        (video ? client.videos! : client.images!).recover = recover;
+        assert.equal((await run()).state, 'polling');
+        assert.deepEqual(seen, Array(2).fill(video ? key : { ...key, operation: 'generations' }));
+        assert.deepEqual(calls, restart ? ['poll'] : ['prepare', 'POST', 'poll']);
+        assert.equal(row.remoteId, receipt.taskId);
+      });
+    }
+  }
+}
+
+for (const scenario of ['accepted', 'aborted', 'restart', 'not queued', 'unknown', 'lost lease']) {
+  it(`preserves cancellation and the accepted receipt without generating assets (${scenario})`, async () => {
+    const { row, db, run, client, calls, interrupt, cancel } = fixture();
+    const update = db.update.bind(db);
+    // Model the two state and lease predicates that the in-memory DB ignores.
+    db.update = ((table: Parameters<typeof update>[0]) => ({
+      set(patch: Record<string, unknown>) {
+        if ((patch.stage === 'submitted' && row.state !== 'running') ||
+            (patch.state === 'cancelled' && row.claimToken === 'other-worker')) {
+          return { where: () => ({ returning: async () => [] }) };
+        }
+        return update(table).set(patch);
+      },
+    })) as typeof db.update;
+    if (scenario === 'restart' || scenario === 'unknown') {
+      await interrupt();
+      row.state = 'cancelling';
+      if (scenario === 'unknown') client.images!.recover = async () => { throw { status: 403 }; };
+    } else {
+      const submit = client.submitPrepared!;
+      client.submitPrepared = async (request, controls) => {
+        const result = await submit(request, controls);
+        row.state = 'cancelling';
+        if (scenario === 'lost lease') row.claimToken = 'other-worker';
+        cancel();
+        if (scenario === 'aborted') throw { code: 'aborted' };
+        return result;
+      };
+    }
+    client.images!.cancel = async (taskId, options) => {
+      calls.push('DELETE');
+      assert.equal(options.signal?.aborted, false);
+      assert.equal(row.state, 'cancelled');
+      assert.equal(row.remoteId, taskId);
+      if (scenario === 'not queued') throw { status: 409 };
+      return { taskId, status: 'cancelled' };
+    };
+    if (scenario === 'lost lease') {
+      await assert.rejects(run(), /CLAIM_TOKEN_LOST/);
+      assert.equal(row.state, 'cancelling');
+      assert.equal(row.claimToken, 'other-worker');
+      assert.equal(row.remoteId, null);
+      assert.deepEqual(calls, ['prepare', 'POST']);
+      return;
+    }
+    assert.equal((await run()).state, 'cancelled');
+    assert.equal(row.state, 'cancelled');
+    assert.equal(row.claimToken, null);
+    assert.equal(row.remoteId, scenario === 'unknown' ? null : receipt.taskId);
+    assert.equal(row.remoteTerminal, !['unknown', 'not queued'].includes(scenario));
+    if (scenario === 'unknown') assert.equal(row.errorCode, 'request_state_unknown');
+    assert.deepEqual(calls, [
+      ...(['restart', 'unknown'].includes(scenario) ? [] : ['prepare', 'POST']),
+      ...(['aborted', 'restart'].includes(scenario) ? ['images.GET'] : []),
+      ...(scenario === 'unknown' ? [] : ['DELETE']),
+    ]);
+    assert.equal((await run()).skipped, true);
   });
 }
