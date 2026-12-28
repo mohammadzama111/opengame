@@ -130,15 +130,22 @@ function dedupeLinks(links: readonly PersonalAgentLinkItem[]): PersonalAgentLink
 
 function dedupeArtifacts(artifacts: readonly PersonalAgentArtifactItem[]): PersonalAgentArtifactItem[] {
   const out: PersonalAgentArtifactItem[] = [];
-  const seen = new Set<string>();
+  const seenIndex = new Map<string, number>();
   for (const art of artifacts) {
-    const key = art.assetId && art.versionId
-      ? `${art.assetId}:${art.versionId}`
-      : art.projectId
-        ? `${art.kind}:${art.projectId}`
-        : art.id || `${art.kind}:${art.previewUrl || art.downloadUrl || art.url || ''}`;
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
+    const key = art.kind === 'motion-export' && art.projectId
+      ? `${art.kind}:${art.projectId}`
+      : art.assetId && art.versionId
+        ? `${art.assetId}:${art.versionId}`
+        : art.projectId
+          ? `${art.kind}:${art.projectId}`
+          : art.id || `${art.kind}:${art.previewUrl || art.downloadUrl || art.url || ''}`;
+    if (!key) continue;
+    const existingIdx = seenIndex.get(key);
+    if (existingIdx !== undefined) {
+      if (art.projectId) out[existingIdx] = art;
+      continue;
+    }
+    seenIndex.set(key, out.length);
     out.push(art);
   }
   return out;

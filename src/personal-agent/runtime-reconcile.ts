@@ -57,6 +57,18 @@ export function buildSettledWorkerPayload(
   titleText: string,
   settled: ChannelSuperAgentTurnResult,
 ) {
+  if (settled.state === 'running') {
+    const summary = 'Still running in background. Open the task link to follow live progress.';
+    return {
+      status: 'in_progress' as PersonalAgentActivityStatus,
+      summary,
+      title: `Still running: ${titleText}`,
+      artifacts: [],
+      links: buildSessionLinks(settled.chatId, publicOrigin, []),
+      actions: buildSessionActions(settled.chatId, settled.state, settled.approvals, false),
+      workerResult: { ...settled, artifacts: [] },
+    };
+  }
   const status: PersonalAgentActivityStatus = settled.approvals.length > 0
     ? 'waiting'
     : settled.state === 'failed'
@@ -359,8 +371,10 @@ export async function executeScheduleLocked(
         hiddenInstructions,
         requestId: `pa-sched-${randomUUID().slice(0, 12)}`,
       });
-      const summary = res.assistantText || res.error || formatPaTemplate(rt.scheduleFinishedState, { state: res.state });
-      const mappedArtifacts = mapArtifactsForMessage(res.artifacts, summary);
+      const built = buildSettledWorkerPayload(deps.publicOrigin, localizedScheduleTitle, res);
+      const summary = res.state === 'running'
+        ? built.summary
+        : (res.assistantText || res.error || formatPaTemplate(rt.scheduleFinishedState, { state: res.state }));
       await deps.store.updateSchedule(owner, schedule.id, {
         lastRunAt: nowIso,
         nextRunAt,
@@ -373,7 +387,7 @@ export async function executeScheduleLocked(
         kind: 'schedule',
         title: localizedScheduleTitle,
         summary,
-        status: res.state === 'failed' ? 'failed' : 'completed',
+        status: built.status,
         chatId: res.chatId,
       });
       await deps.store.appendMessage(owner, {
@@ -383,8 +397,8 @@ export async function executeScheduleLocked(
         title: localizedScheduleTitle,
         text: summary,
         source: { kind: 'schedule', workerChatId: res.chatId },
-        links: buildSessionLinks(res.chatId, deps.publicOrigin, mappedArtifacts),
-        artifacts: mappedArtifacts,
+        links: built.links,
+        artifacts: built.artifacts,
       });
     }
     return;

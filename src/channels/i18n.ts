@@ -80,6 +80,9 @@ export type ChannelLocaleMessages = {
   turnCancelledTitle: string;
   statusStopped: string;
   turnCancelledText: string;
+  turnRunningTitle: string;
+  turnRunningText: string;
+  turnRunningFooter: string;
   turnDoneDefaultText: string;
   turnReadyTitle: string;
   statusReady: string;
