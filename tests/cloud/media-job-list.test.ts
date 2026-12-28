@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { assetLibraryTool as localAssetLibraryTool, assetUseTool as localAssetUseTool, workspaceAssetUseTool as localWorkspaceAssetUseTool } from '../../shared/asset-tools.ts';
+import { capabilityRunTool } from '../../shared/capability-tools.ts';
+import { assetLibraryTool as cloudAssetLibraryTool, assetUseTool as cloudAssetUseTool, workspaceAssetUseTool as cloudWorkspaceAssetUseTool } from '../../shared/cloud-asset-tools.ts';
+import { OPENDESIGN_KERNEL_TOOLS } from '../../shared/opendesign-kernel-tools.ts';
+import { phase1Tools } from '../../shared/phase1-tools.ts';
 import { resolveGenerationModeAndModel, serializeJob, serializeListedJob } from '../../src/entrypoints/media-job-response.ts';
 import { parseMediaGenerationInput } from '../../src/workers/media-claim-lifecycle.ts';
 
@@ -87,4 +92,25 @@ test('OPEND-8654: video generation promotes text-to-video mode to image-to-video
     prompt: 'first frame test',
   });
   assert.equal(parsed.mode, 'image-to-video');
+
+  const toolSchemas = [
+    localAssetLibraryTool,
+    localAssetUseTool,
+    localWorkspaceAssetUseTool,
+    cloudAssetLibraryTool,
+    cloudAssetUseTool,
+    cloudWorkspaceAssetUseTool,
+    capabilityRunTool,
+    ...phase1Tools,
+    ...OPENDESIGN_KERNEL_TOOLS,
+  ];
+  const videoModeTools = toolSchemas.filter((tool) => {
+    const props = (tool.inputSchema as { properties?: Record<string, { enum?: readonly string[] }> })?.properties;
+    return props?.mode?.enum?.includes('text-to-video');
+  });
+  assert.ok(videoModeTools.length >= 6);
+  for (const tool of videoModeTools) {
+    const modeEnum = (tool.inputSchema as { properties: { mode: { enum: readonly string[] } } }).properties.mode.enum;
+    assert.ok(modeEnum.includes('image-to-video'), `${tool.name} mode enum must allow image-to-video`);
+  }
 });
