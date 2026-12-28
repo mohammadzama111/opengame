@@ -19,8 +19,8 @@ interface Options {
   /** Keep an active explicit send/generate/remix auto-submit intent across this login attempt. */
   preserveAutoSubmit?: boolean;
   disconnect: (providerFailed: boolean) => void;
-  beforeRedirect: (blocked: boolean) => void | false | string;
-  complete: (result: { method: 'provider' } | { method: 'email'; ownerEpoch?: number }, account: import('./cloudAccountTypes').CloudAccountSummary) => void;
+  beforeRedirect: (blocked: boolean) => void | false;
+  complete: (result: { method: 'provider' } | { method: 'email'; ownerEpoch?: number }) => void;
   cancel: () => void;
 }
 
@@ -47,10 +47,8 @@ export function beginStudioLogin(options: Options) {
     // An interrupted email exchange or unrelated header sign-in must never auto-resume on fallback.
     if (!options.preserveAutoSubmit || emailSelected) cancelAuthPendingIntent();
     // Stay on this page when a redirect would discard local attachments.
-    const resume = options.beforeRedirect(blocked);
-    if (resume === false) return options.cancel();
+    if (options.beforeRedirect(blocked) === false) return options.cancel();
     const login = new URL(buildLoginUrl(options.returnTo, attribution), location.origin);
-    if (resume) login.searchParams.set('studio_resume', resume);
     // An interrupted email exchange must never silently adopt a different browser account.
     if (emailSelected) login.searchParams.set('prompt', 'login');
     window.location.assign(login.href);
@@ -125,7 +123,7 @@ export function beginStudioLogin(options: Options) {
       abort();
       if (!options.preserveAutoSubmit) cancelAuthPendingIntent();
       dispatchPrivateAccountChanged(false);
-      options.complete(expectedEmail === undefined ? { method: 'provider' } : { method: 'email', ownerEpoch: emailOwnerEpoch }, confirmed);
+      options.complete(expectedEmail === undefined ? { method: 'provider' } : { method: 'email', ownerEpoch: emailOwnerEpoch });
     } catch {
       fallback();
     } finally {

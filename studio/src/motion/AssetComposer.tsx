@@ -1,4 +1,3 @@
-import { canSendStudioDraft, generationRequestCount, type GenerationClaim } from './studioGenerationResume';
 import { FormItem } from 'open-design-ui-studio/form';
 import { studioDefaultValues } from './generationDefaults';
 import { useComposerGrant } from './useComposerGrant';
@@ -33,7 +32,8 @@ import {
   currentReturnToPath,
   savePersistedStudioDraft,
 } from './authRecoveryStore';
-import { useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
+import { canSendStudioDraft, type SendOwner } from '../utils/loginResume';
+import { trackStudioResume, submitStudioResume, useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
 import { startSignupGrantLogin } from './accountLogin';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { useAccountSummary } from './AccountSettings';
@@ -438,9 +438,9 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   }, [grantJob, refreshAccount]);
   const promptOptional = Boolean(featureRule?.promptOptional || (activeCapability && !activeCapability.input.promptRequired));
   const promptReady = Boolean(draft.prompt.trim() || promptOptional);
-  const submitRef = useRef<(autoRetry?: boolean, resumed?: GenerationClaim) => Promise<void>>(async () => {});
-  const submit = async (autoRetry = false, resumed?: GenerationClaim) => {
-    if (!resumed && (claim.waiting.current || (cloudWeb && !canSendStudioDraft(account)))) return;
+  const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});
+  const submit = async (autoRetry = false, owner?: SendOwner) => {
+    if (cloudWeb && !canSendStudioDraft(account)) return;
     if (exhaustedGrant) { openGrantPricing('quota_exhausted'); return; }
     if (!selected || accountNotIncluded || !promptReady || busy || uploadingReferences || invalidReferences || capabilityBlocked) return;
     // Recheck the absolute expiry at click time even when an idle tab hasn't rerendered.
@@ -496,7 +496,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       const resolvedSubmitParams = resolveGenerationParameters(selected, submittedParameters, submittedReferences);
       validateGenerationOptions(selected, resolvedSubmitParams, submittedReferences.length > 0);
       assertOpenDesignMediaRequestParameters(selected, resolvedSubmitParams, prompt);
-      const runCount = generationRequestCount(selected, draft.references.length > 0, showStudioBatch ? batchCount : 1);
+      const nativeCountField = ((draft.references.length > 0 ? generationOptions(selected, true) : undefined) ?? selected.generationOptions)?.fields.find(field => field.presentation === 'count');
+      const runCount = showStudioBatch && !nativeCountField
+        ? Math.max(1, Math.min(4, batchCount))
+        : 1;
       const baseRequest = {
         action: 'generate' as const,
         ...(coveredByGrant ? { requireSignupGrant: true } : {}),
@@ -510,11 +513,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         ...(draft.target ? { assetId: draft.target.asset.id, parentVersionId: draft.target.versionId } : {}),
         references: submittedReferences,
       };
-      if (resumed && resumed.requestIds.length !== runCount) return;
-      const requestIds = resumed?.requestIds ?? Array.from({ length: runCount }, () => crypto.randomUUID());
+      const requestIds = Array.from({ length: runCount }, () => crypto.randomUUID());
       if (!autoRetry && draft.modality === 'video') reportSeedanceRequests(requestIds, selected.modelId, sourceContext, v2Page, v2Scene, v2StudioCtx);
       if (!autoRetry && coveredByGrant && !submittedReferences.length) trackFreeGenerateClick(selected.modelId);
-      const createJob = (requestId: string) => assetRequest<{ job: GenerationJob }>({ ...baseRequest, requestId }, ...(resumed ? [resumed.owner] as const : []));
+      const createJob = (requestId: string) => assetRequest<{ job: GenerationJob }>({ ...baseRequest, requestId }, ...(owner ? [owner] as const : []));
       if (runCount <= 1) {
         const result = await createJob(requestIds[0]);
         trackNb3GiftJob(result.job.id, jobScope);
@@ -561,7 +563,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
           studioId: effectiveStudioId,
           modality: draft.modality,
           provider: selected.provider,
-          onRecovered: resumed ? undefined : () => {
+          onRecovered: owner ? undefined : () => {
             if (!mounted.current) return;
             return submitRef.current(true);
           },
@@ -583,18 +585,21 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   });
   const signInToGenerate = async () => {
     if (signInInFlightRef.current || busy) return;
-    const model = modelId || parameterModel?.id;
+    const draftKey = !draft.target ? autoSubmitDraftKey : undefined;
+    if (draftKey) {
+      savePersistedStudioDraft(draftKey, {
+        ...draft,
+        batchCount: showStudioBatch && batchCount > 1 ? batchCount : undefined,
+      });
+    }
     const hookId = 'studio_generate';
     const entryId = signInGateEntryIdRef.current ?? tracking.newTrackingId();
     const workType = draft.modality === 'video' ? 'motion' : draft.modality === 'image' ? 'design' : 'none';
     send('ui_click', { page_name: trackingPage, area: 'asset_create', element: 'sign_in', hook_id: hookId, entry_id: entryId, studio_id: effectiveStudioId, modality: draft.modality });
     trackV2ElementClicked({ page: v2Page, scene: v2Scene, area: 'composer', element: 'sign_in', hook_id: 'onboarding_signin', entry_id: entryId }, { studio: effectiveStudioId, workType });
     await runGuestSignIn({
-      draftKey: draft.target ? undefined : autoSubmitDraftKey,
-      draft: { ...draft, batchCount: showStudioBatch && batchCount > 1 ? batchCount : undefined },
-      preview: parameterModel?.id === model ? parameterModel : gateway?.models.find(item => item.id === model),
-      shouldArm: promptReady && draft.references.length >= minimumReferences,
-      armModelId: model, hookId, entryId,
+      draftKey, shouldArm: promptReady && draft.references.length >= minimumReferences,
+      armModelId: modelId || parameterModel?.id, hookId, entryId,
       studioId: effectiveStudioId, modality: draft.modality, workType,
     });
   };
@@ -615,14 +620,13 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     && promptReady && !invalidReferences && !capabilityBlocked && !uncertainFunding && !failed
     && !(modelId && gateway && !gateway.models.some(model => model.id === modelId)),
   );
-  const claim = useGuestStudioAutoSubmit({
-    draftKey: autoSubmitDraftKey,
+  useGuestStudioAutoSubmit({
+    draftKey: autoSubmitDraftKey, snapshot: JSON.stringify([draft.target ? null : draft, mode, scene?.id, modelId, batchCount, parameterDrafts, videoMediaMode]),
     ready: assetAutoSubmitReady,
     modelId: selected?.id,
-    source: 'studio', context: v2StudioCtx, view: routeCtx.suppressed ? undefined : { page: v2Page, scene: v2Scene },
-    draft: { ...draft, batchCount: showStudioBatch ? batchCount : 1 }, mounted, onSubmit: submit,
-    lowBalance: account?.hasBalance === false || gateway?.status.providers.find(provider => provider.id === selected?.provider)?.hasBalance === false,
-    showBalance: () => openBalanceGate({ reason: 'insufficient_balance', pageName: trackingPage, studioId: effectiveStudioId, modality: draft.modality }),
+    onTrack: trackStudioResume('studio', routeCtx.suppressed ? undefined : { page: v2Page, scene: v2Scene }, v2StudioCtx),
+    onSubmit: () => submitStudioResume(account, gateway?.status.providers.find(provider => provider.id === selected?.provider)?.hasBalance === false,
+      () => openBalanceGate({ reason: 'insufficient_balance', pageName: trackingPage, studioId: effectiveStudioId, modality: draft.modality }), submit),
   });
   const showReferences = !scene && (maximumReferences > 0 || draft.references.length > 0);
   const referenceButton = (disabled = false) => <Button variant="ghost" size="sm" className="om-creation-reference"
@@ -1020,7 +1024,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     : exhaustedGrant ? { disabled: busy, onClick: () => openGrantPricing('quota_exhausted') }
     : hostedGuest
     ? { disabled: busy || uploadingReferences, onClick: () => void signInToGenerate() }
-    : { disabled: claim.pending || (cloudWeb && !canSendStudioDraft(account)) || busy || uploadingReferences || !selected || accountNotIncluded || !promptReady || invalidReferences || capabilityBlocked, onClick: () => void submit() };
+    : { disabled: (cloudWeb && !canSendStudioDraft(account)) || busy || uploadingReferences || !selected || accountNotIncluded || !promptReady || invalidReferences || capabilityBlocked, onClick: () => void submit() };
   const generateLabel = t(guestGrantSignup && hostedGuest ? 'Sign in for free images'
     : exhaustedGrant ? 'Upgrade to Plus'
     : !hostedGuest && busy ? 'Submitting your idea…' : (!hostedGuest && currentGrantModel && !draft.references.length) ? 'Free Generate' : featureRule?.actionLabel ?? kind.action);

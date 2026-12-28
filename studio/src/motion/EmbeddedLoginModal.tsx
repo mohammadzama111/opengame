@@ -24,7 +24,6 @@ import { ProviderNetworkError } from '../api/hostedPopup';
 import { directEmail } from '../api/directEmail';
 import { isCurrentPrivateStorageEpoch } from './swrCache';
 import { beginStudioLogin } from './hostedPopupLogin';
-import { prepareVideoDraftRedirect } from './studioDraftOwner';
 import { publicUrl } from '../utils/publicBase';
 
 // Keep every direct sign-in control inside the same private surface.
@@ -73,8 +72,8 @@ function isAutoResumeDraftAction(pending: EntitlementPromoModalProps['pendingRed
 }
 
 function isResumableAuthAction(props: EntitlementPromoModalProps): boolean {
-  return isAutoResumeDraftAction(props.pendingRedirectDraft)
-    || props.hookId === 'studio_generate'
+  return Boolean(props.resumeNotice) || isAutoResumeDraftAction(props.pendingRedirectDraft)
+    || (props.hookId === 'studio_generate' && !props.pendingRedirectDraft)
     || props.hookId === 'template_use';
 }
 
@@ -88,7 +87,7 @@ function preserveDraft(
   const pending = props.pendingRedirectDraft;
   const preserveAuto = keepAutoResume && isAutoResumeDraftAction(pending);
   if (pending && savePending) saveAuthPendingDraft({ ...pending, returnTo, autoResume: preserveAuto });
-  if (!props.onAgentLogin) props.onBeforeAuthRedirect?.();
+  props.onBeforeAuthRedirect?.();
   // Always disarm an unrelated pre-existing authoring draft when signing in for a game like/favorite
   // or a non-resumable hook like header_signin.
   if (!keepAutoResume || isGameInteraction(pending)) {
@@ -148,9 +147,9 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
   const passwordRefused = useRef(false);
   const openingProviderStarted = useRef(false);
   const providerBusy = useRef(false);
-  const automatic = Boolean(props.onGenerationLogin || props.onAgentLogin);
+  const automatic = Boolean(hostedPopupApi && props.resumeNotice);
   const cancelInteraction = () => {
-    if (!automatic && !props.onOfferContinue && !isResumableAuthAction(props)) return;
+    if (!props.onOfferContinue && !isResumableAuthAction(props)) return;
     interactionOwner.current = null;
     cancelAuthPendingIntent();
   };
@@ -241,8 +240,6 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
     googleChallenge.current = null;
     if (props.hookId !== 'studio_generate') clearGuestStudioAutoSubmit();
     if (hostedPopupApi) {
-      const generation = latest.current.onGenerationLogin;
-      const agent = latest.current.onAgentLogin;
       const originalInteraction = latest.current.onAuthSuccess;
       const offer = latest.current.onOfferContinue;
       const attempt = beginStudioLogin({
@@ -251,13 +248,12 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
         onEmailExpired: () => setEmailExpired(true),
         onExchanging: () => setRedirecting(true),
         beforeRedirect: blocked => {
+          if (latest.current.canRedirect?.() === false) return false;
           setRedirecting(true);
-          saveForRedirect.current();
           // A failed or mismatched exchange must not carry consent into a second sign-in.
           const carry = interactionOwner.current === 'guest' && (blocked || !openingProviderStarted.current);
-          if (generation && generation === latest.current.onGenerationLogin) return generation(carry ? 'redirect' : 'interrupted');
-          if (agent && agent === latest.current.onAgentLogin) return agent(carry ? 'redirect' : 'interrupted');
-          if (props.hookId === 'studio_generate' && props.attribution?.workType === 'motion') return prepareVideoDraftRedirect();
+          if (!carry || originalInteraction !== latest.current.onAuthSuccess) interactionOwner.current = null;
+          saveForRedirect.current();
         },
         cancel: () => latest.current.onClose(),
         disconnect: failed => {
@@ -265,14 +261,14 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
           setProviderFailed(failed);
           setRedirecting(false);
         },
-        complete: async (result, account) => {
+        complete: async result => {
           if (closed.current || committed.current) return;
           committed.current = true;
           const current = latest.current;
           const owner = interactionOwner.current;
           interactionOwner.current = null;
           const mayResume = result.method === 'provider'
-            ? owner === 'guest'
+            ? owner === 'guest' && current.onAuthSuccess === originalInteraction
             : !passwordRefused.current && owner === attempt.signal && result.ownerEpoch !== undefined
               && current.onAuthSuccess === originalInteraction && isCurrentPrivateStorageEpoch(result.ownerEpoch);
           // Home composers provide their draft only through the save callback.
@@ -288,9 +284,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
           } catch {
             // fail-open: A draft storage error cannot undo a confirmed session or block the original action.
           }
-          if (mayResume && agent && agent === current.onAgentLogin) agent(account);
-          else if (mayResume && generation && generation === current.onGenerationLogin) generation('popup', account);
-          else if (mayResume && offer && current.onOfferContinue === offer) {
+          if (mayResume && offer && current.onOfferContinue === offer) {
             try { await offer(); } catch {
               // fail-open: Navigation failures must not undo a confirmed login.
             }
@@ -329,7 +323,10 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
     const saved = readAuthPendingDraft();
     if (!pending || !isAutoResumeDraftAction(pending)) return;
     // Preserve an unrelated authoring draft over a game like/favorite click.
-    if (isGameInteraction(pending) && saved && !isGameInteraction(saved)) return;
+    if (isGameInteraction(pending) && saved && !isGameInteraction(saved)) {
+      cancelAuthPendingIntent();
+      return;
+    }
     saveAuthPendingDraft({ ...pending, returnTo, autoResume: true });
   };
   saveForRedirect.current = () => {
@@ -455,7 +452,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
           onEmailStart={direct ? address => {
             setProviderFailed(false);
             if (openingProviderStarted.current) cancelInteraction();
-            if (automatic || props.onOfferContinue || isResumableAuthAction(props)) {
+            if (props.onOfferContinue || isResumableAuthAction(props)) {
               if (interactionOwner.current === 'guest') interactionOwner.current = direct.signal;
               else if (savedEmail.toLowerCase() !== address.toLowerCase()) {
                 interactionOwner.current = null;
@@ -479,8 +476,8 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
             void direct.popup(provider);
           } : hosted}
           onHostedRecovery={direct?.fallback ?? hosted}
-          hostedRecoveryNotice={interactionOwner.current && props.onAgentLogin ? t('Message saved. It will be sent automatically after you sign in.')
-            : interactionOwner.current && props.onGenerationLogin ? t('Draft saved. Generation will start automatically after you sign in.')
+          hostedRecoveryNotice={automatic && interactionOwner.current && props.resumeNotice === 'message' ? t('Message saved. It will be sent automatically after you sign in.')
+            : automatic && interactionOwner.current && props.resumeNotice === 'generation' ? t('Draft saved. Generation will start automatically after you sign in.')
             : !configuration.embeddedEmailEnabled && configuration.providers.includes('email') ? t('Email sign-in continues on OpenDesign.') : undefined}
           onRestart={restart}
           termsUrl="https://open-design.ai/terms" privacyUrl="https://open-design.ai/privacy"

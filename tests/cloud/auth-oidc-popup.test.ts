@@ -285,6 +285,56 @@ describe('Same-origin account switch handoff', () => {
 });
 
 describe('Popup OIDC Login & Callback Flow', () => {
+  it('binds a Studio return to the same tab and verified transaction without exposing the owner or accepting replay', async () => {
+    const { app, startLogin } = await createOidcHarness({ gateway: { 'sec-fetch-site': 'same-origin' } });
+    const id = crypto.randomUUID();
+    const storage = new Map<string, string>([['om:studio-login-start', id]]);
+    const run = async (response: Response) => {
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      const html = await response.text();
+      const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1];
+      let next = '';
+      const sessionStorage = {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+        removeItem: (key: string) => storage.delete(key),
+      };
+      runInNewContext(script, { window: { sessionStorage, location: { hash: '#' + id, replace(url: string) { next = url; } } } });
+      assert.ok(!next.includes(id));
+      return next;
+    };
+    await startLogin('/auth/login?surface=cloud_web&hook_id=header_signin&returnTo=/agent');
+    const start = () => startLogin('/auth/login?surface=cloud_web&hook_id=onboarding_signin&returnTo=/agent', run);
+    const { state, txCookie, authorize } = await start();
+    assert.ok(!authorize.href.includes(id));
+    const finish = () => app.request('/auth/callback?code=ok&state=' + state, { headers: { Cookie: 'om_oidc_tx=' + txCookie } });
+    const other = new Map(storage);
+    storage.clear();
+    const response = await finish();
+    assert.equal(await run(response.clone()), '/agent');
+    assert.equal(storage.size, 0);
+    storage.set('om:studio-login-transaction', JSON.stringify({ id, transaction: 'different' }));
+    assert.equal(await run(response.clone()), '/agent');
+    assert.equal(storage.size, 0);
+    for (const [name, value] of other) storage.set(name, value);
+    assert.equal(await run(response.clone()), '/agent');
+    const receipt = JSON.parse(storage.get('om:studio-login-success')!);
+    assert.equal(receipt.id, id);
+    assert.match(receipt.owner, /^[a-f0-9]{64}$/);
+    assert.ok(!JSON.stringify(receipt).includes(state));
+    assert.deepEqual(Object.keys(receipt).sort(), ['id', 'owner', 'transaction']);
+    storage.clear();
+    await run(response);
+    assert.equal(storage.size, 0);
+    assert.doesNotMatch(await (await finish()).text(), /om:studio-login-success/);
+    storage.set('om:studio-login-start', id);
+    const cancelled = await startLogin('/auth/login?surface=cloud_web&tracking=off&returnTo=/agent', run);
+    const denied = await app.request('/auth/callback?error=access_denied&state=' + cancelled.state, {
+      headers: { Cookie: 'om_oidc_tx=' + cancelled.txCookie },
+    });
+    assert.doesNotMatch(await denied.text(), /om:studio-login-success/);
+  });
+
   it('preserves the same-origin subscription handoff after fresh full-page sign-in', async () => {
     const { app, startLogin } = await createOidcHarness();
     const returnTo = '/auth/upgrade-handoff?targetPath=%2Fdashboard&requireAuth=1&od_entry_source=header_pricing&prompt=login';
@@ -975,43 +1025,4 @@ it('closes a confirmed Studio popup without creating a session or reporting a fa
     headers: { ...gateway, cookie: 'om_oidc_tx=wrong' },
   });
   assert.deepEqual(failures, ['binding_failed']);
-});
-
-it('issues an owner receipt only on the successful full-page Studio transaction', async () => {
-  const site = 'https://studio.example.test';
-  const gateway = { host: 'gateway.example.test', 'x-od-public-origin': site };
-  const { app, startLogin, store } = await createOidcHarness({ gateway, configOverrides: {
-    APP_MERGED_SITE_ORIGIN: site, APP_MERGED_SITE_GATEWAY_HOST: gateway.host, APP_MERGED_SITE_PASSTHROUGH: 'true',
-    STUDIO_CSP_ENFORCE_ORIGIN: site, STUDIO_HOSTED_POPUP_ORIGIN: site, TRUST_PROXY_HOPS: '1',
-    PREVIEW_PUBLIC_ORIGIN: 'https://preview.example.test', OPENDESIGN_API_URL: 'https://idp.example.test',
-  } });
-  const ticket = crypto.randomUUID();
-  for (const outcome of ['cancel', 'success']) {
-    const { state, txCookie, authorize } = await startLogin('/auth/login?returnTo=%2Fagent&studio_resume=' + ticket);
-    assert.ok(!authorize.href.includes(ticket));
-    const callback = '/auth/callback?' + (outcome === 'cancel' ? 'error=access_denied' : 'code=fixture') +
-      '&studio_resume=untrusted&state=' + encodeURIComponent(state);
-    const headers = { ...gateway, cookie: 'om_oidc_tx=' + txCookie };
-    const response = await app.request(callback, { headers });
-    const html = await response.text();
-    if (outcome === 'cancel') {
-      assert.doesNotMatch(html, /om:studio-login-success/);
-      assert.equal(store.sessions.size, 0);
-      continue;
-    }
-    assert.equal(response.status, 200);
-    const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html);
-    assert.ok(script);
-    const result = new Map<string, string>();
-    runInNewContext(script[1], {
-      sessionStorage: { setItem: (key: string, value: string) => result.set(key, value) },
-      window: { location: { replace: (url: string) => result.set('location', url) } },
-    });
-    const session = [...store.sessions.values()][0];
-    assert.deepEqual(JSON.parse(result.get('om:studio-login-success')!), {
-      ticket, user: session.userId, workspace: session.workspaceId,
-    });
-    assert.ok(!result.get('location')?.includes(ticket));
-    assert.doesNotMatch(await (await app.request(callback, { headers })).text(), /om:studio-login-success/);
-  }
 });

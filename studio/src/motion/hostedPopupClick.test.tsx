@@ -123,7 +123,7 @@ it.each(['email', 'provider', 'cancel', 'change address', 'provider retry', 'sta
       const result = email && method !== 'change address'
         ? { method: 'email' as const, ownerEpoch: getPrivateStorageEpoch() + Number(method === 'stale account') }
         : { method: 'provider' as const };
-      await act(async () => { await exchange.complete(result, { state: 'signed-in' }); await exchange.complete(result, { state: 'signed-in' }); });
+      await act(async () => { await exchange.complete(result); await exchange.complete(result); });
       expect(offer).toHaveBeenCalledTimes(method === 'email' || method === 'provider' ? 1 : 0);
       expect(readAuthPendingDraft()).toBeNull();
     } finally {
@@ -140,7 +140,7 @@ it.each(['email', 'failed email', 'retry email', 'provider', 'retry', 'blocked',
     const resume = vi.fn();
     try {
       await act(async () => root.render(<EmbeddedLoginModal open mode="guest" hookId="studio_generate"
-        onGenerationLogin={resume} onClose={() => {}} />));
+        resumeNotice="generation" onAuthSuccess={resume} onClose={() => {}} />));
       const email = method.includes('email');
       if (email) {
         const submit = () => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -162,11 +162,9 @@ it.each(['email', 'failed email', 'retry email', 'provider', 'retry', 'blocked',
         await act(async () => exchange.beforeRedirect(method === 'blocked'));
       } else {
         const result = email ? { method: 'email' as const, ownerEpoch: getPrivateStorageEpoch() } : { method: 'provider' as const };
-        await act(async () => { await exchange.complete(result, { state: 'signed-in' }); await exchange.complete(result, { state: 'signed-in' }); });
+        await act(async () => { await exchange.complete(result); await exchange.complete(result); });
       }
-      expect(resume.mock.calls).toEqual(method === 'blocked' ? [['redirect']] :
-        method === 'mismatch' ? [['interrupted']] :
-        method === 'email' || method === 'retry email' || method === 'provider' ? [['popup', { state: 'signed-in' }]] : []);
+      expect(resume).toHaveBeenCalledTimes(['email', 'retry email', 'provider'].includes(method) ? 1 : 0);
     } finally {
       act(() => root.unmount());
       host.remove();

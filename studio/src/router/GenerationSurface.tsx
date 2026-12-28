@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { ErrorNotice } from '../components/ui/ErrorNotice';
 import { useAccountSummary } from '../motion/AccountSettings';
+import { usesHostedLogin } from '../utils/loginResume';
 import { needsStudioDraftAccount } from '../motion/studioDraftSession';
 import { getPrivateSwrIdentity } from '../motion/swrCache';
 import { getCachedCloudDisklessMode, isKnownCloudGuest } from '../utils/cloudRuntime';
@@ -9,7 +10,7 @@ import { RouteLoadingFallback, RouteSurface } from './RouteViewportSettings';
 // A composer mounted before the summary can retain rejected guest text in React
 // state and persist it again after the storage owner changes. Only gate cold returns.
 export function GenerationSurface({ children }: { children: ReactNode }) {
-  const [returning] = useState(() => getCachedCloudDisklessMode() && needsStudioDraftAccount() &&
+  const [returning] = useState(() => usesHostedLogin() && getCachedCloudDisklessMode() && needsStudioDraftAccount() &&
     (!isKnownCloudGuest() || Boolean(getPrivateSwrIdentity())));
   return <RouteSurface>{returning ? <GenerationReturn>{children}</GenerationReturn> : children}</RouteSurface>;
 }

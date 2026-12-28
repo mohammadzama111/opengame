@@ -130,7 +130,6 @@ interface CallbackContext {
 }
 
 interface OidcTransactionRecord {
-  studioResumeId?: string;
   trackingSuppressed?: boolean;
   attemptId?: string;
   hookId?: string;
@@ -292,7 +291,6 @@ export class OidcService {
     returnTo?: string | null,
     options: {
       prompt?: string | null;
-      studioResumeId?: string;
       statePrefix?: string;
       popup?: boolean;
       popupAttemptId?: string;
@@ -320,7 +318,6 @@ export class OidcService {
       codeVerifier,
       returnTo: assertSafeReturnTo(returnTo),
       txSecretHash: sha256Hex(txCookieValue),
-      studioResumeId: options.studioResumeId,
       ...(options.popup ? { popup: true } : {}),
       ...(options.previousUserId ? { previousUserId: options.previousUserId } : {}),
       ...(options.popup && options.popupAttemptId ? { popupAttemptId: options.popupAttemptId } : {}),
@@ -465,7 +462,6 @@ export class OidcService {
       amrPilotAuth?: AmrPilotAuthClient;
     },
   ): Promise<{
-    studioResumeId?: string;
     membership: MembershipResolution;
     isNewUser: boolean;
     returnTo: string;
@@ -596,7 +592,7 @@ export class OidcService {
         ? payload.motion_session_proof.trim()
         : null;
 
-    return { membership, studioResumeId: tx.studioResumeId, sameAccount: tx.previousUserId === membership.user.id, isNewUser: !existedBefore, returnTo: safeReturnTo, popup, popupAttemptId, oneTapVerified, idToken: tokenJson.id_token, motionSessionProof, amrPilotIdentity };
+    return { membership, sameAccount: tx.previousUserId === membership.user.id, isNewUser: !existedBefore, returnTo: safeReturnTo, popup, popupAttemptId, oneTapVerified, idToken: tokenJson.id_token, motionSessionProof, amrPilotIdentity };
   }
 
   /**

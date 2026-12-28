@@ -1,11 +1,10 @@
-import { parseSilentSignInAttempt } from './silent-sign-in-attempt.ts';
 import { browserSessionStatus, hostedPopup, hostedPopupError } from './hosted-popup.ts';
 import {
   HANDOFF_SILENT_PREFIX, SILENT_SIGNIN_COOKIE_PREFIX, SILENT_SIGNIN_COOKIE_MAX_AGE_SEC,
-  silentSignInCookieName, silentSignInCookie, markHandoffDenial, releaseHandoffGroup, HANDOFF_COOKIE_PREFIX,
+  parseSilentSignInAttempt, silentSignInCookieName, silentSignInCookie, markHandoffDenial, releaseHandoffGroup, HANDOFF_COOKIE_PREFIX,
 } from './silent-signin.ts';
 import { updateAccountSwitch, type AccountSwitchAction } from '../../shared/account-switch.ts';
-import { redirectWithAccountSwitch, renderAuthPopupCallbackResponse, serializeScriptJson } from './browser-handoff.ts';
+import { redirectWithAccountSwitch, renderAuthPopupCallbackResponse, serializeScriptJson, studioLoginScript } from './browser-handoff.ts';
 import { isPublicPricingTargetPath, normalizePricingTicket } from './pricing-ticket.ts';
 import { canonicalPricingHref, LOCALIZED_PRICING_PREFIXES } from '../../shared/pricing-locales.ts';
 import { LANDING_ATTRIBUTION_KEYS, sanitizeLandingAttributionValue } from '../../tracking/landing-attribution.ts';
@@ -768,13 +767,13 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
         }
       }
     }
+    const studioLogin = !silent && !popup && !switchAccount && !parseDesktopStartReturnTo(returnTo)
+      && c.req.header('sec-fetch-site') === 'same-origin' && c.req.query('surface') === 'cloud_web'
+      && (dntSuppressed || hookId === 'onboarding_signin' || hookId === 'other_hook');
     let login;
     try {
-      const resume = c.req.query('studio_resume');
       login = await deps.oidc.startLogin(returnTo, {
-        ...(!popup && !silent && !switchAccount && resume && /^[a-f0-9-]{36}$/.test(resume)
-          && deps.config.STUDIO_HOSTED_POPUP_ORIGIN === requestAppOrigin(deps.config, c.req.raw)
-          ? { studioResumeId: resume } : {}),
+        ...(studioLogin ? { statePrefix: 'studio.' } : {}),
         popup, popupAttemptId, trackingSuppressed: dntSuppressed, callbackUrl: mergedSiteCallbackUrl(deps.config, c.req.raw),
         ...(previous ? { previousUserId: previous.auth.userId } : {}),
         prompt: switchAccount ? 'login' : prompt,
@@ -840,10 +839,10 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
     }
     const resolveSocialAccount = popup && !switchAccount && prompt === 'none' &&
       hostedPopup(deps, requestAppOrigin(deps.config, c.req.raw), cookies).accepts(popupAttemptId);
-    if (motionLane || resolveSocialAccount) {
+    if (motionLane || resolveSocialAccount || studioLogin) {
       return redirectWithAccountSwitch(headers, authorizationUrl, accountSwitchScript(state, {
         phase: 'start', via: switchAccount ? 'switch' : 'login', popupAttemptId,
-      }), resolveSocialAccount ? {
+      }) + (studioLogin ? studioLoginScript(state) : ''), resolveSocialAccount ? {
         apiOrigin: new URL(deps.config.OPENDESIGN_API_URL).origin,
         errorPath: publicPageFor(deps.config, c.req.raw)(`/auth/popup-error/${popupAttemptId}`),
       } : undefined);
@@ -951,7 +950,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
         return new Response(null, { status: 302, headers });
       }
 
-      const { membership, studioResumeId, returnTo, popup, popupAttemptId, sameAccount, oneTapVerified, idToken, motionSessionProof, amrPilotIdentity } = await deps.oidc.completeCallback(deps.store, {
+      const { membership, returnTo, popup, popupAttemptId, sameAccount, oneTapVerified, idToken, motionSessionProof, amrPilotIdentity } = await deps.oidc.completeCallback(deps.store, {
         ...callback, code, amrIdentity: deps.amrIdentity, amrPilotAuth,
       });
 
@@ -1073,17 +1072,10 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
           headers,
         });
       }
-      // Only a verified, completed interactive transaction can authorize this tab's draft.
-      // Never put account details in the redirect URL or expose the OIDC state to Studio.
-      const receipt = studioResumeId && !silentSignIn && !desktopTarget
-        ? serializeScriptJson({ ticket: studioResumeId, user: membership.user.id, workspace: membership.workspace.id })
-        : null;
-      const callbackScript = receipt
-        ? switchScript + `
-try { sessionStorage.setItem('om:studio-login-success', JSON.stringify(${receipt})); } catch {}`
-        : switchScript;
-      if (callbackScript) {
-        return redirectWithAccountSwitch(headers, publicPage(assertSafeReturnTo(returnTo)), callbackScript);
+      const receipt = !desktopTarget && state.startsWith('studio.')
+        ? studioLoginScript(state, membership.user.id + ':' + membership.workspace.id) : '';
+      if (switchScript || receipt) {
+        return redirectWithAccountSwitch(headers, publicPage(assertSafeReturnTo(returnTo)), switchScript + receipt);
       }
       headers.set('Location', returnTo);
       return new Response(null, { status: 302, headers });

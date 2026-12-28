@@ -1,10 +1,10 @@
-import { canSendStudioDraft, type GenerationClaim } from './studioGenerationResume';
+import { canSendStudioDraft, type SendOwner } from '../utils/loginResume';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { CloudEmptyModelsNotice, isCloudEmptyCatalog, isUnifiedCloudGateway } from './ProviderSetupNotice';
 import { upgradePlan, useAccountSummary } from './AccountSettings';
 import { openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
-import { clearGuestStudioAutoSubmit } from './authRecoveryStore';
-import { useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
+import { clearGuestStudioAutoSubmit, savePersistedStudioDraft } from './authRecoveryStore';
+import { trackStudioResume, submitStudioResume, useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
 import { StudioFreeGateCard } from './monetization/StudioFreeGateCard';
 import { needsUnifiedCloudMediaUpgrade } from './imageMenuModels';
 import { getStudioRandomInspirations, pickNextRandomInspiration, resolvePromptStarterStudio } from '../super-agent/studioPromptStarters';
@@ -265,9 +265,9 @@ export function SoundComposer({
   const tags = tabId === 'sfx' ? SOUND_SFX_TAGS : SOUND_MUSIC_TAGS;
   const showStarterChips = effectiveTab === 'music' || effectiveTab === 'sfx' || effectiveTab === 'speech';
 
-  const submitRef = useRef<(autoRetry?: boolean, resumed?: GenerationClaim) => Promise<void>>(async () => {});
-  const submit = async (autoRetry = false, resumed?: GenerationClaim) => {
-    if (!resumed && (claim.waiting.current || (cloudWeb && !canSendStudioDraft(account)))) return;
+  const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});
+  const submit = async (autoRetry = false, owner?: SendOwner) => {
+    if (cloudWeb && !canSendStudioDraft(account)) return;
     if (!selected || accountNotIncluded || !promptReady || promptTooLong || !referencesReady || busy) return;
     setBusy(true);
     const studioContext = { studio: studio.destination.studio.id, scene: effectiveTab, model: selected.id, ...(activeCapability ? { capabilityId: activeCapability.id } : {}) };
@@ -292,7 +292,7 @@ export function SoundComposer({
         : draft.prompt;
       const result = await assetRequest<{ job: GenerationJob }>({
         action: 'generate',
-        requestId: resumed?.requestIds[0] ?? crypto.randomUUID(),
+        requestId: crypto.randomUUID(),
         modality: 'audio',
         prompt: submittedPrompt,
         model: selected.id,
@@ -301,7 +301,7 @@ export function SoundComposer({
         ...(activeCapability ? { capabilityId: activeCapability.id } : {}),
         ...(Object.keys(effectiveCapabilityOptions).length ? { capabilityOptions: effectiveCapabilityOptions } : {}),
         references: draft.references.map(item => item.reference),
-      }, ...(resumed ? [resumed.owner] as const : []));
+      }, ...(owner ? [owner] as const : []));
       if (mounted.current) {
         setDraft(current => current === draft ? { ...current, model: selected.id, parameters: submitParams } : current);
         onCreated(result.job);
@@ -317,7 +317,7 @@ export function SoundComposer({
           studioId,
           modality: 'audio',
           provider: selected.provider,
-          onRecovered: resumed ? undefined : () => {
+          onRecovered: owner ? undefined : () => {
             if (!mounted.current) return;
             return submitRef.current(true);
           },
@@ -330,15 +330,14 @@ export function SoundComposer({
     }
   };
   submitRef.current = submit;
-
   const soundDraftKey = studio.draftKey ?? `sound/${effectiveTab}`;
-  const claim = useGuestStudioAutoSubmit({
-    draftKey: soundDraftKey,
+  useGuestStudioAutoSubmit({
+    draftKey: soundDraftKey, snapshot: JSON.stringify([draft, effectiveTab, modelId]),
     ready: Boolean(active && !cloudGuestSubmit && !cloudFreeUpgradeSubmit && canSubmit && selected),
     modelId: selected?.id,
-    source: 'sound', context: v2SoundCtx, view: { page: 'studio', scene: 'audio' },
-    draft, mounted, onSubmit: submit, lowBalance: account?.hasBalance === false || accountBalanceLow,
-    showBalance: () => openBalanceGate({ reason: 'insufficient_balance', pageName: 'creative_studio', studioId, modality: 'audio' }),
+    onTrack: trackStudioResume('sound', { page: 'studio', scene: 'audio' }, v2SoundCtx),
+    onSubmit: () => submitStudioResume(account, accountBalanceLow,
+      () => openBalanceGate({ reason: 'insufficient_balance', pageName: 'creative_studio', studioId, modality: 'audio' }), submit),
   });
   const { signInInFlightRef, runGuestSignIn } = useGuestStudioSignIn({
     active, isGuest: cloudGuestSubmit, draftKey: soundDraftKey, cloudWeb, mountedRef: mounted,
@@ -353,6 +352,7 @@ export function SoundComposer({
       return;
     }
     if (signInInFlightRef.current || busy) return;
+    savePersistedStudioDraft(soundDraftKey, draft);
     const hookId = 'studio_generate';
     const entryId = tracking.newTrackingId();
     const modality = 'audio';
@@ -360,7 +360,7 @@ export function SoundComposer({
     send('ui_click', { page_name: 'creative_studio', area: 'asset_create', element: 'sign_in', hook_id: hookId, entry_id: entryId, studio_id: studioId, modality });
     trackV2ElementClicked({ page: 'studio', area: 'composer', element: 'sign_in', hook_id: 'onboarding_signin', entry_id: entryId }, { studio: studioId, workType });
     await runGuestSignIn({
-      draftKey: soundDraftKey, draft,
+      draftKey: soundDraftKey,
       shouldArm: Boolean((modelId || preferred) && draft.prompt.trim() && !promptTooLong && referencesReady),
       armModelId: modelId ?? preferred?.id,
       hookId, entryId, studioId, modality, workType,
@@ -391,6 +391,7 @@ export function SoundComposer({
     promptRef.current?.focus();
   };
   const handleParamChange = (model: Model, value: ParameterDraft) => {
+    clearGuestStudioAutoSubmit(soundDraftKey);
     setParameterDrafts(current => ({ ...current, [model.id]: value }));
     try {
       const parsed = requestParameters(value, model, false);
@@ -900,7 +901,7 @@ export function SoundComposer({
           variant="plain"
           className="om-button om-creation-submit-button"
           data-primary
-          disabled={!canSubmit || claim.pending || (cloudWeb && !cloudGuestSubmit && !canSendStudioDraft(account))}
+          disabled={!canSubmit || (cloudWeb && !cloudGuestSubmit && !canSendStudioDraft(account))}
           onClick={() => void submitOrSignIn()}
         >
           <RemixIcon

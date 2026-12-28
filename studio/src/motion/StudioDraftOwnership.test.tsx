@@ -3,11 +3,9 @@ import { act, useLayoutEffect, useState, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { writeStorage } from '../gameHostBoundary/storage';
 import { RouteViewport } from '../router/RouteViewport';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
-import { logoutRevision } from '../utils/loginResume';
-import { armGuestStudioAutoSubmit, clearGuestStudioAutoSubmit, readPersistedStudioDrafts, savePersistedStudioDraft } from './authRecoveryStore';
+import { readPersistedStudioDrafts, savePersistedStudioDraft } from './authRecoveryStore';
 import { setPrivateSwrIdentity } from './swrCache';
 import { useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { readWorkspacePage } from './workspacePageRouting';
@@ -76,7 +74,6 @@ afterEach(async () => {
   await act(async () => root.unmount());
   router.dispose();
   container.remove();
-  writeStorage('session', 'om:studio-login-success', null);
   setPrivateSwrIdentity(null);
   setCloudAuthHint(null);
   setCachedCloudDisklessMode(null);
@@ -99,28 +96,6 @@ const field = () => container.querySelector<HTMLTextAreaElement>('textarea');
 async function send() {
   await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')?.click());
 }
-
-it.each(['401', 'sibling'])('cannot manually send another user’s guest session after %s', async reason => {
-  savePersistedStudioDraft(key, draft);
-  const pending = reason === '401' ? key : 'sound/music';
-  if (pending !== key) savePersistedStudioDraft(pending, { modality: 'audio', prompt: 'Song' });
-  armGuestStudioAutoSubmit(pending, draft.model, { ticket: 'redirect', revision: logoutRevision() });
-  writeStorage('session', 'om:studio-login-success', JSON.stringify({ ticket: 'redirect', user: 'a', workspace: 'ws' }));
-  if (reason === '401') account = 'guest';
-  await mount();
-  if (reason === '401') {
-    expect(field()?.value).toBe(draft.prompt);
-    clearGuestStudioAutoSubmit();
-  }
-  await confirm('b');
-  await send();
-  await act(async () => root.render(null));
-  await mount();
-  await send();
-  expect(generate).not.toHaveBeenCalled();
-  expect(field()?.value).not.toBe(draft.prompt);
-  expect(readPersistedStudioDrafts()).toEqual({});
-});
 
 it.each([false, true])('cannot manually send a cached private draft before confirmation (error: %s)', async failed => {
   setPrivateSwrIdentity({ userId: 'a', workspaceId: 'ws' });
@@ -157,23 +132,4 @@ it('does not expose a private draft when the guest hint precedes stale account c
   expect(field()).toBeNull();
   await act(async () => { setPrivateSwrIdentity(null); });
   expect(readPersistedStudioDrafts()).toEqual({});
-});
-
-it.each(['no receipt', 'matching receipt', 'new workspace'])('retains only eligible guest drafts after cancellation with %s', async scenario => {
-  savePersistedStudioDraft(key, draft);
-  armGuestStudioAutoSubmit(key, draft.model, { ticket: 'redirect', revision: logoutRevision() });
-  if (scenario !== 'no receipt') {
-    const workspace = scenario === 'new workspace' ? 'other' : 'ws';
-    writeStorage('session', 'om:studio-login-success', JSON.stringify({ ticket: 'redirect', user: 'a', workspace }));
-  }
-  clearGuestStudioAutoSubmit();
-  writeStorage('session', 'om:studio-login-success', null);
-  expect(readPersistedStudioDrafts()[key]?.prompt).toBe(draft.prompt);
-  await mount();
-  await confirm('a');
-  expect(generate).not.toHaveBeenCalled();
-  const eligible = scenario !== 'new workspace';
-  expect(field()?.value).toBe(eligible ? draft.prompt : undefined);
-  await send();
-  expect(generate).toHaveBeenCalledTimes(eligible ? 1 : 0);
 });

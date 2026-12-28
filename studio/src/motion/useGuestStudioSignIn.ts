@@ -1,17 +1,17 @@
-import type { Model } from '../../../shared/gateway';
-import type { AssetDraft } from './AssetComposer';
-import { consumeGenerationResume, prepareGenerationResume, snapshot, useGenerationClaim, usesGenerationDialog, type GenerationClaim } from './studioGenerationResume';
+import { canSendStudioDraft, confirmedOwner, usesHostedLogin, type SendOwner } from '../utils/loginResume';
+import type { CloudAccountSummary } from './cloudAccountTypes';
 import { trackV2ElementViewed } from './trackingV2';
-import { useI18n } from '../i18n/I18n';
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { isDesktopApp } from '../utils/platformHost';
+import { beginGuestAction, claimGuestAction } from './guestAction';
+import { useGuestAction } from './useStudioDraftBoundary';
 import { startAccountLogin } from './accountLogin';
 import type { EntitlementHookId } from './entitlementModalBus';
 import {
   armGuestStudioAutoSubmit,
   clearGuestStudioAutoSubmit,
   currentReturnToPath,
-  savePersistedStudioDraft,
+  hasPendingGuestStudioAutoSubmit,
 } from './authRecoveryStore';
 
 export interface GuestStudioSignInParams {
@@ -28,8 +28,6 @@ export interface GuestStudioSignInParams {
 export interface StartGuestStudioSignInRequest {
   draftKey: string | undefined;
   shouldArm: boolean;
-  draft: AssetDraft;
-  preview?: Model;
   armModelId?: string;
   hookId: EntitlementHookId;
   entryId: string;
@@ -48,7 +46,6 @@ export function useGuestStudioSignIn({
   onError,
   errorMessage,
 }: GuestStudioSignInParams) {
-  const { t } = useI18n();
   const signInInFlightRef = useRef(false);
   const signInUnlockTimerRef = useRef<number | null>(null);
   const armedSignInRef = useRef<{ draftKey: string; returnTo: string } | null>(null);
@@ -117,13 +114,11 @@ export function useGuestStudioSignIn({
 
   const runGuestSignIn = async (request: StartGuestStudioSignInRequest) => {
     if (signInInFlightRef.current) return;
-    let prepare: ReturnType<typeof prepareGenerationResume> | undefined;
+    let onAuthSuccess: (() => void) | undefined;
     if (request.draftKey) {
-      savePersistedStudioDraft(request.draftKey, request.draft);
       if (request.shouldArm) {
-        if (usesGenerationDialog() && (request.modality === 'image' || request.modality === 'audio')) {
-          prepare = prepareGenerationResume(request.draftKey, request.armModelId, request.draft, request.preview);
-        } else armGuestStudioAutoSubmit(request.draftKey, request.armModelId);
+        armGuestStudioAutoSubmit(request.draftKey, request.armModelId);
+        onAuthSuccess = beginGuestAction(request.draftKey, request.entryId);
         armedSignInRef.current = { draftKey: request.draftKey, returnTo: currentReturnToPath() };
       } else {
         clearGuestStudioAutoSubmit(request.draftKey);
@@ -134,18 +129,13 @@ export function useGuestStudioSignIn({
     signInInFlightRef.current = true;
     setBusy(true);
     try {
-      const start = prepare;
-      const resume: typeof start = start && ((mode, account) => {
-        const ticket = start(mode, account);
-        if (ticket === false) onError(t('Could not save your draft. Keep this page open and try again.'));
-        return ticket;
-      });
       await startAccountLogin({
         hookId: request.hookId,
         entryId: request.entryId,
         studioId: request.studioId,
         modality: request.modality,
         workType: request.workType,
+        onAuthSuccess,
         onAuthCancel: () => {
           clearSignInUnlockTimer();
           armedSignInRef.current = null;
@@ -153,8 +143,8 @@ export function useGuestStudioSignIn({
           if (request.draftKey) clearGuestStudioAutoSubmit(request.draftKey);
           if (mountedRef.current) setBusy(false);
         },
-      }, ...(resume ? [resume] as const : []));
-      keepLocked = !resume && cloudWeb && !isDesktopApp();
+      });
+      keepLocked = cloudWeb && !isDesktopApp();
       if (keepLocked && typeof window !== 'undefined') {
         clearSignInUnlockTimer();
         // Unlock the CTA if the user aborts a slow navigation (e.g. Esc) while keeping
@@ -184,37 +174,54 @@ export function useGuestStudioSignIn({
 
 export function useGuestStudioAutoSubmit(params: {
   draftKey: string | undefined;
+  snapshot: string;
   ready: boolean;
   modelId: string | undefined;
-  draft: AssetDraft;
-  lowBalance: boolean;
-  showBalance: () => void;
-  mounted: MutableRefObject<boolean>;
-  onSubmit: (autoRetry?: boolean, resumed?: GenerationClaim) => Promise<void>;
-  view?: Pick<Parameters<typeof trackV2ElementViewed>[0], 'page' | 'scene'>;
-  context: Parameters<typeof trackV2ElementViewed>[1];
-  source: 'studio' | 'sound';
+  onTrack: (draftKey: string, modelId: string) => void;
+  onSubmit: () => void | Promise<unknown>;
 }) {
-  const claim = useGenerationClaim();
-  const latest = useRef({ ...params, claim });
-  latest.current = { ...params, claim };
-  const { draftKey, modelId, ready } = params;
+  const approved = useGuestAction();
+  const previous = useRef({ key: params.draftKey, snapshot: params.snapshot });
+  const onTrackRef = useRef(params.onTrack);
+  onTrackRef.current = params.onTrack;
+  const onSubmitRef = useRef(params.onSubmit);
+  onSubmitRef.current = params.onSubmit;
+
   useEffect(() => {
-    if (!draftKey || !ready || !modelId) return;
-    const initial = latest.current;
-    void consumeGenerationResume(draftKey, modelId, initial.draft, initial.lowBalance, resumed => {
-      // A lock can resolve after the composer switched models, changed drafts or unmounted.
-      const current = latest.current;
-      if (!current.mounted.current || !current.ready || current.modelId !== modelId || current.draftKey !== draftKey) return;
-      if (resumed && snapshot(current.draft) !== resumed.input) return;
-      if (resumed && current.lowBalance) return current.showBalance();
-      if (current.view) {
-        trackV2ElementViewed({
-          ...current.view, area: 'onboarding', element: 'handoff', hook_id: 'onboarding_signin',
-        }, { ...current.context, viewKey: `guest_${current.source}_autosubmit:${draftKey}:${modelId}` });
-      }
-      void current.onSubmit(false, resumed);
-    }, initial.showBalance, initial.claim);
-  }, [draftKey, ready, modelId]);
-  return claim;
+    const last = previous.current;
+    previous.current = { key: params.draftKey, snapshot: params.snapshot };
+    if (last.key && (last.key !== params.draftKey || last.snapshot !== params.snapshot)) {
+      clearGuestStudioAutoSubmit(last.key);
+      return;
+    }
+    if (!params.draftKey || approved !== params.draftKey || !params.ready || !params.modelId) return;
+    if (!hasPendingGuestStudioAutoSubmit(params.draftKey, Date.now(), params.modelId)) return;
+    if (!claimGuestAction(params.draftKey)) return;
+    clearGuestStudioAutoSubmit(params.draftKey);
+    onTrackRef.current(params.draftKey, params.modelId);
+    void onSubmitRef.current();
+  }, [approved, params.draftKey, params.ready, params.modelId, params.snapshot]);
+}
+
+export function trackStudioResume(
+  source: 'studio' | 'sound',
+  view: Pick<Parameters<typeof trackV2ElementViewed>[0], 'page' | 'scene'> | undefined,
+  context: Parameters<typeof trackV2ElementViewed>[1],
+) {
+  return (key: string, model: string) => {
+    if (view) trackV2ElementViewed({
+      ...view, area: 'onboarding', element: 'handoff', hook_id: 'onboarding_signin',
+    }, { ...context, viewKey: `guest_${source}_autosubmit:${key}:${model}` });
+  };
+}
+
+export function submitStudioResume(
+  account: CloudAccountSummary | null, lowBalance: boolean, showBalance: () => void,
+  submit: (autoRetry?: boolean, owner?: SendOwner) => Promise<void>,
+) {
+  if (!usesHostedLogin()) return submit();
+  const owner = account && confirmedOwner(account);
+  if (!owner || !canSendStudioDraft(account)) return;
+  if (account?.hasBalance === false || lowBalance) return showBalance();
+  return submit(false, owner);
 }

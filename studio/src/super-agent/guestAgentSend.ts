@@ -1,4 +1,4 @@
-import { claimTicket, issueTicket, takeReceipt, type SendOwner } from '../utils/loginResume';
+import { claimedOwner, ownsSend, usesHostedLogin, type SendOwner } from '../utils/loginResume';
 
 // Keep the verified binding on both chat creation and the legacy first-turn call.
 export type LoginSubmission = {
@@ -7,13 +7,13 @@ export type LoginSubmission = {
   conflict?: boolean;
 };
 
-const redirectKey = 'om:sa-login-return.v1';
-
-export function issueAgentReturn() {
-  return issueTicket(redirectKey);
-}
-
-export async function claimAgentReturn(ticket: string) {
-  if (!takeReceipt(ticket)) return false;
-  return navigator.locks.request(redirectKey, () => claimTicket(redirectKey, ticket));
+export function submitGuestMessage(
+  requestId: string, home: boolean, incomplete: boolean, reportIncomplete: () => void,
+  submit: (behavior?: undefined, submission?: LoginSubmission, requestId?: string) => Promise<void>,
+) {
+  if (!usesHostedLogin() || !home) return submit();
+  const owner = claimedOwner();
+  if (!owner || !ownsSend(owner)) return;
+  if (incomplete) return reportIncomplete();
+  return submit(undefined, { binding: { owner }, resumed: true }, requestId);
 }
