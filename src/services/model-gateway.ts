@@ -419,9 +419,9 @@ export function buildGatewayStatus(
       if (freeWallet) entitledModelIds.push(model.id);
       continue;
     }
-    // Before image_access, the scoped Go catalog and included plans were ordinary routes.
+    // Older Go catalogs also list locked models. Only Lite had implicit access.
     const ordinary = model.imageAccess === 'catalog' || (model.imageAccess === undefined
-      && (freeWallet || billing.mediaEntitlement === 'included' || (!billing.unavailable && billing.plan === 'go')));
+      && (freeWallet || billing.mediaEntitlement === 'included' || (!billing.unavailable && billing.plan === 'go' && model.modelId === NB3_LITE_MODEL)));
     if (!ordinary) {
       const covered = usage ? signupGrantImageModel(usage, model.modelId) : billing.signupGrant?.allowedModels.includes(model.modelId);
       if (billing.unavailable || grantState !== 'active' || !covered) continue;

@@ -2303,16 +2303,18 @@ describe('OpenDesign media submission and terminal task failures (OPEND-6675)', 
   }
 });
 
-it('uses the legacy Go live catalog and requires explicit catalog access during a billing outage', async () => {
+it('preserves legacy Go Lite access and requires scoped access for other models', async () => {
   const { buildGatewayStatus } = await import('../../src/services/model-gateway.ts');
   const { isModelRunnableOnProvider } = await import('../../shared/gateway.ts');
   const { buildOpenDesignPreviewModels } = await import('../../shared/opendesign-preview-catalog.ts');
   const lite = { ...buildOpenDesignPreviewModels().find(model => model.modelId === 'nano-banana-3-lite')!, source: 'live' as const };
   const flagship = { ...lite, id: 'opendesign:nano-banana-3', modelId: 'nano-banana-3' };
   const go = buildGatewayStatus([flagship, lite], {}, { plan: 'go', mediaEntitlement: 'not-included' }).providers;
-  assert.deepEqual(go[0]!.entitledModelIds, [flagship.id, lite.id]);
+  assert.deepEqual(go[0]!.entitledModelIds, [lite.id]);
   assert.equal(isModelRunnableOnProvider(lite, go), true);
-  assert.equal(isModelRunnableOnProvider(flagship, go), true);
+  assert.equal(isModelRunnableOnProvider(flagship, go), false);
+  const scopedGo = buildGatewayStatus([{ ...flagship, imageAccess: 'catalog' }], {}, { plan: 'go', mediaEntitlement: 'not-included' }).providers;
+  assert.equal(isModelRunnableOnProvider(flagship, scopedGo), true);
   const unknown = buildGatewayStatus([{ ...flagship, imageAccess: 'catalog' }, lite], {}, { plan: 'unknown', mediaEntitlement: 'unknown', unavailable: true }).providers;
   assert.equal(isModelRunnableOnProvider(flagship, unknown), true);
   assert.equal(isModelRunnableOnProvider(lite, unknown), false);
