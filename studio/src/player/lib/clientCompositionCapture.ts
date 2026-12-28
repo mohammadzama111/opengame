@@ -1,4 +1,4 @@
-import { desktopJobsBridge, subscribeDesktopJobs } from "../../utils/desktopJobs";
+import { desktopJobsBridge, subscribeDesktopReady } from "../../utils/desktopJobs";
 import { usePlayerStore } from "../store/playerStore";
 import {
   clearRemoteCompositionFilmstripStateForTest,
@@ -320,6 +320,7 @@ function cancelIdleTeardown(): void {
 }
 
 function discardCaptureFrames() {
+  unsubscribeDesktop?.(); unsubscribeDesktop = undefined;
   for (const slot of captureIframePool.splice(0)) {
     slot.loaded = null;
     resetCaptureIframe(slot.iframe);
@@ -327,9 +328,7 @@ function discardCaptureFrames() {
   }
 }
 
-const unsubscribeDesktop = typeof window !== "undefined" && subscribeDesktopJobs(window, "ready", () => {
-  if (desktopJobsBridge() && !isolatedPreviewOrigin()) discardCaptureFrames();
-});
+let unsubscribeDesktop: (() => void) | undefined;
 
 function scheduleIdleTeardown(): void {
   cancelIdleTeardown();
@@ -363,6 +362,9 @@ function createCaptureIframe(width: number, height: number): HTMLIFrameElement {
     border: "0",
     pointerEvents: "none",
     zIndex: "-1",
+  });
+  if (!isolatedPreviewOrigin()) unsubscribeDesktop ??= subscribeDesktopReady(() => {
+    if (desktopJobsBridge()) discardCaptureFrames();
   });
   document.body.appendChild(iframe);
   return iframe;
@@ -1445,7 +1447,7 @@ const unbindOpeningGateHold = usePlayerStore.subscribe((state) => {
 });
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
-    if (unsubscribeDesktop) unsubscribeDesktop();
+    unsubscribeDesktop?.();
     unbindOpeningGateHold();
     thumbnailScheduler.setOpeningGateActive(false);
   });

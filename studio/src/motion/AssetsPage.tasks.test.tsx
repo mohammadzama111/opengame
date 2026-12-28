@@ -727,7 +727,7 @@ it.each(identityChanges)('discards submissions from the previous $key (late brid
   }
 });
 
-it('does not backfill the seventeenth pre-bridge submission when a reporting slot opens', async () => {
+it('admits the seventeenth pre-bridge submission only when a reporting slot opens', async () => {
   vi.stubGlobal('odJobsV1', undefined);
   const report = vi.fn().mockResolvedValue({ ok: true, data: null });
   try {
@@ -742,11 +742,13 @@ it('does not backfill the seventeenth pre-bridge submission when a reporting slo
     expect(report.mock.calls.map(([input]) => input.jobId)).toEqual(jobs.slice(0, 16).map(item => 'opengame/image/' + item.id));
     jobs[0] = job('1', 40, 'failed');
     await tick();
-    expect(report).toHaveBeenLastCalledWith({ jobId: 'opengame/image/1', state: 'FAILED', seq: 1 });
+    expect(report).toHaveBeenNthCalledWith(17, { jobId: 'opengame/image/1', state: 'FAILED', seq: 1 });
+    expect(report).toHaveBeenNthCalledWith(18, { jobId: 'opengame/image/17', state: 'RUNNING', seq: 0 });
     simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
     jobs[16] = job('17', 50, 'failed');
     await tick();
-    expect(report).toHaveBeenCalledTimes(17);
+    expect(report).toHaveBeenCalledTimes(19);
+    expect(report).toHaveBeenLastCalledWith({ jobId: 'opengame/image/17', state: 'FAILED', seq: 1 });
   } finally {
     vi.unstubAllGlobals();
   }
@@ -757,7 +759,9 @@ it.each([
   ['video', 'completed', 'library'],
   ['image', 'failed', 'library'],
   ['image', 'completed', 'guide'],
-] as const)('focuses a reported %s execution after %s from %s', async (modality, state, tab) => {
+  ['image', 'completed', 'library', 'editing'],
+  ['image', 'completed', 'guide', 'deleted'],
+] as const)('focuses a reported %s execution after %s from %s', async (modality, state, tab, scenario) => {
   const { sceneDestination } = await import('./creativeStudios');
   const { studioScenes } = await import('../../../shared/studio-catalog');
   const { WorkspaceChromeContext } = await import('./WorkspaceChromeContext');
@@ -799,10 +803,34 @@ it.each([
     expect(targets[0].textContent).toBe('');
     expect(report).toHaveBeenLastCalledWith({ jobId: targets[0].dataset.odJobId, state: state === 'failed' ? 'FAILED' : 'SUCCEEDED', seq: 1 });
     onSelectStudioTab.mockClear();
+    const input = document.createElement('textarea');
+    if (scenario === 'editing') {
+      container.appendChild(input);
+      input.focus();
+    }
+    const gateway = vi.mocked(gatewayRequest);
+    if (scenario === 'deleted') {
+      jobs = [];
+      await tick();
+      gateway.mockRejectedValueOnce({ status: 404 });
+    } else gateway.mockResolvedValue({ job: jobs[0] });
+    gateway.mockClear();
     await act(async () => targets[0].focus());
     expect(onSelectStudioTab).toHaveBeenCalledExactlyOnceWith('library', null, true);
     expect(page.getAttribute('data-studio-tab')).toBe('library');
     expect(composer.taskIds.direct).toBe('edit');
+    expect(gateway.mock.calls.filter(([route]) => route === 'phase1/call')).toHaveLength(1);
+    if (scenario === 'deleted') {
+      expect(page.querySelector('[aria-current="true"] > .om-creation-job')).toBeNull();
+      expect(page.querySelector('[data-od-job-id]')).toBeNull();
+      expect(document.body.textContent).toContain('Task status unavailable');
+      return;
+    }
+    if (scenario === 'editing') {
+      expect(document.activeElement).toBe(input);
+      await act(async () => input.blur());
+      input.remove();
+    }
     const card = page.querySelector('[aria-current="true"] > .om-creation-job')!;
     expect(card.getAttribute('data-state')).toBe(state);
     expect(card.getAttribute('data-modality')).toBe(modality);

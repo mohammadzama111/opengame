@@ -1,4 +1,4 @@
-import { DesktopPreviewFrame } from '../../components/DesktopPreviewFrame';
+import { usePreviewSandbox } from '../../components/DesktopPreviewFrame';
 import { preconnect } from 'react-dom';
 import { isolatedPreviewOrigin } from '../../player/lib/previewLease';
 import { getPrivateCacheEpoch } from '../swrCache';
@@ -309,9 +309,9 @@ function GameFeedWarmSlot({
     };
   }, [game.id, game.source, isLocalServiceGame, rawUrl, kind, publication, cacheVersion, privatePreviewEpoch, privatePreviewBlocked]);
 
-  const sandbox = game.external
+  const sandbox = usePreviewSandbox(resolvedUrl, game.external
     ? 'allow-scripts allow-same-origin allow-pointer-lock allow-popups'
-    : `allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals${isIsolatedGameFrame(resolvedUrl) ? ' allow-same-origin' : ''}`;
+    : `allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals${isIsolatedGameFrame(resolvedUrl) ? ' allow-same-origin' : ''}`);
   const attemptIdentity = `${game.id}\0${effectiveReloadEpoch}`;
   const frameIdentity = `${game.id}\0${effectiveReloadEpoch}\0${resolvedUrl}\0${sandbox}`;
   const hasSource = Boolean(resolvedUrl);
@@ -805,7 +805,7 @@ function GameFeedWarmSlot({
       aria-hidden={!isActive || undefined}
     >
       <div className="om-sa-iframe-stage" data-viewport={effectiveViewport}>
-        <DesktopPreviewFrame
+        <iframe
           ref={el => {
             iframeRef.current = el;
             if (isActive) activeIframeRef.current = el;

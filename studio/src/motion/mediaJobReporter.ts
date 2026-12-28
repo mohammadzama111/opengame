@@ -3,11 +3,11 @@ import type { GenerationJob } from '../../../shared/gateway';
 import { PRODUCT_ID } from '../../../shared/product-identity';
 import { publicToolName } from '../../../shared/public-names.mjs';
 import { readPublicBase } from '../../../shared/public-base';
-import { desktopJobsBridge, subscribeDesktopJobs, type Report, type State } from '../utils/desktopJobs';
+import { desktopJobsBridge, mayReceiveDesktopJobs, subscribeDesktopJobs, subscribeDesktopReady, type Report, type State } from '../utils/desktopJobs';
 import { WORKSPACE_LOCATION_CHANGED } from '../utils/workspaceHistory';
 import { hasSavedGeneration } from './assetTasks';
 import { gatewayRequest } from './gatewayClient';
-import { getPrivateCacheEpoch } from './swrCache';
+import { getPrivateCacheEpoch, getPrivateStorageEpoch, isCurrentPrivateStorageEpoch } from './swrCache';
 import { readWorkspacePage } from './workspacePageRouting';
 
 type Job = GenerationJob & { progress?: number };
@@ -30,10 +30,13 @@ const heartbeat = 30_000;
 const retryDelay = 1100;
 const maxFailures = 3;
 const maxActiveJobs = 16;
+const maxRetained = 512;
 type Target = Pick<Submission, 'id' | 'jobId'>;
 type PageUpdates = {
   targets: (values: Target[]) => void;
   snapshot: (job: Job) => void;
+  unavailable: () => void;
+  removed: (id: string) => void;
 };
 
 function currentScene() {
@@ -78,16 +81,31 @@ function submission(job: Job): Submission | undefined {
   return { id: job.id, jobId, updatedAt: job.updatedAt, initial: sample(job)! };
 }
 
-export function queuePendingMediaJob(pending: Map<string, Submission>, job: GenerationJob) {
+export function queuePendingMediaJob(pending: Map<string, Submission>, job: GenerationJob, overflow?: Map<string, Submission>) {
   const value = submission(job);
-  if (value && pending.size < maxActiveJobs && !pending.has(job.id)) pending.set(job.id, value);
+  if (!value || pending.has(job.id) || overflow?.has(job.id)) return;
+  if (pending.size < maxActiveJobs) pending.set(job.id, value);
+  else if (overflow && pending.size + overflow.size < maxRetained) overflow.set(job.id, value);
 }
 
 function terminal(value: Sample) {
   return value.state !== 'QUEUED' && value.state !== 'RUNNING';
 }
 
+async function readStatus(jobId: string, signal: AbortSignal) {
+  const { job } = await gatewayRequest<{ job: Job }>('phase1/call', 'POST', {
+    name: publicToolName('motion_assets_use'), arguments: { action: 'status', jobId }, channel: 'gui',
+  }, { suppressAuthRecovery: true, signal, timeoutMs: 20_000 });
+  return job;
+}
+
 function createReporter(scene: string, epoch: number) {
+  const storageEpoch = getPrivateStorageEpoch();
+  let registration = desktopJobsBridge();
+  const waiting = new Map<string, Entry>();
+  const expirations: number[] = [];
+  let promotion: ReturnType<typeof setTimeout> | undefined;
+  let warned = false;
   const jobs = new Map<string, Entry>();
   const targets = new Map<string, Target>();
   const calls: number[] = [];
@@ -100,7 +118,43 @@ function createReporter(scene: string, epoch: number) {
   let revision = 0;
 
   function current() {
-    return epoch === getPrivateCacheEpoch() && scene === currentScene();
+    return epoch === getPrivateCacheEpoch() && isCurrentPrivateStorageEpoch(storageEpoch) && scene === currentScene();
+  }
+
+  function promote() {
+    clearTimeout(promotion);
+    if (!waiting.size || !current() || !desktopJobsBridge()) return;
+    const now = performance.now();
+    while (expirations.length && expirations[0] <= now) expirations.shift();
+    for (const [id, entry] of waiting) {
+      if (jobs.size + expirations.length >= maxActiveJobs) {
+        if (expirations.length) promotion = setTimeout(promote, Math.ceil(expirations[0] - now));
+        break;
+      }
+      if (finished.size + jobs.size >= maxRetained) {
+        if (!warned) page?.unavailable();
+        warned = true;
+        break;
+      }
+      waiting.delete(id);
+      jobs.set(id, entry);
+      flush(entry);
+    }
+  }
+
+  function retire(id: string, reason: 'complete' | 'rejected' | 'missing') {
+    const entry = jobs.get(id);
+    clearTimeout(entry?.timer);
+    if (reason === 'missing') {
+      // A 404 is not a terminal report. Allow the last native sample to expire before reusing its slot.
+      if (entry?.last || entry?.phase === 'sending') expirations.push(performance.now() + 90_000);
+      page?.removed(id);
+    }
+    jobs.delete(id);
+    finished.add(id);
+    if (reason !== 'complete' && targets.delete(id)) page?.targets([...targets.values()]);
+    promote();
+    schedule();
   }
 
   function schedule() {
@@ -135,9 +189,8 @@ function createReporter(scene: string, epoch: number) {
     }
     if (jobs.get(entry.id) !== entry || !current()) return;
     if (result === 'rejected' || (result === 'accepted' && terminal(value))) {
-      jobs.delete(entry.id);
-      finished.add(entry.id);
-      if (result === 'rejected' && targets.delete(entry.id)) page?.targets([...targets.values()]);
+      retire(entry.id, result === 'rejected' ? 'rejected' : 'complete');
+      return;
     } else if (result === 'retry') {
       // The native rate window starts after dispatch. Wakeups must respect the full delay.
       entry.notBefore = performance.now() + retryDelay;
@@ -153,7 +206,7 @@ function createReporter(scene: string, epoch: number) {
   }
 
   function flush(entry: Entry) {
-    if (entry.phase !== 'idle' || entry.timer !== undefined || !navigator.onLine || !current()) return;
+    if (jobs.get(entry.id) !== entry || entry.phase !== 'idle' || entry.timer !== undefined || !navigator.onLine || !current()) return;
     // The desktop requires an acknowledged active sample and silently expires it after 90 seconds.
     const value = !entry.last && terminal(entry.latest) ? entry.initial : entry.latest;
     const now = performance.now();
@@ -174,7 +227,7 @@ function createReporter(scene: string, epoch: number) {
   }
 
   function observe(job: Job, request: number) {
-    const entry = jobs.get(job.id);
+    const entry = jobs.get(job.id) ?? waiting.get(job.id);
     if (!entry || !navigator.onLine || job.updatedAt < entry.updatedAt
       || (job.updatedAt === entry.updatedAt && request < entry.revision)) return;
     if (job.modality !== entry.jobId.split('/')[1]) return;
@@ -201,16 +254,16 @@ function createReporter(scene: string, epoch: number) {
       if (reason === 'missing' && Date.now() - entry.checkedAt < heartbeat) return;
       entry.checkedAt = Date.now();
       try {
-        const { job } = await gatewayRequest<{ job: Job }>('phase1/call', 'POST', {
-          name: publicToolName('motion_assets_use'), arguments: { action: 'status', jobId }, channel: 'gui',
-        }, { suppressAuthRecovery: true, signal, timeoutMs: 20_000 });
+        const job = await readStatus(jobId, signal);
         if (signal.aborted || job.id !== jobId || jobs.get(jobId) !== entry || !current()) return;
         // Retry once after a recovery read. A failed attempt returns to paused.
         if (paused) entry.phase = 'idle';
         if (observe(job, request) && terminal(entry.latest)) page?.snapshot(job);
       } catch (error) {
         const status = (error as { status?: number } | null)?.status;
-        if (!signal.aborted && (status === 401 || status === 403)) reset();
+        if (signal.aborted || !current() || jobs.get(jobId) !== entry) return;
+        if (status === 401 || status === 403) reset();
+        if (status === 404 && request >= entry.revision) retire(jobId, 'missing');
       }
     }));
     if (!signal.aborted) refreshing = false;
@@ -227,6 +280,10 @@ function createReporter(scene: string, epoch: number) {
   function reset() {
     invalidate();
     for (const entry of jobs.values()) clearTimeout(entry.timer);
+    clearTimeout(promotion);
+    expirations.length = 0;
+    waiting.clear();
+    warned = false;
     jobs.clear();
     finished.clear();
     targets.clear();
@@ -249,7 +306,17 @@ function createReporter(scene: string, epoch: number) {
 
   function ready() {
     schedule();
-    if (!desktopJobsBridge()) return;
+    const host = desktopJobsBridge();
+    if (!host || !current()) return;
+    if (registration !== host) {
+      registration = host;
+      expirations.length = 0;
+      for (const id of finished) targets.delete(id);
+      finished.clear();
+      warned = false;
+      page?.targets([...targets.values()]);
+    }
+    promote();
     for (const entry of jobs.values()) flush(entry);
     if ([...jobs.values()].some(entry => entry.phase === 'paused')) recover('paused');
   }
@@ -267,14 +334,19 @@ function createReporter(scene: string, epoch: number) {
 
   function track(value: Submission, latest?: Job) {
     const { id } = value;
-    if (!current() || finished.has(id) || jobs.has(id) || jobs.size >= maxActiveJobs || finished.size + jobs.size >= 512) return;
+    if (!current() || finished.has(id) || jobs.has(id) || waiting.has(id)) return;
+    if (waiting.size >= maxRetained) {
+      if (!warned) page?.unavailable();
+      warned = true;
+      return;
+    }
     const entry: Entry = {
       ...value, latest: value.initial, checkedAt: Date.now(), revision: ++revision,
       seq: 0, failures: 0, phase: 'idle', sentAt: -Infinity, notBefore: 0,
     };
-    jobs.set(id, entry);
+    waiting.set(id, entry);
     if (latest?.id === id) observe(latest, entry.revision);
-    flush(entry);
+    promote();
   }
 
   window.addEventListener('focus', focus);
@@ -286,6 +358,26 @@ function createReporter(scene: string, epoch: number) {
 
   return {
     reset, ready, track,
+    async resolveTarget(id: string, signal: AbortSignal) {
+      const target = targets.get(id);
+      const valid = () => !signal.aborted && current() && desktopJobsBridge() && target && targets.get(id) === target;
+      if (!valid()) return false;
+      try {
+        const job = await readStatus(id, signal);
+        if (!valid()) return false;
+        if (job?.id === id && job.modality === target?.jobId.split('/')[1] && !job.library?.conversationId) {
+          page?.snapshot(job);
+          return true;
+        }
+      } catch (error) {
+        if (!valid()) return false;
+        const status = (error as { status?: number } | null)?.status;
+        if (status === 401 || status === 403) reset();
+        else if (status === 404) retire(id, 'missing');
+      }
+      page?.unavailable();
+      return false;
+    },
     bind(updates: PageUpdates) {
       page = updates;
       if (targets.size) page.targets([...targets.values()]);
@@ -347,13 +439,15 @@ export function acquireMediaJobReporter() {
 }
 
 function pageSession(scene: string, epoch: number, knownJobs: RefObject<GenerationJob[]>, updates?: PageUpdates) {
+  const storageEpoch = getPrivateStorageEpoch();
   const pending = new Map<string, Submission>();
+  const overflow = new Map<string, Submission>();
   const navigation = (window as Window & { navigation?: EventTarget }).navigation;
   let lease: ReturnType<typeof acquireMediaJobReporter>;
   let active = false;
   let unsubscribe: (() => void) | undefined;
   let unbind: (() => void) | undefined;
-  const current = () => active && epoch === getPrivateCacheEpoch() && scene === currentScene();
+  const current = () => active && epoch === getPrivateCacheEpoch() && isCurrentPrivateStorageEpoch(storageEpoch) && scene === currentScene();
   const latest = (id: string) => knownJobs.current.find(job => job.id === id);
 
   function register() {
@@ -361,14 +455,21 @@ function pageSession(scene: string, epoch: number, knownJobs: RefObject<Generati
     if (lease) return lease.reporter.ready();
     lease = acquireMediaJobReporter();
     if (!lease) return;
+    window.addEventListener(WORKSPACE_LOCATION_CHANGED, checkRoute);
+    navigation?.addEventListener('currententrychange', checkRoute);
+    window.addEventListener('popstate', checkRoute);
+    window.addEventListener('hashchange', checkRoute);
+    navigator.serviceWorker?.addEventListener('controllerchange', checkRoute);
     if (updates) unbind = lease.reporter.bind(updates);
-    for (const value of pending.values()) lease.reporter.track(value, latest(value.id));
+    for (const value of [...pending.values(), ...overflow.values()]) lease.reporter.track(value, latest(value.id));
     pending.clear();
+    overflow.clear();
   }
 
   function leave() {
     active = false;
     pending.clear();
+    overflow.clear();
     unbind?.();
     unbind = undefined;
     lease?.release();
@@ -388,31 +489,30 @@ function pageSession(scene: string, epoch: number, knownJobs: RefObject<Generati
   return {
     attach() {
       active = true;
-      unsubscribe = subscribeDesktopJobs(window, 'ready', register);
-      window.addEventListener(WORKSPACE_LOCATION_CHANGED, checkRoute);
-      navigation?.addEventListener('currententrychange', checkRoute);
-      window.addEventListener('popstate', checkRoute);
-      window.addEventListener('hashchange', checkRoute);
-      navigator.serviceWorker?.addEventListener('controllerchange', checkRoute);
+      unsubscribe = subscribeDesktopReady(register);
       register();
       return leave;
     },
     get connected() { return Boolean(lease && current() && desktopJobsBridge()); },
     beginPoll() { return lease?.reporter.beginPoll(); },
+    resolveTarget(id: string, signal: AbortSignal) {
+      return lease?.reporter.resolveTarget(id, signal);
+    },
     reset() {
       pending.clear();
+      overflow.clear();
       lease?.reporter.reset();
     },
     created(job: Job) {
       if (!current()) return;
       if (lease) lease.reporter.created(job, latest(job.id));
-      else queuePendingMediaJob(pending, job);
+      else queuePendingMediaJob(pending, job, overflow);
     },
   };
 }
 
 export function useMediaJobReporter(active: boolean, knownJobs: RefObject<GenerationJob[]>, updates?: PageUpdates) {
-  const scene = active && globalThis.location ? currentScene() : undefined;
+  const scene = active && globalThis.location && mayReceiveDesktopJobs() ? currentScene() : undefined;
   const epoch = getPrivateCacheEpoch();
   const session = useMemo(() => scene ? pageSession(scene, epoch, knownJobs, updates) : undefined, [scene, epoch, knownJobs, updates]);
   useLayoutEffect(() => session?.attach(), [session]);

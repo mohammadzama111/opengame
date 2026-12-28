@@ -7,6 +7,8 @@ import { expect, it, vi } from 'vitest';
 import type { GenerationJob } from '../../../shared/gateway';
 import { renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
 import { useMediaJobReporter } from './mediaJobReporter';
+import { DesktopPreviewFrame } from '../components/DesktopPreviewFrame';
+import { installPublicBaseRouting } from '../utils/publicBase';
 import { WORKSPACE_LOCATION_CHANGED, writeWorkspaceHistory } from '../utils/workspaceHistory';
 import { AssetsPage } from './AssetsPage';
 import { assetRequest } from './assetClient';
@@ -19,14 +21,23 @@ vi.mock('./assetClient', () => ({ assetRequest: vi.fn(), uploadLibraryAsset: vi.
 vi.mock('./gatewayClient', () => ({ gatewayRequest: vi.fn(), peekCachedGateway: vi.fn(), loadGateway: vi.fn(async () => ({ models: [], status: { providers: [], routes: {} } })) }));
 vi.mock('../i18n/I18n', () => ({ useI18n: () => ({ t: (text: string) => text, formatDate: () => 'Today' }) }));
 
-it.each(['/create/text-to-image', '/design/image-edit'].flatMap(path =>
-  ['recover', 'pending', 'tracking', 'outside', 'late submission'].map(scenario => ({ path, scenario })),
-))('handles $scenario across the library transition from $path', async ({ path, scenario }) => {
+it.each(['', '/studio'].flatMap(prefix => ['/create/text-to-image', '/design/image-edit'].flatMap(path =>
+  ['recover', 'pending', 'tracking', 'outside', 'late submission'].map(scenario => ({ prefix, path, scenario })),
+)))('handles $scenario across the library transition from $prefix $path', async ({ prefix, path, scenario }) => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   const original = location.href;
   const originalState = history.state;
-  history.replaceState(null, '', path);
+  const { happyDOM } = window as unknown as import('happy-dom').Window;
+  if (prefix) {
+    happyDOM.setURL('https://open-design.ai/');
+    document.head.insertAdjacentHTML('beforeend', renderPublicBaseMeta({
+      origin: location.origin, pagePrefix: prefix, apiPrefix: '/studio/_api/site', authPrefix: '/studio/_api/game', assetPrefix: prefix,
+    }));
+    resetPublicBaseCache();
+  }
+  const uninstall = installPublicBaseRouting();
+  history.replaceState(null, '', prefix + path);
   const container = document.body.appendChild(document.createElement('div'));
   const root = createRoot(container);
   const queued = { id: 'edit', state: 'queued', modality: 'image', updatedAt: 1, createdAt: 1, prompt: 'A tree', assets: [] };
@@ -40,12 +51,13 @@ it.each(['/create/text-to-image', '/design/image-edit'].flatMap(path =>
   const generated = Promise.withResolvers<void>();
   vi.stubGlobal('odJobsV1', scenario === 'pending' ? undefined : { report: oldReport });
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')));
+  let listed = false;
   vi.mocked(assetRequest).mockImplementation(async args => {
     if (args.action === 'generate') {
       if (scenario === 'late submission') await generated.promise;
       return { job: { ...queued, model, parameters: {} } };
     }
-    if (args.action === 'jobs') return { jobs: [] };
+    if (args.action === 'jobs') return { jobs: listed ? [saved] : [] };
     if (args.action === 'list') return { assets: [], total: 0, nextOffset: null };
     throw Error(String(args.action));
   });
@@ -70,7 +82,7 @@ it.each(['/create/text-to-image', '/design/image-edit'].flatMap(path =>
     expect(submit.disabled).toBe(false);
     await act(async () => submit.click());
     if (scenario !== 'late submission') {
-      expect(location.pathname + location.search).toBe(path.replace('/design/', '/create/') + '?tab=library');
+      expect(location.pathname + location.search).toBe(prefix + path.replace('/design/', '/create/') + '?tab=library');
     }
     if (scenario !== 'recover') {
       history.replaceState(null, '', scenario === 'outside' ? '/assets' : '/create/relight');
@@ -95,10 +107,16 @@ it.each(['/create/text-to-image', '/design/image-edit'].flatMap(path =>
     simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
     simulateBrowserEvent(window, new Event('od-jobs-v1-ready'));
     await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    const lists = () => vi.mocked(assetRequest).mock.calls.filter(([args]) => args.action === 'list').length;
+    const before = lists();
     expect(report).toHaveBeenCalledExactlyOnceWith({ jobId: 'opengame/image/edit', state: 'QUEUED', seq: 1 });
     simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(report).toHaveBeenCalledTimes(2);
+    listed = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(lists()).toBe(before + 1);
     expect(report).toHaveBeenLastCalledWith({ jobId: 'opengame/image/edit', state: 'SUCCEEDED', seq: 2 });
     expect(vi.mocked(assetRequest).mock.calls.filter(([args]) => args.action === 'generate')).toHaveLength(1);
     expect(vi.mocked(gatewayRequest).mock.calls.filter(([route]) => route === 'phase1/call').map(([, , body]) => body))
@@ -106,6 +124,10 @@ it.each(['/create/text-to-image', '/design/image-edit'].flatMap(path =>
   } finally {
     await act(async () => root.unmount());
     container.remove();
+    uninstall();
+    happyDOM.setURL(original);
+    document.querySelector('meta[name="od-public-base"]')?.remove();
+    resetPublicBaseCache();
     history.replaceState(originalState, '', original);
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -203,3 +225,40 @@ it.each([
     vi.useRealTimers();
   }
 });
+
+it.each([['Chrome/130 Safari/537.36', 0], ['Firefox/128', 0], ['unspecified', 1], ['Chrome/130 Electron/46.0', 1]] as const)(
+  'adds only the shared readiness listener before admission in %s', async (ua, expected) => {
+    const before = location.href;
+    history.replaceState(null, '', '/create/text-to-image');
+    const root = createRoot(document.createElement('div'));
+    const nav = new EventTarget();
+    vi.stubGlobal('navigation', nav);
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua);
+    const listen = vi.spyOn(window, 'addEventListener');
+    const navigation = vi.spyOn(nav, 'addEventListener');
+    function Page() {
+      useMediaJobReporter(true, useRef<GenerationJob[]>([]));
+      return <>{[1, 2, 3].map(index => <DesktopPreviewFrame key={index} title="Preview" sandbox="allow-scripts" />)}</>;
+    }
+    try {
+      await act(async () => root.render(<Page />));
+      const names = listen.mock.calls.map(([event]) => event);
+      expect(names.filter(event => event === 'od-jobs-v1-ready')).toHaveLength(expected);
+      for (const name of [WORKSPACE_LOCATION_CHANGED, 'od-jobs-v1-reconcile', 'popstate', 'hashchange', 'online', 'offline', 'pageshow', 'focus']) {
+        expect(names).not.toContain(name);
+      }
+      expect(navigation).not.toHaveBeenCalled();
+      if (expected) {
+        vi.stubGlobal('odJobsV1', { report: vi.fn() });
+        await act(async () => { simulateBrowserEvent(window, new Event('od-jobs-v1-ready')); });
+        expect(navigation).toHaveBeenCalledTimes(1);
+        expect(listen.mock.calls.filter(([event]) => event === 'od-jobs-v1-reconcile')).toHaveLength(1);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      history.replaceState(null, '', before);
+    }
+  },
+);

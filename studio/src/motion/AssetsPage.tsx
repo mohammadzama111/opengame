@@ -350,7 +350,15 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     });
     return () => { selectionRequest.current++; };
   }, [active, routeId, routeVersion, onAssetRoute, onError, clearPreview, selectVersion, missingVersion]);
-  const { mediaReporter, returnedJob, returnedCard, targets, dismissReturn } = useDesktopJobReturn(active && !hostedGuest, knownJobs, setJobs, !selected && mode === 'direct' ? taskIds.direct : undefined);
+  const applyJobs = useCallback((next: GenerationJob[], refreshOutputs = true) => {
+    const outputs = (items: GenerationJob[]) => JSON.stringify(items.flatMap(job => job.libraryAssets ?? []));
+    if (refreshOutputs && outputs(next) !== outputs(knownJobs.current)) refresh();
+    knownJobs.current = next;
+    setJobs(next);
+  }, [refresh]);
+  const { mediaReporter, returnedJob, returnedCard, targets, dismissReturn } = useDesktopJobReturn(
+    active && !hostedGuest, knownJobs, applyJobs, !selected && mode === 'direct' ? taskIds.direct : undefined, onInfo,
+  );
   const knownConversations = useRef<AssetChatSummary[]>(initialHistory?.conversations ?? []);
   knownConversations.current = conversations;
   useEffect(() => subscribePrivateCacheInvalidation(() => {
@@ -409,24 +417,16 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
           reportPoll(next.filter(job => fresh.has(job)));
         }
         if (JSON.stringify(next) !== JSON.stringify(knownJobs.current)) {
-          const outputsChanged = JSON.stringify(next.flatMap(job => job.libraryAssets ?? [])) !== JSON.stringify(knownJobs.current.flatMap(job => job.libraryAssets ?? []));
           if (wasHydrated) {
             const failures = newExternalBalanceFailures(knownJobs.current, jobResult.value.jobs);
             if (failures.length) setSessionJobIds(prev => [...new Set([...prev, ...failures])]);
           }
-          knownJobs.current = next; setJobs(next);
-          // Skip refreshing on the first clean cold jobs hydration because useAssetBrowser already fetches the list on mount;
-          // still refresh when the list came from client cache, an earlier jobs poll failed, or a completion is strictly newer than the loaded list.
-          const currentData = browserDataRef.current;
-          const shouldRefreshOnHydration = Boolean(
-            currentData && (
-              ((currentData.fromCache || hadPriorFailure) && hasUnseenJobOutput(next, kindRef.current, currentData))
-              || hasUnseenJobOutput(next, kindRef.current, currentData, { onlyNewerThanLoaded: true })
-            ),
-          );
-          if (outputsChanged && (wasHydrated || shouldRefreshOnHydration)) {
-            refresh();
-          }
+          const data = browserDataRef.current;
+          // A clean cold mount already fetches the list unless hydration discovers newer output.
+          applyJobs(next, wasHydrated || Boolean(data && (
+            ((data.fromCache || hadPriorFailure) && hasUnseenJobOutput(next, kindRef.current, data))
+            || hasUnseenJobOutput(next, kindRef.current, data, { onlyNewerThanLoaded: true })
+          )));
         }
         if (!cloudWeb) saveCachedAssetHistory({
           jobs: next,

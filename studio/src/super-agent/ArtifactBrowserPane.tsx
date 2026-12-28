@@ -1,4 +1,4 @@
-import { DesktopPreviewFrame } from '../components/DesktopPreviewFrame';
+import { usePreviewSandbox } from '../components/DesktopPreviewFrame';
 import { sameBrowserUrl } from './browserUrlComparison';
 import { StaticDesignTemplatePreviewFrame } from './StaticDesignTemplatePreviewFrame';
 import { SessionActions } from '../contexts/SessionActions';
@@ -436,7 +436,7 @@ function ProjectPreviewCodeView({
   title,
   previewUrl,
   srcDoc,
-  sandbox,
+  sandbox: requestedSandbox,
   allow,
   mode,
   viewport,
@@ -495,7 +495,8 @@ function ProjectPreviewCodeView({
   overlay?: ReactNode;
 }) {
   const { t } = useI18n();
-  const frameIdentity = `${frameKey}\0${previewUrl}\0${srcDoc ?? ''}`;
+  const sandbox = usePreviewSandbox(srcDoc != null ? null : previewUrl, requestedSandbox);
+  const frameIdentity = `${frameKey}\0${previewUrl}\0${srcDoc ?? ''}\0${sandbox}`;
   const [loadedFrameIdentity, setLoadedFrameIdentity] = useState<string | null>(null);
   const [revealedFrameIdentity, setRevealedFrameIdentity] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -504,8 +505,7 @@ function ProjectPreviewCodeView({
   onRevealTimeoutRef.current = onRevealTimeout;
   const onBackgroundLoadingChangeRef = useRef(onBackgroundLoadingChange);
   onBackgroundLoadingChangeRef.current = onBackgroundLoadingChange;
-  const onFrameReadyRef = useRef(onFrameReady);
-  onFrameReadyRef.current = onFrameReady;
+  const onFrameReadyRef = useRef(onFrameReady); onFrameReadyRef.current = onFrameReady;
   const onFrameFailedRef = useRef(onFrameFailed);
   onFrameFailedRef.current = onFrameFailed;
   const reportedFrameOutcomeRef = useRef<string | null>(null);
@@ -839,7 +839,7 @@ function ProjectPreviewCodeView({
       : { width: preset.width, height: preset.height, maxWidth: '100%', maxHeight: '100%' }
     : undefined;
   const iframeElement = (
-    <DesktopPreviewFrame
+    <iframe
       ref={effectiveIframeRef}
       key={iframeKey}
       title={title}

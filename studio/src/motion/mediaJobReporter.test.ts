@@ -3,6 +3,9 @@
 import { simulateBrowserEvent } from '../utils/motionLaneTestUtils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GenerationJob } from '../../../shared/gateway';
+import { safeLocalStorage } from '../utils/safeStorage';
+import { PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
+import { setPrivateSwrIdentity } from './swrCache';
 import { gatewayRequest } from './gatewayClient';
 import { acquireMediaJobReporter, queuePendingMediaJob } from './mediaJobReporter';
 
@@ -552,4 +555,90 @@ it('defers new submissions when fast completions fill the rolling call limit', a
   expect(report).toHaveBeenCalledTimes(76);
   await vi.advanceTimersByTimeAsync(500);
   expect(report).toHaveBeenCalledTimes(80);
+});
+
+it('stops before the storage event when another tab switches workspace', async () => {
+  lease.release();
+  setPrivateSwrIdentity({ userId: 'first', workspaceId: 'one' });
+  lease = acquireMediaJobReporter()!;
+  try {
+    lease.reporter.created(job());
+    await vi.advanceTimersByTimeAsync(500);
+    report.mockClear();
+    read.mockResolvedValue({ job: saved });
+    safeLocalStorage()!.setItem(PRIVATE_SCOPE_STORAGE_KEY, 'second:two');
+    simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(report).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    setPrivateSwrIdentity(null);
+  }
+});
+
+it('retires a missing job, stops its heartbeat and admits a waiting direct submission', async () => {
+  const r = lease.reporter;
+  const targets = vi.fn();
+  const unbind = r.bind({ targets, snapshot: vi.fn(), removed: vi.fn(), unavailable: vi.fn() });
+  for (let i = 0; i < 17; i++) r.created(job({ id: String(i) }));
+  expect(report).toHaveBeenCalledTimes(16);
+  await vi.advanceTimersByTimeAsync(500);
+  read.mockRejectedValueOnce({ status: 404 });
+  simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
+  await vi.advanceTimersByTimeAsync(89_999);
+  expect(report).toHaveBeenCalledTimes(16);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(report).toHaveBeenCalledTimes(17);
+  expect(report.mock.lastCall?.[0].jobId).toBe('opengame/image/16');
+  expect(targets.mock.lastCall?.[0].map((target: { id: string }) => target.id)).not.toContain('0');
+  read.mockClear();
+  hide();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(read).toHaveBeenCalledTimes(16);
+  expect(read.mock.calls.some(([, , body]) => (body as { arguments: { jobId: string } }).arguments.jobId === '0')).toBe(false);
+  unbind();
+});
+
+it('honors the document ID limit, warns once and resumes the queue only on a new registration', async () => {
+  const r = lease.reporter;
+  const unavailable = vi.fn();
+  const targets = vi.fn();
+  const unbind = r.bind({ targets, snapshot: vi.fn(), removed: vi.fn(), unavailable });
+  for (let n = 0; n < 512; n++) {
+    const id = String(n);
+    r.created(job({ id }));
+    await vi.advanceTimersByTimeAsync(500);
+    r.beginPoll()!([{ ...saved, id }]);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(report).toHaveBeenCalledTimes(1024);
+  r.created(job({ id: 'next' }));
+  r.ready();
+  expect(unavailable).toHaveBeenCalledTimes(1);
+  expect(report).toHaveBeenCalledTimes(1024);
+  vi.stubGlobal('odJobsV1', { report });
+  r.ready();
+  expect(targets.mock.lastCall?.[0]).toEqual([{ id: 'next', jobId: 'opengame/image/next' }]);
+  expect(report).toHaveBeenCalledTimes(1025);
+  unbind();
+});
+
+it('checks the stored identity again after a reconcile read completes', async () => {
+  lease.release();
+  setPrivateSwrIdentity({ userId: 'first', workspaceId: 'one' });
+  lease = acquireMediaJobReporter()!;
+  try {
+    const pending = Promise.withResolvers<{ job: GenerationJob }>();
+    read.mockReturnValueOnce(pending.promise);
+    lease.reporter.created(job());
+    await vi.advanceTimersByTimeAsync(500);
+    simulateBrowserEvent(window, new Event('od-jobs-v1-reconcile'));
+    expect(read).toHaveBeenCalledTimes(1);
+    safeLocalStorage()!.removeItem(PRIVATE_SCOPE_STORAGE_KEY);
+    pending.resolve({ job: saved });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(report).toHaveBeenCalledTimes(1);
+  } finally {
+    setPrivateSwrIdentity(null);
+  }
 });

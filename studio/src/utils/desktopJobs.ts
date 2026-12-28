@@ -21,8 +21,32 @@ export function previewSandbox(url: string | null | undefined, permissions: stri
   return permissions.split(' ').filter(token => token !== 'allow-same-origin').join(' ');
 }
 
+export function mayReceiveDesktopJobs() {
+  if (typeof window === 'undefined' || window.top !== window) return false;
+  const ua = navigator.userAgent;
+  return Boolean(desktopJobsBridge()) || /Electron\//i.test(ua) || !/(?:Chrome|Firefox|Safari|Edg|CriOS|FxiOS)\//i.test(ua);
+}
+
 export function subscribeDesktopJobs(source: EventTarget, signal: 'ready' | 'reconcile', listener: () => void) {
   const event = signal === 'ready' ? 'od-jobs-v1-ready' : 'od-jobs-v1-reconcile';
   source.addEventListener(event, listener);
   return () => source.removeEventListener(event, listener);
+}
+
+let unsubscribeReady: (() => void) | undefined;
+const subscribers = new Set<() => void>();
+function notifyReady() {
+  for (const notify of subscribers) notify();
+}
+
+export function subscribeDesktopReady(listener: () => void) {
+  if (!mayReceiveDesktopJobs()) return () => {};
+  unsubscribeReady ??= subscribeDesktopJobs(window, 'ready', notifyReady);
+  subscribers.add(listener);
+  return () => {
+    if (subscribers.delete(listener) && !subscribers.size) {
+      unsubscribeReady?.();
+      unsubscribeReady = undefined;
+    }
+  };
 }
