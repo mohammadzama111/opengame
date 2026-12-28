@@ -6,7 +6,7 @@ import { I18nProvider } from '../i18n/I18n';
 import { V2RouteContext } from '../router/V2RouteContext';
 import { buildBrowserTrackingRuntimeConfig } from '../../../shared/tracking-runtime-config';
 import { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } from './trackingV2';
-import { exceedsResolutionCap, imageResolutionCap } from './imageResolution';
+import { exceedsResolutionCap, imageResolutionCap } from '../../../shared/image-resolution-cap';
 import { isInsufficientBalanceError, type CloudAccountSummary } from './AccountSettings';
 import { AssetGenerationCard } from './AssetCreationVisuals';
 import { BLACK_FRIDAY_ENDS_AT, BLACK_FRIDAY_STARTS_AT } from './campaignAttribution';

@@ -1,6 +1,5 @@
 import { hasOneTapGuestEvidence, pauseAutomaticOneTap, probeBrowserSession, publishOneTapAccount } from './oneTapAccountCheck';
 import { type ResolutionTier } from '../../../shared/image-resolution-cap';
-export { parseResolutionScore, imageResolutionCap, exceedsResolutionCap } from '../../../shared/image-resolution-cap';
 import { normalizeAccountSummary, privateAccountIdentity } from './normalizeAccountSummary';
 import { takeBillingAccountRefresh } from './billingReturn';
 import { deferLogoutNavigation, motionLaneEnabled, redirectAfterLogout } from '../utils/motionLane';

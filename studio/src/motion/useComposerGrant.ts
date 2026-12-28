@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { hasFreeWalletMediaAccess, type Model } from '../../../shared/gateway';
+import type { Model } from '../../../shared/gateway';
 import type { AssetDraft } from './AssetComposer';
 import type { useCreationModels } from './useCreationModels';
 import type { useAccountSummary } from './AccountSettings';
@@ -14,24 +14,6 @@ import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './tracki
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import type { V2Page, V2PageScene, V2Studio, V2WorkType } from '../../../tracking/v2/enums.ts';
 import { signupUsageState, signupGrantImageModel, signupGrantSupportsImage, signupImageParameterAllowed, SIGNUP_GRANT_LOW_BALANCE_USD } from '../../../shared/signup-grant';
-
-type FreeWalletGateway = Parameters<typeof hasFreeWalletMediaAccess>[0];
-type FreeWalletAccount = { plan?: string; hasWalletBalance?: boolean } | null | undefined;
-
-export function isNb3FreeView(input: {
-  cloudWeb: boolean;
-  hubId: string | undefined;
-  signedIn: boolean;
-  gateway: FreeWalletGateway;
-  account: FreeWalletAccount;
-}): boolean {
-  const freeWalletUnlocked = Boolean(
-    input.signedIn && (hasFreeWalletMediaAccess(input.gateway) || (input.account?.plan === 'free' && input.account?.hasWalletBalance === true)),
-  );
-  return Boolean(input.cloudWeb && input.hubId === 'nano-banana-3' && !freeWalletUnlocked && (
-    !input.signedIn || input.account?.plan === 'free' || input.account?.plan === 'go' || input.gateway?.mediaEntitlement === 'not-included'
-  ));
-}
 
 export function applySubmittedDraft(
   current: AssetDraft,
