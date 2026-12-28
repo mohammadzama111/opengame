@@ -1,6 +1,6 @@
 import sample from './drama-ad-example.json' with { type: 'json' };
 import {
-  dramaSpeakerName, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan,
+  dramaSpeakerName, isDramaEnsembleCue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript, type DramaScriptPlan,
 } from './drama-ad-timeline.ts';
 
 // commerce-dialogue v1, director.py example(). A second cue continues the same
@@ -141,13 +141,14 @@ export function templateTimeline(script: string, adaptationNote?: string): Drama
     }
     return { durationSec, lines };
   });
-  const roles = Array.from(new Set(rows.filter(row => !row.offscreen).map(row => row.speaker)));
+  const roles = Array.from(new Set(rows.filter(row => !row.offscreen && !isDramaEnsembleCue(row.speaker)).map(row => row.speaker)));
   return { timingMode: 'smart', canUseOriginal: false, roles, turns: rows.length, warnings: [], shots };
 }
 
 type CommerceSchedule = {
   templateId: 'commerce-dialogue/yam-v1' | 'commerce-dialogue' | 'commerce-dialogue/locked';
   timeline: DramaScriptPlan;
+  maxClipSec?: number;
 };
 
 /** Pick the same cue sheet for the estimate, model checks and the paid run. */
@@ -156,14 +157,23 @@ export function commerceSchedule(
   maxShots?: number,
   timingMode?: 'smart' | 'original',
   adaptationNote?: string,
+  maxClipSec?: number,
 ): CommerceSchedule | undefined {
+  const clipCap = typeof maxClipSec === 'number' && Number.isFinite(maxClipSec) && maxClipSec >= 4 && maxClipSec < 10
+    ? Math.floor(maxClipSec)
+    : undefined;
+  const isExample = isTemplateExample(script, adaptationNote);
   const preview = templateTimeline(script, adaptationNote);
-  if (preview) {
-    const templateId = isTemplateExample(script, adaptationNote) ? 'commerce-dialogue/yam-v1' : 'commerce-dialogue';
+  if (preview && (isExample || !clipCap || preview.shots.every(shot => shot.durationSec <= clipCap))) {
+    const templateId = isExample ? 'commerce-dialogue/yam-v1' : 'commerce-dialogue';
     return { templateId, timeline: preview };
   }
-  const timeline = planDramaScript(script, maxShots, timingMode);
+  const timeline = planDramaScript(script, maxShots, timingMode, clipCap);
   const dialogue = timeline.shots.flatMap(shot => shot.lines.map(line => line.text)).join('');
   if (!timeline.shots.length || !hasChineseDialogue(dialogue)) return undefined;
-  return { templateId: 'commerce-dialogue/locked', timeline };
+  return {
+    templateId: 'commerce-dialogue/locked',
+    timeline,
+    ...(clipCap && timeline.timingMode === 'smart' ? { maxClipSec: clipCap } : {}),
+  };
 }

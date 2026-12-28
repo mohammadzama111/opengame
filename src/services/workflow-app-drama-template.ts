@@ -40,7 +40,7 @@ async function invoke<T>(data: object): Promise<T> {
   });
 }
 
-function toPlan({ timeline, templateId }: Schedule, plan: DirectedPlan, modelUsed?: string, delivery: string[] = []): WorkflowAppDramaPlan {
+function toPlan({ timeline, templateId, maxClipSec }: Schedule, plan: DirectedPlan, modelUsed?: string, delivery: string[] = []): WorkflowAppDramaPlan {
   if (plan.scenes.length !== timeline.shots.length || plan.videos.length !== plan.scenes.length) {
     throw new Error('Director scene count changed. Review the script before generating.');
   }
@@ -61,7 +61,9 @@ function toPlan({ timeline, templateId }: Schedule, plan: DirectedPlan, modelUse
   return {
     templateId, title: plan.title, visualStyle: plan.videos[0].prompt.split('。')[0],
     turnaroundPrompt: plan.cast, continuityNote: plan.continuity, lockedKeywords: plan.keywords,
-    sourceTimeline: true, timingVersion: 2, timingMode: timeline.timingMode, modelUsed,
+    sourceTimeline: true, timingVersion: 2, timingMode: timeline.timingMode,
+    ...(maxClipSec ? { maxClipSec } : {}),
+    modelUsed,
     characters: timeline.roles.map(name => ({ name, appearance: '', wardrobe: '' })),
     beats, srt: buildSrtFromBeats(beats, plan.keywords),
   };
