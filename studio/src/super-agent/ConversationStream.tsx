@@ -1621,10 +1621,7 @@ export function ConversationStream({
   useDraftRecovery(readyForRecovery, effectiveScopeKey, draftSeed, composerRef, attachmentsRef, setText, () =>
     restoreRejectedChatDraft(draftRoute(activeUploadChatId, draftStudio), queuedMessages, {
       applySeed,
-      edit: (item, submission) => {
-        draftSubmission.current = submission;
-        handleStartEditQueued(item);
-      },
+      edit: (item, submission) => { draftSubmission.current = submission; handleStartEditQueued(item); },
       missing: () => (onNotify ?? onError)(t('This message is no longer queued. Your edits are in the composer. Nothing was sent.')),
     }));
 
