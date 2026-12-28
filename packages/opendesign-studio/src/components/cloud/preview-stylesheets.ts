@@ -627,6 +627,7 @@ const SLIDE_REPORTER = `<script data-od-preview-slides>(function () {
   }
   if (slides.length < 2) return;
   let last = -1, pending = false, timer = 0, syntheticKey = false, navGuardUntil = 0, navGuardTarget = -1;
+  let pendingKeyTarget = -1, keyTimer = 0;
   function findVisibleIndex() {
     let index = -1, best = 0;
     slides.forEach((el, i) => {
@@ -750,14 +751,15 @@ const SLIDE_REPORTER = `<script data-od-preview-slides>(function () {
   function stepToSlide(targetIndex, delta) {
     const target = Math.max(0, Math.min(slides.length - 1, targetIndex));
     const stage = findDeckStage();
-    if (stage) {
+    // Absolute restores use the same acknowledgement path for native and scroll-only decks.
+    if (stage && delta !== 0) {
       stage.goTo(target);
       scheduleInteraction();
       return;
     }
-    const beforeIdx = findVisibleIndex();
-    const beforePos = scrollState();
     if (delta === 1 || delta === -1) {
+      const beforeIdx = findVisibleIndex();
+      const beforePos = scrollState();
       syntheticKey = true;
       try {
         (document.body || document.documentElement || window).dispatchEvent(new KeyboardEvent('keydown', {
@@ -828,39 +830,46 @@ const SLIDE_REPORTER = `<script data-od-preview-slides>(function () {
     const idx = Number(ev.data.index);
     const delta = Number(ev.data.delta) || 0;
     if (!Number.isInteger(idx) || idx < 0 || idx >= slides.length) return;
+    clearTimeout(keyTimer);
+    pendingKeyTarget = -1;
     stepToSlide(idx, delta);
   });
+  const keyStarts = new WeakMap();
+  function captureKeyStart(ev) {
+    // Capture before document-level author handlers can advance the deck synchronously.
+    if (!syntheticKey && ['ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(ev.key)) {
+      keyStarts.set(ev, { index: findVisibleIndex(), position: scrollState() });
+    }
+    scheduleInteraction();
+  }
+  addEventListener('keydown', captureKeyStart, true);
   addEventListener('keydown', ev => {
-    if (syntheticKey || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing) return;
+    if (syntheticKey || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey || ev.isComposing || ev.keyCode === 229) return;
     const t = ev.target;
-    const tag = t && t.tagName ? String(t.tagName).toLowerCase() : '';
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) return;
+    if (t?.isContentEditable || t?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
     let delta = 0;
     if (ev.key === 'ArrowRight' || ev.key === 'PageDown') delta = 1;
     else if (ev.key === 'ArrowLeft' || ev.key === 'PageUp') delta = -1;
     if (!delta) return;
-    const cur = Date.now() < navGuardUntil && navGuardTarget >= 0 ? navGuardTarget : findVisibleIndex();
-    const base = cur >= 0 ? cur : (last >= 0 ? last : 0);
+    const start = keyStarts.get(ev);
+    const beforeIdx = start?.index ?? findVisibleIndex();
+    const beforePos = start?.position ?? scrollState();
+    const cur = Date.now() < navGuardUntil && navGuardTarget >= 0 ? navGuardTarget : beforeIdx;
+    const base = pendingKeyTarget >= 0 ? pendingKeyTarget : cur >= 0 ? cur : Math.max(0, last);
     const target = Math.max(0, Math.min(slides.length - 1, base + delta));
     if (target === base) return;
-    // Bubble-phase listener runs after synchronous author keydown handlers. Prevent the
-    // browser's default PageUp/PageDown or body scroll from racing didNativeNavigate().
     ev.preventDefault();
-    const beforeIdx = findVisibleIndex();
-    const beforePos = scrollState();
-    setTimeout(() => {
+    // Accumulate the burst synchronously, then let native navigation settle before one fallback.
+    pendingKeyTarget = target;
+    clearTimeout(keyTimer);
+    keyTimer = setTimeout(() => {
+      pendingKeyTarget = -1;
       if (Date.now() >= navGuardUntil && didNativeNavigate(beforeIdx, beforePos)) { scheduleInteraction(); return; }
-      navGuardTarget = target;
-      navGuardUntil = Date.now() + 450;
-      navigateFallback(target);
-      last = target;
-      parent.postMessage({ type: 'od:preview-slide', index: target }, '*');
-      scheduleInteraction();
+      stepToSlide(target, 0);
     }, 30);
   }, false);
   addEventListener('scroll', schedule, true);
   addEventListener('click', scheduleInteraction, true);
-  addEventListener('keydown', scheduleInteraction, true);
   addEventListener('keyup', scheduleInteraction, true);
   addEventListener('hashchange', scheduleInteraction);
   addEventListener('transitionend', schedule, true);

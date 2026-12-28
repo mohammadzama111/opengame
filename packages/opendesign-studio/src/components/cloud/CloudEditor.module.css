@@ -788,17 +788,22 @@
 .editor[data-embedded="true"] .header {
   display: flex;
   --editor-toolbar-height: var(--motion-space-48);
-  flex: 0 0 var(--editor-toolbar-height);
-  min-height: 0;
-  padding: 0 8px;
-  gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex: none;
+  flex-wrap: wrap;
+  min-height: var(--editor-toolbar-height);
+  padding: var(--motion-space-4) var(--motion-space-8);
+  gap: var(--motion-space-4);
   background: var(--bg-panel);
 }
-.editor[data-embedded="true"] .header::-webkit-scrollbar { display: none; }
-.editor[data-embedded="true"] :is(.identity, .modes, .tools) { flex: none; }
-.editor[data-embedded="true"] .tools { margin-inline-start: auto; gap: 2px; overflow: visible; }
+/* Keep Export and Share together even when team controls need a second row. */
+.editor[data-embedded="true"] :is(.identity, .modes, .actionPair) { flex: none; }
+.editor[data-embedded="true"] .tools {
+  margin-inline-start: auto;
+  max-width: 100%;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--motion-space-2);
+}
 .editor[data-embedded="true"] .header[data-compact="true"] .tools > [role="group"][aria-label] > button {
   padding-inline: 4px;
 }
