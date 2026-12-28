@@ -74,7 +74,8 @@ export type { ScenarioWorkspaceProps };
 
 export function ScenarioWorkspace(props: ScenarioWorkspaceProps) {
   const { revision } = useSyncExternalStore(subscribePrivateView, readPrivateView);
-  return <AccountWorkspace key={revision} {...props} />;
+  const [draft, setDraft] = useState(0);
+  return <AccountWorkspace key={revision + ':' + draft} {...props} onWorkspaceRun={() => setDraft(count => count + 1)} />;
 }
 
 function AccountWorkspace({
@@ -86,8 +87,8 @@ function AccountWorkspace({
   onOpenTemplateLibrary,
   onOpenStudioScene,
   onOpenProviders,
-  onOpenMcp,
-}: ScenarioWorkspaceProps) {
+  onOpenMcp, onWorkspaceRun,
+}: ScenarioWorkspaceProps & { onWorkspaceRun: () => void }) {
   const { t, locale } = useI18n();
   const toast = useToast();
   const { info: integration, failed: integrationFailed } = useIntegrationInfo();
@@ -332,6 +333,7 @@ function AccountWorkspace({
     onNewPoolItems: highlight,
     briefSaveRef,
     resumeLatest: !designEntry && !seededEntry,
+    onWorkspaceRun,
   });
 
   const { scenario, run, loading, deferred, error, busy, ensureRun, mutate, refresh, startNewRun, reload } = runState;

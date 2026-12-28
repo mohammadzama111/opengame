@@ -84,6 +84,7 @@ export type UseScenarioRunOptions = {
   onNewPoolItems?: (ids: string[]) => void;
   briefSaveRef?: BriefSaveRef;
   resumeLatest?: boolean;
+  onWorkspaceRun?: () => void;
 };
 
 export type UseScenarioRunResult = ScenarioRunApi & {
@@ -117,6 +118,7 @@ export function useScenarioRun({
   onNewPoolItems,
   briefSaveRef,
   resumeLatest = true,
+  onWorkspaceRun,
 }: UseScenarioRunOptions): UseScenarioRunResult {
   const scenario = useMemo(
     () => findScenario(scenarioId) ?? scenarioDefinitions[0],
@@ -146,6 +148,8 @@ export function useScenarioRun({
   onToastRef.current = onToast;
   const onNewPoolItemsRef = useRef(onNewPoolItems);
   onNewPoolItemsRef.current = onNewPoolItems;
+  const onWorkspaceRunRef = useRef(onWorkspaceRun);
+  onWorkspaceRunRef.current = onWorkspaceRun;
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -214,6 +218,14 @@ export function useScenarioRun({
     }
   }, []);
 
+  // Another draft opened after a workspace switch needs a fresh editor. The old edits stay bound to theirs.
+  const leaveWorkspaceDraft = useCallback((nextRunId: string | null) => {
+    const { owner } = readPrivateView();
+    if (!account.current.owner || account.current.owner === owner || (runRef.current?.id ?? null) === nextRunId) return false;
+    onWorkspaceRunRef.current?.();
+    return true;
+  }, []);
+
   const startNewRun = useCallback((options?: { brief?: Record<string, string> }): Promise<ScenarioRun> => {
     if (newRunPromiseRef.current) return newRunPromiseRef.current;
     const intent = 'create-new-run';
@@ -248,6 +260,7 @@ export function useScenarioRun({
   // Initial load & runId changes.
   useEffect(() => {
     if (!runId && !resumeLatest) {
+      if (leaveWorkspaceDraft(null)) return;
       applyRun(null, false);
       setError(null);
       setLoading(false);
@@ -269,7 +282,7 @@ export function useScenarioRun({
       try {
         if (runId) {
           const res = await scenarioClient.get(runId);
-          if (cancelled) return;
+          if (cancelled || leaveWorkspaceDraft(runId)) return;
           applyRun(res.run, false);
           setLoading(false);
           return;
@@ -277,7 +290,7 @@ export function useScenarioRun({
 
         // No runId: check latest non-archived run within 14 days.
         const listed = await scenarioClient.list({ scenarioId, limit: 1 });
-        if (cancelled) return;
+        if (cancelled || leaveWorkspaceDraft(null)) return;
         const latest = listed.runs[0];
         if (latest && latest.archivedAt === null && Date.now() - latest.updatedAt <= FOURTEEN_DAYS_MS) {
           const res = await scenarioClient.get(latest.id);
@@ -328,7 +341,7 @@ export function useScenarioRun({
     return () => {
       cancelled = true;
     };
-  }, [applyRun, reloadToken, resumeLatest, runId, scenarioId]);
+  }, [applyRun, leaveWorkspaceDraft, reloadToken, resumeLatest, runId, scenarioId]);
 
   const ensureRun = useCallback(async (checkWrite = checkAccount): Promise<ScenarioRun> => {
     checkWrite();

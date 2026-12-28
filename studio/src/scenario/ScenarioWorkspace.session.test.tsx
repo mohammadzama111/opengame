@@ -67,7 +67,7 @@ describe('manual workspace account changes', () => {
       if (args.command === 'create') await created.promise;
       if (args.command === 'add_pool' && args.items.length === 50) await added.promise;
       if (args.command === 'list') return jsonResponse({ runs: [], nextOffset: null });
-      return jsonResponse({ run, poolItemIds: ['new'] });
+      return jsonResponse({ run: args.runId ? { ...run, id: args.runId } : run, poolItemIds: ['new'] });
     });
     const onRoute = vi.fn();
     function Shell({ mode }: { mode: 'manual' | 'agent' }) {
@@ -87,7 +87,8 @@ describe('manual workspace account changes', () => {
       await act(async () => { dispatchPrivateAccountChanged(false); });
       expect(getPrivateSwrIdentity()).toBe(id ? id + ':' + workspace : null);
     };
-    return { commands, confirm, onRoute, render, created, added, savedBriefs };
+    const open = (next: string | null) => { runId = next; return render('manual'); };
+    return { commands, confirm, onRoute, open, render, created, added, savedBriefs };
   }
 
   async function uploadPair(index = 1) {
@@ -218,6 +219,58 @@ describe('manual workspace account changes', () => {
       });
       expect(commands).toEqual(['list']);
       expect(savedBriefs).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await act(async () => root.render(null));
+      dispose();
+    }
+  });
+
+  it.each([[RUN_ID, 'before'], [null, 'before'], [RUN_ID, 'after']] as const)('saves another draft of the current workspace after leaving %s (switch %s opening it)', async (from, order) => {
+    const { commands, open, savedBriefs } = await mountCampaign(true, from);
+    const network = vi.mocked(fetch);
+    const account = (id: string) => Response.json({ authenticated: true, user: { id: 'first' }, activeWorkspaceId: id },
+      { headers: { 'X-Studio-Owner': 'first-' + id } });
+    const field = () => container.querySelector<HTMLInputElement>('#brief-black-friday-productName')!;
+    const showFields = async () => {
+      const button = Array.from(container.querySelectorAll('button')).find(item => item.textContent?.includes('All fields'));
+      if (button) await act(async () => button.click());
+    };
+    network.mockResolvedValueOnce(account('default'));
+    const dispose = installPrivateSession(acceptVerifiedSession);
+    try {
+      await act(async () => verifyPrivateSession());
+      await showFields();
+      vi.useFakeTimers();
+      await act(async () => setFieldValue(field(), 'workspace one draft'));
+      const loaded = Promise.withResolvers<Response>();
+      const other = { ...makeRun(), id: 'workspace-two-run' };
+      if (order === 'after') {
+        const reply = network.getMockImplementation()!;
+        network.mockImplementation((input, init) => String(init?.body).includes('"command":"get"') && !commands.includes('get two')
+          ? (commands.push('get two'), loaded.promise) : reply(input, init));
+        await open(other.id);
+      }
+      // Leaving a draft before the switch still saves it to its own run.
+      const own = order === 'after' ? [{ productName: 'workspace one draft' }] : [];
+      expect(savedBriefs).toEqual(own);
+      network.mockResolvedValueOnce(account('two'));
+      await act(async () => verifyPrivateSession());
+      expect(readPrivateView().owner).toBe('first-two');
+      if (order === 'before') await open(other.id);
+      else {
+        await act(async () => loaded.resolve(jsonResponse({ run: other })));
+        const retry = Array.from(container.querySelectorAll('button')).find(item => item.textContent === 'Retry')!;
+        await act(async () => retry.click());
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(savedBriefs).toEqual(own);
+      await showFields();
+      expect(field().value).not.toBe('workspace one draft');
+      await act(async () => setFieldValue(field(), 'Current edit'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(savedBriefs).toEqual([...own, { productName: 'Current edit' }]);
+      expect(commands).not.toContain('create');
     } finally {
       vi.useRealTimers();
       await act(async () => root.render(null));
