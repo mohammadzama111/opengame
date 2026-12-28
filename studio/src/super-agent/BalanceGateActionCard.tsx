@@ -11,6 +11,7 @@ import { formatBalance, quotaShare } from '../motion/BalanceEntry';
 import { campaignPricingUrl, campaignRechargeUrl, useBlackFridayActive } from '../motion/campaignAttribution';
 import { markExternalCheckoutPending, useCloudWebMode } from '../motion/entitlementModalBus';
 import { openBalanceGate } from '../motion/monetization/monetizationGateBus';
+import { SignupGrantRescueHint } from '../motion/monetization/SignupGrantRescueHint';
 import { reportEntitlementGateClick } from '../motion/pageTracking';
 import { trackV2ElementClicked } from '../motion/trackingV2';
 import { isUltraPlanTier } from '../motion/yearEndFlagships';
@@ -22,6 +23,7 @@ export type ResolvedGateStudio = 'game' | 'motion' | 'design' | 'super_agent';
 
 export interface BalanceGateActionCardProps {
   descriptionId: string;
+  modelQuota?: boolean;
   hookId: EntitlementHookId;
   entryId: string;
   resolvedStudio: ResolvedGateStudio;
@@ -38,6 +40,7 @@ export interface BalanceGateActionCardProps {
  */
 export function BalanceGateActionCard({
   descriptionId,
+  modelQuota,
   hookId,
   entryId,
   resolvedStudio,
@@ -58,7 +61,12 @@ export function BalanceGateActionCard({
   const isUltra = isUltraPlanTier(signedInPlan);
   const upgradePrimary = isSignedInWithBilling && !isPaid;
   const recommendedPlan: 'plus' | 'pro' | 'max' | undefined = isPaid ? nextHigherPlanForSubscriber(signedInPlan) : 'plus';
-  const billingCycle = isPaid ? undefined : 'monthly' as const;
+  const billingCycle: 'monthly' | 'yearly' | undefined = recommendedPlan
+    ? (isPaid
+      ? (account?.billingInterval === 'month' ? 'monthly' : 'yearly')
+      : 'monthly')
+    : undefined;
+  const accountContext = account ? { account } : {};
   const showCampaignPromo = campaign && !isUltra;
 
   const balanceText = account?.state === 'signed-in' && account.balance != null
@@ -69,9 +77,9 @@ export function BalanceGateActionCard({
     : null;
 
   const title = t('Credits required to continue');
-  const description = t(
-    'Your available balance is too low to continue calling multimodal tools. It will resume automatically after top-up.',
-  );
+  const description = modelQuota
+    ? t('Your cloud model balance or plan quota is used up.')
+    : t('Your available balance is too low to continue calling multimodal tools. It will resume automatically after top-up.');
 
   const v2HookId = normalizeHookId(hookId) ?? 'insufficient_balance_gate';
   const checkoutPendingHookId = isEntitlementHookId(hookId) ? hookId : 'failure_card_topup';
@@ -84,6 +92,7 @@ export function BalanceGateActionCard({
     studioId: resolvedStudio,
     modality: 'all',
     placementId: morePlansPlacementId,
+    ...accountContext,
     ...(recommendedPlan ? { recommendedPlan } : {}),
     ...(billingCycle ? { billingCycle } : {}),
   });
@@ -92,6 +101,7 @@ export function BalanceGateActionCard({
     studioId: resolvedStudio,
     modality: 'all',
     placementId: topUpPlacementId,
+    ...accountContext,
   });
 
   function reportClick(
@@ -125,7 +135,7 @@ export function BalanceGateActionCard({
   }
 
   const plansTarget = recommendedPlan
-    ? { tier: recommendedPlan, ...(billingCycle ? { interval: 'month' as const } : {}) }
+    ? { tier: recommendedPlan, ...(billingCycle ? { interval: billingCycle === 'monthly' ? 'month' as const : 'year' as const } : {}) }
     : undefined;
 
   const { armRecovery } = useCloudBalanceRecovery({
@@ -159,6 +169,7 @@ export function BalanceGateActionCard({
       studioId: resolvedStudio,
       modality: 'all',
       placementId: morePlansPlacementId,
+      ...accountContext,
       ...(recommendedPlan ? { recommendedPlan } : {}),
       ...(billingCycle ? { billingCycle } : {}),
       persistAuthContext: true,
@@ -192,6 +203,7 @@ export function BalanceGateActionCard({
       studioId: resolvedStudio,
       modality: 'all',
       placementId: topUpPlacementId,
+      ...accountContext,
       persistAuthContext: true,
     });
     reportClick('recharge', 'topup', clickedId);
@@ -329,6 +341,7 @@ export function BalanceGateActionCard({
             )}
           </div>
         )}
+        <SignupGrantRescueHint studioId={resolvedStudio} />
         {showCampaignPromo && (
           <div className="om-sa-action-card-promo">
             <span className="om-sa-action-card-promo-copy">

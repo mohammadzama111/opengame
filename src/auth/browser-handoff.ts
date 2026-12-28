@@ -1,3 +1,4 @@
+import { amrAccountResolveUrl } from '../../shared/api-paths.ts';
 import {
   AUTH_POPUP_CHANNEL_NAME,
   AUTH_POPUP_MESSAGE_TYPE,
@@ -5,7 +6,7 @@ import {
   sanitizeAuthPopupAttemptId,
   type AuthPopupStatus,
 } from '../../shared/auth-popup.ts';
-import { assertSafeReturnTo, randomBase64Url } from './store.ts';
+import { assertSafeReturnTo, randomBase64Url, sha256Hex } from './store.ts';
 
 function escapeHtmlAttr(value: string): string {
   return value
@@ -20,17 +21,59 @@ export function serializeScriptJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
+// Only the starting tab sees the fragment. Neither it nor the receipt travels to the IdP.
+export function studioLoginScript(state: string, scope?: string): string {
+  const transaction = sha256Hex('studio-login:' + state);
+  const step = scope ? `
+    const pending = JSON.parse(storage.getItem(key));
+    storage.removeItem(key);
+    if (pending && pending.transaction === transaction) {
+      storage.setItem('om:studio-login-success', JSON.stringify({
+        id: pending.id, transaction, owner: ${serializeScriptJson(sha256Hex(transaction + ':' + scope))}
+      }));
+    }` : `
+    const id = storage.getItem('om:studio-login-start');
+    storage.removeItem('om:studio-login-start');
+    storage.removeItem(key);
+    if (id && window.location.hash === '#' + id) storage.setItem(key, JSON.stringify({ id, transaction }));`;
+  return `
+  try {
+    const storage = window.sessionStorage, key = 'om:studio-login-transaction';
+    const transaction = ${serializeScriptJson(transaction)};
+    ${step}
+  } catch {}`;
+}
+
 // A 302 never runs browser code. Publish in the same-origin document before leaving it.
-export function redirectWithAccountSwitch(headers: Headers, destination: string, script: string): Response {
+export function redirectWithAccountSwitch(
+  headers: Headers, destination: string, script: string,
+  hosted?: { apiOrigin: string; errorPath: string },
+): Response {
   const nonce = randomBase64Url(18);
   headers.set('Content-Type', 'text/html; charset=utf-8');
   headers.set('Cache-Control', 'no-store');
   headers.set('Referrer-Policy', 'no-referrer');
+  const connect = hosted ? ` connect-src ${hosted.apiOrigin};` : '';
   headers.set('Content-Security-Policy',
-    `default-src 'none'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
+    `default-src 'none'; script-src 'nonce-${nonce}';${connect} base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
+  const navigate = `${script}
+window.location.replace(${serializeScriptJson(destination)});`;
+  // A new social session may not have an AMR profile until the browser resolves it.
+  // Wait for provisioning before OIDC looks up the identity. Do not forward any account data.
+  const handoff = hosted ? `(async () => {
+    try {
+      const response = await fetch(${serializeScriptJson(amrAccountResolveUrl(hosted.apiOrigin))}, {
+        credentials: 'include', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12000)
+      });
+      if (!response.ok || !(await response.json()).current?.appUserId) throw new Error();
+    } catch {
+      window.location.replace(${serializeScriptJson(hosted.errorPath)});
+      return;
+    }
+    ${navigate}
+  })();` : navigate;
   return new Response(`<!doctype html><meta charset="utf-8">
-<script nonce="${nonce}">${script}
-window.location.replace(${serializeScriptJson(destination)});</script>
+<script nonce="${nonce}">${handoff}</script>
 <noscript><meta http-equiv="refresh" content="0;url=${escapeHtmlAttr(destination)}"></noscript>`, { headers });
 }
 

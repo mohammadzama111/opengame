@@ -1,3 +1,4 @@
+import { isEntitlementHookId } from '../../../shared/entitlement-hooks';
 import type { AccountSummary } from '../../../shared/provider-directory';
 import { resolvePendingCloudDisklessMode } from '../utils/cloudRuntime';
 import { isDesktopApp, startDesktopBrowserLogin } from '../utils/platformHost';
@@ -8,6 +9,9 @@ import { gatewayRequest } from './gatewayClient';
 import { isOdSilentSignInOptedOut } from './odSilentSignIn';
 import { isBrowserTrackingSuppressed } from './tracking';
 import { appendV2AuthHandoffParams } from './trackingV2';
+import { hostedPopupApi } from '../utils/hostedPopup';
+import { hasEntitlementModalListeners, openEntitlementModal } from './entitlementModalBus';
+import { guestLoginFragment } from './guestAction';
 import { publicUrl } from '../utils/publicBase';
 
 export function buildLoginUrl(
@@ -41,22 +45,32 @@ export function buildLoginUrl(
     workType: attribution?.workType,
   });
   // Under the merged-site prefix the sign-in route lives below the auth prefix; returnTo stays an internal path.
-  return publicUrl(`/auth/login?${params.toString()}`);
+  return publicUrl(`/auth/login?${params.toString()}`) + (attribution?.popup ? '' : guestLoginFragment(attribution?.entryId));
 }
 
-export async function startAccountLogin(attribution: EntryAttribution & { workType?: string }): Promise<AccountSummary | undefined> {
+export async function startAccountLogin(attribution: EntryAttribution & { workType?: string; onAuthCancel?: () => void; onAuthSuccess?: () => void }): Promise<AccountSummary | undefined> {
   if (attribution.hookId !== 'studio_generate') clearGuestStudioAutoSubmit();
   const returnTo = currentReturnToPath();
   if (!await resolvePendingCloudDisklessMode()) {
     return gatewayRequest<AccountSummary>('settings/account/login', 'POST', attribution);
   }
-  const loginUrl = buildLoginUrl(returnTo, attribution);
   if (isDesktopApp()) {
+    const loginUrl = buildLoginUrl(returnTo, attribution);
     const result = await startDesktopBrowserLogin({ loginUrl, returnTo });
     if (!result.ok) throw new Error(result.error || 'Could not start sign-in');
     return;
   }
-  window.location.assign(publicUrl(loginUrl));
+  if (hostedPopupApi && hasEntitlementModalListeners()) {
+    openEntitlementModal({
+      mode: 'guest', hookId: isEntitlementHookId(attribution.hookId) ? attribution.hookId : 'other_hook',
+      entryId: attribution.entryId, returnTo,
+      attribution: { studioId: attribution.studioId, workType: attribution.workType },
+      ...(attribution.onAuthSuccess ? { onAuthSuccess: attribution.onAuthSuccess } : {}),
+      ...(attribution.onAuthCancel ? { onAuthCancel: attribution.onAuthCancel } : {}),
+    }, { signInClickReported: true });
+    return;
+  }
+  window.location.assign(publicUrl(buildLoginUrl(returnTo, attribution)));
 }
 
 /** Create is the default workspace. Keep the offer off existing chats and editor modes. */
@@ -68,7 +82,7 @@ export function isSignupGrantLanding({ pathname, search }: Pick<Location, 'pathn
 export function startSignupGrantLogin(
   hookId: 'header_signin' | 'studio_generate' | 'explore_grant_float_card',
   page: Fields<'ui_click'>['page_name'],
-  entryId = newTrackingId(),
+  entryId: string = newTrackingId(),
 ) {
   send('ui_click', {
     page_name: page,

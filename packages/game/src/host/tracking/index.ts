@@ -19,7 +19,7 @@ export type GameEvents = Record<typeof gameEvents[Protocol][number], Record<stri
 type State = {
   tracking: Tracker<GameEvents>;
   readAttribution?: ReadAttribution;
-  seen: Set<string>;
+  seen: Map<string, string | null>;
   visitId?: string;
   owner: string | null;
   lastActive: number;
@@ -33,7 +33,7 @@ export function createGameTracking(
   const tracker = createTracker<GameEvents>();
   if (options.available === false) return tracker;
   const disconnect = tracker.connect(ctx);
-  connections.set(tracker, { tracking: tracker, readAttribution: options.readAttribution, seen: new Set(), owner: null, lastActive: Date.now() });
+  connections.set(tracker, { tracking: tracker, readAttribution: options.readAttribution, seen: new Map(), owner: null, lastActive: Date.now() });
   signal.addEventListener("abort", () => {
     connections.delete(tracker);
     disconnect();
@@ -51,7 +51,7 @@ export function activeTracking() {
     if (state.owner !== owner || now - state.lastActive >= 30 * 60_000 ||
         new Date(now).toDateString() !== new Date(state.lastActive).toDateString()) {
       state.owner = owner;
-      state.seen = new Set();
+      state.seen = new Map();
       state.visitId = undefined;
     }
     state.lastActive = now;
@@ -66,7 +66,8 @@ export function activeTracking() {
 export function dispatch(active: State, event: keyof GameEvents, fields: GameEvents[typeof event], key?: string) {
   const { seen, tracking } = active;
   if (key && seen.has(key)) return "duplicate";
-  if (key) seen.add(key);
+  const entryId = typeof fields.entry_id === "string" ? fields.entry_id : null;
+  if (key) seen.set(key, entryId);
   void tracking.track(event, fields).then(receipt => {
     if (key && receipt !== "queued" && receipt !== "duplicate") seen.delete(key);
   }, () => {

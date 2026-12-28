@@ -6,6 +6,7 @@ export interface CloudWorkspaceSummary {
   slug: string;
   name: string;
   role: 'owner' | 'admin' | 'editor' | 'viewer';
+  workspaceType?: 'personal' | 'team' | 'none' | string;
   externalWorkspaceId?: string | null;
 }
 
@@ -53,6 +54,7 @@ export interface CloudSummaryApiResponse {
     hasBalance?: boolean;
     signupGrant?: unknown;
     signupGrantUsage?: unknown;
+    imageResolutionLimits?: unknown;
     balanceUsd?: number | null;
     billingInterval?: 'month' | 'year';
     unavailable?: boolean;
@@ -65,6 +67,7 @@ export interface CloudSummaryApiResponse {
   // Legacy AccountSummary fields (accepted for mocked unit tests)
   state?: AccountSummary['state'];
   signupGrantUsage?: unknown;
+  imageResolutionLimits?: unknown;
   plan?: string;
   balance?: string | number | null;
   billingInterval?: AccountSummary['billingInterval'];

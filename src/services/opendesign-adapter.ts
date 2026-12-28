@@ -1,3 +1,5 @@
+import { normalizeCapabilities } from './opendesign-media-capabilities.ts';
+import { parseImageResolutionLimits } from '../../shared/image-resolution-cap.ts';
 import { normalizePlanTier } from './billing-plan.ts';
 import { Readable } from 'node:stream';
 import {
@@ -17,6 +19,7 @@ import { currentProductId, type ProductId } from '../../shared/product-identity.
 import { buildAmrUpstreamHeaders } from './amr-upstream-headers.ts';
 import type { Modality, Model } from '../../shared/gateway.ts';
 import { classifyAudioKind } from '../../shared/audio-kind.ts';
+import { buildAmrVideoSubmitPayload, readInvalidAmrVideoParams, submitWithAmrVideoAdaptation } from './amr-video-adaptation.ts';
 import { generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../../shared/generation-options.ts';
 import { normalizeImageParameters } from './image-profile-compat.ts';
 import { buildAudioSubmitRequest } from './opendesign-audio-routing.ts';
@@ -101,39 +104,6 @@ export interface OpenDesignGatewayOptions {
   wrapFetcher?: (base: Fetcher, targets: readonly string[]) => Fetcher;
 }
 
-function normalizeCapabilities(row: Record<string, unknown>): Partial<Model> {
-  const rawCaps = row.capabilities;
-  const capabilities =
-    rawCaps && typeof rawCaps === 'object' && !Array.isArray(rawCaps)
-      ? (rawCaps as Record<string, unknown>)
-      : undefined;
-  if (!capabilities) return {};
-
-  const max =
-    typeof capabilities.max_input_images === 'number' &&
-    Number.isInteger(capabilities.max_input_images) &&
-    capabilities.max_input_images > 0
-      ? capabilities.max_input_images
-      : undefined;
-
-  if (row.kind === 'image' && capabilities.edits === true) {
-    return {
-      nativeOptions: capabilities,
-      supportsImageReference: true,
-      maxInputImages: max ?? 1,
-    };
-  }
-  if (row.kind === 'video' && max) {
-    return { nativeOptions: capabilities, maxInputImages: max };
-  }
-  return {
-    nativeOptions: capabilities,
-    ...(row.kind === 'image' && capabilities.edits === false
-      ? { supportsImageReference: false }
-      : {}),
-  };
-}
-
 function readErrorDetails(body: Record<string, unknown>, headerRetryAfterMs?: number) {
   const error = body.error && typeof body.error === 'object' && !Array.isArray(body.error)
     ? body.error as Record<string, unknown>
@@ -141,10 +111,12 @@ function readErrorDetails(body: Record<string, unknown>, headerRetryAfterMs?: nu
   const rawCode = [error?.code, error?.error_code, body.error_code, body.code, body.error].find(
     (code): code is string => typeof code === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(code),
   );
+  const invalidParams = readInvalidAmrVideoParams(body, error);
   const status = error?.status ?? body.status;
   const retryAfterMs = headerRetryAfterMs ?? readBodyRetryAfterMs(body, error);
   return {
     rawCode,
+    ...(invalidParams.length > 0 ? { invalidParams } : {}),
     status: typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined,
     retryable: typeof error?.retryable === 'boolean' ? error.retryable : undefined,
     ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
@@ -160,7 +132,7 @@ function httpGatewayError(status: number, body: Record<string, unknown> = {}, he
     status,
     retryable: details.retryable ?? (status === 408 || status === 429 || status >= 500),
   });
-  return new GatewayError(error.code, error.message, { ...error, status });
+  return new GatewayError(error.code, error.message, { ...error, status, ...(details.invalidParams ? { invalidParams: details.invalidParams } : {}) });
 }
 
 function isTimeoutErrorLike(error: unknown): boolean {
@@ -723,7 +695,16 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
       const imageIds = input.inputs.map((entry) => entry.remoteAssetId);
       const isEdit =
         imageIds.length > 0 || (Array.isArray(resolved.images) && resolved.images.length > 0);
-      endpoint = isEdit ? '/images/edits' : '/images/generations';
+      if (isEdit && !input.requireSignupGrant && (modelForValidation.supportsSignupGrantReference || modelForValidation.nativeOptions?.edits === false)) {
+        throw new GatewayError('invalid_request', 'This model does not support paid reference edits.', { status: 400 });
+      }
+      if (input.requireSignupGrant && (resolved.images !== undefined || imageIds.some(id => !id.trim()))) {
+        throw new GatewayError('invalid_request', 'Signup image references must use uploaded assets.', { status: 400 });
+      }
+      // Older generation handlers silently drop images. Never retry this as a paid edit.
+      endpoint = isEdit && input.requireSignupGrant
+        ? '/images/signup-grant/generations'
+        : isEdit ? '/images/edits' : '/images/generations';
       payload = {
         ...wireParams,
         model: input.modelId,
@@ -732,38 +713,33 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
       };
     } else {
       endpoint = '/videos/tasks';
-      const videoImages = input.inputs.map((entry) => ({
-        asset_id: entry.remoteAssetId,
-        role: entry.role ?? (input.inputs.length === 1 ? 'first_frame' : 'reference'),
-      }));
-      payload = {
-        ...resolved,
-        model: input.modelId,
-        prompt: input.prompt,
-        ...(videoImages.length > 0 ? { images: videoImages } : {}),
-      };
+      payload = await buildAmrVideoSubmitPayload({
+        input, resolved, modelForValidation,
+        hydrateVideoModel: async (modelId) => this.listMediaModels(ctx).then((ms) => ms.find((m) => m.modelId === modelId && m.modality === 'video')).catch((e) => { if (ctx.signal?.aborted) throw e; return undefined; }),
+      });
     }
 
-    const submitted = await this.requestJson(`${mediaApi}${endpoint}`, {
+    const postSubmit = (submitPayload: Record<string, unknown>, idempotencyKey: string) => this.requestJson(`${mediaApi}${endpoint}`, {
       method: 'POST',
       headers: this.buildHeaders(ctx, {
-        'Content-Type': 'application/json',
-        'Idempotency-Key': ctx.idempotencyKey ?? input.jobId,
+        'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey,
         ...(input.requireSignupGrant ? { 'x-vela-require-signup-grant': 'true' } : {}),
-        ...(this.apiUrl === 'https://amr-api.open-design.ai' && {
-          'X-Source-Product': 'openmotion',
-          'X-OpenMotion-Job-Id': input.jobId,
-        }),
+        ...(this.apiUrl === 'https://amr-api.open-design.ai' && { 'X-Source-Product': 'openmotion', 'X-OpenMotion-Job-Id': input.jobId }),
       }),
-      body: JSON.stringify(payload),
-      signal: ctx.signal,
-    }).catch(async (error: unknown) => {
-      if (error instanceof MissingSignupOptionsError) {
-        const offer = await this.getSignupGrantOffer(ctx.signal);
-        error.message = signupRestrictionMessage(signupGrantImageModel(offer, input.modelId)?.parameters);
-      }
-      if (ctx.signal?.aborted || !isTimeoutErrorLike(error)) throw error;
+      body: JSON.stringify(submitPayload), signal: ctx.signal,
+    });
+    const rethrowOrTimeout = async (err: unknown): Promise<never> => {
+      if (ctx.signal?.aborted || !isTimeoutErrorLike(err)) throw err;
       throw new GatewayError('upstream_timeout', undefined, { outcomeUnknown: true });
+    };
+    const submitted = await submitWithAmrVideoAdaptation({
+      modality: input.modality, payload, baseIdempotencyKey: ctx.idempotencyKey ?? input.jobId, postSubmit,
+      isAdaptableError: (err) => err instanceof GatewayError && err.status === 400 && err.code === 'invalid_request' && !err.outcomeUnknown ? (err.invalidParams ?? []) : null,
+      onRetryError: rethrowOrTimeout,
+      onNonAdaptableError: async (err) => {
+        if (err instanceof MissingSignupOptionsError) err.message = signupRestrictionMessage(signupGrantImageModel(await this.getSignupGrantOffer(ctx.signal), input.modelId)?.parameters);
+        return rethrowOrTimeout(err);
+      },
     });
 
     if (typeof submitted.task_id !== 'string' || !VALID_REMOTE_ID_REGEX.test(submitted.task_id)) {
@@ -1071,6 +1047,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
         const signupGrantUsage = ctx.appUserId && ctx.externalWorkspaceId ? parseSignupGrantUsage(body.signupGrantUsage) : undefined;
         const summary: GatewayBillingSummary = {
           plan: tier.plan,
+          imageResolutionLimits: parseImageResolutionLimits(body.imageResolutionLimits),
           mediaEntitlement: tier.mediaEntitlement,
           hasBalance: Number.isFinite(numericBalance) ? numericBalance > 0 : undefined,
           balanceUsd: balanceStr,
