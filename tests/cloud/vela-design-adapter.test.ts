@@ -1,3 +1,4 @@
+import { amrMediaRoot } from '../../gateway/amr-media-paths.ts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { GatewayError, type GatewaySubmitInput } from '../../src/services/model-gateway.ts';
@@ -193,7 +194,7 @@ it('keeps unbound jobs on the legacy submission path with the original key', asy
   assert.deepEqual(await gateway.submitTask(ctx, {
     ...input, modality: 'audio', mode: 'text-to-speech', modelId: 'elevenlabs-v3', parameters: { voice: 'custom' }, inputs: [],
   }), { remoteTaskId: 'legacy' });
-  assert.deepEqual(calls, [[options.apiUrl + '/api/v1/media/audio/speech', ctx.idempotencyKey,
+  assert.deepEqual(calls, [[options.apiUrl + amrMediaRoot + '/audio/speech', ctx.idempotencyKey,
     { model: 'elevenlabs-v3', voice: 'custom', parameters: { text: input.prompt } }]]);
 });
 for (const failure of ['rejected', 'changed', 'missing version', 'wrong operation', 'changed role', 'provisional']) {

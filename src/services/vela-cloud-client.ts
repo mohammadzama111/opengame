@@ -1,3 +1,4 @@
+import { amrMediaRolloutPath } from '../../gateway/amr-media-paths.ts';
 import { observePreflight, type BillingGuidance, type PreflightEvent } from './vela-preflight.ts';
 import { createRequire } from 'node:module';
 import { GatewayError, type GatewayCallContext } from './model-gateway.ts';
@@ -26,7 +27,7 @@ export async function resolveDesignVelaRollout(
   ctx.signal?.throwIfAborted();
   if (!hasWorkspaceIdentity(ctx)) return false;
   try {
-    const decision = await read(`${apiUrl}/api/v1/media/sdk-rollout`);
+    const decision = await read(`${apiUrl}${amrMediaRolloutPath}`);
     ctx.signal?.throwIfAborted();
     return decision !== null && typeof decision === 'object' && !Array.isArray(decision)
       && 'designEnabled' in decision && Object.hasOwn(decision, 'designEnabled')

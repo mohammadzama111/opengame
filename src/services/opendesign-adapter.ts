@@ -1,3 +1,4 @@
+import { amrMediaRoot } from '../../gateway/amr-media-paths.ts';
 import { createHash } from 'node:crypto';
 import { fitVelaReference, type ReferenceUpload } from './vela-reference.ts';
 import { createVelaCloudClient, resolveDesignVelaRollout } from './vela-cloud-client.ts';
@@ -521,7 +522,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
       );
     }
 
-    const mediaApi = `${this.apiUrl}/api/v1/media`;
+    const mediaApi = this.apiUrl + amrMediaRoot;
     const created = await this.requestJson(`${mediaApi}/uploads`, {
       method: 'POST',
       headers: this.buildHeaders(ctx, {
@@ -675,10 +676,10 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     }
   }
 
-  private submissionHeaders(input: GatewayRecoveryInput): Record<string, string> {
+  private submissionHeaders(input: GatewayRecoveryInput, source: ProductId = this.clientSource): Record<string, string> {
     return {
       ...(input.requireSignupGrant ? { 'x-vela-require-signup-grant': 'true' } : {}),
-      ...(this.apiUrl === 'https://amr-api.open-design.ai' && { 'X-Source-Product': this.clientSource, 'X-OpenMotion-Job-Id': input.jobId }),
+      ...(this.apiUrl === 'https://amr-api.open-design.ai' && { 'X-Source-Product': source, 'X-OpenMotion-Job-Id': input.jobId }),
     };
   }
 
@@ -760,7 +761,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
       );
     }
 
-    const mediaApi = `${this.apiUrl}/api/v1/media`;
+    const mediaApi = this.apiUrl + amrMediaRoot;
     let endpoint: VelaMediaEndpoint;
     let payload: Record<string, unknown>;
 
@@ -808,8 +809,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
       method: 'POST',
       headers: this.buildHeaders(ctx, {
         'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey,
-        ...(input.requireSignupGrant ? { 'x-vela-require-signup-grant': 'true' } : {}),
-        ...(this.apiUrl === 'https://amr-api.open-design.ai' && { 'X-Source-Product': 'openmotion', 'X-OpenMotion-Job-Id': input.jobId }),
+        ...this.submissionHeaders(input, 'openmotion'),
       }),
       body: JSON.stringify(submitPayload), signal: ctx.signal,
     });
@@ -865,7 +865,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
         return { remoteTaskId };
       }
       // Prepare-only clients are injected in tests. Cloud clients always submit through the SDK.
-      submitted = await this.requestJson(`${this.apiUrl}/api/v1/media${endpoint}`, {
+      submitted = await this.requestJson(`${this.apiUrl}${amrMediaRoot}${endpoint}`, {
         method: 'POST',
         headers: this.buildHeaders(ctx, {
           'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey, ...headers,

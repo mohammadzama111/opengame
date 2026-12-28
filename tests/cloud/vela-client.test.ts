@@ -1,3 +1,4 @@
+import { amrMediaRolloutPath } from '../../gateway/amr-media-paths.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createVelaCloudClient, resolveDesignVelaRollout } from '../../src/services/vela-cloud-client.ts';
@@ -63,7 +64,7 @@ test('only explicit Design admission selects Vela, independently of the general 
     assert.equal(await resolveDesignVelaRollout(user, options.apiUrl, async () => decision), false);
   }
   assert.equal(await resolveDesignVelaRollout(user, options.apiUrl, async url => {
-    assert.equal(url, options.apiUrl + '/api/v1/media/sdk-rollout');
+    assert.equal(url, options.apiUrl + amrMediaRolloutPath);
     return { enabled: false, designEnabled: true };
   }), true);
 });

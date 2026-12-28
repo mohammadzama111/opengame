@@ -1,3 +1,6 @@
+import { isDirectMediaWorkbench } from '../../src/entrypoints/media-workbench.ts';
+import type { AuthContext } from '../../src/contracts/auth.ts';
+import { assetUseTool } from '../../shared/cloud-asset-tools.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { it } from 'node:test';
@@ -6,7 +9,28 @@ import { AmrIdentityClient } from '../../src/auth/amr-identity.ts';
 import { phaseOneCallPath } from '../../gateway/account-paths.ts';
 import type { createApiFixture as createFixture } from './api-integration.test.ts';
 
-export function registerVelaWorkbenchCases(createApiFixture: typeof createFixture) {
+export function registerVelaWorkbenchCases(createApiFixture: typeof createFixture, product: string) {
+  it('excludes Pilot, Game, project-bound and API callers even with a matching workbench hint', () => {
+    const auth: AuthContext = {
+      workspaceId: randomUUID(), userId: randomUUID(), role: 'owner', scopes: ['media:generate'],
+      authMode: 'oidc', authMethod: 'session_cookie', entry: 'web',
+    };
+    const args = { action: 'generate', requestId: randomUUID(), modality: 'image' };
+    const body = { channel: 'gui', mediaWorkbench: 'design', arguments: args };
+    const eligible = (override: Partial<AuthContext>, extra = {}) =>
+      isDirectMediaWorkbench({ ...auth, ...override }, assetUseTool.name, { ...body, arguments: { ...args, ...extra } });
+    assert.equal(eligible({}), true);
+    assert.equal(eligible({ authMethod: 'pilot_turn' }), false);
+    assert.equal(eligible({ pilotTurn: { chatId: randomUUID(), turnId: randomUUID() } }), false);
+    assert.equal(eligible({ entry: 'mcp' }), false);
+    assert.equal(eligible({ entry: 'api', authMethod: 'pat' }), false);
+    for (const key of ['gameId', 'projectId', 'turnId', 'chatId', 'workType', 'studio']) {
+      assert.equal(eligible({}, { [key]: 'game' }), false, key);
+    }
+    assert.equal(eligible({}, { requestId: ' ' }), false);
+    assert.equal(eligible({}, { action: 'retry_save' }), false);
+  });
+
   for (const unified of [true, false]) {
     it(`Vela workbench routing pins only unified cloud jobs (unified=${unified})`, async () => {
       const authUserId = randomUUID(), appUserId = randomUUID(), externalWorkspaceId = randomUUID();
@@ -23,7 +47,7 @@ export function registerVelaWorkbenchCases(createApiFixture: typeof createFixtur
       });
       const { app, authStore, pgClient, gateway, enqueued, config } = createApiFixture({
         config: {
-          AUTH_MODE: 'oidc', APP_DEPLOYMENT_MODE: 'cloud', APP_PRODUCT: 'opengame',
+          AUTH_MODE: 'oidc', APP_DEPLOYMENT_MODE: 'cloud', APP_PRODUCT: product,
           ...(unified ? { OPENDESIGN_INTERNAL_BASE_URL: 'https://design.example.test',
             OPENDESIGN_SUPERAGENT_SERVICE_TOKEN: randomUUID() } : {}),
         },
@@ -46,7 +70,7 @@ export function registerVelaWorkbenchCases(createApiFixture: typeof createFixtur
       const submit = async (mediaWorkbench: string | undefined, modality: string, requestId = randomUUID()) => {
         const response = await app.request(phaseOneCallPath, {
           method: 'POST', headers: { Origin: config.APP_PUBLIC_ORIGIN, Cookie: `${SESSION_COOKIE_NAME}=${session.token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: 'openmotion_assets_use', channel: 'gui', mediaWorkbench, arguments: {
+          body: JSON.stringify({ name: assetUseTool.name, channel: 'gui', mediaWorkbench, arguments: {
             action: 'generate', modality, model: `opendesign:mock-${modality === 'audio' ? 'music' : modality}-1`,
             prompt: 'Ocean waves', requestId,
           } }),

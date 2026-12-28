@@ -743,8 +743,9 @@ it('returns an uncacheable 413 for oversized user feedback without an unhandled 
   assert.ok(!lines.some(line => JSON.parse(line).msg === 'Unhandled API error'));
 });
 
-registerAccountApiCases(createApiFixture, SILENT_LOGGER, 'opengame');
-registerVelaWorkbenchCases(createApiFixture);
+const unifiedProduct = 'opengame';
+registerAccountApiCases(createApiFixture, SILENT_LOGGER, unifiedProduct);
+registerVelaWorkbenchCases(createApiFixture, unifiedProduct);
 
 describe('Cloud read ownership', () => {
   it('isolates project reads across OpenGame workspaces', async (t) => {
