@@ -11,6 +11,7 @@ import { mediaGenerationIdentity, splitCloudModelIdentity } from './media-job-re
 import { resolveGenerationModeAndModel, serializeJob, serializeListedJob } from './media-job-response.ts';
 import { sanitizeTelemetryIdentifier } from '../services/media-job-telemetry.ts';
 import { createPageRollout } from './legacy-page-rollout.ts';
+import { registerLegacyPageRedirects } from './legacy-redirect-routes.ts';
 import { buildCompressedStaticResponse, encodeHtmlResponsePayload } from './static-compression.ts';
 import { cloudDesignStudioEnabled, externalOpenDesignConfigured, externalOpenTvConfigured, isolatedPreviewOrigin, normalizeHostForOrigin, resolveApiCorsAllowedOrigins, resolveIncomingRequestHost } from './api-origins.ts';
 import { runCloudScenario, registerScenarioBundleRoutes } from './cloud-scenarios.ts';
@@ -140,7 +141,6 @@ import { VERSION } from '../../shared/version.ts';
 import { createStarsHandler, redisStarsCache } from '../services/github-stars.ts';
 import type { StarsCache } from '../../shared/github-stars.ts';
 import { editorProjectIdFromPath, isEditorSpaPath, isNotFoundSpaPath } from '../../shared/spa-routes.ts';
-import { mergedStudioPath } from '../../shared/merged-studio-path.ts';
 import {
   providerSettingsPreview,
   sessionPath,
@@ -4533,46 +4533,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
   app.get('/api/github-stars', respondGithubStars);
   app.get('/motion-api/github-stars', respondGithubStars);
 
-  // Preserve legacy `/super-agent` bookmarks from OpenMotion by redirecting to `/agent`.
   const preparePage = createPageRollout(config, authStore, authCache);
-  app.on('GET', ['/super-agent', '/super-agent/*'], async (c) => {
-    const page = await preparePage(c, true);
-    if (page.redirect) return page.redirect;
-    const reqUrl = new URL(c.req.url);
-    const suffix = reqUrl.pathname.slice('/super-agent'.length);
-    // A cached alias could bypass later rollout or rollback decisions.
-    return page.finish(c.redirect(`/agent${suffix}${reqUrl.search}`, page.eligible ? 302 : 301));
-  });
-
-  // When OpenTV Cloud is configured, redirect `/short-drama` to `/studios/tv` (or `/tv/` on
-  // the merged host) with a non-cacheable 302 because routing is feature-flag gated.
-  app.on(['GET', 'HEAD'], ['/short-drama', '/short-drama/'], async (c, next) => {
-    if (!externalOpenTvConfigured(config)) return next();
-    const page = await preparePage(c, true);
-    if (page.redirect) {
-      const location = page.redirect.headers.get('location');
-      if (location) {
-        const target = new URL(location);
-        if (target.pathname === '/studio/short-drama' || target.pathname === '/studio/short-drama/') {
-          target.pathname = '/studio/tv/';
-          const headers = new Headers(page.redirect.headers);
-          headers.set('Location', target.href);
-          return new Response(null, { status: 302, headers });
-        }
-      }
-      return page.redirect;
-    }
-    const reqUrl = new URL(c.req.url);
-    const mergedBase = resolveMergedSiteBase(config, c.req.raw);
-    const destination = mergedBase ? mergedStudioPath('/studios/tv') : '/studios/tv';
-    return page.finish(new Response(null, {
-      status: 302,
-      headers: {
-        Location: `${destination}${reqUrl.search}`,
-        'Cache-Control': 'no-store',
-      },
-    }));
-  });
+  registerLegacyPageRedirects(app, { config, preparePage });
 
   // -------------------------------------------------------------------------
   // 2. Auth & OAuth 2.1 Routes (`/auth/*`, `/.well-known/*`, `/oauth/*`, `/motion-api/tokens*`)

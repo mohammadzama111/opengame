@@ -91,7 +91,7 @@ export function isPricingRedirectPath(pathname: string): boolean {
   return parts.length === 2 && LOCALIZED_REDIRECT_PREFIXES.has(parts[0]) && parts[1] === 'pricing';
 }
 
-export function stripLocalizedStudioPrefix(pathname: string): string | null {
+function stripLocalizedStudioPrefix(pathname: string): string | null {
   const normalized = normalizePathname(pathname);
   const parts = normalized.slice(1).split('/');
   if (parts.length < 2 || !LOCALIZED_REDIRECT_PREFIXES.has(parts[0]) || parts[1] !== 'studios') {
