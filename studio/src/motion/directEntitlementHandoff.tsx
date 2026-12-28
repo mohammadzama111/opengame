@@ -167,7 +167,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
     }
   };
 
-  const fullPageUrl = buildLoginUrl(returnTo, { hookId, entryId });
+  const fullPageUrl = () => buildLoginUrl(returnTo, { hookId, entryId });
 
   if (preferPopup && !isDesktopApp()) {
     const attemptId = createAuthPopupAttemptId();
@@ -175,13 +175,15 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
     let sessionVerified = false;
     let disconnected = false;
     let sessionProbe: Promise<boolean> | undefined;
-    const announceSession = () => {
+    const announceSession = (keepBriefAutoResume = false) => {
       if (sessionAnnounced) return;
       sessionAnnounced = true;
       const pending = readAuthPendingDraft();
       if (pending) {
-        if (isHomeBriefDraftAction(pending.action)) {
-          if (pending.autoResume) saveAuthPendingDraft({ ...pending, autoResume: false });
+        if (isHomeBriefDraftAction(pending.action) || pending.action === 'remix_game') {
+          if (pending.autoResume && !keepBriefAutoResume) {
+            saveAuthPendingDraft({ ...pending, autoResume: false });
+          }
         } else {
           clearAuthPendingDraft();
         }
@@ -220,7 +222,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
         }
         onBeforeAuthRedirect?.();
         // Inside an async promise microtask (outside React lifecycle), flushSync is safe.
-        redirectForSignIn(fullPageUrl, false);
+        redirectForSignIn(fullPageUrl(), false);
         return;
       }
       if (outcome.kind === 'success') {
@@ -238,8 +240,11 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
           }
           return;
         }
-        announceSession();
-        if (ownsIntent && isCurrent()) {
+        // A close/focus probe can see an unrelated tab's first session.
+        const autoResume = pendingRedirectDraft?.action === 'create_brief' || pendingRedirectDraft?.action === 'remix_game' || hookId === 'studio_generate';
+        const confirmed = ownsIntent && isCurrent() && !(autoResume && outcome.verifiedViaSession);
+        announceSession(confirmed);
+        if (confirmed) {
           try {
             await onAuthSuccess?.();
           } catch {
@@ -273,7 +278,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
     saveAuthPendingDraft({ ...pendingRedirectDraft, returnTo, autoResume: true });
   }
   onBeforeAuthRedirect?.();
-  redirectForSignIn(fullPageUrl, fromEffect);
+  redirectForSignIn(fullPageUrl(), fromEffect);
   return { controller, attemptId: null };
 }
 
