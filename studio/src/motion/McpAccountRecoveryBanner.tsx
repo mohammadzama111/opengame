@@ -1,12 +1,6 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Button } from 'open-design-ui-studio/button';
-import {
-  RiCheckLine,
-  RiErrorWarningLine,
-  RiExternalLinkLine,
-  RiFlashlightLine,
-  RiShieldUserLine,
-} from 'open-design-ui-studio/icons';
+import { RiExternalLinkLine, RiFlashlightLine } from 'open-design-ui-studio/icons';
 import { useI18n } from '../i18n/I18n';
 import * as tracking from './pageTracking';
 import { clearActiveTemplateAttribution, setPendingAttribution, type EntryAttribution } from './entitlementAttribution';
@@ -15,10 +9,8 @@ import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './tracki
 import { normalizeHookId } from '../../../tracking/v2/contract.ts';
 import type { V2Area } from '../../../tracking/v2/enums.ts';
 import type { CloudAccountSummary } from './cloudAccountTypes';
-import { formatBalance } from './balanceFormat';
 import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import { teamNonOwnerGateNoticeCopy } from './monetization/monetizationGateCopy';
-import { normalizePlanTier } from './yearEndFlagships';
 
 type McpAccountLanding = {
   hookId: 'mcp_balance_low' | 'mcp_plan_upgrade';
@@ -53,15 +45,6 @@ function parseMcpAccountLanding(search: string, fallbackEntryId?: string): McpAc
   }
 }
 
-function parseNumericBalance(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-  if (typeof raw === 'string' && raw.trim()) {
-    const parsed = Number.parseFloat(raw.trim());
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return null;
-}
-
 export function McpAccountRecoveryBanner({
   account,
   signedIn,
@@ -82,8 +65,6 @@ export function McpAccountRecoveryBanner({
   const { t } = useI18n();
   const entryIdRef = useRef<string | undefined>(undefined);
   const viewedEntryIdRef = useRef<string | undefined>(undefined);
-  const initialBalanceRef = useRef<number | null>(null);
-  const initialTierRef = useRef<string | null>(null);
   const locationSearch = typeof window !== 'undefined' ? window.location.search : '';
   const landing = useMemo(() => {
     entryIdRef.current ??= tracking.newTrackingId();
@@ -92,19 +73,6 @@ export function McpAccountRecoveryBanner({
 
   const billingNotice = resolveWorkspaceBillingNotice(account);
   const isTeamNonOwner = signedIn && billingNotice.isTeamNonOwner;
-
-  const numericBalance = signedIn && !account?.billingUnavailable ? parseNumericBalance(account?.balance) : null;
-  const planTier = signedIn && !account?.billingUnavailable ? normalizePlanTier(account?.plan) : null;
-
-  useEffect(() => {
-    if (!landing || !signedIn || account?.billingUnavailable) return;
-    if (initialBalanceRef.current === null && numericBalance !== null) {
-      initialBalanceRef.current = numericBalance;
-    }
-    if (initialTierRef.current === null && planTier) {
-      initialTierRef.current = planTier;
-    }
-  }, [landing, signedIn, account?.billingUnavailable, numericBalance, planTier]);
 
   useEffect(() => {
     if (!landing) return;
@@ -138,17 +106,6 @@ export function McpAccountRecoveryBanner({
 
   if (!landing) return null;
 
-  const isBalanceLow = landing.hookId === 'mcp_balance_low';
-  const recoveredAfterReturn = Boolean(
-    signedIn
-    && !isTeamNonOwner
-    && !account?.billingUnavailable
-    && (
-      (isBalanceLow && initialBalanceRef.current !== null && numericBalance !== null && numericBalance > initialBalanceRef.current && numericBalance > 0)
-      || (!isBalanceLow && initialTierRef.current !== null && (initialTierRef.current === 'free' || initialTierRef.current === 'go') && planTier && planTier !== 'free' && planTier !== 'go')
-    ),
-  );
-
   const attribution: EntryAttribution = {
     hookId: landing.hookId,
     entryId: landing.entryId,
@@ -159,15 +116,16 @@ export function McpAccountRecoveryBanner({
 
   const handleCta = () => {
     const v2HookId = normalizeHookId(landing.hookId) ?? 'insufficient_balance_gate';
-    const billing: 'plan' | 'recharge' = isBalanceLow ? 'recharge' : 'plan';
+    const isRecharge = landing.hookId === 'mcp_balance_low';
+    const billing: 'plan' | 'recharge' = isRecharge ? 'recharge' : 'plan';
     if (signedIn) {
       trackV2ElementClicked(
         {
           page: 'account',
           area: 'entitlement_gate',
-          element: isBalanceLow ? 'recharge' : 'upgrade',
+          element: isRecharge ? 'recharge' : 'upgrade',
           option_value: landing.hookId,
-          ...(isBalanceLow ? {} : { nav_target: 'pricing' as const }),
+          ...(isRecharge ? {} : { nav_target: 'pricing' as const }),
           hook_id: v2HookId,
           entry_id: landing.entryId,
         },
@@ -199,102 +157,30 @@ export function McpAccountRecoveryBanner({
     onStartSignIn(attribution, { v2Area: 'entitlement_gate' });
   };
 
-  const rawPlan = signedIn && account?.plan ? account.plan.trim() : '';
-  const planLabel = rawPlan
-    ? (rawPlan.toLowerCase() === 'free'
-      ? t('Free plan')
-      : rawPlan.charAt(0).toUpperCase() + rawPlan.slice(1))
-    : null;
-  const balanceLabel = signedIn && account?.balance != null && !account.billingUnavailable
-    ? formatBalance(account.balance)
-    : null;
-  const contextMeta = [planLabel, balanceLabel].filter(Boolean).join(' · ');
-
-  const containerStyle = recoveredAfterReturn
-    ? {
-        background: 'var(--od-inset)',
-        border: '1px solid var(--od-brand-border)',
-        padding: 'var(--od-space-16)',
-      }
-    : isBalanceLow
-      ? {
-          background: 'var(--od-inset)',
-          border: '1px solid var(--od-input-warning-border)',
-          padding: 'var(--od-space-16)',
-        }
-      : {
-          background: 'var(--od-inset)',
-          border: '1px solid var(--od-border)',
-          padding: 'var(--od-space-16)',
-        };
-
-  const iconStyle = recoveredAfterReturn
-    ? { color: 'var(--od-success)', background: 'var(--od-brand-soft)' }
-    : isTeamNonOwner
-      ? { color: 'var(--od-muted)', background: 'var(--od-inset)' }
-      : isBalanceLow
-        ? { color: 'var(--od-warning)', background: 'var(--od-warning-soft)' }
-        : { color: 'var(--od-accent)', background: 'var(--od-accent-soft)' };
-
   return (
     <section
-      className="rounded-(--od-radius-lg) flex flex-wrap items-center justify-between gap-3"
-      style={containerStyle}
+      className="rounded-(--od-radius-lg) bg-(--od-inset) border border-(--od-border) flex flex-wrap items-center justify-between gap-3"
+      style={{ padding: 'var(--od-space-16)' }}
       role="status"
       data-testid="mcp-upgrade-handoff-banner"
       data-mcp-hook={landing.hookId}
-      data-mcp-recovered={recoveredAfterReturn ? 'true' : undefined}
       data-placement-id={landing.placementId}
     >
-      <div className="flex items-start gap-3 flex-1 min-w-[220px]">
-        <span
-          className="inline-flex items-center justify-center shrink-0 rounded-(--od-radius-md)"
-          style={{ ...iconStyle, width: 32, height: 32, marginTop: 2 }}
-          aria-hidden="true"
-        >
-          {recoveredAfterReturn
-            ? <RiCheckLine size={16} />
-            : isTeamNonOwner
-              ? <RiShieldUserLine size={16} />
-              : isBalanceLow
-                ? <RiErrorWarningLine size={16} />
-                : <RiFlashlightLine size={16} />}
-        </span>
-        <div className="om-account-models-copy">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[length:var(--od-text-heading)] font-medium text-(--od-strong)">
-              {recoveredAfterReturn
-                ? t('Credits ready — retry in your Agent')
-                : isBalanceLow
-                  ? t('Top up credits to continue MCP generation')
-                  : t('Upgrade to Plus or above for multimodal MCP')}
-            </h2>
-            {contextMeta && (
-              <span
-                className="text-[length:var(--od-text-xs)] text-(--od-muted) rounded-(--od-radius-sm)"
-                style={{
-                  padding: '2px 8px',
-                  background: 'var(--od-inset)',
-                  border: '1px solid var(--od-border)',
-                  fontFamily: 'var(--od-font-mono)',
-                }}
-              >
-                {contextMeta}
-              </span>
-            )}
-          </div>
-          <p className="text-(--od-muted)" data-quiet>
-            {recoveredAfterReturn
-              ? t('Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.')
-              : isTeamNonOwner
-                ? teamNonOwnerGateNoticeCopy(billingNotice.workspaceName, false, t)
-                : isBalanceLow
-                  ? t('Your OpenDesign balance or plan quota ran out during an MCP media request. Top up or upgrade your plan, then retry in your Agent.')
-                  : t('Your current plan does not include this multimodal model. Upgrade to Plus or above, then retry in your Agent.')}
-          </p>
-        </div>
+      <div className="om-account-models-copy flex-1 min-w-[220px]">
+        <h2 className="text-[length:var(--od-text-heading)] font-medium text-(--od-strong)">
+          {landing.hookId === 'mcp_balance_low'
+            ? t('Top up credits to continue MCP generation')
+            : t('Upgrade to Plus or above for multimodal MCP')}
+        </h2>
+        <p className="text-(--od-muted)" data-quiet>
+          {isTeamNonOwner
+            ? teamNonOwnerGateNoticeCopy(billingNotice.workspaceName, false, t)
+            : landing.hookId === 'mcp_balance_low'
+              ? t('Your OpenDesign balance or plan quota ran out during an MCP media request. Top up or upgrade your plan, then retry in your Agent.')
+              : t('Your current plan does not include this multimodal model. Upgrade to Plus or above, then retry in your Agent.')}
+        </p>
       </div>
-      {!isTeamNonOwner && !recoveredAfterReturn && (
+      {!isTeamNonOwner && (
         <div className="flex items-center gap-2 shrink-0">
           <Button
             variant="primary" type="button" data-primary
@@ -304,8 +190,8 @@ export function McpAccountRecoveryBanner({
           >
             <RiFlashlightLine size={15} />
             {signedIn
-              ? (isBalanceLow ? t('Top up or upgrade') : t('Upgrade plan'))
-              : (isBalanceLow ? t('Sign in to top up or upgrade') : t('Sign in to upgrade'))}
+              ? (landing.hookId === 'mcp_balance_low' ? t('Top up or upgrade') : t('Upgrade plan'))
+              : (landing.hookId === 'mcp_balance_low' ? t('Sign in to top up or upgrade') : t('Sign in to upgrade'))}
             <RiExternalLinkLine size={15} />
           </Button>
           {!subscription && fallbackLink}

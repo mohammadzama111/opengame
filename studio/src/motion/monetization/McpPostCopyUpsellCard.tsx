@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { Button, buttonClasses, buttonSizes } from 'open-design-ui-studio/button';
+import { Button } from 'open-design-ui-studio/button';
 import type { AccountSummary } from '../../../../shared/provider-directory';
 import { useI18n } from '../../i18n/I18n';
-import { RiArrowRightUpLine, RiCloseLine, RiSparklingFill } from 'open-design-ui-studio/icons';
+import { RiCloseLine } from 'open-design-ui-studio/icons';
 import { isDesktopApp, openBillingAndRefreshOnFocus } from '../../utils/platformHost';
 import { safeLocalStorage } from '../../utils/safeStorage';
 import {
@@ -226,14 +226,11 @@ export function McpPostCopyUpsellCard({
       data-placement-id={E34_MCP_POST_COPY_PLACEMENT_ID}
     >
       <div className={styles.lead}>
-        <span className={styles.icon} aria-hidden="true">
-          <RiSparklingFill size={14} />
-        </span>
         <span className={styles.copy}>{copy}</span>
       </div>
       <div className={styles.actions}>
         <a
-          className={buttonClasses('outline', buttonSizes.xs, styles.cta)}
+          className={styles.ctaLink}
           href={href}
           {...(cloudWeb ? { target: '_blank', rel: 'noopener noreferrer' } : pricingLinkTargetProps())}
           data-testid="mcp-post-copy-upsell-cta"
@@ -242,8 +239,7 @@ export function McpPostCopyUpsellCard({
             if (event.button === 1) handleCtaClick(event);
           }}
         >
-          <span>{ctaLabel}</span>
-          <RiArrowRightUpLine size={13} aria-hidden="true" />
+          {ctaLabel}
         </a>
         <Button
           variant="ghost" size="xxs" icon={<RiCloseLine size={14} />}

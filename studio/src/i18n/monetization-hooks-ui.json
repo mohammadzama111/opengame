@@ -150,9 +150,7 @@
     "Only the owner of {workspace} can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "仅工作区「{workspace}」的所有者可以管理额度或升级工作区套餐，请联系工作区所有者继续。",
     "Only your team workspace owner can update workspace billing. Please contact your workspace owner to resolve this.": "仅团队工作区所有者可以处理工作区账单，请联系工作区所有者解决。",
     "Only your team workspace owner can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "仅团队工作区所有者可以管理额度或升级工作区套餐，请联系工作区所有者继续。",
-    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "请联系工作区所有者升级工作区套餐以使用 {model}，无需配置 API Key。",
-    "Credits ready — retry in your Agent": "额度已恢复，可切回 Agent 重试",
-    "Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.": "账户额度已就绪，无需重新配置 MCP，直接切回 Agent 重试生成即可。"
+    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "请联系工作区所有者升级工作区套餐以使用 {model}，无需配置 API Key。"
   },
   "ja": {
     "Free trial for new users": "新規ユーザー無料体験",
@@ -305,9 +303,7 @@
     "Only the owner of {workspace} can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "{workspace} の所有者のみがクレジット管理やワークスペースプランのアップグレードを行えます。続行するにはワークスペース所有者に連絡してください。",
     "Only your team workspace owner can update workspace billing. Please contact your workspace owner to resolve this.": "チームワークスペースの所有者のみが請求情報を更新できます。解決するにはワークスペース所有者に連絡してください。",
     "Only your team workspace owner can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "チームワークスペースの所有者のみがクレジット管理やプランのアップグレードを行えます。続行するにはワークスペース所有者に連絡してください。",
-    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "{model} を利用するには、ワークスペース所有者に連絡してプランをアップグレードしてください。API キーは不要です。",
-    "Credits ready — retry in your Agent": "クレジット準備完了 — Agent で再試行できます",
-    "Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.": "残高が反映されました。MCP を再設定せず、Agent に戻って生成を再試行できます。"
+    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "{model} を利用するには、ワークスペース所有者に連絡してプランをアップグレードしてください。API キーは不要です。"
   },
   "ko": {
     "Free trial for new users": "신규 사용자 무료 체험",
@@ -460,9 +456,7 @@
     "Only the owner of {workspace} can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "{workspace}의 소유자만 크레딧을 관리하거나 워크스페이스 플랜을 업그레이드할 수 있습니다. 계속하려면 워크스페이스 소유자에게 문의하세요.",
     "Only your team workspace owner can update workspace billing. Please contact your workspace owner to resolve this.": "팀 워크스페이스 소유자만 결제를 업데이트할 수 있습니다. 해결하려면 워크스페이스 소유자에게 문의하세요.",
     "Only your team workspace owner can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "팀 워크스페이스 소유자만 크레딧을 관리하거나 플랜을 업그레이드할 수 있습니다. 계속하려면 워크스페이스 소유자에게 문의하세요.",
-    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "{model}을(를) 사용하려면 워크스페이스 소유자에게 문의하여 플랜을 업그레이드하세요. API 키는 필요하지 않습니다.",
-    "Credits ready — retry in your Agent": "크레딧 준비 완료 — Agent에서 다시 시도하세요",
-    "Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.": "계정 잔액이 준비되었습니다. MCP를 다시 설정하지 않고 Agent로 돌아가 생성을 다시 시도하세요."
+    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "{model}을(를) 사용하려면 워크스페이스 소유자에게 문의하여 플랜을 업그레이드하세요. API 키는 필요하지 않습니다."
   },
   "de": {
     "Free trial for new users": "Gratis für Neukunden testen",
@@ -615,9 +609,7 @@
     "Only the owner of {workspace} can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Nur der Eigentümer von {workspace} kann Guthaben verwalten oder den Arbeitsbereichs-Tarif upgraden. Bitte wende dich an den Eigentümer des Arbeitsbereichs, um fortzufahren.",
     "Only your team workspace owner can update workspace billing. Please contact your workspace owner to resolve this.": "Nur der Eigentümer deines Team-Arbeitsbereichs kann die Abrechnung aktualisieren. Bitte wende dich an den Eigentümer des Arbeitsbereichs.",
     "Only your team workspace owner can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Nur der Eigentümer deines Team-Arbeitsbereichs kann Guthaben verwalten oder den Tarif upgraden. Bitte wende dich an den Eigentümer des Arbeitsbereichs, um fortzufahren.",
-    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Wende dich an den Eigentümer deines Arbeitsbereichs, um den Tarif upzugraden und {model} zu nutzen. Kein API-Schlüssel erforderlich.",
-    "Credits ready — retry in your Agent": "Guthaben bereit — im Agent erneut versuchen",
-    "Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.": "Dein Guthaben ist bereit. Wechsle zurück zu deinem Agent und versuche die Generierung erneut, ohne MCP neu zu konfigurieren."
+    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Wende dich an den Eigentümer deines Arbeitsbereichs, um den Tarif upzugraden und {model} zu nutzen. Kein API-Schlüssel erforderlich."
   },
   "fr": {
     "Free trial for new users": "Essai gratuit de bienvenue",
@@ -770,9 +762,7 @@
     "Only the owner of {workspace} can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Seul le propriétaire de {workspace} peut gérer les crédits ou mettre à niveau le forfait de l’espace de travail. Veuillez contacter le propriétaire pour continuer.",
     "Only your team workspace owner can update workspace billing. Please contact your workspace owner to resolve this.": "Seul le propriétaire de votre espace de travail d’équipe peut mettre à jour la facturation. Veuillez le contacter pour résoudre ce problème.",
     "Only your team workspace owner can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Seul le propriétaire de votre espace de travail d’équipe peut gérer les crédits ou mettre à niveau le forfait. Veuillez le contacter pour continuer.",
-    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Contactez le propriétaire de votre espace de travail pour mettre à niveau le forfait et utiliser {model}. Aucune clé API requise.",
-    "Credits ready — retry in your Agent": "Crédits prêts — réessayez dans votre Agent",
-    "Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.": "Votre solde est prêt. Revenez dans votre Agent pour relancer la génération sans reconfigurer MCP."
+    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Contactez le propriétaire de votre espace de travail pour mettre à niveau le forfait et utiliser {model}. Aucune clé API requise."
   },
   "ru": {
     "Free trial for new users": "Пробный доступ для новичков",
@@ -925,9 +915,7 @@
     "Only the owner of {workspace} can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Только владелец рабочего пространства {workspace} может управлять балансом или обновить тариф. Обратитесь к владельцу рабочего пространства, чтобы продолжить.",
     "Only your team workspace owner can update workspace billing. Please contact your workspace owner to resolve this.": "Только владелец командного рабочего пространства может обновить платежные данные. Обратитесь к владельцу рабочего пространства.",
     "Only your team workspace owner can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Только владелец командного рабочего пространства может управлять балансом или обновить тариф. Обратитесь к владельцу рабочего пространства, чтобы продолжить.",
-    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Обратитесь к владельцу рабочего пространства, чтобы обновить тариф и использовать {model}. API-ключ не требуется.",
-    "Credits ready — retry in your Agent": "Баланс пополнен — повторите в Agent",
-    "Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.": "Баланс готов. Вернитесь в Agent и повторите генерацию без повторной настройки MCP."
+    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Обратитесь к владельцу рабочего пространства, чтобы обновить тариф и использовать {model}. API-ключ не требуется."
   },
   "es": {
     "Free trial for new users": "Prueba gratis para nuevos usuarios",
@@ -1080,9 +1068,7 @@
     "Only the owner of {workspace} can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Solo el propietario de {workspace} puede gestionar créditos o mejorar el plan del espacio de trabajo. Contacta con el propietario para continuar.",
     "Only your team workspace owner can update workspace billing. Please contact your workspace owner to resolve this.": "Solo el propietario de tu espacio de trabajo de equipo puede actualizar la facturación. Contacta con el propietario para resolverlo.",
     "Only your team workspace owner can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Solo el propietario de tu espacio de trabajo de equipo puede gestionar créditos o mejorar el plan. Contacta con el propietario para continuar.",
-    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Contacta con el propietario de tu espacio de trabajo para mejorar el plan y usar {model}. No se necesita clave API.",
-    "Credits ready — retry in your Agent": "Créditos listos: vuelve a intentarlo en tu Agent",
-    "Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.": "Tu saldo ya está listo. Vuelve a tu Agent y reintenta la generación sin volver a configurar MCP."
+    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Contacta con el propietario de tu espacio de trabajo para mejorar el plan y usar {model}. No se necesita clave API."
   },
   "pt-BR": {
     "Free trial for new users": "Teste grátis para novos usuários",
@@ -1235,9 +1221,7 @@
     "Only the owner of {workspace} can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Somente o proprietário de {workspace} pode gerenciar créditos ou fazer upgrade do plano do workspace. Entre em contato com o proprietário para continuar.",
     "Only your team workspace owner can update workspace billing. Please contact your workspace owner to resolve this.": "Somente o proprietário do workspace da equipe pode atualizar o faturamento. Entre em contato com o proprietário do workspace para resolver.",
     "Only your team workspace owner can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Somente o proprietário do workspace da equipe pode gerenciar créditos ou fazer upgrade do plano. Entre em contato com o proprietário para continuar.",
-    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Entre em contato com o proprietário do workspace para fazer upgrade do plano e usar {model}. Nenhuma chave de API necessária.",
-    "Credits ready — retry in your Agent": "Créditos prontos — tente novamente no seu Agent",
-    "Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.": "Seu saldo está pronto. Volte ao seu Agent e tente gerar novamente sem reconfigurar o MCP."
+    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Entre em contato com o proprietário do workspace para fazer upgrade do plano e usar {model}. Nenhuma chave de API necessária."
   },
   "it": {
     "Free trial for new users": "Prova gratuita per nuovi utenti",
@@ -1390,9 +1374,7 @@
     "Only the owner of {workspace} can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Solo il proprietario di {workspace} può gestire i crediti o eseguire l’upgrade del piano dello spazio di lavoro. Contatta il proprietario per continuare.",
     "Only your team workspace owner can update workspace billing. Please contact your workspace owner to resolve this.": "Solo il proprietario dello spazio di lavoro del team può aggiornare la fatturazione. Contatta il proprietario dello spazio di lavoro per risolvere.",
     "Only your team workspace owner can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Solo il proprietario dello spazio di lavoro del team può gestire i crediti o eseguire l’upgrade del piano. Contatta il proprietario per continuare.",
-    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Contatta il proprietario dello spazio di lavoro per eseguire l’upgrade del piano e usare {model}. Nessuna chiave API necessaria.",
-    "Credits ready — retry in your Agent": "Crediti pronti — riprova nel tuo Agent",
-    "Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.": "Il saldo è pronto. Torna al tuo Agent e riprova la generazione senza riconfigurare MCP."
+    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "Contatta il proprietario dello spazio di lavoro per eseguire l’upgrade del piano e usare {model}. Nessuna chiave API necessaria."
   },
   "tr": {
     "Free trial for new users": "Yeni kullanıcılara ücretsiz deneme",
@@ -1545,8 +1527,6 @@
     "Only the owner of {workspace} can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Yalnızca {workspace} çalışma alanının sahibi kredileri yönetebilir veya çalışma alanı planını yükseltebilir. Devam etmek için çalışma alanı sahibinizle iletişime geçin.",
     "Only your team workspace owner can update workspace billing. Please contact your workspace owner to resolve this.": "Yalnızca ekip çalışma alanı sahibiniz faturalandırmayı güncelleyebilir. Çözmek için çalışma alanı sahibinizle iletişime geçin.",
     "Only your team workspace owner can manage credits or upgrade the workspace plan. Please contact your workspace owner to continue.": "Yalnızca ekip çalışma alanı sahibiniz kredileri yönetebilir veya planı yükseltebilir. Devam etmek için çalışma alanı sahibinizle iletişime geçin.",
-    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "{model} kullanmak ve çalışma alanı planını yükseltmek için çalışma alanı sahibinizle iletişime geçin. API anahtarı gerekmez.",
-    "Credits ready — retry in your Agent": "Krediler hazır — Agent'ınızda yeniden deneyin",
-    "Your account balance is ready. Switch back to your Agent and retry your generation without reconfiguring MCP.": "Hesap bakiyeniz hazır. MCP'yi yeniden yapılandırmadan Agent'ınıza dönüp üretimi yeniden deneyin."
+    "Contact your workspace owner to upgrade the workspace plan and use {model}. No API key needed.": "{model} kullanmak ve çalışma alanı planını yükseltmek için çalışma alanı sahibinizle iletişime geçin. API anahtarı gerekmez."
   }
 }
