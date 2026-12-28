@@ -11,6 +11,7 @@ import { Tooltip } from '../../components/ui/Tooltip';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { ChannelPlatformIcon, ChannelsHubIcon } from '../ChannelPlatformIcon';
+import { resolveActiveStudioContext } from '../useEffectiveStudioContext';
 import { PersonalAgentCommandPalette } from './PersonalAgentCommandPalette';
 import type { PaletteGroup, PaletteItem, PaletteTrigger } from './commandPalette';
 import { navigateInternal, type AttachedTarget } from './personalAgentHelpers';
@@ -102,6 +103,12 @@ export function PersonalAgentDock({
   const { t } = useI18n();
   const [promptIndex, setPromptIndex] = useState(0);
   const composerLocked = authRequired || authPending;
+  const taskStudio = resolveActiveStudioContext({ activeChatIntent: activeSession?.intent })
+    ?? activeSession?.latestProjectKind;
+  const openTaskLabel = taskStudio === 'design' ? t('Open task in Design')
+    : taskStudio === 'game' ? t('Open task in Games')
+    : taskStudio === 'motion' ? t('Open task in Motion')
+    : t('Open task workspace');
 
   useEffect(() => {
     if (composerLocked || !isEmpty || composerFocused || composerText.length > 0) return;
@@ -168,8 +175,8 @@ export function PersonalAgentDock({
             </span>
           </Tooltip>
           <Tooltip
-            label={t('Open full task view')}
-            description={t('Jump to the dedicated Work Agent workspace for this task')}
+            label={openTaskLabel}
+            description={t('Leave Odi and view the full task in its workspace.')}
             side="top"
           >
             <Button
@@ -179,7 +186,7 @@ export function PersonalAgentDock({
               onClick={() => navigateInternal(`/agent/${encodeURIComponent(activeWorkerChatId)}`)}
             >
               <RemixIcon name="arrow-right-up-line" size={11} />
-              {t('Open')}
+              {openTaskLabel}
             </Button>
           </Tooltip>
           <Tooltip

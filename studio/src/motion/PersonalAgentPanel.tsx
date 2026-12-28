@@ -720,7 +720,7 @@ export function PersonalAgentPanel({
             onSessionAction={(chatId, action) => void actions.handleSessionAction(chatId, action)}
             onOpenChat={(chatId) => navigateInternal(`/agent/${encodeURIComponent(chatId)}`)}
             onAddMemory={actions.handleAddMemory}
-            onDeleteMemory={(id) => void actions.handleDeleteMemory(id)}
+            onDeleteMemory={actions.handleDeleteMemory}
             onPickPlatform={handlePickPlatform}
             onManageChannels={handleManageChannels}
             onCopyLink={actions.handleCopyLink}

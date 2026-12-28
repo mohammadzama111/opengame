@@ -203,6 +203,39 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     expect(filter.isConnected).toBe(false);
   });
 
+  it('names the destination and only deletes a saved memory after confirmation', async () => {
+    const snapshot = makeSnapshot();
+    snapshot.sessions[0]!.intent = 'design';
+    const deletes: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') {
+        deletes.push(String(input));
+        return jsonResponse({ ...snapshot, memories: [] });
+      }
+      return jsonResponse(snapshot);
+    }));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('.om-pa-status-pill-open')?.textContent).toContain('在设计中打开');
+    await act(async () => container.querySelector<HTMLButtonElement>('.om-pa-drawer-trigger-wrap button')!.click());
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('.om-pa-drawer-tab')[2]!.click());
+    const remove = container.querySelector<HTMLButtonElement>('.om-pa-memory-item button')!;
+    const action = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="modal-footer"] button'))
+      .find(button => button.textContent === label)!;
+    await act(async () => remove.click());
+    expect(document.querySelector('[data-slot="modal-panel"]')?.textContent).toContain(snapshot.memories[0]!.content);
+    await act(async () => action('取消').click());
+    expect(deletes).toHaveLength(0);
+    await act(async () => remove.click());
+    await act(async () => action('删除').click());
+    await flushMicrotasks();
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]).toContain('/personal-agent/memories/mem_1');
+    expect(container.querySelector('.om-pa-memory-item')).toBeNull();
+  });
+
   it('renders cloud-only UI without LLM API key inputs or legacy channel copy, and forwards locale on chat and all mutating endpoints', async () => {
     const calls: RecordedFetchCall[] = [];
     const snapshot = makeSnapshot();
