@@ -86,12 +86,16 @@ export function switchWorkspace(id?: string) {
   listeners.forEach(listener => listener());
 }
 
-export function scopedRequest(init: RequestInit = {}) {
+export function cloudWorkspaceReady() {
+  return Boolean(scope && (/^[\w-]+$/.test(scope.id) || (cloudGuest && isStudioEmbed())));
+}
+
+export function scopedRequest(init: RequestInit = {}, publicRead = false) {
   if (!scope) return init;
   const headers = new Headers(init.headers);
   if (/^[\w-]+$/.test(scope.id)) {
     headers.set(workspaceHeader, scope.id);
-  } else if (!isStudioEmbed()) {
+  } else if (!publicRead || !cloudGuest || !isStudioEmbed()) {
     throw new Error('Workspace required');
   }
   const signal = scope.controller.signal;
@@ -103,8 +107,11 @@ export function loginPath(location: URL, workspaceId: string) {
   return apiPath('/auth/login?') + new URLSearchParams({ returnTo, workspaceId });
 }
 
-export function standaloneWorkspace(location: URL, storage: Storage) {
+export function standaloneWorkspace(location: URL, storage: Storage, embedded = false) {
   const id = location.searchParams.get('workspaceId');
+  // An iframe shares tab storage with other projects. Wait for the host
+  // handshake when the current navigation did not supply a workspace.
+  if (embedded) return id && /^[\w-]+$/.test(id) ? id : '';
   const key = 'opentv.cloud.workspace';
   if (id !== null || location.searchParams.get('cloud') === '1' ||
       (location.protocol === 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname))) {

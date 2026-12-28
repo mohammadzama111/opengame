@@ -31,7 +31,7 @@ import {
   modalityRequiresMediaRuntime,
   requireLibraryMediaRuntime,
 } from './asset-probe.ts';
-import { assertOpenDesignMediaRequestParameters, generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../shared/generation-options.ts';
+import { assertOpenDesignMediaRequestParameters, generationOptions, imageToolModel, resolveGenerationParameters, validateGenerationOptions } from '../shared/generation-options.ts';
 import { loadRegistry, toOpenMotionGenerationOptions } from '../packages/multimodal-models/src/query.ts';
 import { audioAssetTitle, classifyAudioKind } from '../shared/audio-kind.ts';
 import {
@@ -1074,7 +1074,7 @@ export class ModelGateway {
       return { ...normalized, generationOptions: resolveRegistryGenerationOptions(normalized) };
     });
   }
-  async listModels(input: { provider?: unknown; modality?: unknown; query?: unknown; refresh?: unknown; offset?: unknown; limit?: unknown } = {}) {
+  async listModels(input: { model?: unknown; provider?: unknown; modality?: unknown; query?: unknown; refresh?: unknown; offset?: unknown; limit?: unknown } = {}) {
     if (input.provider !== undefined && input.provider !== 'account' && !providerIds.includes(input.provider as string) && !(await this.connections.list()).some(p => p.id === input.provider)) throw new Error('Unknown model provider');
     if (input.modality !== undefined) modality(input.modality);
     if (input.query !== undefined && (typeof input.query !== 'string' || input.query.length > 200)) throw new Error('Invalid model search');
@@ -1108,7 +1108,7 @@ export class ModelGateway {
       });
     }
     const query = String(input.query ?? '').trim();
-    const scoped = (await this.models()).filter(model => (!input.provider || model.provider === input.provider) && (!input.modality || model.modality === input.modality));
+    const scoped = (await this.models()).filter(model => (!input.model || input.model === model.id || input.model === model.modelId) && (!input.provider || model.provider === input.provider) && (!input.modality || model.modality === input.modality));
     const all = query
       ? rankSearchResults(scoped, query, model => ({
           id: model.modelId,
@@ -1530,6 +1530,8 @@ export class ModelGateway {
       const { status, accountProvider } = resolved;
       resolvedAccountPlan = resolved.resolvedAccountPlan;
       let model = resolved.model;
+      // All MCP generation tools share the defaults and validation advertised by discovery.
+      if (model && entrySurface.startsWith('mcp_')) model = imageToolModel(model);
       resolvedModel = model;
       if (input.mode !== undefined && !['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(input.mode)) failSubmit('INVALID_MODE', 'client_validation', 'Unsupported generation mode');
       if (input.mode && input.mode !== `text-to-${input.modality}` && !(input.modality === 'audio' && input.mode === 'text-to-speech')) failSubmit('INVALID_MODE', 'client_validation', 'Generation mode does not match modality');

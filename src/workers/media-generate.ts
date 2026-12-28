@@ -77,6 +77,10 @@ import {
 import { classifyMediaGenerationFailure } from './media-generate-failure.ts';
 import type { GatewayCallContext, PlatformModelGateway } from './media-worker-gateway.ts';
 import {
+  computeCloudPerReferenceBudget,
+  prepareCloudMediaReferenceForUpload,
+} from './media-reference-upload.ts';
+import {
   defaultGenerateThumbnailBuffer,
   normalizeSdrPngFileIfApplicable,
   probeMediaFile,
@@ -881,9 +885,16 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
               currentStage = 'upstream';
               const uploadKey =
                 uploadGeneration > 0 ? `${jobId}-upload-g${uploadGeneration}-${index}` : `${jobId}-upload-${index}`;
-              const uploaded = await deps.gateway.uploadReference(callCtx, {
+              const preparedRef = await prepareCloudMediaReferenceForUpload({
                 bytes,
                 mimeType: ref.mimeType,
+                softBudgetBytes: computeCloudPerReferenceBudget(spec.references.length),
+                logger: deps.logger,
+                jobId,
+              });
+              const uploaded = await deps.gateway.uploadReference(callCtx, {
+                bytes: preparedRef.bytes,
+                mimeType: preparedRef.mimeType,
                 idempotencyKey: uploadKey,
               });
               const entry: GatewayUploadedInput = {
