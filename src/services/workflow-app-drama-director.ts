@@ -4,11 +4,10 @@ import { speechUnits } from '../../shared/drama-ad-speech.ts';
 import { fitDramaTimeline } from '../../shared/drama-ad-duration-fit.ts';
 import { commerceSampleScript, commerceSchedule, templateTimeline } from '../../shared/drama-ad-template.ts';
 import legacyCommerce from '../../shared/drama-ad-example.json' with { type: 'json' };
-import { validDramaRetryCut } from '../../shared/drama-ad-video.ts';
 import { maxDramaClipSeconds, supportsDramaReference } from '../../shared/drama-ad-video-options.ts';
 export { snapVideoDurationToModel } from '../../shared/drama-ad-video-options.ts';
 import {
-  dramaSpeakerName, splitDramaDialogue, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript,
+  dramaSpeakerName, splitDramaDialogue, validDramaRetryCut, isDramaTimingHeader, isDramaVoiceOnly, planDramaScript,
   type DramaScriptPlan, type DramaTimelineMode,
 } from '../../shared/drama-ad-timeline.ts';
 import { readFileSync } from 'node:fs';

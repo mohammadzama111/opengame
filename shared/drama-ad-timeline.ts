@@ -106,6 +106,12 @@ function timedLines(units: Unit[], durationSec: number): Line[] {
   return lines;
 }
 
+/** A saved source clip is at most 10s. Both parts need at least 4s on the template timeline. */
+export function validDramaRetryCut(firstSec: number, totalSec = 10): boolean {
+  return Number.isInteger(totalSec) && totalSec <= 10 && Number.isInteger(firstSec) &&
+    firstSec >= 4 && totalSec - firstSec >= 4;
+}
+
 /** Re-time an existing shot for two provider clips without changing the saved plan. */
 export function splitDramaDialogue(lines: readonly Line[], totalSec: number, firstSec: number): [Line[], Line[]] {
   if (!Number.isFinite(totalSec) || !(firstSec > 0 && firstSec < totalSec)) {

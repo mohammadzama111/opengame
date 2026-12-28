@@ -1,3 +1,4 @@
+import { validDramaRetryCut } from './drama-ad-timeline.ts';
 import { snapVideoDurationToModel, supportsDramaReference } from './drama-ad-video-options.ts';
 import { modelReferenceLimit, type Model } from './gateway.ts';
 import { generationOptions, usesInputImageRatio } from './generation-options.ts';
@@ -43,12 +44,6 @@ export function supportsDramaProductReference(
 }
 
 export type DramaRetrySplit = { index: number; firstSec: number };
-
-/** A saved source clip is at most 10s. Both parts need at least 4s on the template timeline. */
-export function validDramaRetryCut(firstSec: number, totalSec = 10): boolean {
-  return Number.isInteger(totalSec) && totalSec <= 10 && Number.isInteger(firstSec) &&
-    firstSec >= 4 && totalSec - firstSec >= 4;
-}
 
 /** Only offer a paid split if every failed clip can keep its exact duration with the selected model. */
 export function retryDramaSplits(run: WorkflowAppRunRecord, model: Model | undefined): DramaRetrySplit[] | undefined {
