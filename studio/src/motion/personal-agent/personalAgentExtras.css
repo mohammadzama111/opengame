@@ -582,8 +582,10 @@
   pointer-events: none;
 }
 
-.om-pa-art-img-spin {
-  animation: om-pa-art-spin 0.9s linear infinite;
+.om-pa-art-img-skeleton {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
 }
 
 .om-pa-art-img {
@@ -616,16 +618,7 @@
   color: var(--motion-muted);
 }
 
-@keyframes om-pa-art-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .om-pa-art-img-spin {
-    animation: none;
-  }
-
   .om-pa-art-img {
     transition: none;
   }

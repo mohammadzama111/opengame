@@ -56,6 +56,32 @@ describe('resolveOdiImageMedia', () => {
     });
   });
 
+  it('keeps a distinct same-origin library preview ref instead of overwriting it with the parent asset ids', () => {
+    const coverAssetId = 'asset-cover-image-1234';
+    const coverVersionId = 'ver-cover-image-5678';
+    const coverFileUrl = assetMediaUrl(coverAssetId, coverVersionId);
+    const coverThumbUrl = assetThumbnailUrl(coverAssetId, coverVersionId, 'w960_webp');
+
+    const media = resolveOdiImageMedia({
+      id: 'asset-3d-cover',
+      kind: 'asset-image',
+      title: 'Sculpted robot cover',
+      assetId: ASSET_ID,
+      versionId: VERSION_ID,
+      mimeType: 'image/png',
+      previewUrl: coverFileUrl,
+      url: FULL_FILE_URL,
+      downloadUrl: `${coverFileUrl}?download=1`,
+    });
+
+    expect(media).toEqual({
+      previewCandidates: [coverThumbUrl, coverFileUrl, FULL_FILE_URL],
+      openUrl: coverFileUrl,
+      downloadUrl: `${coverFileUrl}?download=1`,
+    });
+    expect(media?.previewCandidates[0]).not.toContain(ASSET_ID);
+  });
+
   it('skips thumbnail conversion for SVG and GIF images', () => {
     const gifMedia = resolveOdiImageMedia({
       id: 'art-gif',
@@ -196,6 +222,39 @@ describe('PersonalAgentArtifacts image preview', () => {
       copyBtn!.click();
     });
     expect(onCopyLink).toHaveBeenCalledWith(`${window.location.origin}${FULL_FILE_URL}`);
+  });
+
+  it('shows the shared Skeleton while an image loads and removes it after load', async () => {
+    const artifact: PersonalAgentArtifactItem = {
+      id: 'art-skeleton',
+      kind: 'asset-image',
+      title: 'Skeleton poster',
+      assetId: ASSET_ID,
+      versionId: VERSION_ID,
+      mimeType: 'image/png',
+      previewUrl: FULL_FILE_URL,
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <PersonalAgentArtifacts artifacts={[artifact]} onOpenInternal={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+
+    const loading = container.querySelector<HTMLElement>('.om-pa-art-img-loading');
+    expect(loading?.getAttribute('role')).toBe('status');
+    expect(loading?.getAttribute('aria-label')).toBe('Loading…');
+    expect(loading?.querySelector('.om-pa-art-img-skeleton')).not.toBeNull();
+    expect(container.querySelector('.om-pa-art-img-spin')).toBeNull();
+
+    const img = container.querySelector<HTMLImageElement>('img.om-pa-art-img');
+    await act(async () => {
+      img?.dispatchEvent(new Event('load'));
+    });
+    expect(container.querySelector('.om-pa-art-img-loading')).toBeNull();
+    expect(container.querySelector('.om-pa-art-img-skeleton')).toBeNull();
   });
 
   it('falls back to full-res /file when thumbnail errors, and shows a Reload button if all candidates fail', async () => {

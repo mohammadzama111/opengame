@@ -8,6 +8,7 @@ import {
 import type { PersonalAgentArtifactItem } from '../../../../shared/personal-agent';
 import { apiPath } from '../../../../shared/public-base';
 import { useI18n } from '../../i18n/I18n';
+import { Skeleton } from '../../components/ui/Skeleton';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { publicUrl } from '../../utils/publicBase';
 
@@ -45,6 +46,13 @@ function extractSameOriginLibraryAssetRef(rawUrl?: string): { assetId: string; v
   const match = LIBRARY_ASSET_PATH_RE.exec(pathname);
   if (!match?.[1] || !match[2]) return null;
   return { assetId: match[1], versionId: match[2] };
+}
+
+function sameOriginAssetRefEqual(
+  a: { assetId: string; versionId: string } | null,
+  b: { assetId: string; versionId: string } | null,
+): boolean {
+  return Boolean(a && b && a.assetId === b.assetId && a.versionId === b.versionId);
 }
 
 function matchesNonThumbnailExtension(raw?: string): boolean {
@@ -111,41 +119,58 @@ export type ResolvedOdiImageMedia = {
  */
 export function resolveOdiImageMedia(item: PersonalAgentArtifactItem): ResolvedOdiImageMedia | null {
   const rawPrimary = item.previewUrl || item.url;
-  const inferredRef = item.assetId && item.versionId
+  const ownRef = item.assetId && item.versionId
     ? { assetId: item.assetId, versionId: item.versionId }
-    : (
-        extractSameOriginLibraryAssetRef(item.previewUrl)
-        ?? extractSameOriginLibraryAssetRef(item.url)
-        ?? extractSameOriginLibraryAssetRef(item.downloadUrl)
-      );
-  const canonicalAssetFileUrl = inferredRef
-    ? apiPath(assetMediaUrl(inferredRef.assetId, inferredRef.versionId))
-    : undefined;
+    : null;
+  const primaryAssetRef = extractSameOriginLibraryAssetRef(rawPrimary);
+  const inferredRef = ownRef ?? (
+    extractSameOriginLibraryAssetRef(item.previewUrl)
+    ?? extractSameOriginLibraryAssetRef(item.url)
+    ?? extractSameOriginLibraryAssetRef(item.downloadUrl)
+  );
+  // A distinct same-origin library preview (such as an asset-3d cover image) must keep its own
+  // canonical file and thumbnail instead of inheriting the parent artifact's asset/version ids.
+  const distinctPrimaryRef = primaryAssetRef && !sameOriginAssetRefEqual(primaryAssetRef, ownRef)
+    ? primaryAssetRef
+    : null;
+  const previewRef = distinctPrimaryRef ?? inferredRef;
+  const canonicalFileUrlFor = (ref: { assetId: string; versionId: string } | null | undefined) =>
+    ref ? apiPath(assetMediaUrl(ref.assetId, ref.versionId)) : undefined;
+  const canonicalPrimaryFileUrl = canonicalFileUrlFor(previewRef);
   const shouldCanonicalizePrimary = Boolean(
-    canonicalAssetFileUrl && (
+    canonicalPrimaryFileUrl && (
       !rawPrimary
       || WORKSPACE_FILE_CONTENT_RE.test(rawPrimary)
-      || extractSameOriginLibraryAssetRef(rawPrimary) !== null
+      || primaryAssetRef !== null
     ),
   );
   const openUrl = shouldCanonicalizePrimary
-    ? canonicalAssetFileUrl!
-    : (rawPrimary ? publicUrl(rawPrimary) : canonicalAssetFileUrl);
+    ? canonicalPrimaryFileUrl!
+    : (rawPrimary ? publicUrl(rawPrimary) : canonicalPrimaryFileUrl);
   if (!openUrl) return null;
 
   const rawDownload = item.downloadUrl?.trim();
-  const shouldCanonicalizeDownload = Boolean(
-    canonicalAssetFileUrl && (
-      !rawDownload
-      || WORKSPACE_FILE_CONTENT_RE.test(rawDownload)
-      || extractSameOriginLibraryAssetRef(rawDownload) !== null
-    ),
-  );
-  const downloadUrl = shouldCanonicalizeDownload
-    ? setUrlQueryParam(canonicalAssetFileUrl!, 'download', '1')
-    : rawDownload
-      ? publicUrl(rawDownload)
+  const downloadAssetRef = extractSameOriginLibraryAssetRef(rawDownload);
+  const distinctDownloadRef = downloadAssetRef && !sameOriginAssetRefEqual(downloadAssetRef, ownRef)
+    ? downloadAssetRef
+    : null;
+  let downloadUrl: string;
+  if (!rawDownload) {
+    const canonicalDownload = canonicalFileUrlFor(inferredRef);
+    downloadUrl = canonicalDownload
+      ? setUrlQueryParam(canonicalDownload, 'download', '1')
       : setUrlQueryParam(openUrl, 'download', '1');
+  } else if (WORKSPACE_FILE_CONTENT_RE.test(rawDownload)) {
+    const canonicalDownload = canonicalFileUrlFor(inferredRef);
+    downloadUrl = canonicalDownload
+      ? setUrlQueryParam(canonicalDownload, 'download', '1')
+      : publicUrl(rawDownload);
+  } else if (downloadAssetRef) {
+    const canonicalDownload = canonicalFileUrlFor(distinctDownloadRef ?? inferredRef ?? downloadAssetRef)!;
+    downloadUrl = setUrlQueryParam(canonicalDownload, 'download', '1');
+  } else {
+    downloadUrl = publicUrl(rawDownload);
+  }
 
   const previewCandidates: string[] = [];
   const pushUnique = (candidate?: string) => {
@@ -155,10 +180,10 @@ export function resolveOdiImageMedia(item: PersonalAgentArtifactItem): ResolvedO
     }
   };
 
-  if (inferredRef && !isNonThumbnailImage(item)) {
-    pushUnique(apiPath(assetThumbnailUrl(inferredRef.assetId, inferredRef.versionId, LARGE_GALLERY_THUMBNAIL_SPEC)));
+  if (previewRef && !isNonThumbnailImage(item)) {
+    pushUnique(apiPath(assetThumbnailUrl(previewRef.assetId, previewRef.versionId, LARGE_GALLERY_THUMBNAIL_SPEC)));
   }
-  pushUnique(canonicalAssetFileUrl);
+  pushUnique(canonicalPrimaryFileUrl);
   pushUnique(openUrl);
   if (rawPrimary) pushUnique(publicUrl(rawPrimary));
   if (item.url) pushUnique(publicUrl(item.url));
@@ -283,7 +308,7 @@ function OdiArtifactImage({ item, media, title, t }: OdiArtifactImageProps) {
       >
         {!active.loaded && (
           <span className="om-pa-art-img-loading" role="status" aria-label={t('Loading…')}>
-            <RemixIcon name="loader-4-line" size={18} className="om-pa-art-img-spin" />
+            <Skeleton className="om-pa-art-img-skeleton" />
           </span>
         )}
         <img

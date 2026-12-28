@@ -353,7 +353,7 @@ export async function executeIntent(
       title = target.title;
       text = sendRes.data.assistantText
         || (sendRes.data.error ? `Task error: ${sendRes.data.error}` : `Continued session (${sendRes.data.state}).`);
-      artifacts = mapArtifactsForMessage(sendRes.data.artifacts, text);
+      artifacts = mapArtifactsForMessage(sendRes.data.artifacts, text, deps.publicOrigin);
       links = buildSessionLinks(sendRes.data.chatId, deps.publicOrigin, artifacts);
       const hasDeployable = artifacts.some(
         (a) => (a.kind === 'game-project' || a.kind === 'design-project' || a.kind === 'motion-project') && Boolean(a.projectId),

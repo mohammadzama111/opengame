@@ -30,7 +30,7 @@ import {
 } from '../src/personal-agent/llm-client.ts';
 import { buildMemoryDigest } from '../src/personal-agent/memory-digest.ts';
 import { createMemoryPersonalAgentStore } from '../src/personal-agent/memory-store.ts';
-import { buildSessionLinks, mapArtifactsForMessage } from '../src/personal-agent/meta-tools.ts';
+import { buildSessionLinks, extractAssetArtifactsFromText, mapArtifactsForMessage } from '../src/personal-agent/meta-tools.ts';
 import { mapChatToTurnResult } from '../src/channels/cloud-bridge-turn.ts';
 import { assetMediaUrl } from '../shared/asset-library.ts';
 import { SUPER_AGENT_API, type SuperAgentChat } from '../shared/super-agent.ts';
@@ -1553,6 +1553,84 @@ test('mapArtifactsForMessage promotes confirmed library URLs over internal file-
   assert.equal(mapped[2]?.previewUrl, legacyCanonical);
   assert.equal(mapped[2]?.url, legacyCanonical);
   assert.equal(mapped[2]?.downloadUrl, `${legacyCanonical}?download=1`);
+});
+
+test('mapArtifactsForMessage preserves distinct library preview and download refs for asset-3d cover images', () => {
+  const modelId = 'asset-model-3d-01';
+  const modelVersionId = 'ver-model-3d-01';
+  const coverId = 'asset-cover-image-01';
+  const coverVersionId = 'ver-cover-image-01';
+  const modelFile = assetMediaUrl(modelId, modelVersionId);
+  const coverFile = assetMediaUrl(coverId, coverVersionId);
+
+  const secondModelId = 'asset-model-3d-02';
+  const secondModelVersionId = 'ver-model-3d-02';
+
+  const mapped = mapArtifactsForMessage([
+    {
+      id: `asset:${modelId}:${modelVersionId}`,
+      kind: 'asset-3d',
+      title: 'Sculpted robot',
+      assetId: modelId,
+      versionId: modelVersionId,
+      url: modelFile,
+      previewUrl: coverFile,
+      downloadUrl: `${modelFile}?download=1`,
+    },
+    {
+      id: `asset:${secondModelId}:${secondModelVersionId}:cover-download`,
+      kind: 'asset-3d',
+      title: 'Sculpted robot cover download',
+      assetId: secondModelId,
+      versionId: secondModelVersionId,
+      url: assetMediaUrl(secondModelId, secondModelVersionId),
+      previewUrl: coverFile,
+      downloadUrl: `${coverFile}?download=1`,
+    },
+  ]);
+
+  assert.equal(mapped.length, 2);
+  assert.equal(mapped[0]?.previewUrl, coverFile);
+  assert.equal(mapped[0]?.previewUrl, assetMediaUrl(coverId, coverVersionId));
+  assert.equal(mapped[0]?.downloadUrl, `${modelFile}?download=1`);
+  assert.equal(mapped[1]?.previewUrl, coverFile);
+  assert.equal(mapped[1]?.downloadUrl, `${coverFile}?download=1`);
+});
+
+test('extractAssetArtifactsFromText rejects cross-origin asset URLs and accepts root-relative or allowed-origin URLs', () => {
+  const rootId = 'asset-root-img-01';
+  const rootVersionId = 'ver-root-img-01';
+  const allowedId = 'asset-allowed-img-01';
+  const allowedVersionId = 'ver-allowed-img-01';
+  const evilId = 'asset-evil-img-01';
+  const evilVersionId = 'ver-evil-img-01';
+  const protocolRelativeId = 'asset-protorel-img-01';
+  const protocolRelativeVersionId = 'ver-protorel-img-01';
+
+  const text = [
+    `Root /motion-api/assets/${rootId}/versions/${rootVersionId}/file`,
+    `Allowed https://app.example.com/motion-api/assets/${allowedId}/versions/${allowedVersionId}/file`,
+    `Evil https://evil.example/motion-api/assets/${evilId}/versions/${evilVersionId}/file`,
+    `Protocol relative //evil.example/motion-api/assets/${protocolRelativeId}/versions/${protocolRelativeVersionId}/file`,
+  ].join('\n');
+
+  const found = extractAssetArtifactsFromText(text, 'https://app.example.com');
+  assert.deepEqual(
+    found.map((art) => `${art.assetId}:${art.versionId}`),
+    [`${rootId}:${rootVersionId}`, `${allowedId}:${allowedVersionId}`],
+  );
+
+  const absoluteWithoutAllowedOrigin = extractAssetArtifactsFromText(
+    `https://app.example.com/motion-api/assets/${allowedId}/versions/${allowedVersionId}/file`,
+  );
+  assert.equal(absoluteWithoutAllowedOrigin.length, 0);
+
+  const mapped = mapArtifactsForMessage(
+    [],
+    `https://evil.example/motion-api/assets/${evilId}/versions/${evilVersionId}/file /motion-api/assets/${rootId}/versions/${rootVersionId}/file`,
+    'https://app.example.com',
+  );
+  assert.deepEqual(mapped.map((art) => `${art.assetId}:${art.versionId}`), [`${rootId}:${rootVersionId}`]);
 });
 
 test('mapChatToTurnResult preserves image and media dimensions (width, height, durationSec)', () => {

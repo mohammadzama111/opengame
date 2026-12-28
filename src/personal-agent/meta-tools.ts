@@ -125,7 +125,39 @@ function resolveAssetMediaUrls(
   };
 }
 
-export function extractAssetArtifactsFromText(text?: string): PersonalAgentArtifactItem[] {
+function sameAssetRef(
+  a: { assetId: string; versionId: string } | null,
+  b: { assetId: string; versionId: string } | null,
+): boolean {
+  return Boolean(a && b && a.assetId === b.assetId && a.versionId === b.versionId);
+}
+
+function isAllowedAssetTextMatch(
+  text: string,
+  matchIndex: number,
+  matchText: string,
+  allowedOrigin?: string,
+): boolean {
+  if (/^https?:\/\//i.test(matchText)) {
+    if (!allowedOrigin) return false;
+    try {
+      return new URL(matchText).origin === new URL(allowedOrigin).origin;
+    } catch {
+      // fail-open: malformed asset or origin URLs are rejected as untrusted input.
+      return false;
+    }
+  }
+  if (!matchText.startsWith('/') || matchText.startsWith('//')) return false;
+  // Root-relative asset paths are only valid when they start a token (not embedded inside another URL).
+  if (matchIndex === 0) return true;
+  const prev = text[matchIndex - 1] ?? '';
+  return /[\s()[\]{}"'`<>,;]/.test(prev);
+}
+
+export function extractAssetArtifactsFromText(
+  text?: string,
+  allowedOrigin?: string,
+): PersonalAgentArtifactItem[] {
   if (!text) return [];
   const found: PersonalAgentArtifactItem[] = [];
   const seen = new Set<string>();
@@ -135,6 +167,7 @@ export function extractAssetArtifactsFromText(text?: string): PersonalAgentArtif
     const assetId = match[1];
     const versionId = match[2];
     if (!assetId || !versionId) continue;
+    if (!isAllowedAssetTextMatch(text, match.index, match[0], allowedOrigin)) continue;
     const key = `${assetId}:${versionId}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -169,6 +202,7 @@ export function mapArtifactsForMessage(
     downloadUrl?: string;
   }>,
   textFallback?: string,
+  allowedOrigin?: string,
 ): PersonalAgentArtifactItem[] {
   const result: PersonalAgentArtifactItem[] = [];
   const seen = new Set<string>();
@@ -183,30 +217,32 @@ export function mapArtifactsForMessage(
         );
     const assetId = art.assetId ?? inferredRef?.assetId;
     const versionId = art.versionId ?? inferredRef?.versionId;
+    const ownAssetRef = assetId && versionId ? { assetId, versionId } : null;
     const assetUrls = resolveAssetMediaUrls(assetId, versionId);
     // Prefer canonical workspace library asset URLs over uncached `/super-agent/file-content`
     // workspace reads or legacy `/api/assets` / `/cloud-api/assets` / `/media` aliases once
     // the asset has been indexed into the library so previews can use ETag-cached endpoints.
-    const shouldPromoteToLibrary = (candidate?: string) => Boolean(
-      assetUrls.previewUrl && (
-        !candidate
-        || isInternalWorkspaceFileContentUrl(candidate)
-        || extractAssetRefFromUrl(candidate) !== null
-      ),
-    );
-    const previewUrl = shouldPromoteToLibrary(art.previewUrl)
-      ? assetUrls.previewUrl
-      : (art.previewUrl ?? assetUrls.previewUrl ?? art.url);
-    const url = shouldPromoteToLibrary(art.url)
-      ? assetUrls.previewUrl
-      : art.url;
-    const downloadUrl = assetUrls.downloadUrl && (
-      !art.downloadUrl
-      || isInternalWorkspaceFileContentUrl(art.downloadUrl)
-      || extractAssetRefFromUrl(art.downloadUrl) !== null
-    )
-      ? assetUrls.downloadUrl
-      : (art.downloadUrl ?? assetUrls.downloadUrl ?? (art.kind === 'motion-export' ? art.url : undefined));
+    // Distinct library asset references (such as an `asset-3d` cover image preview) must keep
+    // their own canonical URL instead of being rewritten to the parent artifact's file.
+    const resolveCandidateUrl = (
+      candidate: string | undefined,
+      ownUrl: string | undefined,
+      mode: 'preview' | 'download',
+    ): string | undefined => {
+      if (!candidate) return ownUrl;
+      if (ownUrl && isInternalWorkspaceFileContentUrl(candidate)) return ownUrl;
+      const ref = extractAssetRefFromUrl(candidate);
+      if (!ref) return candidate;
+      if (sameAssetRef(ref, ownAssetRef)) return ownUrl ?? candidate;
+      const referencedUrls = resolveAssetMediaUrls(ref.assetId, ref.versionId);
+      return (mode === 'download' ? referencedUrls.downloadUrl : referencedUrls.previewUrl) ?? candidate;
+    };
+    const previewUrl = resolveCandidateUrl(art.previewUrl, assetUrls.previewUrl, 'preview')
+      ?? assetUrls.previewUrl
+      ?? art.url;
+    const url = resolveCandidateUrl(art.url, assetUrls.previewUrl, 'preview');
+    const downloadUrl = resolveCandidateUrl(art.downloadUrl, assetUrls.downloadUrl, 'download')
+      ?? (art.downloadUrl ?? assetUrls.downloadUrl ?? (art.kind === 'motion-export' ? art.url : undefined));
     const dedupKey = assetId && versionId
       ? `${assetId}:${versionId}`
       : art.projectId
@@ -231,7 +267,7 @@ export function mapArtifactsForMessage(
     });
   }
 
-  for (const extra of extractAssetArtifactsFromText(textFallback)) {
+  for (const extra of extractAssetArtifactsFromText(textFallback, allowedOrigin)) {
     const key = extra.assetId && extra.versionId ? `${extra.assetId}:${extra.versionId}` : extra.id;
     if (seen.has(key)) continue;
     seen.add(key);
