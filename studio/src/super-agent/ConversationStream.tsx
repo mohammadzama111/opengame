@@ -303,7 +303,6 @@ export function ConversationStream({
   onToggleViewer,
   onRenameChat,
   onChangeSelection,
-  onChangePermissionMode,
   onSend,
   onRunInstantStarter,
   onResolveInstantHandoff,
@@ -340,7 +339,6 @@ export function ConversationStream({
   onOpenGameStudio,
   onOpenModelHub,
   homeTemplates,
-  onOpenMcp,
   onError,
 }: {
   active?: boolean;
@@ -418,7 +416,7 @@ export function ConversationStream({
   onToggleViewer: () => void;
   onRenameChat: (title: string) => Promise<void> | void;
   onChangeSelection: (next: AgentSelection) => void;
-  onChangePermissionMode: (next: SuperAgentPermissionMode) => void;
+  onChangePermissionMode?: (next: SuperAgentPermissionMode) => void;
   onSend: (
     text: string,
     meta?: {
@@ -486,7 +484,7 @@ export function ConversationStream({
   onOpenGameStudio?: () => void;
   onOpenModelHub?: (id: string) => void;
   homeTemplates?: ReactNode;
-  onOpenMcp: () => void;
+  onOpenMcp?: () => void;
   onError: (message: string) => void;
 }) {
   /** Per conversation: the last game its remix note followed (see the note below the timeline). */
@@ -582,7 +580,6 @@ export function ConversationStream({
     requestAnimationFrame(() => composerRef.current?.focus());
   }, [active, chat?.id, chat?.externalHandoff, chat?.messages.length]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
   const [browsingEngine, setBrowsingEngine] = useState<SuperAgentEngine>(selection.engine);
   const [inspectingEngine, setInspectingEngine] = useState<SuperAgentEngine | null>(null);
   const inspectedEnginesRef = useRef<Set<SuperAgentEngine>>(new Set());
@@ -860,7 +857,6 @@ export function ConversationStream({
       invalidatePendingUploads();
       setMentionMenuOpen(false);
       setModelMenuOpen(false);
-      setApprovalMenuOpen(false);
       setPreviewingChipKey(null);
     }
   }, [active, invalidatePendingUploads]);
@@ -4314,87 +4310,6 @@ export function ConversationStream({
 
             <div className="om-sa-composer-send" data-compact-agent={compactAgentPicker || undefined}>
               {compactAgentPicker && agentModelPicker}
-              {!cloud && <Popover
-                open={approvalMenuOpen}
-                onOpenChange={setApprovalMenuOpen}
-                side="top"
-                align="end"
-                tooltip={t('Approval mode')}
-                aria-label={t('Agent settings')}
-                className="om-agent-settings-popover om-sa-settings-popover"
-                trigger={
-                  <IconButton
-                    variant="plain"
-                    className="om-sa-composer-icon-btn om-sa-settings-trigger"
-                    data-active={permissionMode === 'auto' || undefined}
-                    aria-label={t('Agent settings')}
-                    disabled={sending || hasPendingApproval}
-                    icon={<RemixIcon name="shield-check-line" size={17} />}
-                  />
-                }
-              >
-                <div className="om-sa-popover-body">
-                  <div className="om-sa-popover-field">
-                    <span className="om-sa-popover-label">{t('Approval mode')}</span>
-                    <div className="om-sa-popover-segment" role="group" aria-label={t('Approval mode')}>
-                      <Button
-                        variant="plain"
-                        type="button"
-                        className="om-sa-popover-seg-btn"
-                        aria-pressed={permissionMode === 'on-request'}
-                        data-active={permissionMode === 'on-request' || undefined}
-                        onClick={() => onChangePermissionMode('on-request')}
-                      >
-                        <RemixIcon name="shield-check-line" size={14} />
-                        <span>{t('Ask before paid/shell actions')}</span>
-                      </Button>
-                      <Button
-                        variant="plain"
-                        type="button"
-                        className="om-sa-popover-seg-btn"
-                        aria-pressed={permissionMode === 'auto'}
-                        data-active={permissionMode === 'auto' || undefined}
-                        onClick={() => onChangePermissionMode('auto')}
-                      >
-                        <RemixIcon name="sparkling-line" size={14} />
-                        <span>{t('Auto-approve tool runs')}</span>
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="om-sa-popover-links">
-                    <Button
-                      variant="plain"
-                      type="button"
-                      className="om-sa-popover-link-row"
-                      onClick={() => {
-                        setApprovalMenuOpen(false);
-                        onOpenAgentSettings();
-                      }}
-                    >
-                      <span className="om-sa-tone-icon" data-tone="agent" aria-hidden="true">
-                        <RemixIcon name="robot-line" size={15} />
-                      </span>
-                      <span>{t('Manage Local Agents')}</span>
-                      <RemixIcon name="arrow-right-up-line" size={14} />
-                    </Button>
-                    <Button
-                      variant="plain"
-                      type="button"
-                      className="om-sa-popover-link-row"
-                      onClick={() => {
-                        setApprovalMenuOpen(false);
-                        onOpenMcp();
-                      }}
-                    >
-                      <span className="om-sa-tone-icon" data-tone="video" aria-hidden="true">
-                        <RemixIcon name="plug-line" size={15} />
-                      </span>
-                      <span>{t('MCP guide')}</span>
-                      <RemixIcon name="arrow-right-up-line" size={14} />
-                    </Button>
-                  </div>
-                </div>
-              </Popover>}
 
               {busy ? (
                 <IconButton
