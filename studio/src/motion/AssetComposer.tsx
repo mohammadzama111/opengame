@@ -34,11 +34,12 @@ import {
   savePersistedStudioDraft,
 } from './authRecoveryStore';
 import { useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
+import { startSignupGrantLogin } from './accountLogin';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { useAccountSummary } from './AccountSettings';
-import { startSignupGrantLogin } from './accountLogin';
 import { AssetConversation } from './AssetConversation';
 import { AssetGenerationCard, creationKinds, creationIcons } from './AssetCreationVisuals';
+import { GenerationWaitUpsellBar } from './monetization/GenerationWaitUpsellBar';
 import { GenerationParameters, emptyParameters, parameterDraftFromParams, parameterInputImageRatio, requestParameters, sanitizeParameterDraft, shotParameters, type ParameterDraft } from './GenerationParameters';
 import {
   assertOpenDesignMediaRequestParameters,
@@ -1559,7 +1560,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       {isVideoSidebar ? (
         <>
           <div className="om-asset-direct-scroll">
-            {showCurrentJob && latest && <div className="om-asset-current-job"><AssetGenerationCard job={latest} pageName={trackingPage} studioId={effectiveStudioId} onCancel={onCancel} onView={onView} onRetrySave={onRetrySave} onResume={onResume} onRetryJob={onRetryJob} /></div>}
+            {showCurrentJob && latest && <div className="om-asset-current-job"><AssetGenerationCard job={latest} pageName={trackingPage} studioId={effectiveStudioId} onCancel={onCancel} onView={onView} onRetrySave={onRetrySave} onResume={onResume} onRetryJob={onRetryJob} /><GenerationWaitUpsellBar jobs={jobs} job={latest} pageName={trackingPage} studioId={effectiveStudioId} /></div>}
             <div className="om-asset-direct om-video-sidebar-stack">
               <div className="om-creation-model">{modelPicker}</div>
               {renderReferenceSection()}
@@ -1575,7 +1576,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         </>
       ) : (
         <div ref={directScrollRef} className="om-asset-direct-scroll">
-          {showCurrentJob && latest && <div className="om-asset-current-job"><AssetGenerationCard job={latest} pageName={trackingPage} studioId={effectiveStudioId} onCancel={onCancel} onView={onView} onRetrySave={onRetrySave} onResume={onResume} onRetryJob={onRetryJob} /></div>}
+          {showCurrentJob && latest && <div className="om-asset-current-job"><AssetGenerationCard job={latest} pageName={trackingPage} studioId={effectiveStudioId} onCancel={onCancel} onView={onView} onRetrySave={onRetrySave} onResume={onResume} onRetryJob={onRetryJob} /><GenerationWaitUpsellBar jobs={jobs} job={latest} pageName={trackingPage} studioId={effectiveStudioId} /></div>}
           {submitErrorNotice}
           <div className="om-asset-direct">
             {draft.target && <div className="rounded-(--od-radius-lg) bg-(--od-inset) om-asset-edit-target"><span><RiHistoryLine size={16} />{draft.target.asset.name} · V{draft.target.asset.versions.findIndex(v => v.id === draft.target!.versionId) + 1}</span><Button variant="ghost" onClick={() => setDraft({ ...draft, target: undefined })}>{t('Create separately')}</Button></div>}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { CARRY_GUEST_SEND_DRAFT_KEY } from '../../../shared/draft-carry';
 import type { GameCard } from '../../../shared/game-contract';
+import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { sanitizeV2EntityId, sanitizeV2Uuid } from '../../../tracking/v2/contract.ts';
 import type { V2Page, V2PageScene, V2Studio } from '../../../tracking/v2/enums.ts';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
@@ -20,6 +21,10 @@ export type GuestSendDraft = {
   text: string;
   example: boolean;
   gameTemplate: GameCard | null;
+  templateAttachment?: SuperAgentResourceAttachment;
+  instantHandoffRestore?: boolean;
+  hiddenInstructions?: string;
+  supportsChoiceCard?: boolean;
   projectStarterId?: string;
   motionGallery?: MotionGallerySelection;
   modeId?: SuperAgentCreationModeId | null;
@@ -33,8 +38,13 @@ export type GuestSendDraft = {
 
 export interface GuestSendDraftBuildInput {
   text: string;
+  example?: boolean;
   exampleText?: string;
   gameTemplate: GameCard | null;
+  templateAttachment?: SuperAgentResourceAttachment;
+  instantHandoffRestore?: boolean;
+  hiddenInstructions?: string;
+  supportsChoiceCard?: boolean;
   projectStarterId?: string;
   motionGallery?: MotionGallerySelection | null;
   modeId: SuperAgentCreationModeId | null;
@@ -48,19 +58,25 @@ export interface GuestSendDraftBuildInput {
 export function buildGuestSendDraftSnapshot(input: GuestSendDraftBuildInput) {
   const draft: GuestSendDraft = {
     text: input.text,
-    example: Boolean(input.text.trim()) && input.exampleText === input.text,
+    example: input.example ?? (Boolean(input.text.trim()) && input.exampleText === input.text),
     gameTemplate: input.gameTemplate,
+    ...(input.templateAttachment ? { templateAttachment: input.templateAttachment } : {}),
+    ...(input.instantHandoffRestore ? { instantHandoffRestore: true } : {}),
+    ...(input.hiddenInstructions ? { hiddenInstructions: input.hiddenInstructions } : {}),
+    ...(input.supportsChoiceCard ? { supportsChoiceCard: true } : {}),
     projectStarterId: input.projectStarterId,
     motionGallery: input.motionGallery ?? undefined,
     modeId: input.modeId,
-    ...(input.modeId || input.gameTemplate ? { modeOptions: input.modeOptions } : {}),
+    ...(input.modeId || input.gameTemplate || input.instantHandoffRestore ? { modeOptions: input.modeOptions } : {}),
     ...(input.appliedMoneyDefaultPortrait ? { appliedMoneyDefaultPortrait: true } : {}),
     returnTo: currentReturnToPath(),
     savedAt: Date.now(),
     ...(input.autoSend ? { autoSend: true } : {}),
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
   };
-  const hasSavedDraft = Boolean(draft.text.trim() || draft.gameTemplate || draft.projectStarterId || input.cloneUrl);
+  const hasSavedDraft = Boolean(
+    draft.text.trim() || draft.gameTemplate || draft.templateAttachment || draft.projectStarterId || input.cloneUrl,
+  );
   return { draft, hasSavedDraft, serializedDraft: JSON.stringify(draft) };
 }
 
