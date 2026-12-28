@@ -33,6 +33,8 @@ import {
   DEFAULT_SLUG,
   dramaVideoWarning,
   estimateDraftBatch,
+  INITIAL_WORKFLOW_RUNS_LIMIT,
+  shouldReloadWorkbenchOnAuth,
   productPhotoWarning,
   runPricingPreset,
   turnaroundUnitUsd,
@@ -185,7 +187,7 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   const pollRuns = useCallback(async () => {
     const version = ++refreshVersion.current;
     try {
-      const list = await listWorkflowAppRuns(activeSlug, { limit: 100, scope: queueScope });
+      const list = await listWorkflowAppRuns(activeSlug, { limit: INITIAL_WORKFLOW_RUNS_LIMIT, scope: queueScope });
       if (version !== refreshVersion.current) return;
       setAuthRequired(false);
       setRuns(list);
@@ -239,27 +241,26 @@ export function useWorkflowAppWorkbench(slug?: string | null) {
   }, [pollRuns]);
 
   const signedInIdentity = account?.state === 'signed-in'
-    ? `${account.userId ?? account.user?.email ?? 'signed-in'}:${account.activeWorkspace?.id ?? ''}`
-    : null;
-  const prevSignedInIdentityRef = useRef<string | null>(signedInIdentity);
+    ? `${account.userId ?? account.user?.email ?? 'signed-in'}:${account.activeWorkspace?.id ?? ''}` : null;
+  const accountState = account?.state;
+  const prevAuthRef = useRef<{ identity: string | null; state: typeof accountState }>({ identity: signedInIdentity, state: accountState });
   const lastAuthRecoveryIdentityRef = useRef<string | null>(null);
+  const bootstrapIdentityRef = useRef<string | null>(null);
+  bootstrapIdentityRef.current = bootstrap?.userId ? `${bootstrap.userId}:${bootstrap.workspaceId ?? ''}` : null;
 
   useEffect(() => {
-    const prev = prevSignedInIdentityRef.current;
-    prevSignedInIdentityRef.current = signedInIdentity;
-    if (!signedInIdentity) {
-      lastAuthRecoveryIdentityRef.current = null;
-      return;
-    }
-    const newlySignedIn = prev !== signedInIdentity;
-    const recoveringBanner = authRequired && lastAuthRecoveryIdentityRef.current !== signedInIdentity;
-    if (newlySignedIn || recoveringBanner) {
-      lastAuthRecoveryIdentityRef.current = signedInIdentity;
-      setAuthRequired(false);
-      // An in-flight focus refresh may still belong to the guest.
-      void reloadWorkspace(newlySignedIn);
-    }
-  }, [signedInIdentity, authRequired, reloadWorkspace]);
+    const prev = prevAuthRef.current;
+    prevAuthRef.current = { identity: signedInIdentity, state: accountState };
+    if (!signedInIdentity) { lastAuthRecoveryIdentityRef.current = null; return; }
+    const decision = shouldReloadWorkbenchOnAuth({
+      prevIdentity: prev.identity, nextIdentity: signedInIdentity, prevAccountState: prev.state,
+      authRequired, lastRecoveryIdentity: lastAuthRecoveryIdentityRef.current, bootstrapIdentity: bootstrapIdentityRef.current,
+    });
+    if (!decision.reload) return;
+    lastAuthRecoveryIdentityRef.current = signedInIdentity;
+    setAuthRequired(false);
+    void reloadWorkspace(decision.force);
+  }, [signedInIdentity, accountState, authRequired, reloadWorkspace]);
 
   useEffect(() => subscribePrivateStorageInvalidation((leavingAccount) => {
     if (!leavingAccount) return;
