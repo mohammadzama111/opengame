@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GameCard } from '../../../../shared/game-contract';
 import { STUDIO_LOGOUT_REVISION } from '../../../../shared/draft-carry';
-import { armGuestStudioAutoSubmit, readAuthPendingDraft, readPersistedStudioDrafts, saveAuthPendingDraft, savePersistedStudioDraft } from '../authRecoveryStore';
+import { armGuestStudioAutoSubmit, cancelAuthPendingIntent, readAuthPendingDraft, readPersistedStudioDrafts, saveAuthPendingDraft, savePersistedStudioDraft } from '../authRecoveryStore';
 import { completeRedirect, loginRedirect, signedIn, startRedirect } from '../../../tests/guestLoginTestHarness';
 import { beginGuestAction, guestLoginFragment, revokeGuestAction, takeGuestLoginReturn } from '../guestAction';
 import { usePendingGameRemix } from './usePendingGameRemix';
@@ -61,6 +61,15 @@ function seed(kind: string, idempotencyKey?: string) {
 }
 
 for (const kind of ['home', 'image', 'audio', 'remix']) {
+  it('cancels ' + kind + ' even if the login callback arrives late', async () => {
+    const confirm = beginGuestAction(seed(kind), 'cancelled');
+    cancelAuthPendingIntent();
+    setPrivateSwrIdentity(signedIn);
+    expect(confirm()).toBe(false);
+    await act(async () => root.render(<Consumers kind={kind} />));
+    expect(sent).not.toHaveBeenCalled();
+  });
+
   it.each(['first login', 'missed logout', 'back', 'forged URL'])('does not replay ' + kind + ' after another tab signs in (%s)', async scenario => {
     const key = seed(kind);
     startRedirect(key);

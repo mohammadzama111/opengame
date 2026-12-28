@@ -136,6 +136,7 @@ async function assertLoading(cdp, selector, phase) {
 // Both entries and themes, with no actual identity provider or billable API.
 for (const [routePath, theme, otherLogin] of [
   ['/agent', 'dark', 'before notice'], ['/studios/game', 'light', 'before notice'],
+  ['/agent', 'light', 'cancelled'], ['/studios/game', 'dark', 'cancelled'],
   ['/agent', 'dark', 'revisit'], ['/agent', 'light', 'back'],
   ['/studios/game', 'dark', 'back'],
   ['/agent', 'dark', 'missed logout'], ['/agent', 'light', 'different owner'],
@@ -302,6 +303,7 @@ for (const [routePath, theme, otherLogin] of [
           const returnAsB = async () => {
             returnAssets.resolve();
             if (otherLogin === 'different owner') return;
+            if (otherLogin === 'cancelled') return page.goto(origin + returnTo + '&auth_cancelled=1');
             if (otherLogin === 'back') return page.goBack();
             if (otherLogin === 'revisit' || otherLogin === 'missed logout') return page.goto(origin + returnTo);
             // Stop the pending HTTP request without completing or dismissing the login.
