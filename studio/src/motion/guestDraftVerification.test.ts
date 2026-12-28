@@ -28,7 +28,7 @@ function deliverAccountStorageEvent(target: EventTarget) {
   target.dispatchEvent(new StorageEvent('storage', { key: PRIVATE_SCOPE_STORAGE_KEY, newValue: 'B:team' }));
 }
 
-function beginReturn(entry = 'send', receipt = true, otherTab = true) {
+function beginReturn(entry = 'send', receipt = true, otherTab = true, composer?: string) {
   history.replaceState(null, '', '/agent');
   const send = entry === 'send';
   if (send) startRedirect('operation');
@@ -49,7 +49,7 @@ function beginReturn(entry = 'send', receipt = true, otherTab = true) {
   }
   writeStorage('session', STUDIO_DRAFT_OWNER_KEY, JSON.stringify([null, null, revision]));
   writeStorage('session', draftKey, JSON.stringify({
-    text, returnTo: '/agent', ...(send && { autoSend: true, idempotencyKey: 'operation' }),
+    text, composer, returnTo: '/agent', ...(send && { autoSend: true, idempotencyKey: 'operation' }),
   }));
   const id = readStorage('session', 'om:studio-login-start');
   if (receipt) {
@@ -118,4 +118,14 @@ it.each(['header_signin', 'other_hook', 'explore_grant_float_card'])('binds an u
 it('keeps an unproven header return out of an already cached account', () => {
   beginReturn('header_signin', false);
   expect(readStorage('session', draftKey)).toBeNull();
+});
+
+it('keeps the original composer on a text-only retry after navigation and reload', async () => {
+  beginReturn('other_hook', true, false, 'design');
+  await verifyGuestLoginReturn(null);
+  document.body.dispatchEvent(new PageTransitionEvent('pagehide', { bubbles: true }));
+  takeGuestLoginReturn();
+  setPrivateSwrIdentity(a);
+  await verifyGuestLoginReturn(account);
+  expect(JSON.parse(readStorage('session', draftKey)!)).toEqual({ text, composer: 'design', returnTo: '/agent' });
 });

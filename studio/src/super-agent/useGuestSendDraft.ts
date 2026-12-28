@@ -63,6 +63,7 @@ export function buildGuestSendDraftSnapshot(input: GuestSendDraftBuildInput) {
     return JSON.stringify(modeOptions[field]) !== JSON.stringify(DEFAULT_MODE_COMPOSER_OPTIONS[field]);
   });
   const draft: GuestSendDraft = {
+    composer: 'agent',
     text: input.text,
     example: input.example ?? (Boolean(input.text.trim()) && input.exampleText === input.text),
     gameTemplate: input.gameTemplate,

@@ -371,6 +371,12 @@ export function DesignScenePage({
     void copyInstruction(prompt).then(setManualPrompt);
   };
 
+  const openCreatedProject = (id: unknown) => {
+    if (typeof id !== 'string' || !id.trim()) throw new Error(t('Could not create project'));
+    resetBrief();
+    onOpenProject(id.trim());
+  };
+
   const handleCreateBlank = async () => {
     if (!scenario) return;
     trackV2ElementClicked(
@@ -390,8 +396,7 @@ export function DesignScenePage({
         templateId: selectedTemplates[0]?.id ?? null,
         designSystemId: selectedBrandKit?.catalogId ?? selectedBrandKit?.id ?? null,
       });
-      resetBrief();
-      onOpenProject(project.id);
+      openCreatedProject(project?.id);
     } catch (err) {
       if (isDeferredP2Error(err)) {
         setDeferred(true);
@@ -412,8 +417,7 @@ export function DesignScenePage({
         templateId: template.id,
         designSystemId: selectedBrandKit?.catalogId ?? selectedBrandKit?.id ?? null,
       });
-      resetBrief();
-      onOpenProject(project.id);
+      openCreatedProject(project?.id);
     } catch (err) {
       if (isDeferredP2Error(err)) {
         setDeferred(true);

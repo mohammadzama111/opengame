@@ -33,6 +33,7 @@ export function useDesignBrief(scene: DesignScenarioId | undefined) {
   const guest = useIsKnownCloudGuest();
   const scope = useSyncExternalStore(subscribePrivateSwrIdentity, getPrivateSwrIdentity);
   const loginStatus = useGuestLoginStatus();
+  const hasSavedDraft = Boolean(brief.trim() || selectedBrandKit?.catalogId || selectedSkills.length || selectedTemplates.length);
   const clearBackup = useGuestDraftPageHide(guest && !!scene && !loginStatus, () => {
     const catalogId = selectedBrandKit?.catalogId;
     const attachments = publicAttachments([
@@ -41,8 +42,8 @@ export function useDesignBrief(scene: DesignScenarioId | undefined) {
       ...(catalogId ? [{ kind: 'brand-kit' as const, id: 'catalog:' + catalogId, title: selectedBrandKit.name }] : []),
     ]);
     return {
-      hasSavedDraft: Boolean(brief.trim()),
-      serializedDraft: JSON.stringify({ text: brief, attachments, returnTo: currentReturnToPath(), savedAt: Date.now() }),
+      hasSavedDraft,
+      serializedDraft: JSON.stringify({ composer: 'design', text: brief, attachments, returnTo: currentReturnToPath(), savedAt: Date.now() }),
     };
   });
   const resetBrief = useCallback(() => {
@@ -56,10 +57,10 @@ export function useDesignBrief(scene: DesignScenarioId | undefined) {
   }, [clearBackup]);
   useEffect(() => subscribeStudioDraftReset(resetBrief, retireUnclaimedStudioIntent), [resetBrief]);
   useEffect(() => {
-    if (!brief.trim()) clearBackup();
-  }, [brief, clearBackup]);
+    if (!hasSavedDraft) clearBackup();
+  }, [hasSavedDraft, clearBackup]);
 
-  const hasLiveBrief = Boolean(brief || selectedBrandKit || selectedSkills.length || selectedTemplates.length);
+  const hasLiveBrief = Boolean(brief || selectedBrandKit || hasSavedDraft);
   useEffect(() => {
     if (!scene || !cloud || loginStatus || (!guest && !scope)) return;
     const saved = consumeGuestDraft('design');

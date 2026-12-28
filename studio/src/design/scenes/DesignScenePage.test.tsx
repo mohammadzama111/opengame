@@ -45,11 +45,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount(response: unknown) {
+async function mount(response: unknown, onOpenProject = vi.fn()) {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(response)));
   await act(async () => root.render(
     <I18nProvider initialLocale="en">
-      <DesignScenePage scene="prototype" onSelectDesignScene={vi.fn()} onOpenProject={vi.fn()}
+      <DesignScenePage scene="prototype" onSelectDesignScene={vi.fn()} onOpenProject={onOpenProject}
         onExplore={vi.fn()} onOpenMcp={vi.fn()} />
     </I18nProvider>,
   ));
@@ -217,12 +217,12 @@ it.each(['/agent', '/studios/game', '/motion'])('isolates Design and %s drafts i
   expect(safeSessionStorage()!.getItem(draftKey)).toContain('Design only');
 });
 
-it('restores a catalog brand kit using only its public identity and title', async () => {
+it.each(['Clay website', ''])('restores a public catalog brand kit with brief %j', async text => {
   startGuest();
   await mount({ entries: [{ id: 'clay', name: 'Clay', category: 'Style', description: 'Catalog details' }] });
   await act(async () => Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Brand Kit')!.click());
   await act(async () => document.querySelector<HTMLButtonElement>('.om-design-bk-row-btn')!.click());
-  await editBrief('Clay website');
+  if (text) await editBrief(text);
   await leaveDesign('other_hook');
   expect(JSON.parse(safeSessionStorage()!.getItem(draftKey)!).attachments).toEqual([
     { kind: 'brand-kit', id: 'catalog:clay', title: 'Clay' },
@@ -231,4 +231,64 @@ it('restores a catalog brand kit using only its public identity and title', asyn
   await completeRedirect();
   await mount({});
   expect(host.querySelector('.om-design-composer-dock')?.textContent).toContain('Clay');
+});
+
+it.each(['/agent', '/studios/game', '/agent?mode=motion'])('keeps a still-mounted Design brief out of %s on sign-in', async path => {
+  startGuest();
+  await mount({});
+  await editBrief('Design only');
+  history.replaceState(null, '', path);
+  await leaveDesign('other_hook');
+  setCloudAuthHint('authenticated');
+  await completeRedirect();
+  expect(consumeGuestDraft('agent')).toBeNull();
+  expect(JSON.parse(safeSessionStorage()!.getItem(draftKey)!)).toMatchObject({ text: 'Design only', composer: 'design' });
+});
+
+it('leaves unnamed drafts for the main composer even when the return path is Design', async () => {
+  startGuest();
+  saveGuestSendDraft(true, JSON.stringify({ text: 'Legacy', returnTo: '/design' }));
+  await mount({});
+  expect(brief().value).toBe('');
+  expect(consumeGuestDraft('agent')?.text).toBe('Legacy');
+});
+
+it.each(['template', 'skill'])('keeps a %s across reload until the last selection is removed', async kind => {
+  startGuest();
+  await mount({ items: [{ id: 'card', title: 'Card', scenario: 'prototype' }], skills: [{ id: 'grid', title: 'Grid' }] });
+  await editBrief('@');
+  await act(async () => host.querySelector<HTMLButtonElement>(`[data-kind="${kind}"]`)!.click());
+  hidePage();
+  await editBrief('');
+  expect(safeSessionStorage()!.getItem(draftKey)).not.toBeNull();
+  hidePage();
+  await act(async () => root.render(null));
+  await mount({});
+  expect(brief().value).toBe('');
+  expect(host.querySelector('.om-design-attached-chips')?.textContent).toContain(`@${kind}:`);
+  hidePage();
+  expect(safeSessionStorage()!.getItem(draftKey)).not.toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>('.om-design-attached-chips button')!.click());
+  expect(safeSessionStorage()!.getItem(draftKey)).toBeNull();
+});
+
+it.each([
+  ['create', undefined], ['create', {}], ['create', { id: 42 }], ['remix', { id: '  ' }],
+] as const)('keeps the brief when %s returns an unusable project %j', async (action, project) => {
+  startGuest();
+  const open = vi.fn();
+  const create = vi.spyOn(designClient, 'createProject');
+  await mount({ project, items: [{ id: 'card', title: 'Card', scenario: 'prototype' }] }, open);
+  await editBrief('Keep this brief');
+  hidePage();
+  if (action === 'remix') {
+    await act(async () => host.querySelector<HTMLButtonElement>('.om-design-card-open')!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Remix"]')!.click());
+  } else {
+    await act(async () => Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Create blank project')!.click());
+  }
+  expect(create).toHaveBeenCalledOnce();
+  expect(brief().value).toBe('Keep this brief');
+  expect(safeSessionStorage()!.getItem(draftKey)).toContain('Keep this brief');
+  expect(open).not.toHaveBeenCalled();
 });

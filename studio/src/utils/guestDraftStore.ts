@@ -5,7 +5,10 @@ import { canAccessGuestDraft } from '../gameHostBoundary/guestSend';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import { matchesAuthReturnPath } from '../motion/authRecoveryStore';
 
+type Composer = 'agent' | 'design';
+
 export type GuestDraft = {
+  composer?: Composer;
   text: string;
   returnTo?: string;
   autoSend?: boolean;
@@ -46,16 +49,17 @@ export function clearMatchingGuestSendDraft(serializedDraft: string): void {
   }
 }
 
-export function consumeGuestDraft<T extends GuestDraft = GuestDraft>(composer: 'agent' | 'design'): T | null {
+export function consumeGuestDraft<T extends GuestDraft = GuestDraft>(composer: Composer): T | null {
   try {
     if (!canAccessGuestDraft()) return null;
     const raw = readStorage('session', GUEST_SEND_DRAFT_KEY);
     if (raw === null) return null;
     const saved = JSON.parse(raw) as T | null;
     if (!saved || (saved.returnTo && !matchesAuthReturnPath(saved.returnTo))) return null;
-    // Text-only recovery retains returnTo. Legacy drafts without a route belong to the main composer.
-    const design = /^\/(?:studio\/)?design(?:[/?#]|$)/.test(saved.returnTo ?? '');
-    if (design !== (composer === 'design')) return null;
+    // The URL may already point at a lazy page while the previous composer is still mounted.
+    // Before Design shared this key, all unnamed drafts belonged to the main composer.
+    const { composer: owner = 'agent' } = saved;
+    if (owner !== composer) return null;
     writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
     if (typeof saved.text !== 'string') return null;
     saved.attachments = publicAttachments(saved.attachments);
