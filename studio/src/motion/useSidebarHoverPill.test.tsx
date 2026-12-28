@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { act, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -210,5 +212,19 @@ describe('useSidebarHoverPill', () => {
     });
     expect(pill.style.transform).toBe('translate3d(8px, 100px, 0)');
     expect(pill.dataset.visible).toBe('true');
+  });
+
+  it('keeps sidebar hover softer than active and inherits shell background across header/footer seams', () => {
+    const appSidebarCss = readFileSync(path.resolve(import.meta.dirname, 'appSidebar.css'), 'utf8');
+    const motionCss = readFileSync(path.resolve(import.meta.dirname, 'appSidebarMotion.css'), 'utf8');
+    const sumeHubCss = readFileSync(path.resolve(import.meta.dirname, '../scenario/scenarioSumeHub.css'), 'utf8');
+
+    expect(appSidebarCss).toContain('--om-sidebar-row-hover-bg:');
+    expect(appSidebarCss).toContain('--om-sidebar-row-active-bg:');
+    expect(motionCss).toContain('background: var(--om-sidebar-row-hover-bg);');
+    expect(motionCss).not.toContain('background: var(--motion-hover);');
+    expect(motionCss).toContain('background: inherit;');
+    expect(motionCss).not.toContain('background: var(--design-shell);');
+    expect(sumeHubCss).not.toContain('.om-app-sidebar-item[data-active="true"]');
   });
 });

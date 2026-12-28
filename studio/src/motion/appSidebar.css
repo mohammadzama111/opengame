@@ -66,6 +66,14 @@
 }
 
 .om-app-sidebar {
+  --om-sidebar-row-hover-bg: light-dark(
+    color-mix(in srgb, var(--motion-text) 5%, transparent),
+    color-mix(in srgb, var(--motion-neutral-n0) 5.5%, transparent)
+  );
+  --om-sidebar-row-active-bg: light-dark(
+    color-mix(in srgb, var(--motion-text) 9%, transparent),
+    color-mix(in srgb, var(--motion-neutral-n0) 10.5%, transparent)
+  );
   display: flex;
   flex-direction: column;
   flex: none;
@@ -378,12 +386,12 @@ button.om-app-brand {
 }
 
 :root[data-motion-ui][data-motion-studio] .om-app-sidebar-item:hover {
-  background: light-dark(color-mix(in srgb, var(--motion-text) 6%, transparent), var(--motion-hover));
+  background: var(--om-sidebar-row-hover-bg);
   color: var(--motion-strong);
 }
 
 :root[data-motion-ui][data-motion-studio] .om-app-sidebar-item[data-active='true'] {
-  background: light-dark(color-mix(in srgb, var(--motion-text) 10%, transparent), var(--motion-chrome-active));
+  background: var(--om-sidebar-row-active-bg);
   color: var(--motion-strong);
   font-weight: var(--motion-weight-medium);
 }
@@ -440,11 +448,11 @@ button.om-app-brand {
 }
 
 :root[data-motion-ui][data-motion-studio] .om-app-sidebar-new-task:hover {
-  background: light-dark(color-mix(in srgb, var(--motion-text) 9%, transparent), var(--motion-hover));
+  background: light-dark(color-mix(in srgb, var(--motion-text) 9%, transparent), color-mix(in srgb, var(--motion-neutral-n0) 7.5%, transparent));
 }
 
 :root[data-motion-ui][data-motion-studio] .om-app-sidebar-new-task[data-active='true'] {
-  background: light-dark(color-mix(in srgb, var(--motion-text) 11%, transparent), var(--motion-chrome-active));
+  background: var(--om-sidebar-row-active-bg);
 }
 
 .om-app-sidebar-item-icon {
@@ -596,7 +604,7 @@ button.om-app-brand {
   align-items: flex-start;
   gap: var(--motion-space-4);
   padding: var(--motion-space-8);
-  background: var(--design-shell);
+  background: inherit;
 }
 
 .om-app-sidebar-foot-account {
@@ -707,7 +715,7 @@ button.om-app-brand {
 }
 
 :root[data-motion-ui][data-motion-studio] .om-app-sidebar-account-btn:hover {
-  background: light-dark(color-mix(in srgb, var(--motion-text) 6%, transparent), var(--motion-hover));
+  background: var(--om-sidebar-row-hover-bg);
 }
 
 .om-app-sidebar-account-copy {
@@ -1227,11 +1235,11 @@ button.om-app-brand {
 }
 
 :root[data-motion-ui][data-motion-studio] .om-app-sidebar .om-sa-chat-row:is(:hover, :has(> .om-sa-chat-more[data-popup-open])) {
-  background: light-dark(color-mix(in srgb, var(--motion-text) 6%, transparent), var(--motion-hover));
+  background: var(--om-sidebar-row-hover-bg);
 }
 
 :root[data-motion-ui][data-motion-studio] .om-app-sidebar .om-sa-chat-row[data-active] {
-  background: light-dark(color-mix(in srgb, var(--motion-text) 10%, transparent), var(--motion-chrome-active));
+  background: var(--om-sidebar-row-active-bg);
 }
 
 :root[data-motion-ui][data-motion-studio] .om-app-sidebar[data-workspace-only='true'] :is(.om-app-sidebar-item, .om-sa-chat-row) {
@@ -1239,11 +1247,11 @@ button.om-app-brand {
   background-color: transparent;
 
   &:not([data-active='true']):is(:hover, :has(> .om-sa-chat-more[data-popup-open])) {
-    background-color: var(--motion-hover);
+    background-color: var(--om-sidebar-row-hover-bg);
   }
 
   &[data-active='true'] {
-    background-color: light-dark(var(--motion-hover), var(--motion-chrome-active));
+    background-color: var(--om-sidebar-row-active-bg);
   }
 }
 

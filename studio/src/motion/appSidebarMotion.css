@@ -85,7 +85,7 @@
 .om-app-sidebar-foot {
   position: relative;
   z-index: 2;
-  background: var(--design-shell);
+  background: inherit;
 }
 
 .om-app-sidebar-hover-pill {
@@ -95,7 +95,7 @@
   z-index: 0;
   pointer-events: none;
   border-radius: var(--motion-radius-md);
-  background: light-dark(color-mix(in srgb, var(--motion-text) 6%, transparent), var(--motion-hover));
+  background: var(--om-sidebar-row-hover-bg);
   opacity: 0;
   will-change: transform, width, height, opacity;
   transition:
@@ -107,7 +107,6 @@
 
 .om-app-sidebar[data-workspace-only='true'] .om-app-sidebar-hover-pill {
   border-radius: var(--motion-radius-xl);
-  background: var(--motion-hover);
 }
 
 .om-app-sidebar-hover-pill[data-visible='true'] {
