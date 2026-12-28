@@ -25,6 +25,7 @@ const ROTATING_PROMPT_PLACEHOLDERS = [
 type PersonalAgentDockProps = {
   composerRef: RefObject<HTMLTextAreaElement | null>;
   authRequired?: boolean;
+  authPending?: boolean;
   onSignIn?: () => void;
   isEmpty?: boolean;
   composerFocused?: boolean;
@@ -63,6 +64,7 @@ type PersonalAgentDockProps = {
 export function PersonalAgentDock({
   composerRef,
   authRequired = false,
+  authPending = false,
   onSignIn,
   isEmpty = false,
   composerFocused = false,
@@ -99,9 +101,10 @@ export function PersonalAgentDock({
 }: PersonalAgentDockProps) {
   const { t } = useI18n();
   const [promptIndex, setPromptIndex] = useState(0);
+  const composerLocked = authRequired || authPending;
 
   useEffect(() => {
-    if (authRequired || !isEmpty || composerFocused || composerText.length > 0) return;
+    if (composerLocked || !isEmpty || composerFocused || composerText.length > 0) return;
     const prefersReduced = typeof window !== 'undefined'
       && typeof window.matchMedia === 'function'
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -110,7 +113,7 @@ export function PersonalAgentDock({
       setPromptIndex((prev) => (prev + 1) % ROTATING_PROMPT_PLACEHOLDERS.length);
     }, 3600);
     return () => window.clearInterval(timer);
-  }, [authRequired, isEmpty, composerFocused, composerText]);
+  }, [composerLocked, isEmpty, composerFocused, composerText]);
 
   const activeExamplePrompt = t(ROTATING_PROMPT_PLACEHOLDERS[promptIndex] ?? ROTATING_PROMPT_PLACEHOLDERS[0]);
   const composerPlaceholder = isEmpty
@@ -195,7 +198,7 @@ export function PersonalAgentDock({
       )}
 
       <div className="om-pa-composer-anchor">
-        {!authRequired && activeTrigger && paletteResult && (
+        {!composerLocked && activeTrigger && paletteResult && (
           <PersonalAgentCommandPalette
             trigger={activeTrigger.trigger}
             groups={paletteResult.groups}
@@ -283,11 +286,13 @@ export function PersonalAgentDock({
             ref={composerRef}
             rows={1}
             value={composerText}
-            disabled={authRequired}
+            disabled={composerLocked}
             placeholder={
               authRequired
                 ? t('Sign in to use your Personal Agent.')
-                : composerPlaceholder
+                : authPending
+                  ? t('Loading…')
+                  : composerPlaceholder
             }
             onFocus={onComposerFocus}
             onBlur={onComposerBlur}
@@ -301,7 +306,7 @@ export function PersonalAgentDock({
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              const isPaletteOpen = Boolean(!authRequired && activeTrigger && paletteResult);
+              const isPaletteOpen = Boolean(!composerLocked && activeTrigger && paletteResult);
               if (isPaletteOpen && paletteResult && paletteResult.flat.length > 0) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
@@ -348,7 +353,7 @@ export function PersonalAgentDock({
                   type="button"
                   className="om-pa-trigger-key"
                   aria-label={t('Insert / command')}
-                  disabled={authRequired}
+                  disabled={composerLocked}
                   onClick={() => onOpenTriggerButton('/')}
                 >
                   /
@@ -360,7 +365,7 @@ export function PersonalAgentDock({
                   type="button"
                   className="om-pa-trigger-key"
                   aria-label={t('Mention @ target')}
-                  disabled={authRequired}
+                  disabled={composerLocked}
                   onClick={() => onOpenTriggerButton('@')}
                 >
                   @
@@ -435,8 +440,8 @@ export function PersonalAgentDock({
                 type="button"
                 className="om-pa-send-circle"
                 aria-label={authRequired ? t('Sign in') : t('Send')}
-                disabled={!authRequired && (sending || !composerText.trim())}
-                onClick={authRequired ? (onSignIn ?? onSend) : onSend}
+                disabled={authPending || (!authRequired && (sending || !composerText.trim()))}
+                onClick={authPending ? undefined : authRequired ? (onSignIn ?? onSend) : onSend}
               >
                 <RemixIcon name={authRequired ? 'lock-line' : 'arrow-up-line'} size={16} />
               </Button>

@@ -10,7 +10,7 @@ import type {
   ChannelUpdateInput,
 } from '../../../shared/channels';
 import { gatewayRequest, type CloudApiError } from './gatewayClient';
-import { isOdSilentSignInPending, useOdSilentSignInPending } from './odSilentSignIn';
+import { isOdSilentSignInPending } from './odSilentSignIn';
 import { isPrivateAccountSignOutDispatch, subscribePrivateAccountChanged } from './swrCache';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useI18n } from '../i18n/I18n';
@@ -18,11 +18,11 @@ import { RemixIcon } from '../icons/RemixIcons';
 import { useDialogBehavior } from '../components/ui/useDialogBehavior';
 import { useToast } from '../hooks/useToast';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
-import { isKnownCloudGuest } from '../utils/cloudRuntime';
 import { ChannelSettingsLayout } from './ChannelSettingsLayout';
 import { ChannelPlatformIcon } from './ChannelPlatformIcon';
 import { ChannelEditorForm } from './channels/ChannelEditorForm';
 import { ChannelSavedCard } from './channels/ChannelSavedCard';
+import { readCloudAuthGate, useCloudAuthGate, useSequencedLoadAbort } from './channels/cloudAuthGate';
 import {
   CLOUD_PLATFORM_BY_ID,
   CLOUD_PLATFORM_SPECS,
@@ -49,9 +49,15 @@ export type ChannelSettingsProps = {
 };
 export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettingsProps = {}) {
   const { t, locale } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const toast = useToast();
-  const silentSignInPending = useOdSilentSignInPending();
-  const initialGuest = isKnownCloudGuest() && !isOdSilentSignInPending();
+  const {
+    silentSignInPending,
+    guest: cloudGuestBlocked,
+    hydrating: cloudAuthHydrating,
+    initialGuest,
+  } = useCloudAuthGate();
   const [channelsModalOpen, setChannelsModalOpen] = useState(false);
   const [selectedPlatform, setSelectedPlatform] = useState<ChannelPlatform>('feishu');
   const channelsModalRef = useRef<HTMLDivElement | null>(null);
@@ -61,6 +67,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
   const [loading, setLoading] = useState(!initialGuest);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(initialGuest);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<ChannelFormState>(() => createEmptyForm('feishu'));
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
@@ -80,25 +87,9 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
   const [decidingPairingId, setDecidingPairingId] = useState<string | null>(null);
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [lastInviteCode, setLastInviteCode] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-  const loadSeqRef = useRef(0);
-  const loadAbortRef = useRef<AbortController | null>(null);
+  const { mountedRef, abortInflightLoad, beginLoad } = useSequencedLoadAbort();
   const editingIdRef = useRef<string | undefined>(form.editingId);
   editingIdRef.current = form.editingId;
-  const abortInflightLoad = useCallback(() => {
-    loadSeqRef.current += 1;
-    if (loadAbortRef.current) {
-      loadAbortRef.current.abort();
-      loadAbortRef.current = null;
-    }
-  }, []);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      abortInflightLoad();
-    };
-  }, [abortInflightLoad]);
   const clearSavedTestError = useCallback((channelId: string) => {
     setSavedTestErrors((prev) => {
       if (!prev[channelId]) return prev;
@@ -154,18 +145,8 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
   }, []);
   const loadChannels = useCallback(
     async (opts?: { silent?: boolean; signal?: AbortSignal; throwOnError?: boolean }) => {
-      abortInflightLoad();
-      const seq = loadSeqRef.current;
-      const controller = new AbortController();
-      loadAbortRef.current = controller;
-      const onExternalAbort = () => controller.abort();
-      if (opts?.signal) {
-        if (opts.signal.aborted) {
-          controller.abort();
-          return;
-        }
-        opts.signal.addEventListener('abort', onExternalAbort, { once: true });
-      }
+      const attempt = beginLoad(opts?.signal);
+      if (!attempt) return;
       let deferredForSilentAuth = false;
       if (!opts?.silent) {
         setLoading(true);
@@ -176,9 +157,9 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
           'channels',
           'GET',
           undefined,
-          { signal: controller.signal, suppressAuthRecovery: true },
+          { signal: attempt.signal, suppressAuthRecovery: true },
         );
-        if (!mountedRef.current || seq !== loadSeqRef.current || controller.signal.aborted) return;
+        if (!attempt.isCurrent()) return;
         const list = Array.isArray(data?.channels)
           ? data.channels.filter((item) => isSupportedPlatform(item.platform))
           : [];
@@ -187,7 +168,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         setAuthRequired(false);
         setLoadError(null);
       } catch (err) {
-        if (!mountedRef.current || seq !== loadSeqRef.current || controller.signal.aborted) return;
+        if (!attempt.isCurrent()) return;
         const rawStatus = (err as CloudApiError)?.status;
         const status = typeof rawStatus === 'number' ? rawStatus : null;
         // Hold off surfacing a 401 error while silent sign-in is still in flight on cold start.
@@ -200,37 +181,38 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
           handleAuthRequired();
         } else if (!opts?.silent) {
           setAuthRequired(false);
-          setLoadError(err instanceof Error ? err.message : t('Could not load channels.'));
+          setLoadError(err instanceof Error ? err.message : tRef.current('Could not load channels.'));
         }
         if (opts?.throwOnError) {
           throw err;
         }
       } finally {
-        opts?.signal?.removeEventListener('abort', onExternalAbort);
-        if (loadAbortRef.current === controller) {
-          loadAbortRef.current = null;
-        }
-        if (mountedRef.current && !opts?.silent && seq === loadSeqRef.current && !deferredForSilentAuth) {
+        attempt.release();
+        if (attempt.isLatest() && !opts?.silent && !deferredForSilentAuth) {
           setLoading(false);
         }
       }
     },
-    [abortInflightLoad, handleAuthRequired, t],
+    [beginLoad, handleAuthRequired],
   );
   useEffect(() => {
-    if (silentSignInPending) return;
-    if (isKnownCloudGuest()) {
+    if (cloudAuthHydrating) {
+      abortInflightLoad();
+      return;
+    }
+    if (cloudGuestBlocked) {
       abortInflightLoad();
       handleAuthRequired();
       setLoading(false);
       return;
     }
     void loadChannels();
-  }, [abortInflightLoad, handleAuthRequired, loadChannels, silentSignInPending]);
+  }, [abortInflightLoad, cloudAuthHydrating, cloudGuestBlocked, handleAuthRequired, loadChannels, reloadSeq]);
   useEffect(() => {
     return subscribePrivateAccountChanged(() => {
       if (!mountedRef.current) return;
-      if (isPrivateAccountSignOutDispatch()) {
+      const authGate = readCloudAuthGate();
+      if (isPrivateAccountSignOutDispatch() || authGate.guest) {
         abortInflightLoad();
         handleAuthRequired();
         setFormOpen(false);
@@ -239,23 +221,24 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         setLoading(false);
         return;
       }
+      if (authGate.blocked) return;
       if (editingIdRef.current) {
         setFormOpen(false);
         setForm(createEmptyForm('feishu'));
         setRevealedSecrets({});
       }
-      void loadChannels();
+      setReloadSeq((seq) => seq + 1);
     });
-  }, [abortInflightLoad, handleAuthRequired, loadChannels]);
+  }, [abortInflightLoad, handleAuthRequired, mountedRef]);
   const hasEnabledChannel = useMemo(() => channels.some((item) => item.enabled), [channels]);
-  const initialAuthPending = (loading && channels.length === 0 && !authRequired) || silentSignInPending;
+  const initialAuthPending = (loading && channels.length === 0 && !authRequired) || cloudAuthHydrating;
   const pollChannels = useCallback(
     (signal: AbortSignal) => loadChannels({ silent: true, signal, throwOnError: true }),
     [loadChannels],
   );
   useVisibilityPolling(pollChannels, {
     intervalMs: 15_000,
-    enabled: !authRequired && hasEnabledChannel && view === 'channels',
+    enabled: !authRequired && !cloudGuestBlocked && !cloudAuthHydrating && hasEnabledChannel && view === 'channels',
     immediate: false,
   });
   const loadPairings = useCallback(async (channelId: string): Promise<ChannelPairingRecord[]> => {
@@ -283,7 +266,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
     } finally {
       if (mountedRef.current) setPairingsLoading(false);
     }
-  }, [handleAuthRequired, t]);
+  }, [handleAuthRequired, mountedRef, t]);
   const openCreateForm = useCallback((platform: ChannelPlatform): boolean => {
     if (silentSignInPending) return false;
     if (authRequired) {

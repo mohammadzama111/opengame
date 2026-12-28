@@ -8,8 +8,18 @@ import {
   type PersonalAgentStateSnapshot,
 } from '../../../shared/personal-agent';
 import { I18nProvider } from '../i18n/I18n';
-import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import {
+  dispatchCloudSignOutAccountChanged,
+  setCachedCloudDisklessMode,
+  setCloudAuthHint,
+} from '../utils/cloudRuntime';
+import {
+  markHostedAccountSignedOut,
+  resetAccountSummaryCacheForTest,
+  syncHostedAccountAfterSignIn,
+} from './AccountSettings';
 import { PersonalAgentPanel } from './PersonalAgentPanel';
+import { clearPrivateSwrCache, dispatchPrivateAccountChanged } from './swrCache';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -148,9 +158,16 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root.unmount());
   container.remove();
+  document.head
+    .querySelectorAll('meta[name="openmotion-runtime"], meta[name="openmotion-auth"]')
+    .forEach((el) => el.remove());
   setCachedCloudDisklessMode(null);
+  setCloudAuthHint(null);
+  resetAccountSummaryCacheForTest();
+  clearPrivateSwrCache();
   vi.restoreAllMocks();
 });
 
@@ -948,6 +965,91 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
 
     const resumePatch = calls.find((c) => c.method === 'PATCH' && c.url.includes('/personal-agent/profile'));
     expect(resumePatch?.body).toMatchObject({ paused: false });
+  });
+
+  it('makes zero /motion-api/personal-agent calls for cloud guests, prevents composer hydration flicker, and clears timers on sign-out or unmount', async () => {
+    vi.useFakeTimers();
+    const mountMeta = (name: string, content: string) =>
+      document.head.append(Object.assign(document.createElement('meta'), { name, content }));
+    mountMeta('openmotion-runtime', 'cloud-diskless');
+    mountMeta('openmotion-auth', 'guest');
+
+    const calls: RecordedFetchCall[] = [];
+    const snapshot = makeSnapshot();
+    let signedIn = false;
+    const odiCalls = () => calls.filter((c) => c.url.includes(apiUrl('personal-agent')));
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, method: (init?.method ?? 'GET').toUpperCase(), rawBody: init?.body, body: undefined });
+      if (url.includes(apiUrl('account/summary'))) {
+        return jsonResponse(signedIn ? {
+          authenticated: true, authMode: 'oidc',
+          user: { id: 'user_1', email: 'odi@example.test', displayName: 'Odi User' },
+          activeWorkspace: { id: 'ws_1', slug: 'ws-1', name: 'Workspace', role: 'owner' },
+        } : { authenticated: false, authMode: 'oidc' });
+      }
+      if (!signedIn) return jsonResponse({ code: 'UNAUTHORIZED', errorCode: 'auth_required', error: 'Authentication required' }, 401);
+      return jsonResponse(snapshot);
+    }));
+
+    // 1. Cold guest mount: locked on first paint (no rotating prompt flicker), 0 API calls across timers + stray event.
+    await act(async () => { root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>); });
+    const composer = () => container.querySelector<HTMLTextAreaElement>('.om-pa-composer textarea');
+    expect(composer()?.disabled).toBe(true);
+    expect(composer()?.placeholder).not.toMatch(/按回车填入|Enter to fill/);
+    expect(container.querySelector('.om-pa-error-bar')).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); dispatchPrivateAccountChanged(false); await vi.advanceTimersByTimeAsync(10_000); });
+    expect(odiCalls()).toHaveLength(0);
+
+    // 2. Sign in -> single personal-agent GET unlocks composer.
+    signedIn = true;
+    await act(async () => { expect((await syncHostedAccountAfterSignIn())?.state).toBe('signed-in'); dispatchPrivateAccountChanged(false); });
+    await flushMicrotasks();
+    expect(odiCalls()).toHaveLength(1);
+    expect(composer()?.disabled).toBe(false);
+
+    // 3. Explicit sign-out -> stops polling and makes 0 extra calls.
+    signedIn = false;
+    const afterSignInCount = odiCalls().length;
+    await act(async () => { markHostedAccountSignedOut(); dispatchCloudSignOutAccountChanged(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(odiCalls()).toHaveLength(afterSignInCount);
+    expect(composer()?.disabled).toBe(true);
+
+    // 4. Re-sign-in then unmount (leaving /odi) -> clears polling timers cleanly.
+    signedIn = true;
+    await act(async () => { await syncHostedAccountAfterSignIn(); dispatchPrivateAccountChanged(false); });
+    await flushMicrotasks();
+    const beforeUnmount = odiCalls().length;
+    await act(async () => { root.unmount(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(odiCalls()).toHaveLength(beforeUnmount);
+  });
+
+  it('defers /motion-api/personal-agent fetches and locks composer placeholder while cloud auth is hydrating', async () => {
+    document.head.append(
+      Object.assign(document.createElement('meta'), { name: 'openmotion-runtime', content: 'cloud-diskless' }),
+      Object.assign(document.createElement('meta'), { name: 'openmotion-auth', content: 'unknown' }),
+    );
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return jsonResponse({ code: 'UNAUTHORIZED', errorCode: 'auth_required', error: 'Authentication required' }, 401);
+    }));
+
+    await act(async () => { root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>); });
+    await flushMicrotasks();
+    const composer = container.querySelector<HTMLTextAreaElement>('.om-pa-composer textarea');
+    expect(calls.filter((u) => u.includes(apiUrl('personal-agent')))).toHaveLength(0);
+    expect(composer?.disabled).toBe(true);
+    expect(composer?.placeholder).not.toMatch(/按回车填入|Enter to fill/);
+
+    await act(async () => { setCloudAuthHint('guest'); });
+    await flushMicrotasks();
+    expect(calls.filter((u) => u.includes(apiUrl('personal-agent')))).toHaveLength(0);
+    expect(container.querySelector('.om-pa-error-bar')).not.toBeNull();
+    expect(composer?.disabled).toBe(true);
   });
 
 });
