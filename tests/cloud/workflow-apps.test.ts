@@ -26,6 +26,7 @@ import {
   buildFfmpegSubtitleBurnArgs,
   buildFfprobeClipArgs,
   buildStitchSubprocessEnv,
+  selectPreferredCjkFontFamily,
 } from '../../src/services/workflow-app-stitcher.ts';
 import { createMemoryWorkflowAppsStore } from '../../src/services/workflow-apps-store.ts';
 
@@ -1050,5 +1051,154 @@ describe('Workflow Apps server-persisted batch orchestration (V1 Workbench + Cha
     );
     assert.equal(after?.status, 'failed');
     assert.match(after?.errorMessage ?? '', /Unsupported atomic_chain step kind "llm"/);
+  });
+
+  it('selects preferred CJK subtitle font, wires fontsdir/FontName, and ships fontconfig + /app/fonts in worker-media', async () => {
+    assert.equal(selectPreferredCjkFontFamily(''), null);
+    assert.equal(
+      selectPreferredCjkFontFamily('DejaVu Sans\nNoto Serif CJK SC,Noto Sans CJK SC\nAR PL UMing CN\n'),
+      'Noto Sans CJK SC',
+    );
+    assert.equal(
+      selectPreferredCjkFontFamily('Songti SC\nPingFang SC\n'),
+      'PingFang SC',
+    );
+    assert.equal(
+      selectPreferredCjkFontFamily("Custom'Font:Bad,Name\n"),
+      'CustomFontBad',
+    );
+
+    const subArgs = buildFfmpegSubtitleBurnArgs('/tmp/clean.mp4', '/tmp/subs.srt', '/tmp/final.mp4', {
+      fontName: 'Noto Sans CJK SC',
+      fontsDir: '/app/fonts/noto',
+    });
+    const vfIdx = subArgs.indexOf('-vf');
+    assert.ok(vfIdx >= 0);
+    const vf = subArgs[vfIdx + 1] ?? '';
+    assert.match(vf, /:fontsdir='\/app\/fonts\/noto':/);
+    assert.match(vf, /FontName=Noto Sans CJK SC,/);
+    assert.equal(subArgs[subArgs.indexOf('-protocol_whitelist') + 1], 'file');
+
+    const dockerfile = await readFile(path.resolve('deploy/Dockerfile.services'), 'utf8');
+    const mediaStageStart = dockerfile.indexOf('FROM prod-base AS worker-media');
+    const renderStageStart = dockerfile.indexOf('FROM prod-base AS worker-render');
+    assert.ok(mediaStageStart >= 0 && renderStageStart > mediaStageStart);
+    const mediaStage = dockerfile.slice(mediaStageStart, renderStageStart);
+    assert.match(mediaStage, /\bfontconfig\b/);
+    assert.match(mediaStage, /COPY --from=fonts-catalog --chown=node:node \/app\/fonts \/app\/fonts/);
+    assert.match(mediaStage, /fc-cache -f/);
+  });
+
+  it('rejects billable mutations with 409 when tagged session user or workspace mismatches current auth (OPEND-9002)', async () => {
+    const userA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const userB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const ws1 = '11111111-1111-4111-8111-111111111111';
+    const ws2 = '22222222-2222-4222-8222-222222222222';
+    const authA1 = makeAuth({ userId: userA, workspaceId: ws1, email: 'alice@example.com' });
+    const authB1 = makeAuth({ userId: userB, workspaceId: ws1, email: 'bob@example.com' });
+    const authA2 = makeAuth({ userId: userA, workspaceId: ws2, email: 'alice@example.com' });
+    const authViewerB1 = makeAuth({ userId: userB, workspaceId: ws1, role: 'viewer', email: 'viewer@example.com' });
+
+    const { app, store } = mountTestApp({
+      defaultAuth: authA1,
+      authByHeader: { b1: authB1, a2: authA2, viewer: authViewerB1 },
+      pollsBeforeComplete: 0,
+    });
+
+    const postBatch = (headers: Record<string, string>) =>
+      app.request(workflowAppsApiPath('/drama-ad/runs'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          mode: 'confirm_turnaround',
+          items: [{ title: 'Session Guard Ad', script: 'Host: Check ownership' }],
+        }),
+      });
+
+    // 1. Matching session owner tags succeed (201).
+    const okRes = await postBatch({
+      'x-studio-draft-state': 'owned',
+      'x-studio-draft-user-id': userA,
+      'x-studio-draft-workspace-id': ws1,
+    });
+    assert.equal(okRes.status, 201);
+    const created = (await okRes.json()) as { runs: Array<{ runId: string }> };
+    const createdRunId = created.runs[0]!.runId;
+
+    // 2. Another tab switched accounts (userA -> userB in ws1) while stale tab still sends userA/ws1 -> 409 DRAFT_OWNER_MISMATCH.
+    const ownerConflictRes = await postBatch({
+      'x-test-actor': 'b1',
+      'x-studio-draft-state': 'owned',
+      'x-studio-draft-user-id': userA,
+      'x-studio-draft-workspace-id': ws1,
+    });
+    assert.equal(ownerConflictRes.status, 409);
+    assert.equal(ownerConflictRes.headers.get('cache-control'), 'private, no-store');
+    const ownerBody = (await ownerConflictRes.json()) as {
+      code: string;
+      current: { user: string; workspace: string; label: string };
+    };
+    assert.equal(ownerBody.code, 'DRAFT_OWNER_MISMATCH');
+    assert.deepEqual(ownerBody.current, { user: userB, workspace: ws1, label: 'bob@example.com' });
+
+    // Confirm no run was created under userB.
+    const runsForB = await store.listRuns({ workspaceId: ws1, userId: userB }, 'drama-ad', { limit: 20, scope: 'mine' });
+    assert.equal(runsForB.length, 0);
+
+    // Confirm other billable run actions (e.g. confirm / cancel) also reject stale tags with 409.
+    const confirmConflictRes = await app.request(workflowAppsApiPath(`/drama-ad/runs/${createdRunId}/confirm`), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-test-actor': 'b1',
+        'x-studio-draft-state': 'owned',
+        'x-studio-draft-user-id': userA,
+        'x-studio-draft-workspace-id': ws1,
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(confirmConflictRes.status, 409);
+
+    // 3. Another tab switched workspace (ws1 -> ws2 for userA) while stale tab sends userA/ws1 -> 409 DRAFT_WORKSPACE_MISMATCH.
+    const wsConflictRes = await postBatch({
+      'x-test-actor': 'a2',
+      'x-studio-draft-state': 'owned',
+      'x-studio-draft-user-id': userA,
+      'x-studio-draft-workspace-id': ws1,
+    });
+    assert.equal(wsConflictRes.status, 409);
+    const wsBody = (await wsConflictRes.json()) as {
+      code: string;
+      current: { user: string; workspace: string; label: string };
+    };
+    assert.equal(wsBody.code, 'DRAFT_WORKSPACE_MISMATCH');
+    assert.deepEqual(wsBody.current, { user: userA, workspace: ws2, label: 'alice@example.com' });
+
+    const runsInWs2 = await store.listRuns({ workspaceId: ws2, userId: userA }, 'drama-ad', { limit: 20, scope: 'team' });
+    assert.equal(runsInWs2.length, 0);
+
+    // 4. Incomplete tagged headers fail closed with 409.
+    const malformedRes = await postBatch({
+      'x-test-actor': 'a2',
+      'x-studio-draft-state': 'owned',
+      'x-studio-draft-user-id': userA,
+    });
+    assert.equal(malformedRes.status, 409);
+
+    // 5. Untagged API/PAT callers keep existing behavior.
+    const untaggedRes = await postBatch({ 'x-test-actor': 'a2' });
+    assert.equal(untaggedRes.status, 201);
+
+    // 6. Role/scope authorization still takes precedence over 409 session-owner checks so read-only callers get 403.
+    const viewerConflictRes = await postBatch({
+      'x-test-actor': 'viewer',
+      'x-studio-draft-state': 'owned',
+      'x-studio-draft-user-id': userA,
+      'x-studio-draft-workspace-id': ws1,
+    });
+    assert.equal(viewerConflictRes.status, 403);
+    const viewerBody = (await viewerConflictRes.json()) as { code: string; current?: unknown };
+    assert.equal(viewerBody.code, 'FORBIDDEN');
+    assert.equal(viewerBody.current, undefined);
   });
 });

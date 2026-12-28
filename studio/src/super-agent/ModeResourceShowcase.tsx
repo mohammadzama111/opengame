@@ -27,6 +27,7 @@ import { designClient } from '../design/designClient';
 
 import { MotionEditorLink } from '../motion/MotionEditorLink';
 import { useI18n } from '../i18n/I18n';
+import { isChineseLocale } from '../../../shared/studio-locale';
 import { MoneyGameCoverGallery, useGameHeroPlayback } from './GameHeroCovers';
 import { HorizontalRail } from '../motion/HorizontalRail';
 import { GamepadIcon } from '../icons/GamepadIcon';
@@ -1192,7 +1193,7 @@ export function ModeResourceShowcase({
   motionEditorDisabled?: boolean;
 }) {
   const { t, locale } = useI18n();
-  const isZh = locale === 'zh-CN';
+  const isZh = isChineseLocale(locale);
   const templateHeadingId = useId();
 
   // Motion & Cinema modes share Explore's full covered Motion template catalog.
@@ -2195,7 +2196,7 @@ export function ModeResourceShowcase({
         }}
       >
         <div className="om-sa-game-showcase-nav">
-          <TabsList className="om-sa-game-showcase-tabs flex rounded-none bg-transparent p-0" aria-label={t('Game Studio')}>
+          <TabsList className="om-sa-game-showcase-tabs flex rounded-none bg-transparent" aria-label={t('Game Studio')}>
             <Tab value="leaderboards" className="om-sa-game-showcase-tab">
               <span className="om-sa-tab-rank-icon" aria-hidden="true"><RiBarChartFill size={15} /><RiSparklingFill size={8} /></span>
               {t('Leaderboards')}

@@ -10,9 +10,11 @@ export default [
     from: "studio/src/opendesign/cloudExportBridge.ts",
     to: "./design.ts",
     exports: [
+      "CLOUD_DESIGN_EXPORT_ICONS",
+      "CLOUD_DESIGN_EXPORT_LABELS",
+      "cloudDesignExportItemHint",
       "detectCloudDesignDeckHtml",
-      "exportCloudDesignAsBrowserPdf",
-      "exportCloudDesignAsBrowserPptx",
+      "runCloudDesignBrowserExport",
       "exportCloudDesignAsPrintPdf",
     ],
   },

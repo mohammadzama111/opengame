@@ -1,14 +1,29 @@
 import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import { assetMediaUrl, assetVersion, type LibraryAsset } from '../../../shared/asset-library';
 import { buildSuperAgentHandoff } from '../../../shared/capability-hub';
+import type { DesignProject } from '../../../shared/design-project';
+import type { GameCard } from '../../../shared/game-contract';
 import type { Locale, Translate } from '../i18n/I18n';
 import type { AssetDraft } from './AssetComposer';
 import type { AssetCardActions } from './AssetBrowserMenu';
-import { assetRequest, deleteLibraryAssetVersion, importLibraryAssetFromUrl } from './assetClient';
+import { assetRequest, deleteLibraryAssetVersion, importLibraryAssetFromUrl, updateLibraryAssetVisibility } from './assetClient';
 import * as tracking from './pageTracking';
+import { trackV2ElementClicked } from './trackingV2';
+import type { TvProjectCard } from './tv/TvAssetsSection';
+import { buildBulkSuperAgentHandoff, resolveBulkSuperAgentAttachments } from './useAssetsPageUpgrades';
+import type { SavedProject } from './useWorkspace';
 
 type ToastAction = { key: string; label: string; onClick: () => void };
 export type BulkStudioProjectKind = 'design' | 'motion' | 'game' | 'tv';
+export type TrashedStudioProjectKind = 'design' | 'motion';
+
+function parseTrashedProjectSelectionId(
+  id: string,
+): { kind: TrashedStudioProjectKind; projectId: string } | null {
+  const match = /^trash-(design|motion):(.+)$/.exec(id);
+  if (!match) return null;
+  return { kind: match[1] as TrashedStudioProjectKind, projectId: match[2] };
+}
 
 function isPermanentBulkProjectKind(kind: BulkStudioProjectKind): boolean {
   return kind === 'game' || kind === 'tv';
@@ -44,11 +59,25 @@ export function useAssetsLibraryActions({
   designView,
   motionView,
   tvView = false,
+  isTeamWorkspace = false,
   workspaceReadOnly,
   visibleAssets,
+  designProjects,
+  motionProjects,
+  games,
+  tvProjects,
   selectableIds,
+  unmanageableIds,
+  trashedProjectCount = 0,
+  onRestoreTrashedProject,
+  onDeleteTrashedProjectPermanently,
+  onAfterTrashProjectMutation,
+  onRestoreAllProjects,
+  onEmptyTrashedProjects,
   onBulkRemoveProject,
   onAfterBulkRemoveProjects,
+  onContinueFromLastFrame,
+  continuingLastFrameAssetId,
   selected,
   selectedAssetRef,
   versionId,
@@ -71,11 +100,25 @@ export function useAssetsLibraryActions({
   designView: boolean;
   motionView: boolean;
   tvView?: boolean;
+  isTeamWorkspace?: boolean;
   workspaceReadOnly: boolean;
   visibleAssets: LibraryAsset[];
+  designProjects?: DesignProject[] | null;
+  motionProjects?: SavedProject[] | null;
+  games?: GameCard[] | null;
+  tvProjects?: TvProjectCard[] | null;
   selectableIds?: string[];
+  unmanageableIds?: ReadonlySet<string>;
+  trashedProjectCount?: number;
+  onRestoreTrashedProject?: (kind: TrashedStudioProjectKind, projectId: string) => Promise<void>;
+  onDeleteTrashedProjectPermanently?: (kind: TrashedStudioProjectKind, projectId: string) => Promise<void>;
+  onAfterTrashProjectMutation?: (kinds: ReadonlySet<TrashedStudioProjectKind>) => void;
+  onRestoreAllProjects?: () => Promise<{ restored: number; failed: number }>;
+  onEmptyTrashedProjects?: () => Promise<{ deleted: number; failed: number }>;
   onBulkRemoveProject?: (kind: BulkStudioProjectKind, projectId: string) => Promise<void>;
   onAfterBulkRemoveProjects?: (kinds: ReadonlySet<BulkStudioProjectKind>) => void;
+  onContinueFromLastFrame?: (asset: LibraryAsset) => void;
+  continuingLastFrameAssetId?: string | null;
   selected: LibraryAsset | undefined;
   selectedAssetRef: MutableRefObject<LibraryAsset | undefined>;
   versionId: string;
@@ -133,12 +176,6 @@ export function useAssetsLibraryActions({
       setImportUrlOpen(false);
       return;
     }
-    if (gamesView || designView || motionView || tvView) {
-      setBulkSelecting(false);
-      setBulkSelectedIds([]);
-      setBulkDeleteMode(null);
-      return;
-    }
     const validIds = new Set(effectiveSelectableIds);
     setBulkSelectedIds(prev => (prev.every(id => validIds.has(id)) ? prev : prev.filter(id => validIds.has(id))));
     if (effectiveSelectableIds.length === 0) setBulkSelecting(false);
@@ -147,7 +184,7 @@ export function useAssetsLibraryActions({
   useEffect(() => {
     setBulkSelectedIds([]);
     setBulkDeleteMode(null);
-  }, [kind]);
+  }, [kind, gamesView, designView, motionView, tvView]);
 
   const toggleBulkSelectId = useCallback((id: string) => {
     if (workspaceReadOnly) return;
@@ -162,11 +199,176 @@ export function useAssetsLibraryActions({
     toggleBulkSelectId(asset.id);
   }, [toggleBulkSelectId]);
 
+  const quickToggleSelectId = useCallback((id: string) => {
+    if (workspaceReadOnly) return;
+    setBulkSelectedIds(prev => {
+      const exists = prev.includes(id);
+      const next = exists ? prev.filter(item => item !== id) : [...prev, id];
+      setBulkSelecting(next.length > 0);
+      return next;
+    });
+  }, [workspaceReadOnly]);
+
+  const quickToggleSelect = useCallback((asset: LibraryAsset) => {
+    quickToggleSelectId(asset.id);
+  }, [quickToggleSelectId]);
+
+  const toggleBulkSelectIds = useCallback((ids: string[], shouldSelect: boolean) => {
+    if (workspaceReadOnly || !ids.length) return;
+    const idSet = new Set(ids);
+    setBulkSelectedIds(prev => {
+      const next = shouldSelect
+        ? [...prev, ...ids.filter(id => !prev.includes(id))]
+        : prev.filter(id => !idSet.has(id));
+      setBulkSelecting(next.length > 0);
+      return next;
+    });
+  }, [workspaceReadOnly]);
+
+  const downloadableSelectedAssets = useMemo(() => {
+    if (!bulkSelectedIds.length) return [];
+    const byId = new Map(visibleAssets.map(item => [item.id, item]));
+    const matched: LibraryAsset[] = [];
+    for (const id of bulkSelectedIds) {
+      if (parseBulkProjectSelectionId(id)) continue;
+      const found = byId.get(id);
+      if (found) matched.push(found);
+    }
+    return matched;
+  }, [bulkSelectedIds, visibleAssets]);
+
+  const runBulkDownload = useCallback(() => {
+    if (!downloadableSelectedAssets.length) return;
+    downloadableSelectedAssets.forEach((asset, index) => {
+      const current = assetVersion(asset);
+      if (!current) return;
+      window.setTimeout(() => {
+        const link = document.createElement('a');
+        link.href = `${assetMediaUrl(asset.id, current.id)}?download=1`;
+        link.download = asset.name;
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }, index * 160);
+    });
+    tracking.reportAssetsClick('assets_library', 'download_asset');
+    showToast(t('Downloading {count} assets', { count: downloadableSelectedAssets.length }), 'info');
+  }, [downloadableSelectedAssets, showToast, t]);
+
+  const removableSelectedIds = useMemo(
+    () => (unmanageableIds?.size ? bulkSelectedIds.filter(id => !unmanageableIds.has(id)) : bulkSelectedIds),
+    [bulkSelectedIds, unmanageableIds],
+  );
+
+  const creatableSelectedAttachments = useMemo(
+    () => resolveBulkSuperAgentAttachments({
+      selectedIds: bulkSelectedIds,
+      visibleAssets,
+      designProjects,
+      motionProjects,
+      games,
+      tvProjects,
+    }),
+    [bulkSelectedIds, visibleAssets, designProjects, motionProjects, games, tvProjects],
+  );
+
+  const canBulkCreate = Boolean(openInSuperAgent) && !workspaceReadOnly;
+
+  const runBulkCreateInSuperAgent = useCallback(() => {
+    if (!openInSuperAgent || workspaceReadOnly || !creatableSelectedAttachments.length) return;
+    const MAX_BULK_CREATE_ASSETS = 8;
+    const capped = creatableSelectedAttachments.slice(0, MAX_BULK_CREATE_ASSETS);
+    const handoff = buildBulkSuperAgentHandoff(capped, locale, t);
+    if (!handoff) return;
+    const distinctKinds = new Set(capped.map(item => (item.kind === 'asset' ? (item.modality ?? 'other') : item.kind)));
+    const onlyKind = distinctKinds.size === 1 ? [...distinctKinds][0] : 'all';
+    const optionValue = onlyKind === 'design-project'
+      ? 'design'
+      : onlyKind === 'motion-project'
+        ? 'motion'
+        : onlyKind === 'game-project'
+          ? 'game'
+          : onlyKind === 'tv-project' || onlyKind === 'video'
+            ? 'video'
+            : onlyKind === 'image'
+              ? 'image'
+              : onlyKind === 'all'
+                ? 'all'
+                : 'other';
+    trackV2ElementClicked({
+      page: 'home',
+      scene: 'my_works',
+      area: 'assets_library',
+      element: 'continue_in_agent',
+      option_value: optionValue,
+      nav_target: 'chat',
+    });
+    openInSuperAgent(handoff);
+    if (creatableSelectedAttachments.length > MAX_BULK_CREATE_ASSETS) {
+      showToast(t('Attached the first {count} selected assets to Super Agent', { count: MAX_BULK_CREATE_ASSETS }), 'info');
+    }
+    setBulkSelectedIds([]);
+    setBulkSelecting(false);
+  }, [creatableSelectedAttachments, locale, openInSuperAgent, showToast, t, workspaceReadOnly]);
+
+  const runRestoreAllTrash = useCallback(async () => {
+    if (workspaceReadOnly || bulkActionBusy) return;
+    if (!trashAssets.length && !trashedProjectCount) return;
+    setBulkActionBusy(true);
+    let restored = 0;
+    let failed = 0;
+    try {
+      for (const asset of trashAssets) {
+        try {
+          await assetRequest({ action: 'update', assetId: asset.id, changes: { trashed: false } });
+          restored++;
+          if (selectedAssetRef.current?.id === asset.id) closePreview();
+        } catch {
+          failed++;
+        }
+      }
+      if (onRestoreAllProjects) {
+        const projectResult = await onRestoreAllProjects();
+        restored += projectResult.restored;
+        failed += projectResult.failed;
+      }
+      setBulkSelectedIds([]);
+      setBulkSelecting(false);
+      if (restored > 0) {
+        showToast(
+          failed > 0
+            ? t('Restored {restored} items ({failed} failed)', { restored, failed })
+            : t('Restored {count} items', { count: restored }),
+          failed > 0 ? 'error' : 'info',
+        );
+      } else if (failed > 0) {
+        onError(t('Failed to restore items from trash.'));
+      }
+      if (trashAssets.length > 0) refresh();
+    } finally {
+      setBulkActionBusy(false);
+    }
+  }, [
+    bulkActionBusy,
+    closePreview,
+    onError,
+    onRestoreAllProjects,
+    refresh,
+    selectedAssetRef,
+    showToast,
+    t,
+    trashAssets,
+    trashedProjectCount,
+    workspaceReadOnly,
+  ]);
+
   const runBulkTrashOrRestore = async (
     trashed: boolean,
     options?: { allowPermanentProjectDelete?: boolean },
   ) => {
-    if (workspaceReadOnly || !bulkSelectedIds.length || bulkActionBusy) return;
+    const targetIds = trashed ? removableSelectedIds : bulkSelectedIds;
+    if (workspaceReadOnly || !targetIds.length || bulkActionBusy) return;
     setBulkActionBusy(true);
     let trashedCount = 0;
     let permanentlyDeletedCount = 0;
@@ -175,20 +377,26 @@ export function useAssetsLibraryActions({
     let touchedAssets = false;
     const skippedPermanentIds: string[] = [];
     const touchedProjects = new Set<BulkStudioProjectKind>();
+    const touchedTrashProjects = new Set<TrashedStudioProjectKind>();
     try {
-      for (const selectionId of bulkSelectedIds) {
+      for (const selectionId of targetIds) {
+        const parsedTrashProject = !trashed ? parseTrashedProjectSelectionId(selectionId) : null;
         const parsedProject = trashed ? parseBulkProjectSelectionId(selectionId) : null;
         if (parsedProject && isPermanentBulkProjectKind(parsedProject.kind) && !options?.allowPermanentProjectDelete) {
           skippedPermanentIds.push(selectionId);
           continue;
         }
         try {
-          if (parsedProject && onBulkRemoveProject) {
+          if (parsedTrashProject && onRestoreTrashedProject) {
+            await onRestoreTrashedProject(parsedTrashProject.kind, parsedTrashProject.projectId);
+            touchedTrashProjects.add(parsedTrashProject.kind);
+            restoredCount++;
+          } else if (parsedProject && onBulkRemoveProject) {
             await onBulkRemoveProject(parsedProject.kind, parsedProject.projectId);
             touchedProjects.add(parsedProject.kind);
             if (isPermanentBulkProjectKind(parsedProject.kind)) permanentlyDeletedCount++;
             else trashedCount++;
-          } else if (!parsedProject) {
+          } else if (!parsedProject && !parsedTrashProject) {
             await assetRequest({ action: 'update', assetId: selectionId, changes: { trashed } });
             touchedAssets = true;
             if (trashed) trashedCount++;
@@ -225,7 +433,7 @@ export function useAssetsLibraryActions({
         }
       } else if (restoredCount > 0) {
         showToast(
-          t('Restored {count} assets', { count: restoredCount }),
+          t('Restored {count} items', { count: restoredCount }),
           failed > 0 ? 'error' : 'info',
         );
       } else if (failed > 0) {
@@ -233,6 +441,7 @@ export function useAssetsLibraryActions({
       }
       if (touchedAssets) refresh();
       if (touchedProjects.size > 0) onAfterBulkRemoveProjects?.(touchedProjects);
+      if (touchedTrashProjects.size > 0) onAfterTrashProjectMutation?.(touchedTrashProjects);
     } finally {
       setBulkActionBusy(false);
     }
@@ -257,6 +466,19 @@ export function useAssetsLibraryActions({
       onRename: workspaceReadOnly ? undefined : asset => {
         setRenamingAsset(asset);
         setRenameDraft(asset.name);
+      },
+      onToggleVisibility: workspaceReadOnly || !isTeamWorkspace ? undefined : (asset, nextVisibility) => {
+        void updateLibraryAssetVisibility(asset.id, nextVisibility)
+          .then(() => {
+            showToast(
+              nextVisibility === 'team' ? t('Shared with team') : t('Set to private'),
+              'info',
+            );
+            refresh();
+          })
+          .catch((error: Error) => {
+            onError(error.message || t('Failed to update visibility.'));
+          });
       },
       onReuse: workspaceReadOnly ? undefined : asset => {
         const current = assetVersion(asset);
@@ -289,11 +511,23 @@ export function useAssetsLibraryActions({
           references: asset.modality === 'image' ? [{ reference: { assetId: asset.id, versionId: current.id }, name: asset.name }] : [],
         });
       },
+      onContinueFromLastFrame: workspaceReadOnly || !onContinueFromLastFrame ? undefined : asset => {
+        trackV2ElementClicked({
+          page: 'home',
+          scene: 'my_works',
+          area: 'assets_library',
+          element: 'use_as_reference',
+          option_value: 'video',
+          nav_target: 'studio',
+        });
+        onContinueFromLastFrame(asset);
+      },
+      continuingLastFrameAssetId,
       onTrash: workspaceReadOnly ? undefined : asset => { setTrashingAsset(asset); },
       onRestore: workspaceReadOnly ? undefined : asset => { void update(asset.id, { trashed: false }); },
       onDeletePermanently: workspaceReadOnly ? undefined : asset => { setDeletingAsset(asset); },
     };
-  }, [studio, t, openInSuperAgent, locale, workspaceReadOnly, showToast, startDraft, update]);
+  }, [studio, isTeamWorkspace, t, openInSuperAgent, locale, workspaceReadOnly, showToast, startDraft, onContinueFromLastFrame, continuingLastFrameAssetId, update, refresh, onError]);
 
   const submitRename = async () => {
     if (workspaceReadOnly || !renamingAsset) return;
@@ -376,22 +610,38 @@ export function useAssetsLibraryActions({
     const targetIds = bulkDeleteMode === 'all'
       ? trashAssets.map(item => item.id)
       : bulkSelectedIds;
-    if (!targetIds.length) {
+    const emptyingProjects = bulkDeleteMode === 'all' && Boolean(onEmptyTrashedProjects) && trashedProjectCount > 0;
+    if (!targetIds.length && !emptyingProjects) {
       setBulkDeleteMode(null);
       return;
     }
     setBulkDeleting(true);
     let deleted = 0;
     let failed = 0;
+    let touchedAssets = false;
+    const touchedTrashProjects = new Set<TrashedStudioProjectKind>();
     try {
-      for (const assetId of targetIds) {
+      for (const selectionId of targetIds) {
+        const parsedTrashProject = parseTrashedProjectSelectionId(selectionId);
         try {
-          await assetRequest({ action: 'delete', assetId });
-          deleted++;
-          if (selectedAssetRef.current?.id === assetId) closePreview();
+          if (parsedTrashProject && onDeleteTrashedProjectPermanently) {
+            await onDeleteTrashedProjectPermanently(parsedTrashProject.kind, parsedTrashProject.projectId);
+            touchedTrashProjects.add(parsedTrashProject.kind);
+            deleted++;
+          } else if (!parsedTrashProject) {
+            await assetRequest({ action: 'delete', assetId: selectionId });
+            touchedAssets = true;
+            deleted++;
+            if (selectedAssetRef.current?.id === selectionId) closePreview();
+          }
         } catch {
           failed++;
         }
+      }
+      if (emptyingProjects && onEmptyTrashedProjects) {
+        const projectResult = await onEmptyTrashedProjects();
+        deleted += projectResult.deleted;
+        failed += projectResult.failed;
       }
       setBulkDeleteMode(null);
       setBulkSelectedIds([]);
@@ -399,14 +649,15 @@ export function useAssetsLibraryActions({
       if (deleted > 0) {
         showToast(
           failed > 0
-            ? t('Deleted {deleted} assets ({failed} failed)', { deleted, failed })
-            : t('Permanently deleted {count} assets', { count: deleted }),
+            ? t('Deleted {deleted} items ({failed} failed)', { deleted, failed })
+            : t('Permanently deleted {count} items', { count: deleted }),
           failed > 0 ? 'error' : 'info',
         );
       } else if (failed > 0) {
         onError(t('Failed to permanently delete selected assets.'));
       }
-      refresh();
+      if (touchedAssets) refresh();
+      if (touchedTrashProjects.size > 0) onAfterTrashProjectMutation?.(touchedTrashProjects);
     } finally {
       setBulkDeleting(false);
     }
@@ -465,8 +716,18 @@ export function useAssetsLibraryActions({
     bulkDeleting,
     bulkActionBusy,
     trashAssets,
+    downloadableSelectedAssets,
+    removableSelectedIds,
+    creatableSelectedCount: creatableSelectedAttachments.length,
+    canBulkCreate,
     toggleBulkSelect,
     toggleBulkSelectId,
+    quickToggleSelect,
+    quickToggleSelectId,
+    toggleBulkSelectIds,
+    runBulkCreateInSuperAgent,
+    runBulkDownload,
+    runRestoreAllTrash,
     runBulkTrashOrRestore,
     libraryCardActions,
     submitRename,

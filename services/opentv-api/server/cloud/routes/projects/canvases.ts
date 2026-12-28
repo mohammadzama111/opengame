@@ -1,3 +1,4 @@
+import type { CloudShutdownRegistry } from '../../shutdown.ts';
 import { randomUUID } from 'node:crypto';
 import { Queue } from 'bullmq';
 import type { Context } from 'hono';
@@ -10,7 +11,7 @@ import type { Media } from '../../pilot/media.ts';
 import { redis } from '../../runtime.ts';
 import { stitchProgressKey, type MediaJob } from '../../workers/media/jobs.ts';
 import { transport, type Transport } from '../../workers/gen/queue.ts';
-import { resolveAssetLookupCandidates, signed, stores } from '../assets/media.ts';
+import { reconcileLegacyCanvasNodes, resolveAssetLookupCandidates, signed, stores } from '../assets/media.ts';
 import { bindNodeAssetInputSchema, bindVerifiedWorkspaceAssetToNode } from './bind-asset.ts';
 import { applyNodeMutationWithDownstreamStale, publishCanvasUpdated } from './canvas-mutations.ts';
 import { body, checkTvProjectAccess, router, transaction, tvProjectReadableSql } from './common.ts';
@@ -36,6 +37,7 @@ export interface StitchQueueLike {
 }
 
 export interface CanvasRouteOptions {
+  registry?: CloudShutdownRegistry;
   env?: NodeJS.ProcessEnv;
   stitchQueue?: StitchQueueLike;
   bus?: Transport;
@@ -228,6 +230,8 @@ export function canvases(db: Pool, opts: CanvasRouteOptions = {}) {
     if (!env.REDIS_URL) return null;
     try {
       sharedBus = transport(env);
+      const opened = sharedBus;
+      opts.registry?.register('resources', () => opened.close());
       return sharedBus;
     } catch {
       return null;
@@ -240,9 +244,7 @@ export function canvases(db: Pool, opts: CanvasRouteOptions = {}) {
     if (!env.REDIS_URL) return null;
     try {
       const q = new Queue<MediaJob>('tv-worker-media', { connection: redis(env) });
-      process.once('SIGTERM', () => {
-        void q.close();
-      });
+      opts.registry?.register('resources', () => q.close());
       sharedStitchQueue = q;
       return q;
     } catch {
@@ -259,15 +261,19 @@ export function canvases(db: Pool, opts: CanvasRouteOptions = {}) {
 
   app.get(list, async c => {
     const actor = c.get('actor');
+    const projectId = c.req.param('project');
     const { rows } = await db.query(
       `SELECT c.canvas_id AS id, c.graph, c.node_positions AS "nodePositions",
       c.revision::text FROM tv_projects p LEFT JOIN tv_canvases c USING (workspace_id, project_id)
       WHERE p.workspace_id = $1 AND p.project_id = $2
         AND ${tvProjectReadableSql('p.', '$3', '$4')}
       ORDER BY c.canvas_id`,
-      [actor.workspaceId, c.req.param('project'), actor.workspaceType ?? 'personal', actor.memberId],
+      [actor.workspaceId, projectId, actor.workspaceType ?? 'personal', actor.memberId],
     );
-    return rows.length ? c.json({ canvases: rows.filter(row => row.id !== null).map(browserCanvas) }) : c.notFound();
+    if (!rows.length) return c.notFound();
+    const present = rows.filter(row => row.id !== null);
+    const repaired = await reconcileLegacyCanvasNodes(db, actor.workspaceId, projectId, present);
+    return c.json({ canvases: repaired.map(browserCanvas) });
   });
 
   app.post(list, async c => {
@@ -319,10 +325,13 @@ export function canvases(db: Pool, opts: CanvasRouteOptions = {}) {
   app.get(item, async c => {
     const actor = c.get('actor');
     const projectId = c.req.param('project');
+    const canvasId = c.req.param('canvas');
     const access = await checkProjectAccess(actor.workspaceId, projectId, actor.workspaceType, actor.memberId);
     if (access === 'hidden') return c.notFound();
-    const canvas = await readCanvas(db, actor.workspaceId, projectId, c.req.param('canvas'));
-    return canvas ? c.json(browserCanvas({ id: c.req.param('canvas'), ...canvas })) : c.notFound();
+    const canvas = await readCanvas(db, actor.workspaceId, projectId, canvasId);
+    if (!canvas) return c.notFound();
+    const [repaired] = await reconcileLegacyCanvasNodes(db, actor.workspaceId, projectId, [{ id: canvasId, ...canvas }]);
+    return c.json(browserCanvas(repaired));
   });
 
   app.post(`${item}/run-review`, async c => {

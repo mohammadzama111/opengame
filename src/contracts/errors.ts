@@ -31,6 +31,8 @@ export const CLOUD_ERROR_CODES = [
   'REQUEST_ID_CONFLICT',
   'INVALID_ARGUMENT',
   'INVALID_PATH',
+  'CLOUD_MODEL_UNAVAILABLE',
+  'INSUFFICIENT_BALANCE',
   'SSRF_BLOCKED',
   'RATE_LIMITED',
   'STORAGE_ERROR',
@@ -122,10 +124,13 @@ export function defaultStatusForErrorCode(code: CloudErrorCode): number {
       return 409;
     case 'UNAUTHORIZED':
       return 401;
+    case 'INSUFFICIENT_BALANCE':
+      return 402;
     case 'WORKSPACE_FORBIDDEN':
     case 'FORBIDDEN':
     case 'INSUFFICIENT_SCOPE':
     case 'PROJECT_GRANT_REQUIRED':
+    case 'CLOUD_MODEL_UNAVAILABLE':
       return 403;
     case 'NOT_FOUND':
     case 'PROJECT_NOT_FOUND':

@@ -1,6 +1,6 @@
 // The hosted frame loads the app without the Next layout.
 import 'open-design-ui/styles.css';
-import { Minimize, RefreshCw } from '../../shims/lucide-icons';
+import { Maximize, Minimize, RefreshCw } from '../../shims/lucide-icons';
 import { Button } from 'open-design-ui/button';
 import {
   RiArrowDownSLine, RiArrowLeftLine, RiCameraLine, RiCheckLine, RiCodeLine, RiComputerLine,
@@ -9,7 +9,7 @@ import {
   RiSidebarFoldLine, RiSidebarUnfoldLine, RiSmartphoneLine, RiTabletLine,
 } from 'open-design-ui/icons';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react';
 import { PresenceBar } from '../../collab/PresenceBar';
 import { CloudProjectActions } from '../../collab/CloudProjectActions';
 import { cloudProjectAccess, type CloudProjectContext } from '../../collab/cloud-project';
@@ -36,6 +36,8 @@ type StudioProps = Pick<CloudEditorProps, 'cloud' | 'state' | 'comments' | 'sour
   onFilesOpenChange: (open: boolean) => void;
   companion: boolean;
   embedded: boolean;
+  browserFullscreen?: boolean;
+  onToggleBrowserFullscreen?: () => void;
   theme?: 'dark' | 'light';
   onToggleFullscreen?: () => void;
   onSelectFile: (path: string) => void | boolean;
@@ -190,13 +192,14 @@ function CloudVisibilityQuickToggle({
 }
 
 export function CloudStudio({
-  editorRef, onFilesOpenChange, companion, embedded, theme, onToggleFullscreen, onReload, cloud, state, comments, source, onSourceChange, onSelectFile, manifest, path, panel, toggle,
+  editorRef, onFilesOpenChange, companion, embedded, browserFullscreen = false, onToggleBrowserFullscreen, theme, onToggleFullscreen, onReload, cloud, state, comments, source, onSourceChange, onSelectFile, manifest, path, panel, toggle,
   filesView = false, onFilesViewChange, viewport = 'desktop', onViewportChange, zoom = 100, onZoomChange, onCaptureScreenshot, capturingScreenshot = false,
   dirty, pending, revoked, historical, notices, children, exportMenu, versionMenu,
 }: StudioProps) {
   const { t, locale } = useI18n();
   const controls = useCloudToolbar();
   const MenuItem = controls?.MenuItem;
+  const Tooltip = controls?.Tooltip;
   const isZh = locale === 'zh-CN' || locale === 'zh-TW';
   const { project, client, onForkSuccess } = cloud;
   const access = cloudProjectAccess(project);
@@ -262,7 +265,16 @@ export function CloudStudio({
   const showPreviewTools = !source && !filesView && !archived && Boolean(path && /\.(?:html?|md|markdown)$/i.test(path));
   const compactHeader = embedded && headerWidth > 0 && headerWidth < 880;
   const tightHeader = embedded && headerWidth > 0 && headerWidth < 740;
-  const ultraTightHeader = embedded && headerWidth > 0 && headerWidth < 600;
+  const ultraTightHeader = embedded && headerWidth > 0 && headerWidth < 700;
+  const shareIconOnly = embedded && headerWidth > 0 && headerWidth < 540;
+  const renderModeTab = (value: string, icon: ReactElement, label: string, testId?: string) => {
+    const trigger = (
+      <TabsTrigger value={value} icon={icon} data-testid={testId} aria-label={label}>
+        {ultraTightHeader ? null : label}
+      </TabsTrigger>
+    );
+    return Tooltip ? <Tooltip label={label} side="bottom" disabled={!ultraTightHeader}>{trigger}</Tooltip> : trigger;
+  };
   return <section ref={editorRef} className={styles.editor} data-embedded={embedded} data-theme={theme}>
     <header
       ref={headerRef}
@@ -295,17 +307,9 @@ export function CloudStudio({
           onSourceChange(value === 'source');
         }}>
         <TabsList aria-label={project.title}>
-          <TabsTrigger value="preview" icon={<RiEyeLine />} aria-label={t('common.preview')}>
-            {ultraTightHeader ? null : t('common.preview')}
-          </TabsTrigger>
-          <TabsTrigger value="source" icon={<RiCodeLine />} aria-label={t('fileViewer.source')}>
-            {ultraTightHeader ? null : t('fileViewer.source')}
-          </TabsTrigger>
-          {onFilesViewChange && (
-            <TabsTrigger value="files" icon={<RiLayoutGridLine />} data-testid="cloud-mode-files" aria-label={designFilesTabLabel}>
-              {ultraTightHeader ? null : designFilesTabLabel}
-            </TabsTrigger>
-          )}
+          {renderModeTab('preview', <RiEyeLine />, t('common.preview'))}
+          {renderModeTab('source', <RiCodeLine />, t('fileViewer.source'))}
+          {onFilesViewChange && renderModeTab('files', <RiLayoutGridLine />, designFilesTabLabel, 'cloud-mode-files')}
         </TabsList>
       </Tabs>
       <div className={styles.tools} onClick={closeDrawer}>
@@ -379,6 +383,16 @@ export function CloudStudio({
             onClick={onCaptureScreenshot}
           />
         )}
+        {showPreviewTools && onToggleBrowserFullscreen && (
+          <CloudToolbarButton
+            label={browserFullscreen ? t('common.exitFullscreen') : t('common.fullscreen')}
+            icon={browserFullscreen ? <Minimize /> : <Maximize />}
+            data-testid="cloud-studio-fullscreen-toggle"
+            aria-pressed={browserFullscreen}
+            disabled={revoked}
+            onClick={onToggleBrowserFullscreen}
+          />
+        )}
         {!archived && !filesView && path && /\.html?$/i.test(path) && (
           <CloudToolbarButton
             label={access.viewerOnly ? editReadOnlyLabel : edit}
@@ -416,9 +430,12 @@ export function CloudStudio({
               {tightHeader ? null : exportLabel}
             </Button>
           } />
-          {!archived && <CloudSharePanel key={project.projectId} cloud={cloud} revoked={revoked} trigger={
+          {!archived && <CloudSharePanel key={project.projectId} cloud={cloud} revoked={revoked}
+            tooltip={shareIconOnly ? share : undefined} trigger={
             <Button size="sm" variant={access.viewerOnly && access.canFork ? 'secondary' : 'primary'}
-              icon={<RiShareForwardLine />} disabled={revoked} aria-label={share}>{share}</Button>
+              icon={<RiShareForwardLine />} disabled={revoked} aria-label={share}>
+              {shareIconOnly ? null : share}
+            </Button>
           } />}
         </div>
         {!embedded && onToggleFullscreen && <CloudToolbarButton label={t('common.exitFullscreen')}
