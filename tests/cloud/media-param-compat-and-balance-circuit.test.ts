@@ -911,10 +911,16 @@ it('MCP Flare discovery publishes executable choices and rejects cross-product p
 it('Flare preflight respects reference capabilities, missing edit profiles and explicit edit denial', () => {
   const model = makeCatalog().find(m => m.modelId === 'gpt-image-2.6-flare')!;
   model.supportsImageReference = true;
-  const preflight = (capabilityId: string, parameters = {}) => runMediaGenerationPreflight({
+  const preflight = (capabilityId: string, parameters = {}, resolvedRefs = [{ modality: 'image' }]) => runMediaGenerationPreflight({
     modelForValidation: model, matchedCatalogModel: model, catalogModels: [model], parameters,
-    toolRequest: { capabilityId }, resolvedRefs: [{ modality: 'image' }], prompt: 'A mug',
+    toolRequest: { capabilityId }, resolvedRefs, prompt: 'A mug',
   });
+  assert.throws(() => preflight('image-edit', {}, []), (error: unknown) =>
+    isCloudError(error) && error.details?.errorCode === 'reference_required' && error.details.minReferences === 1);
+  assert.throws(() => preflight('image-blend'), (error: unknown) =>
+    isCloudError(error) && error.details?.errorCode === 'reference_required' && error.details.minReferences === 2);
+  assert.throws(() => preflight('text-to-image'), (error: unknown) =>
+    isCloudError(error) && error.details?.errorCode === 'reference_count_exceeded' && error.details.maxReferences === 0);
   for (const id of ['text-to-image', 'shot-image']) assert.throws(() => preflight(id), /0\.\.0.*image-edit/);
   assert.throws(() => preflight('image-edit', { output: { aspect_ratio: '16:9', resolution: '2K' } }), /does not support output/);
   assert.doesNotThrow(() => preflight('image-edit'));

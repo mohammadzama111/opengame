@@ -81,11 +81,17 @@ describe('Cloud Media Reference Upload Adaptation & 30 MiB Limit Alignment', () 
     assert.equal((await sharp(upload.bytes).metadata()).hasAlpha, true);
   });
 
+  it('enforces the source cap even when the upload budget is larger', async () => {
+    const bytes = Buffer.alloc(OPEN_DESIGN_MAX_SOURCE_REFERENCE_BYTES + 1);
+    for (const maxBytes of [undefined, bytes.length + 1]) {
+      await assert.rejects(
+        prepareCloudMediaReferenceForUpload({ bytes, mimeType: 'image/png', maxBytes }),
+        (error: unknown) => error instanceof GatewayError && error.code === 'asset_too_large' && error.status === 413,
+      );
+    }
+  });
+
   it('fails open for undecodable buffers within maxBytes and throws asset_too_large above maxBytes', async () => {
-    await assert.rejects(
-      prepareCloudMediaReferenceForUpload({ bytes: Buffer.alloc(OPEN_DESIGN_MAX_SOURCE_REFERENCE_BYTES + 1), mimeType: 'image/png' }),
-      (error: unknown) => error instanceof GatewayError && error.code === 'asset_too_large' && error.status === 413,
-    );
     await assert.rejects(
       prepareCloudMediaReferenceForUpload({ bytes: Buffer.alloc(64), mimeType: 'image/tiff' }),
       (error: unknown) => error instanceof GatewayError && error.code === 'unsupported_media_type',

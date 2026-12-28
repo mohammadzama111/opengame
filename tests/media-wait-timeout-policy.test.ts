@@ -1746,3 +1746,38 @@ test('Flare model discovery and capability dry runs agree on quality, published 
   assert.equal((await run('image-edit', 3, {}) as any).dryRun, true);
   assert.equal(model.defaults?.quality, 'high');
 }));
+
+test('Raw Flare MCP submissions enforce dry-run quality choices before queuing and preserve Studio defaults', t => fixture(async store => {
+  const gateway = gatewayFor(store);
+  t.after(() => gateway.close());
+  gateway.options.detect = async () => [];
+  const model: Model = {
+    id: 'account:gpt-image-2.6-flare', provider: 'account', modelId: 'gpt-image-2.6-flare',
+    label: 'Flare', modality: 'image', mode: 'text-to-image', source: 'live',
+    defaults: { quality: 'high' },
+    nativeOptions: { quality: { values: ['high', 'low', 'medium'], default: 'high' } },
+  };
+  t.mock.method(gateway.account, 'summary', async () => ({ state: 'signed-in', plan: 'plus', billingUnavailable: false }));
+  t.mock.method(gateway.account, 'readLocalSessionState', async () => ({ signedIn: true, identity: 'test-account' }));
+  t.mock.method(gateway.account, 'mediaModels', async () => [model]);
+  const api = makePhase1(store);
+  const raw = { model: model.id, modality: 'image', prompt: 'A mug' };
+  for (const flags of [{ dryRun: true }, { dryRun: false }, {}]) {
+    await assert.rejects(dispatchKernelTool(api, 'opendesign_capability_run', {
+      ...raw, ...flags, requestId: crypto.randomUUID(), parameters: { quality: 'high' },
+    }), { code: 'OPTIONS_INVALID', message: /quality.*allowed: low, medium/ });
+  }
+  assert.deepEqual(await gateway.listJobs(), []);
+  await dispatchKernelTool(api, 'opendesign_capability_run', { ...raw, requestId: crypto.randomUUID() });
+  const [job] = await gateway.listJobs();
+  assert.equal(job.state, 'queued');
+  assert.equal(job.model.defaults?.quality, undefined);
+  assert.equal(job.parameters.quality, undefined);
+  await dispatchKernelTool(api, 'opendesign_capability_run', {
+    ...raw, requestId: crypto.randomUUID(), parameters: { quality: 'medium' },
+  });
+  await capabilityRun(store, { ...raw, requestId: crypto.randomUUID() }, undefined, 'gui');
+  const jobs = await gateway.listJobs();
+  assert.ok(jobs.some(item => item.entrySurface === 'mcp_capability_run' && item.parameters.quality === 'medium'));
+  assert.equal(jobs.find(item => item.entrySurface === 'studio')?.model.defaults?.quality, 'high');
+}));

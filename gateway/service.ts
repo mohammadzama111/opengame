@@ -31,7 +31,7 @@ import {
   modalityRequiresMediaRuntime,
   requireLibraryMediaRuntime,
 } from './asset-probe.ts';
-import { assertOpenDesignMediaRequestParameters, generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../shared/generation-options.ts';
+import { assertOpenDesignMediaRequestParameters, generationOptions, imageToolModel, resolveGenerationParameters, validateGenerationOptions } from '../shared/generation-options.ts';
 import { loadRegistry, toOpenMotionGenerationOptions } from '../packages/multimodal-models/src/query.ts';
 import { audioAssetTitle, classifyAudioKind } from '../shared/audio-kind.ts';
 import {
@@ -1530,6 +1530,8 @@ export class ModelGateway {
       const { status, accountProvider } = resolved;
       resolvedAccountPlan = resolved.resolvedAccountPlan;
       let model = resolved.model;
+      // Keep the resolved job's defaults and validation aligned with MCP capability discovery and dry runs.
+      if (model && entrySurface === 'mcp_capability_run') model = imageToolModel(model);
       resolvedModel = model;
       if (input.mode !== undefined && !['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(input.mode)) failSubmit('INVALID_MODE', 'client_validation', 'Unsupported generation mode');
       if (input.mode && input.mode !== `text-to-${input.modality}` && !(input.modality === 'audio' && input.mode === 'text-to-speech')) failSubmit('INVALID_MODE', 'client_validation', 'Generation mode does not match modality');

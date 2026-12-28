@@ -613,7 +613,12 @@ export function runMediaGenerationPreflight(input: {
           `Model ${modelForValidation.id} capability ${capability.id} requires ${min}..${max} reference images.`
           + imageReferenceHint(capability.id, resolvedRefs.length, modelForValidation), {
             status: 400, applied: false, retryable: false,
-            details: { invalidField: 'references', errorCode: 'reference_count_exceeded', minReferences: min, maxReferences: max },
+            details: {
+              invalidField: 'references',
+              errorCode: resolvedRefs.length < min ? 'reference_required' : 'reference_count_exceeded',
+              minReferences: min,
+              maxReferences: max,
+            },
           });
       }
     }

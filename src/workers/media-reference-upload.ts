@@ -35,6 +35,7 @@ const REFERENCE_ADAPT_TIMEOUT_SECONDS = 15;
 export interface PrepareCloudMediaReferenceInput {
   readonly bytes: Buffer;
   readonly mimeType: string;
+  /** Upload byte budget for adapted images. The 30 MiB source limit always applies before decoding. */
   readonly maxBytes?: number;
   readonly softBudgetBytes?: number;
   readonly logger?: Pick<Logger, 'info' | 'warn'>;
