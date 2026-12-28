@@ -664,13 +664,8 @@ function ProjectSession({
     const onPageHide = (event: PageTransitionEvent) => {
       // Pages entering bfcache keep their editor state and unsaved drafts intact.
       if (event.persisted || lostReported) return;
-      const failure = session.getLastSaveFailure();
+      const failure = session.getLastSaveFailure(unsavedNotesRef.current);
       if (!failure) return;
-      const hasMatchingUnsavedDraft =
-        failure.saveMode === 'visual'
-          ? session.hasUnsavedChanges
-          : unsavedNotesRef.current || session.hasUnsavedChanges;
-      if (!hasMatchingUnsavedDraft) return;
       lostReported = true;
       try {
         workbenchHost()?.track('editor_save_failed', {
@@ -805,9 +800,7 @@ function ProjectSession({
         }
       }}
       onUnsavedNotesChange={dirtyNotes => {
-        const wasDirty = unsavedNotesRef.current;
         unsavedNotesRef.current = dirtyNotes;
-        if (wasDirty && !dirtyNotes) controller.clearSaveFailure('manual');
         onUnsavedDraftChange?.(controller.hasUnsavedChanges || dirtyNotes);
       }}
       cloud={{

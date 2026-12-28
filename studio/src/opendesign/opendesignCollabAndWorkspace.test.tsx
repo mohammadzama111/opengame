@@ -1517,7 +1517,7 @@ describe('OPEND-8241 Design controller save failure scoping against stale retrie
     try {
       await controller.initialize();
       controller.setDirty(true);
-      await expect(controller.saveSnapshot({ source: 'visual', summary: 'edit 1', puts: [] })).rejects.toThrow();
+      await expect(controller.saveSnapshot({ source: 'visual', summary: 'edit 1', puts: [{ path: 'index.html', content: 'edit' }] })).rejects.toThrow();
       expect(track).toHaveBeenCalledWith('editor_save_failed', expect.objectContaining({
         studio: 'design', save_mode: 'visual', status_code: 503, error_code: 'SERVER_ERROR', unsaved_changes_lost: false,
       }));
@@ -1528,7 +1528,7 @@ describe('OPEND-8241 Design controller save failure scoping against stale retrie
       expect(controller.getLastSaveFailure()).toBeNull();
 
       // An in-flight retry must not expose a stale failure until it actually fails.
-      const pendingRetry = controller.saveSnapshot({ source: 'visual', summary: 'edit 2', puts: [] });
+      const pendingRetry = controller.saveSnapshot({ source: 'visual', summary: 'edit 2', puts: [{ path: 'index.html', content: 'edit' }] });
       expect(controller.mutating).toBe(true);
       expect(controller.getLastSaveFailure()).toBeNull();
       rejectRetry(new DesignCloudApiError(502, 'BAD_GATEWAY', 'Bad gateway', true, false));
@@ -1538,6 +1538,41 @@ describe('OPEND-8241 Design controller save failure scoping against stale retrie
       // Explicit discard clears the failure cleanly.
       controller.setDirty(false);
       expect(controller.getLastSaveFailure()).toBeNull();
+
+      controller.setDirty(true);
+      const draft = { source: 'manual' as const, puts: [{ path: 'index.html', content: 'edit' }] };
+      const unavailable = new DesignCloudApiError(503, 'DOWN', 'Unavailable', true, false);
+      for (const error of [new DOMException('cancelled', 'AbortError'),
+        new DesignCloudApiError(503, 'APPLIED', 'Already applied', false, true)]) {
+        track.mockClear();
+        saveSnapshot.mockRejectedValueOnce(error);
+        await expect(controller.saveSnapshot(draft)).rejects.toBe(error);
+        expect(controller.getLastSaveFailure(true)).toBeNull();
+        expect(track).not.toHaveBeenCalled();
+      }
+      saveSnapshot.mockRejectedValueOnce(unavailable);
+      await expect(controller.saveSnapshot({ source: 'manual', deletes: ['other.html'] })).rejects.toBe(unavailable);
+      expect(controller.getLastSaveFailure(true)).toBeNull();
+
+      // A failed source save cannot be paired with dirty notes, or vice versa.
+      controller.setDirty(false);
+      saveSnapshot.mockRejectedValueOnce(unavailable);
+      await expect(controller.saveSnapshot(draft)).rejects.toBe(unavailable);
+      expect(controller.getLastSaveFailure(true)).toBeNull();
+      const notes = { ...draft, source: 'visual' as const, telemetrySaveMode: 'manual' as const };
+      controller.setDirty(true);
+      saveSnapshot.mockRejectedValueOnce(unavailable);
+      await expect(controller.saveSnapshot(notes)).rejects.toBe(unavailable);
+      expect(controller.getLastSaveFailure(false)).toBeNull();
+      expect(controller.getLastSaveFailure(true)?.saveMode).toBe('manual');
+      controller.noteDraftChanged();
+      expect(controller.getLastSaveFailure(true)).toBeNull();
+      saveSnapshot.mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }));
+      const stale = controller.saveSnapshot(notes);
+      controller.noteDraftChanged();
+      rejectRetry(unavailable);
+      await expect(stale).rejects.toBe(unavailable);
+      expect(controller.getLastSaveFailure(true)).toBeNull();
     } finally {
       controller.dispose();
       installWorkbenchHost(previousHost as unknown as WorkbenchHost);
@@ -1675,9 +1710,13 @@ describe('OPEND-8241 Design controller save failure scoping against stale retrie
         studio: 'design', save_mode: 'manual', status_code: 503, error_code: 'SERVER_ERROR', unsaved_changes_lost: true,
       }));
 
+      firePageHide(false);
+      expect(track.mock.calls.filter(([, payload]) => payload.unsaved_changes_lost)).toHaveLength(1);
       await act(async () => { first.root.unmount(); });
       first.container.remove();
       activeRoots.pop();
+      firePageHide(false);
+      expect(track.mock.calls.filter(([, payload]) => payload.unsaved_changes_lost)).toHaveLength(1);
 
       // 2. Reverting speaker notes back to saved text clears the manual save failure so permanent pagehide emits nothing.
       track.mockClear();

@@ -98,6 +98,7 @@ import {
 import { publicDesignFiles, resolveDesignSystemFile } from '../../packages/design-system/index.js';
 import { injectRuntimeConfigIntoHtml } from '../../packages/observability/config.ts';
 import { studioWebObservability } from '../infra/web-sentry-build.ts';
+import { isEditorDraftLostContext } from '../../shared/editor-stability.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../../shared/tracking-runtime-config.ts';
 import { studioScriptHashes } from './studio-script-hashes.ts';
 import { runtimeProductTag } from '../../shared/product-identity.ts';
@@ -372,7 +373,7 @@ import { jobs } from '../db/schema/jobs.ts';
 import { projects } from '../db/schema/projects.ts';
 import { cloudDataRoot, gamePlayOrigins, getConfig, isCloudBridgeEnabled, isProductionCloudConfig, type AppConfig } from '../infra/config.ts';
 import type { NodeLensClient } from '@powerformer/lens/node';
-import { createLogger, sanitizeLogErrorMessage, type Logger } from '../infra/logger.ts';
+import { createLogger, sanitizeLogErrorMessage, type CreateLoggerOptions, type Logger } from '../infra/logger.ts';
 import {
   createCloudNodeLens,
   lensLogContextProvider,
@@ -966,6 +967,7 @@ export interface CreateApiAppDeps {
   readonly startWorkflowAppRunner?: boolean;
   readonly requireBearerOnDevMcp?: boolean;
   readonly logger?: Logger;
+  readonly stabilityLogSink?: CreateLoggerOptions['sink'];
   readonly lens?: NodeLensClient;
   readonly trackingEnv?: NodeJS.ProcessEnv;
   readonly trackingOptions?: CloudTrackingOptions;
@@ -4897,6 +4899,10 @@ export function createApiApp(deps: CreateApiAppDeps): {
     return c.json({ ok: true, accepted: acceptedCount > 0, acceptedCount }, 202);
   });
 
+  // The request logger automatically attaches Lens session and trace identifiers.
+  const stabilityLogger = createLogger({
+    level: config.LOG_LEVEL, bindings: { service: 'api', role: 'api' }, sink: deps.stabilityLogSink,
+  });
   initBrowserStabilitySignals(config.APP_PRODUCT, stabilitySurface);
   initMotionExportMetrics(stabilitySurface);
 
@@ -4931,12 +4937,18 @@ export function createApiApp(deps: CreateApiAppDeps): {
       }
       const keys = Object.keys(raw as Record<string, unknown>);
       const signal = (raw as { signal?: unknown }).signal;
-      if (keys.length !== 1 || keys[0] !== 'signal' || !isBrowserStabilitySignal(signal)) {
+      // Older clients and auth beacons send only the signal. Only draft loss can add context.
+      const context = (raw as { context?: unknown }).context;
+      const legacy = keys.length === 1 && keys[0] === 'signal';
+      const enriched = keys.length === 2 && keys.includes('signal') && keys.includes('context') &&
+        signal === 'editor_draft_lost' && isEditorDraftLostContext(context);
+      if (!isBrowserStabilitySignal(signal) || (!legacy && !enriched)) {
         return c.json({ error: 'Invalid stability signal' }, 400);
       }
       const synthetic = (c.req.header('x-od-synthetic') ?? '').trim().toLowerCase();
       if (synthetic !== '1' && synthetic !== 'true') {
         recordBrowserStabilitySignal({ signal, product: config.APP_PRODUCT, surface: stabilitySurface });
+        if (enriched) stabilityLogger.info('editor_draft_lost', context);
       }
       return c.body(null, 204);
     });
