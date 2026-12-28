@@ -57,6 +57,11 @@ describe('SidebarAnimatedIcon', () => {
     const clipIds = [...host.querySelectorAll<SVGClipPathElement>('clipPath')].map(el => el.id);
     expect(clipIds.length).toBeGreaterThanOrEqual(3);
     expect(new Set(clipIds).size).toBe(clipIds.length);
+
+    const marketingIcon = host.querySelector('svg[data-sidebar-icon="ads-studio-line"]');
+    expect(marketingIcon?.querySelector('rect')).not.toBeNull();
+    expect(marketingIcon?.querySelector('.om-ic-bag-handle')).not.toBeNull();
+    expect(marketingIcon?.querySelector('.om-ic-mega-body')).toBeNull();
   });
 
   it('falls back cleanly to RemixIcon for non-custom icon names', () => {
