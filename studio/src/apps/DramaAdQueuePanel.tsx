@@ -147,7 +147,7 @@ export function DramaAdQueuePanel({
               const isRunActive = run.status === 'running' || run.status === 'queued';
               const runShots = run.state.shots ?? [];
               const doneShots = runShots.filter((s) => s.status === 'succeeded').length;
-              const stepText = getRunStepLabel(run.currentStep, t);
+              const stepText = getRunStepLabel(run, t);
               const stepProgressText =
                 run.currentStep === 'shots' && runShots.length > 0
                   ? isRunActive
