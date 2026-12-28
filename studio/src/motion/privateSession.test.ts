@@ -369,21 +369,23 @@ it.each(['local', 'desktop'])('leaves unlabelled %s requests and focus handling 
   expect(readPrivateView().masked).toBe(false);
 });
 
-it.each(['focus', 'pageshow'])('holds a save on %s until the returning account is known', async event => {
+it.each(['focus', 'pageshow'])('lets the server refuse a save on %s when another account returned', async event => {
   const check = Promise.withResolvers<Response>();
-  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(check.promise).mockResolvedValue(response('one'));
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(check.promise)
+    .mockResolvedValueOnce(Response.json({ errorCode: 'studio_owner_changed' }, { status: 409 })).mockResolvedValue(me('two'));
   await studioApiFetch(summary);
   document.body.dispatchEvent(event === 'focus' ? new Event(event, { bubbles: true })
     : new PageTransitionEvent(event, { persisted: true, bubbles: true }));
   expect(network.mock.calls[1][0]).toBe('/auth/me');
   expect(readPrivateView().masked).toBe(false);
-  const save = studioApiFetch(apiUrl('design/projects/p/write'), { method: 'POST', body: 'draft' }).catch(error => error);
-  await Promise.resolve();
-  expect.soft(network.mock.calls.map(([path]) => path)).toEqual([summary, '/auth/me']);
-  check.resolve(me('two'));
-  await vi.waitFor(() => expect(readPrivateView().owner).toBe('two'));
+  const write = apiUrl('design/projects/p/write');
+  const save = studioApiFetch(write, { method: 'POST', body: 'draft' }).catch(error => error);
+  expect(network.mock.calls[2][0]).toBe(write);
+  expect(new Headers(network.mock.calls[2][1]?.headers).get('X-Studio-Owner')).toBe('one');
   expect(await save).toMatchObject({ name: 'AbortError' });
-  expect(network).toHaveBeenCalledTimes(2);
+  check.resolve(me('two'));
+  await vi.waitFor(() => expect(readPrivateView()).toMatchObject({ owner: 'two', masked: false }));
+  expect(network.mock.calls.filter(([path]) => path === write)).toHaveLength(1);
 });
 
 it('covers a conflicting project read during a failed return probe and retries identity', async () => {
@@ -407,7 +409,7 @@ it('covers a conflicting project read during a failed return probe and retries i
   expect(network).toHaveBeenCalledTimes(4);
 });
 
-it.each(['matching', '503', 'timeout'])('sends a save once after an uncontested return check (%s)', async result => {
+it.each(['matching', '503', 'timeout'])('sends a save once without waiting for the return check (%s)', async result => {
   vi.useFakeTimers();
   const check = Promise.withResolvers<Response>();
   network.mockResolvedValueOnce(me('one')).mockImplementationOnce((_, init) => {
@@ -417,13 +419,13 @@ it.each(['matching', '503', 'timeout'])('sends a save once after an uncontested 
   await studioApiFetch(summary);
   document.body.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
   const save = studioApiFetch(projects, { method: 'POST', body: 'draft' });
-  await vi.advanceTimersByTimeAsync(1);
-  expect(network).toHaveBeenCalledTimes(2);
-  expect(readPrivateView().masked).toBe(false);
-  if (result === 'timeout') await vi.advanceTimersByTimeAsync(4000);
-  else check.resolve(result === 'matching' ? me('one') : response(undefined, {}, 503));
   await expect(save).resolves.toBeInstanceOf(Response);
   expect(network).toHaveBeenCalledTimes(3);
+  if (result === 'timeout') await vi.advanceTimersByTimeAsync(4000);
+  else check.resolve(result === 'matching' ? me('one') : response(undefined, {}, 503));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(readPrivateView()).toMatchObject({ masked: false, owner: 'one' });
+  expect(network.mock.calls.filter(([path]) => path === projects)).toHaveLength(1);
 });
 
 it('covers a conflicting read started before focus when the return check is still pending', async () => {
@@ -443,4 +445,88 @@ it('covers a conflicting read started before focus when the return check is stil
   await vi.advanceTimersByTimeAsync(800);
   await read;
   expect(readPrivateView()).toMatchObject({ owner: 'two', masked: false });
+});
+
+it('dispatches the bound owner immediately and retires a stale probe on a write conflict', async () => {
+  const old = Promise.withResolvers<Response>();
+  const fresh = Promise.withResolvers<Response>();
+  const write = '/studio/site-api/cloud-api/super-agent/chats';
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce(response(undefined, { errorCode: 'studio_owner_changed' }, 409))
+    .mockReturnValueOnce(fresh.promise);
+  await studioApiFetch(summary);
+  verifyPrivateSession();
+  const request = new Request(location.origin + write, { method: 'POST', headers: { 'X-Test': 'preserved' }, body: 'draft' });
+  const save = studioApiFetch(request).catch(error => error);
+  expect(network).toHaveBeenCalledTimes(3);
+  const headers = new Headers(network.mock.calls[2][1]?.headers);
+  expect(headers.get('X-Studio-Owner')).toBe('one');
+  expect(headers.get('X-Test')).toBe('preserved');
+  expect(await save).toMatchObject({ name: 'AbortError' });
+  old.resolve(me('one'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(readPrivateView().masked).toBe(true);
+  fresh.resolve(me('two'));
+  await vi.waitFor(() => expect(readPrivateView()).toMatchObject({ owner: 'two', masked: false }));
+  expect(network.mock.calls.map(([url]) => url)).toEqual([summary, '/auth/me', request, '/auth/me']);
+});
+
+it('keeps the view covered when a successful return probe predates a conflicting read', async () => {
+  const old = Promise.withResolvers<Response>();
+  const fresh = Promise.withResolvers<Response>();
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce(response('two')).mockReturnValueOnce(fresh.promise);
+  await studioApiFetch(summary);
+  verifyPrivateSession();
+  const read = studioApiFetch(projects).catch(error => error);
+  await vi.waitFor(() => expect(readPrivateView().masked).toBe(true));
+  old.resolve(me('one'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(readPrivateView().masked).toBe(true);
+  fresh.resolve(me('two'));
+  await read;
+  expect(readPrivateView().owner).toBe('two');
+});
+
+it('retires a signed-out write even when an older return probe succeeds', async () => {
+  const old = Promise.withResolvers<Response>();
+  const signedOut = () => response(undefined, { errorCode: 'auth_required' }, 401);
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce(signedOut()).mockResolvedValueOnce(signedOut());
+  await studioApiFetch(summary);
+  verifyPrivateSession();
+  const write = studioApiFetch(projects, { method: 'DELETE' });
+  await expect(write).rejects.toMatchObject({ name: 'AbortError' });
+  old.resolve(me('one'));
+  await vi.waitFor(() => expect(readPrivateView()).toMatchObject({ guest: true, owner: null }));
+  expect(network).toHaveBeenCalledTimes(4);
+});
+
+it('leaves guest writes, reads, external PUTs and ordinary business conflicts alone', async () => {
+  const conflict = response(undefined, { errorCode: 'revision_conflict' }, 409);
+  network.mockResolvedValueOnce(response()).mockResolvedValueOnce(me('one')).mockResolvedValueOnce(response('one'))
+    .mockResolvedValueOnce(response()).mockResolvedValueOnce(conflict);
+  await studioApiFetch(projects, { method: 'POST' });
+  await studioApiFetch(summary);
+  await studioApiFetch(projects);
+  await studioApiFetch('https://storage.example.test/upload', { method: 'PUT' });
+  await expect(studioApiFetch(projects, { method: 'PATCH' })).resolves.toBe(conflict);
+  expect(network.mock.calls.map(([, init]) => new Headers(init?.headers).get('X-Studio-Owner')))
+    .toEqual([null, null, null, null, 'one']);
+  expect(readPrivateView().masked).toBe(false);
+});
+
+it('sends one owner-bound save without waiting for an unavailable identity service', async () => {
+  const pending = Promise.withResolvers<Response>();
+  network.mockResolvedValueOnce(me('one')).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(response('one'));
+  await studioApiFetch(summary);
+  verifyPrivateSession();
+  const save = studioApiFetch(projects, { method: 'PUT', body: 'draft' });
+  expect(network).toHaveBeenCalledTimes(3);
+  expect(new Headers(network.mock.calls[2][1]?.headers).get('X-Studio-Owner')).toBe('one');
+  await expect(save).resolves.toBeInstanceOf(Response);
+  pending.resolve(response(undefined, {}, 503));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(readPrivateView()).toMatchObject({ owner: 'one', masked: false });
+  expect(network).toHaveBeenCalledTimes(3);
 });

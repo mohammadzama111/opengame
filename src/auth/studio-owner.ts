@@ -5,10 +5,13 @@ import type { AuthEnv } from './middleware.ts';
 import type { AuthContext } from '../contracts/auth.ts';
 
 /** A comparison key only. Never accept this value as authentication or as a workspace selector. */
+export function studioOwnerLabel(auth: AuthContext) {
+  return createHash('sha256').update(JSON.stringify([auth.userId, auth.workspaceId])).digest('hex');
+}
+
 export function studioOwnerHeaders(auth: AuthContext | undefined, set: (name: string, value: string) => void) {
   if (!auth || auth.authMethod !== 'session_cookie' && auth.authMethod !== 'dev_bypass') return;
-  const owner = createHash('sha256').update(JSON.stringify([auth.userId, auth.workspaceId])).digest('hex');
-  set('X-Studio-Owner', owner);
+  set('X-Studio-Owner', studioOwnerLabel(auth));
   set('Cache-Control', 'private, no-store');
   set('CDN-Cache-Control', 'no-store');
   set('Cloudflare-CDN-Cache-Control', 'no-store');

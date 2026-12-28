@@ -79,7 +79,8 @@ function matchesStoredScope(upload: boolean) {
   try {
     const storage = getStorage();
     const scope = getPrivateSwrIdentity();
-    if (!storage) return !upload;
+    // Storage is an early warning only. Private writes still carry the in-memory owner.
+    if (!storage) return true;
     const stored = storage.getItem(PRIVATE_SCOPE_STORAGE_KEY)?.trim() || null;
     if (upload && unwrittenScope && scopeVerifiedInTab && unwrittenScope.scope === scope) {
       const { previous } = unwrittenScope;
@@ -88,7 +89,7 @@ function matchesStoredScope(upload: boolean) {
     }
     return stored === scope;
   } catch {
-    return !upload;
+    return true;
   }
 }
 

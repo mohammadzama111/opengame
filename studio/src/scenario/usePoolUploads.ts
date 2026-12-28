@@ -51,6 +51,7 @@ export function usePoolUploads(owner: number, onAddItems: AssetPoolPanelProps['o
             source: 'upload',
           });
         } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
           recordAssetUploadFailure(summary, file, error);
         }
       }

@@ -204,12 +204,23 @@ export function useScenarioRun({
     ensurePromiseRef.current = null;
   }, [scenarioId]);
 
+  // Hydrate a cold editor once. A sibling workspace keeps the form visible but cannot save it.
+  const account = useRef(readPrivateView());
+  if (account.current.owner === undefined) account.current = readPrivateView();
+  const checkAccount = useCallback(() => {
+    const { revision, owner } = readPrivateView();
+    if (account.current.revision !== revision || (account.current.owner && account.current.owner !== owner)) {
+      throw new DOMException('Account changed', 'AbortError');
+    }
+  }, []);
+
   const startNewRun = useCallback((options?: { brief?: Record<string, string> }): Promise<ScenarioRun> => {
     if (newRunPromiseRef.current) return newRunPromiseRef.current;
     const intent = 'create-new-run';
     beginBusy(intent);
     const create = async () => {
       await briefSaveRef?.current?.();
+      checkAccount();
       const res = await scenarioClient.create({
         requestId: makeScenarioRequestId('new'),
         ...(options?.brief ? { brief: options.brief } : {}),
@@ -229,7 +240,7 @@ export function useScenarioRun({
       endBusy(intent);
     });
     return newRunPromiseRef.current;
-  }, [applyRun, beginBusy, endBusy, briefSaveRef, locale, scenarioId]);
+  }, [applyRun, beginBusy, endBusy, briefSaveRef, checkAccount, locale, scenarioId]);
 
   const startNewRunRef = useRef(startNewRun);
   startNewRunRef.current = startNewRun;
@@ -318,12 +329,6 @@ export function useScenarioRun({
       cancelled = true;
     };
   }, [applyRun, reloadToken, resumeLatest, runId, scenarioId]);
-
-  // Normal navigation flushes the old form on unmount. An account change must not.
-  const accountRevision = useRef(readPrivateView().revision);
-  const checkAccount = useCallback(() => {
-    if (accountRevision.current !== readPrivateView().revision) throw new DOMException('Account changed', 'AbortError');
-  }, []);
 
   const ensureRun = useCallback(async (checkWrite = checkAccount): Promise<ScenarioRun> => {
     checkWrite();

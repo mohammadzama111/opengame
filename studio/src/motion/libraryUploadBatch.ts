@@ -5,27 +5,36 @@ import { AssetUploadError } from './assetUploadError';
 import { isCurrentPrivateView, readPrivateView } from './privateSession';
 import { getPrivateAccountLeaveEpoch, isCurrentPrivateAccount } from './swrCache';
 
-export function captureUploadOwner(mounted: { current: boolean }) {
+export function captureUploadOwner(mounted?: { current: boolean }) {
   const owner = getPrivateAccountLeaveEpoch();
   const view = readPrivateView();
-  return () => mounted.current && isCurrentPrivateView(view) && isCurrentPrivateAccount(owner);
+  return () => mounted?.current !== false && isCurrentPrivateView(view) && isCurrentPrivateAccount(owner);
 }
 
+// A file refusal belongs to that file. A session cancellation retires the whole selection,
+// including a cold selection whose first ticket is the only evidence of its original owner.
 export async function uploadLibraryBatch(files: File[], current: () => boolean, options: {
   assetId?: string;
   parentVersionId?: string;
-  image: boolean;
-  onUploaded: (asset: LibraryAsset) => void;
+  image?: boolean;
+  upload?: (file: File) => Promise<LibraryAsset>;
+  onUploaded: (asset: LibraryAsset, file: File) => void;
+  onFailure?: (error: unknown, file: File) => void;
 }) {
   const summary: AssetUploadSummary = { uploaded: 0, failed: 0, unknown: 0, reasons: new Set() };
+  const { assetId, parentVersionId } = options;
+  const upload = options.upload ?? (assetId || parentVersionId
+    ? (file: File) => uploadLibraryAsset(file, { assetId, parentVersionId }) : uploadLibraryAsset);
   for (const file of files) {
     if (!current()) return;
     try {
-      const asset = await uploadLibraryAsset(file, { assetId: options.assetId, parentVersionId: options.parentVersionId });
+      const asset = await upload(file);
       if (!current()) return;
       summary.uploaded++;
-      options.onUploaded(asset);
+      options.onUploaded(asset, file);
     } catch (error) {
+      if (!current() || error instanceof DOMException && error.name === 'AbortError') return;
+      options.onFailure?.(error, file);
       if (error instanceof AssetUploadError && error.outcome === 'rejected') {
         summary.failed++;
         if (error.reason) summary.reasons.add(error.reason);

@@ -50,3 +50,32 @@ it('does not mint a replacement ticket for an old file when its parts probe retu
     vi.unstubAllGlobals();
   }
 });
+
+it('stops a cold batch when the first ticket belongs to a different owner than the first summary', async () => {
+  const first = Promise.withResolvers<Response>();
+  const tickets: string[] = [];
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path.endsWith('/tickets')) {
+      tickets.push(JSON.parse(String(init?.body)).filename);
+      return tickets.length === 1 ? first.promise : new Response(null, { status: 403 });
+    }
+    return Response.json({ authenticated: true, user: { id: 'b' }, activeWorkspaceId: 'one' },
+      { headers: { 'X-Studio-Owner': 'b' } });
+  });
+  setCachedCloudDisklessMode(true);
+  const dispose = installPrivateSession(() => { setPrivateSwrIdentity({ userId: 'b', workspaceId: 'one' }); });
+  try {
+    const files = ['one.png', 'two.png'].map(name => new File(['image'], name, { type: 'image/png' }));
+    const batch = uploadLibraryBatch(files, captureUploadOwner({ current: true }), { image: true, onUploaded: vi.fn() });
+    await vi.waitFor(() => expect(tickets).toEqual(['one.png']));
+    await studioApiFetch(apiUrl('account/summary'));
+    first.resolve(Response.json({ uploadId: 'old' }, { headers: { 'X-Studio-Owner': 'a' } }));
+    await batch;
+    expect(tickets).toEqual(['one.png']);
+  } finally {
+    dispose();
+    setPrivateSwrIdentity(null);
+    setCachedCloudDisklessMode(null);
+    vi.unstubAllGlobals();
+  }
+});

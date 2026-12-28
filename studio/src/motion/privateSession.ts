@@ -85,6 +85,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
   let accountNotice = 0;
   let sequence = 0;
   let confirmed = 0;
+  let conflict: { through: number; label: string } | undefined;
   let controller: AbortController | undefined;
   let pending: Promise<void> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -94,6 +95,8 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
   async function confirm(response: Response, data: Identity, order: number, current: () => boolean, guest: boolean) {
     const next = guest ? null : await identityOwner(response, data);
     if (next === undefined || !current() || order < confirmed && next !== view.owner) throw cancelled();
+    // A passive probe already in flight when a read exposed a conflict cannot clear it with the old owner.
+    if (conflict && order <= conflict.through && next !== conflict.label) throw cancelled();
     const changed = view.owner !== undefined && view.owner !== next;
     // A workspace switch still rebinds SWR, but must not reset the same user's open project.
     const leaving = changed && (!userId || guest || data.user?.id !== userId);
@@ -154,17 +157,24 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     if (url.origin !== location.origin || !/^\/(?:motion-api|cloud-api|api)\//.test(path)) return original.call(window, input, init);
     const request = input instanceof Request ? input : undefined;
     const method = (init?.method ?? request?.method ?? 'GET').toUpperCase();
-    if ((view.masked || controller) && !canReadWhileCovered(method, path, init?.body ?? request?.body)) {
-      if (view.masked) throw cancelled();
-      // A passive return check delays dispatch, never retries a write. An outage alone
-      // leaves the existing owner usable, but a conflict or departure retires the save.
-      const start = view;
-      while (controller && !view.masked) await pending;
-      if (view.masked || view.revision !== start.revision || (start.owner !== undefined && start.owner !== view.owner)
-        || (init?.signal ?? request?.signal)?.aborted) throw cancelled();
+    const write = !canReadWhileCovered(method, path, init?.body ?? request?.body);
+    if (write && view.masked) throw cancelled();
+    const owner = view.owner;
+    if (write && owner) {
+      const headers = new Headers(init?.headers ?? request?.headers);
+      headers.set('X-Studio-Owner', owner);
+      init = { ...init, headers };
     }
     const order = ++sequence, probeId = probeGeneration, revision = view.revision, notice = accountNotice;
     const response = await original.call(window, input, init);
+    if (write && owner && (response.status === 409 || response.status === 401)) {
+      // fail-open: unrelated conflicts, including non-JSON responses, belong to the caller.
+      const failure = await response.clone().json().catch(() => null);
+      if (failure?.errorCode === (response.status === 409 ? 'studio_owner_changed' : 'auth_required')) {
+        if (!view.masked && owner === view.owner && revision === view.revision) verifyPrivateSession(true);
+        throw cancelled();
+      }
+    }
     if (response.status === 401 && probeId === probeGeneration && !controller && !view.masked && performance.now() - lastProbe > 800) verifyPrivateSession();
     if (!response.ok || response.redirected) return response;
     if (path === apiUrl('account/summary')) {
@@ -186,11 +196,14 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
     }
     // A new owner mismatch shares the covered retry schedule instead of sending
     // callers into an immediate abort / reload loop during an identity outage.
-    const conflict = retryRead && (view.owner !== undefined || scope) && label !== view.owner
+    const mismatch = retryRead && (view.owner !== undefined || scope) && label !== view.owner
       && notice === accountNotice && order > confirmed && !view.masked;
-    const startedCheck = conflict && !controller;
-    if (startedCheck) verifyPrivateSession(false, true);
-    else if (conflict) publish({ ...view, masked: true });
+    const startedCheck = mismatch && !controller;
+    if (mismatch) {
+      conflict = { through: sequence, label };
+      if (startedCheck) verifyPrivateSession(true);
+      else publish({ ...view, masked: true });
+    }
     // A sibling can refresh the shared cache while identity verification is in flight.
     // Compare with the verified result before discarding a matching list response.
     while (view.masked || controller && (probeId !== probeGeneration || label !== view.owner)) {
@@ -217,7 +230,7 @@ export function installPrivateSession(onIdentity: (account: Identity | null, cha
   const onPageHide = () => { checkedSinceHide = false; };
   const onReturn = (event: Event) => {
     if (document.hidden) clearTimeout(retry);
-    else if (!controller && (event.type !== 'focus' || performance.now() - lastProbe > 250)) verifyPrivateSession();
+    else if (event.type === 'visibilitychange' || (!controller && (event.type !== 'focus' || performance.now() - lastProbe > 250))) verifyPrivateSession();
   };
   // A cached restore can fire visibilitychange first. Keep its check alive and only fill a missing probe.
   const onPageShow = (event: PageTransitionEvent) => { if (event.persisted && !checkedSinceHide) onReturn(event); };

@@ -193,6 +193,38 @@ describe('manual workspace account changes', () => {
     expect(commands).not.toContain('add_pool');
   });
 
+  it.each(['timer', 'unmount'])('keeps a draft visible but never saves it to a sibling workspace on %s', async trigger => {
+    const { commands, created, savedBriefs } = await mountCampaign(true, null);
+    const network = vi.mocked(fetch);
+    const account = (id: string) => Response.json({ authenticated: true, user: { id: 'first' }, activeWorkspaceId: id },
+      { headers: { 'X-Studio-Owner': 'first-' + id } });
+    network.mockResolvedValueOnce(account('default'));
+    const dispose = installPrivateSession(acceptVerifiedSession);
+    try {
+      await act(async () => verifyPrivateSession());
+      const fields = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('All fields'));
+      if (fields) await act(async () => fields.click());
+      const field = () => container.querySelector<HTMLInputElement>('#brief-black-friday-productName')!;
+      vi.useFakeTimers();
+      await act(async () => setFieldValue(field(), 'workspace one draft'));
+      network.mockResolvedValueOnce(account('two'));
+      await act(async () => verifyPrivateSession());
+      expect(readPrivateView().owner).toBe('first-two');
+      expect(field().value).toBe('workspace one draft');
+      await act(async () => {
+        created.resolve();
+        if (trigger === 'timer') await vi.advanceTimersByTimeAsync(800);
+        else root.render(null);
+      });
+      expect(commands).toEqual(['list']);
+      expect(savedBriefs).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await act(async () => root.render(null));
+      dispose();
+    }
+  });
+
   it.each(['second', 'first'])('binds a pending new brief to the account before the timer or unmount (%s)', async next => {
     const { commands, created, savedBriefs } = await mountCampaign(true, null);
     const network = vi.mocked(fetch);

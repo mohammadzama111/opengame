@@ -781,9 +781,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     const skippedNonImage = imageFiles.length < picked.length;
     const currentUpload = captureUploadOwner(mountedRef);
     if (!currentUpload()) return void toast.showToast(blockedUploadMessage(imageFiles.length), 'error');
-    const uploadDraftKey = live.draftKey;
-    const uploadEpoch = live.taskEpoch;
-    const uploadSceneId = live.sceneId;
+    const { draftKey: uploadDraftKey, taskEpoch: uploadEpoch, sceneId: uploadSceneId } = live;
     const request = selectionRequest.current;
     const preserveAlpha = studioForm.destination.scene.id === 'remove-background';
     const maxBytes = enforceOpenDesignLimits ? OPEN_DESIGN_MAX_REFERENCE_BYTES : Infinity;
@@ -852,6 +850,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
             references: mergeDraftReference(current.references, item, resolvedRole, draftContextRef.current.attachLimit),
           }));
         } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
           if (error instanceof AssetUploadError && error.outcome === 'rejected') {
             summary.failed++; if (error.reason) summary.reasons.add(error.reason);
             if (error.reason === 'unsupported' || error.reason === 'unreadable') summary.imageFormatHelp = true;

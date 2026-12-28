@@ -242,7 +242,8 @@ async function uploadCloudLibraryAsset(
         },
         signal,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error;
       throw new AssetUploadError('rejected');
     }
     if (signal?.aborted) throw new AssetUploadError('rejected');
@@ -309,7 +310,7 @@ async function uploadCloudLibraryAsset(
       committed = poll.data;
     }
   } catch (error) {
-    if (error instanceof AssetUploadError) throw error;
+    if (error instanceof AssetUploadError || error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new AssetUploadError('unknown');
   }
 
@@ -320,7 +321,8 @@ async function uploadCloudLibraryAsset(
     const { asset } = await assetRequest<{ asset: LibraryAsset }>({ action: 'get', assetId: committedAssetId, versionId });
     if (!isConfirmedLibraryAsset(asset, modality)) throw new AssetUploadError('unknown');
     return asset;
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new AssetUploadError('unknown');
   }
 }
