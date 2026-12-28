@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import type { DramaRetrySplit } from '../../shared/drama-ad-video.ts';
+import { planDramaScript } from '../../shared/drama-ad-timeline.ts';
 import {
   DRAMA_AD_MODEL_PRESETS,
   estimateDramaAdCost,
@@ -15,6 +17,7 @@ import { CloudError } from '../contracts/errors.ts';
 import type { StoragePort } from '../contracts/storage.ts';
 import type { Database } from '../db/client.ts';
 import type { Logger } from '../infra/logger.ts';
+import type { AssetLibraryService } from '../services/asset-library-service.ts';
 import type { MediaJobPort } from './models.ts';
 import {
   WorkflowAppRunner,
@@ -23,6 +26,7 @@ import {
   hasLocalFfmpegBinary,
   type WorkflowAppAssetByteReader,
   type WorkflowAppLlmPort,
+  type WorkflowAppRunnerDeps,
   type WorkflowAppStitchPort,
 } from '../services/workflow-app-runner.ts';
 import {
@@ -38,6 +42,7 @@ import {
   buildStoredZip,
   parseCreateAppInput,
   parseCreateBatchInput,
+  readDramaProductPhoto,
   sanitizeZipFolderName,
   serveRunArtifactResponse,
   type WorkflowAppArtifactStorage,
@@ -57,7 +62,8 @@ export { buildStoredZip, sanitizeZipFolderName };
 export interface WorkflowAppRoutesDeps {
   readonly store: WorkflowAppsStore;
   readonly runner: WorkflowAppRunner;
-  readonly storage?: WorkflowAppArtifactStorage;
+  readonly assets?: Pick<AssetLibraryService, 'createUploadTicket' | 'abortUploadTicket'>;
+  readonly storage?: WorkflowAppArtifactStorage & Partial<Pick<StoragePort, 'putObject'>>;
   readonly readAssetBytes?: WorkflowAppAssetByteReader;
   readonly concurrencyLimit?: number;
   readonly getAuth?: (c: Context) => AuthContext | undefined;
@@ -75,6 +81,16 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
   const readOnly = { write: false } as const;
   const writeMeta = { write: true } as const;
   const writeBillable = { write: true, requireMediaGenerate: true, verifySessionOwner: true } as const;
+
+  // A teammate can act on an existing run. Check their own access, in addition
+  // to the runner rechecking the creator's access when submitting generation.
+  async function checkRunProduct(auth: AuthContext, slug: string, runId: string, videoOnly: boolean, videoModel?: string) {
+    const run = await deps.store.getRun(workspaceOwner(auth), slug, runId);
+    if (!run?.input.productReference) return;
+    const found = await deps.store.getApp(slug, auth.workspaceId);
+    if (!found) throw new CloudError('NOT_FOUND', 'Workflow app not found', { status: 404 });
+    await deps.runner.preflightProducts(auth, found, [videoModel ? { ...run.input, videoModel } : run.input], videoOnly);
+  }
 
   app.get('/', async (c) => {
     const auth = authorize(c, readOnly);
@@ -124,6 +140,32 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
     );
   });
 
+  // Same-origin fallback for a failed direct PUT. Only stage a fresh ticket.
+  // The normal asset confirmation and media ingestion pipeline still owns validation and commit.
+  app.post('/drama-ad/product-photo', async (c) => {
+    const auth = authorize(c, writeMeta);
+    if (!deps.assets || !deps.storage?.putObject) {
+      throw new CloudError('SERVICE_UNAVAILABLE', 'Product photo upload unavailable.', { status: 503 });
+    }
+    const { filename, mimeType, buffer } = await readDramaProductPhoto(c.req.raw);
+    const requestId = randomUUID();
+    const ticket = await deps.assets.createUploadTicket(auth, {
+      purpose: 'library_asset', filename, mimeType, sizeBytes: buffer.byteLength, expectedModality: 'image', requestId,
+    });
+    try {
+      await deps.storage.putObject(ticket.s3StagingKey, buffer, mimeType, buffer.byteLength);
+    } catch (error) {
+      let cause = error;
+      try {
+        await deps.assets.abortUploadTicket(auth, ticket.uploadId);
+      } catch (abortError) {
+        cause = new AggregateError([error, abortError], 'Product photo staging and ticket cleanup failed.');
+      }
+      throw new CloudError('STORAGE_ERROR', 'Failed to upload product photo.', { status: 503, cause });
+    }
+    return c.json({ uploadId: ticket.uploadId, requestId }, 201);
+  });
+
   app.post('/:slug/estimate', bodyLimit({ maxSize: 32 * 1024, onError: payloadTooLargeResponse }), async (c) => {
     const auth = authorize(c, readOnly);
     const slug = c.req.param('slug');
@@ -161,7 +203,28 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
     const found = await deps.store.getApp(slug, auth.workspaceId);
     if (!found) throw new CloudError('NOT_FOUND', `Workflow app "${slug}" not found`, { status: 404 });
 
-    const { mode, items } = parseCreateBatchInput(await readJsonBody(c));
+    const { mode, items: requestedItems } = parseCreateBatchInput(await readJsonBody(c));
+    // Resolve the default per script for non-Studio clients too. Reject an impossible
+    // explicit lock before creating any billable work in the batch.
+    const items = requestedItems.map((item, i) => {
+      if (found.orchestratorKind !== 'drama_ad' || !item.script) {
+        if (item.productReference) {
+          throw new CloudError('INVALID_ARGUMENT', `items[${i}] requires a drama script for a product photo`, { status: 400 });
+        }
+        if (item.timingMode === 'original') {
+          throw new CloudError('INVALID_ARGUMENT', `items[${i}] requires a timed drama script`, { status: 400 });
+        }
+        return item;
+      }
+      try {
+        const { timingMode } = planDramaScript(item.script, found.config.dramaAd?.shotCount, item.timingMode);
+        return { ...item, timingMode };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'Invalid section durations';
+        throw new CloudError('INVALID_ARGUMENT', `items[${i}].timingMode: ${reason}`, { status: 400 });
+      }
+    });
+    await deps.runner.preflightProducts(auth, found, items);
     const batchId = `batch_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const actorSnapshot = buildActorSnapshotFromAuth(auth);
 
@@ -192,7 +255,8 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
       ? body.runIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
       : undefined;
     const feedback = typeof body.feedback === 'string' ? body.feedback : undefined;
-    const runs = await deps.store.confirmRunsBatch(workspaceOwner(auth), slug, runIds, feedback);
+    const runs = await deps.store.confirmRunsBatch(workspaceOwner(auth), slug, runIds, feedback,
+      inputs => deps.runner.preflightProducts(auth, found, inputs, true));
     if (runs.length > 0) deps.runner.nudge();
     return c.json({ approvedCount: runs.length, runs }, 200);
   });
@@ -208,6 +272,7 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
     const auth = authorize(c, writeBillable);
     const body = await readOptionalJsonBody(c);
     const feedback = typeof body.feedback === 'string' ? body.feedback : undefined;
+    await checkRunProduct(auth, c.req.param('slug'), c.req.param('runId'), true);
     const updated = await deps.store.confirmRunCheckpoint(
       workspaceOwner(auth),
       c.req.param('slug'),
@@ -228,6 +293,7 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
         : typeof body.feedback === 'string'
           ? body.feedback
           : undefined;
+    await checkRunProduct(auth, c.req.param('slug'), c.req.param('runId'), false);
     const updated = await deps.store.rerollTurnaround(
       workspaceOwner(auth),
       c.req.param('slug'),
@@ -253,19 +319,56 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
       const rawVideoModel = typeof body.videoModel === 'string' ? body.videoModel.trim().slice(0, 120) : '';
       const videoModel = rawVideoModel || undefined;
       const retryAllFailed = body.retryAllFailed === true;
+      let expectedFailedClips: string[] | undefined;
+      if (body.expectedFailedClips !== undefined) {
+        const keys = body.expectedFailedClips;
+        if (!retryAllFailed || !Array.isArray(keys) || !keys.length || keys.length > 12 ||
+          !keys.every(key => typeof key === 'string')) {
+          throw new CloudError('INVALID_ARGUMENT', 'Invalid failed clip list', { status: 400 });
+        }
+        expectedFailedClips = keys;
+      }
+      let retrySplits: DramaRetrySplit[] | undefined;
+      if (body.retrySplits !== undefined) {
+        const requested = body.retrySplits;
+        if (!retryAllFailed || !videoModel || !expectedFailedClips || !Array.isArray(requested) ||
+            !requested.length || requested.length > 6 || !requested.every(s =>
+              s && Number.isInteger(s.index) && [4, 5].includes(s.firstSec))) {
+          throw new CloudError('INVALID_ARGUMENT', 'Invalid split retry request', { status: 400 });
+        }
+        const slug = c.req.param('slug');
+        const run = await deps.store.getRun(workspaceOwner(auth), slug, c.req.param('runId'));
+        const app = await deps.store.getApp(slug, auth.workspaceId);
+        if (!app || !run) throw new CloudError('NOT_FOUND', 'Workflow run not found', { status: 404 });
+        retrySplits = await deps.runner.planRetrySplits(auth, app, run, videoModel);
+        if (!retrySplits || retrySplits.length !== requested.length || retrySplits.some((split, i) =>
+          split.index !== requested[i].index || split.firstSec !== requested[i].firstSec)) {
+          throw new CloudError('VERSION_CONFLICT', 'Clip timing or model changed. Review the retry estimate.', { status: 409 });
+        }
+      } else {
+        await checkRunProduct(auth, c.req.param('slug'), c.req.param('runId'), true, videoModel);
+      }
       const updated = await deps.store.rerollShot(
         workspaceOwner(auth),
         c.req.param('slug'),
         c.req.param('runId'),
         shotIndex,
         adjustPrompt,
-        videoModel || retryAllFailed ? { videoModel, retryAllFailed } : undefined,
+        videoModel || retryAllFailed ? { videoModel, retryAllFailed, expectedFailedClips, retrySplits } : undefined,
       );
       if (!updated) throw new CloudError('NOT_FOUND', 'Workflow run not found', { status: 404 });
       deps.runner.nudge();
       return c.json({ run: updated }, 200);
     },
   );
+
+  app.post('/:slug/runs/:runId/recover-clips', async (c) => {
+    const auth = authorize(c, writeBillable);
+    const updated = await deps.store.recoverClips(workspaceOwner(auth), c.req.param('slug'), c.req.param('runId'));
+    if (!updated) throw new CloudError('NOT_FOUND', 'Workflow run not found', { status: 404 });
+    deps.runner.nudge();
+    return c.json({ run: updated }, 200);
+  });
 
   app.post('/:slug/runs/:runId/retry-stitch', async (c) => {
     const auth = authorize(c, writeBillable);
@@ -300,6 +403,7 @@ export function createWorkflowAppRoutes(deps: WorkflowAppRoutesDeps): Hono {
           ? (body.mode as WorkflowAppRunMode)
           : 'auto';
 
+      await deps.runner.preflightProducts(auth, found, [source.input]);
       const batchId = `clone_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       const actorSnapshot = buildActorSnapshotFromAuth(auth);
       const variantParams = Array.from({ length: count }, (_, idx) => {
@@ -366,6 +470,8 @@ export interface MountWorkflowAppRoutesDeps {
   readonly authenticate: MiddlewareHandler<AuthEnv>;
   readonly db: Database;
   readonly mediaJobs: Pick<MediaJobPort, 'submitGeneration' | 'getJob' | 'cancelJob'>;
+  readonly assets?: WorkflowAppRoutesDeps['assets'];
+  readonly resolveProducts?: WorkflowAppRunnerDeps['resolveProducts'];
   readonly listModels?: (auth: AuthContext) => Promise<readonly Model[]>;
   readonly storage?: Pick<StoragePort, 'putObject'> & WorkflowAppArtifactStorage;
   readonly readAssetBytes?: WorkflowAppAssetByteReader;
@@ -389,6 +495,7 @@ export function mountWorkflowAppRoutes(
     store,
     mediaJobs: deps.mediaJobs,
     listModels: deps.listModels,
+    resolveProducts: deps.resolveProducts,
     storage: deps.storage,
     readAssetBytes: deps.readAssetBytes,
     llm: deps.llm,
@@ -406,6 +513,7 @@ export function mountWorkflowAppRoutes(
     createWorkflowAppRoutes({
       store,
       runner,
+      assets: deps.assets,
       storage: deps.storage,
       readAssetBytes: deps.readAssetBytes,
       concurrencyLimit,

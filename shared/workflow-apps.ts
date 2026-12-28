@@ -8,6 +8,8 @@
  *   closing or refreshing the browser never interrupts a running 24h batch.
  */
 
+import { dramaSpeakerName } from './drama-ad-timeline.ts';
+
 const WORKFLOW_APPS_API_SEGMENTS = ['motion-api', 'apps'] as const;
 const WORKFLOW_ASSETS_API_SEGMENTS = ['motion-api', 'assets'] as const;
 
@@ -22,7 +24,7 @@ export function workflowAssetContentPath(assetId: string, versionId: string, dow
   return download ? `${base}?download=1` : base;
 }
 
-const MAX_BATCH_ITEMS = 60;
+export const MAX_BATCH_ITEMS = 60;
 
 const WORKFLOW_APP_UI_MODES = ['drama_ad_workbench', 'schema_form', 'design_share'] as const;
 export type WorkflowAppUiMode = (typeof WORKFLOW_APP_UI_MODES)[number];
@@ -117,6 +119,13 @@ export function findDramaAdModelPreset(id?: string): DramaAdModelPreset {
   return DRAMA_AD_MODEL_PRESETS.find((item) => item.id === id) ?? DRAMA_AD_MODEL_PRESETS[0];
 }
 
+export function estimateDramaVideoUsd(
+  preset: Pick<DramaAdModelPreset, 'shotUsd' | 'videoUsd'>,
+  shots?: number,
+): number {
+  return shots && Number.isInteger(shots) && shots > 0 ? Number((shots * preset.shotUsd).toFixed(2)) : preset.videoUsd;
+}
+
 export interface DramaAdCostEstimate {
   readonly modelPresetId: string;
   readonly count: number;
@@ -129,20 +138,21 @@ export interface DramaAdCostEstimate {
   readonly totalUsd: number;
 }
 
-export function estimateDramaAdCost(input: {
-  readonly modelPresetId?: string;
-  readonly mode: WorkflowAppRunMode;
-  readonly count: number;
-}): DramaAdCostEstimate {
-  const preset = findDramaAdModelPreset(input.modelPresetId);
-  const count = Math.max(0, Math.min(MAX_BATCH_ITEMS, Math.floor(input.count)));
-  const stageNowUsd =
-    input.mode === 'confirm_turnaround'
-      ? Number((count * preset.castUsd).toFixed(2))
-      : Number((count * (preset.castUsd + preset.videoUsd)).toFixed(2));
-  const remainingAfterApprovalUsd =
-    input.mode === 'confirm_turnaround' ? Number((count * preset.videoUsd).toFixed(2)) : 0;
-  const totalUsd = Number((count * (preset.castUsd + preset.videoUsd)).toFixed(2));
+export function estimateDramaAdCost(input:
+  | { readonly mode: WorkflowAppRunMode; readonly modelPresetId?: string; readonly count: number }
+  | { readonly mode: WorkflowAppRunMode; readonly preset: DramaAdModelPreset; readonly shotCounts: readonly number[] },
+): DramaAdCostEstimate {
+  const preset = 'preset' in input ? input.preset : findDramaAdModelPreset(input.modelPresetId);
+  const count = 'shotCounts' in input ? input.shotCounts.length : Math.max(0, Math.min(MAX_BATCH_ITEMS, Math.floor(input.count)));
+  // Only scripts without a local plan use the per-ad video estimate.
+  const video = 'shotCounts' in input
+    ? input.shotCounts.reduce((sum, shots) => sum + estimateDramaVideoUsd(preset, shots), 0)
+    : count * preset.videoUsd;
+  const cast = count * preset.castUsd;
+  const totalUsd = Number((cast + video).toFixed(2));
+  const review = input.mode === 'confirm_turnaround';
+  const stageNowUsd = review ? Number(cast.toFixed(2)) : totalUsd;
+  const remainingAfterApprovalUsd = review ? Number(video.toFixed(2)) : 0;
   return {
     modelPresetId: preset.id,
     count,
@@ -233,6 +243,7 @@ export interface WorkflowAppPlanCharacter {
 }
 
 export interface WorkflowAppPlanLine {
+  readonly offscreen?: true;
   readonly speaker: string;
   readonly text: string;
   readonly startSec: number;
@@ -241,6 +252,8 @@ export interface WorkflowAppPlanLine {
 export interface WorkflowAppPlanBeat {
   readonly index: number;
   readonly durationSec: number;
+  /** Optional speech direction for this shot, separate from the original template prompt. */
+  readonly deliveryGuide?: string;
   readonly camera: string;
   readonly action: string;
   readonly dialogue: string;
@@ -249,11 +262,17 @@ export interface WorkflowAppPlanBeat {
 }
 
 export interface WorkflowAppDramaPlan {
+  readonly templateId?: 'commerce-dialogue/yam-v1' | 'commerce-dialogue' | 'commerce-dialogue/locked';
   readonly title: string;
   readonly visualStyle: string;
   readonly continuityNote?: string;
   readonly productProp?: string;
   readonly turnaroundPrompt?: string;
+  readonly sourceTimeline?: boolean;
+  /** Version 2 uses the brisk ad cadence. Unversioned plans retain their original timing math. */
+  readonly timingVersion?: 2;
+  /** Missing on previously saved runs that need the legacy timing algorithm. */
+  readonly timingMode?: 'smart' | 'original';
   readonly modelUsed?: string;
   readonly lockedKeywords?: readonly string[];
   readonly characters: readonly WorkflowAppPlanCharacter[];
@@ -310,6 +329,8 @@ export interface WorkflowAppShotVersion {
 }
 
 export interface WorkflowAppShotState {
+  /** Index in the original script, retained across shorter model-specific retry clips. */
+  readonly retryPart?: { readonly sourceIndex: number; readonly part: 1 | 2; readonly firstSec: number };
   readonly index: number;
   readonly slot: string;
   readonly label: string;
@@ -327,6 +348,7 @@ export interface WorkflowAppShotState {
   readonly progress?: number;
   readonly stage?: string;
   readonly error?: string;
+  readonly statusReadFailures?: number;
   readonly versions?: readonly WorkflowAppShotVersion[];
 }
 
@@ -346,7 +368,7 @@ export interface WorkflowAppArtifactRecord {
 export interface WorkflowAppAtomicTrace {
   readonly id: string;
   readonly stepId: string;
-  readonly operation: 'atomic_llm' | 'atomic_image' | 'atomic_video' | 'atomic_stitch';
+  readonly operation: 'template' | 'atomic_llm' | 'atomic_image' | 'atomic_video' | 'atomic_stitch';
   readonly model: string;
   readonly requestId: string;
   readonly status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -358,6 +380,9 @@ export interface WorkflowAppAtomicTrace {
 
 export interface WorkflowAppRunInput {
   readonly title: string;
+  /** Pin the user's product photo across approval, rerolls and variant cloning. */
+  readonly productReference?: { readonly assetId: string; readonly versionId: string };
+  readonly timingMode?: 'smart' | 'original';
   readonly script?: string;
   readonly adaptationNote?: string;
   readonly modelPresetId?: string;
@@ -626,6 +651,20 @@ export const BUILTIN_WORKFLOW_APPS: readonly WorkflowAppDefinition[] = [
   },
 ];
 
+/** Only interrupt polling between submissions, never while a clip is awaiting its job ID. */
+export function canRecoverDuringRender(run: WorkflowAppRunRecord): boolean {
+  const { shots, plan, turnaround } = run.state;
+  return run.status === 'running' && run.currentStep === 'shots' && !!plan &&
+    turnaround?.status === 'succeeded' && (run.mode === 'auto' || !!turnaround.confirmedAt) &&
+    !!shots?.some(s => s.status === 'failed') &&
+    shots.every(s => !!s.mediaJobId && (s.status === 'failed' || s.status === 'running' || s.status === 'succeeded'));
+}
+
+/** Bind a paid retry to exactly the clips and versions shown, ignoring unrelated progress updates. */
+export function failedClipKeys(run: WorkflowAppRunRecord): string[] {
+  return (run.state.shots ?? []).filter(s => s.status === 'failed').map(s => `${s.index}:${s.version}:${s.mediaJobId ?? ''}`);
+}
+
 export function isWorkflowAppRunTerminal(status: WorkflowAppRunStatus): boolean {
   return status === 'succeeded' || status === 'failed' || status === 'cancelled';
 }
@@ -636,17 +675,16 @@ export function isWorkflowAppRunTerminal(status: WorkflowAppRunStatus): boolean 
  * ("外婆对大灰狼和小红帽说道" -> ["外婆", "大灰狼", "小红帽"]).
  */
 export function extractDramaScriptSpeakers(rawPrefix: string): string[] {
-  const cleaned = rawPrefix
-    .trim()
-    .replace(/(?:说道|说到|笑着说|生气地说|喊道|问道|回答道|回答|说|道)$/, '')
-    .trim();
-  if (!cleaned) return [];
-  const addressed = /^(.+?)(?:对|向|跟|和)(.+)$/.exec(cleaned);
-  if (addressed) {
-    const names = [addressed[1].trim(), ...addressed[2].split(/[和与跟、，,]+/).map((s) => s.trim())].filter(
-      (s) => s.length > 0 && s.length <= 12,
-    );
-    if (names.length > 0) return names;
-  }
-  return [cleaned.slice(0, 20)];
+  const primary = dramaSpeakerName(rawPrefix);
+  if (!primary) return [];
+  // Only collect addressees from a direct speech cue. A gaze, prop or movement
+  // direction (e.g. turning to camera) is not another cast member.
+  const address = /^(?:对着?|跟|向着?)(.+?)(?:说道|说到|喊道|问道|回答道|说|问|喊)$/u.exec(
+    rawPrefix.trim().slice(primary.length),
+  );
+  if (!address) return [primary];
+  const others = address[1].split(/[和与跟、，,]+/u)
+    .map(dramaSpeakerName)
+    .filter((name) => name && !/^(?:镜头|摄像机|画面|观众|大家)$/u.test(name));
+  return [...new Set([primary, ...others])];
 }
