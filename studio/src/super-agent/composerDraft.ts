@@ -1,4 +1,3 @@
-import type { GameCard } from '../../../shared/game-contract';
 import type {
   SuperAgentArtifact, SuperAgentChoiceCardResponse, SuperAgentContextTag, SuperAgentEngine,
   SuperAgentFollowUpMode, SuperAgentInteractionTrack, SuperAgentPromptSegment, SuperAgentResourceAttachment,
@@ -7,27 +6,6 @@ import type { ComposerSnapshot } from './ConversationPromptEditor';
 import type { MotionGallerySelection, SuperAgentCreationModeId } from './ModeResourceShowcase';
 import type { ModeComposerOptions } from './ModeComposerControls';
 import type { ComposerExample } from './composerExample';
-import type { MotionSelection } from './motionComposerTracking';
-
-// A cloud guest's draft, kept across the sign-in page round trip started from the send button (OPEND-6277 / OPEND-6439 / OPEND-6463).
-export const GUEST_SEND_DRAFT_KEY = 'om:sa-guest-send-draft';
-export type GuestSendDraft = {
-  text: string;
-  example: boolean;
-  gameTemplate: GameCard | null;
-  templateAttachment?: SuperAgentResourceAttachment;
-  instantHandoffRestore?: boolean;
-  hiddenInstructions?: string;
-  supportsChoiceCard?: boolean;
-  projectStarterId?: string;
-  motionGallery?: MotionGallerySelection;
-  motionSelection?: MotionSelection;
-  modeId?: SuperAgentCreationModeId | null;
-  modeOptions?: ModeComposerOptions;
-  appliedMoneyDefaultPortrait?: boolean;
-  returnTo?: string;
-  savedAt?: number;
-};
 
 export type DraftStudio = 'create' | 'game' | 'motion' | 'design';
 
