@@ -1,89 +1,12 @@
 import { brand, designSystemAsset } from './index.js';
+import localeCatalog from './locale-metadata.json' with { type: 'json' };
 import { resolveStudioRouteKey, studioRouteMetadata } from './route-metadata.js';
 
 export { resolveStudioRouteKey, studioRouteMetadata } from './route-metadata.js';
 
 // Product copy only: never derive share metadata from a project, session or local URL.
-// Tuple: [ossIntro, cloudIntro, details, ogLocale, keywords]
-const copy = {
-  en: [
-    'Open-source AI Creative Suite',
-    'AI Creative Suite',
-    '. Create UI designs, editable motion videos, playable games, images, and audio in one workspace.',
-    'en_US',
-    'OpenDesign, open-source AI creative suite, AI design workspace, AI video editor, AI game maker',
-  ],
-  'zh-CN': [
-    '开源 AI 创意套件',
-    'AI 创意套件',
-    '。在一个云端工作台完成 UI 设计、可编辑动效视频、可玩小游戏、图片与音频创作。',
-    'zh_CN',
-    'OpenDesign, 开源 AI 创意套件, AI 设计工作台, AI 视频编辑, AI 做游戏',
-  ],
-  ja: [
-    'オープンソース AI 創作スイート',
-    'AI 創作スイート',
-    '。UI デザイン、編集可能な動画、遊べるゲーム、画像、音声をひとつのワークスペースで制作できます。',
-    'ja_JP',
-    'OpenDesign, オープンソース AI 創作スイート, AI デザイン, AI 動画編集, AI ゲーム制作',
-  ],
-  ko: [
-    '오픈소스 AI 크리에이티브 스위트',
-    'AI 크리에이티브 스위트',
-    '. UI 디자인, 편집 가능한 모션 영상, 플레이 가능한 게임, 이미지, 오디오를 하나의 워크스페이스에서 제작하세요.',
-    'ko_KR',
-    'OpenDesign, 오픈소스 AI 크리에이티브 스위트, AI 디자인, AI 영상 편집, AI 게임 제작',
-  ],
-  de: [
-    'Open-Source-KI-Kreativsuite',
-    'KI-Kreativsuite',
-    '. Erstelle UI-Designs, editierbare Motion-Videos, spielbare Games, Bilder und Audio in einem Workspace.',
-    'de_DE',
-    'OpenDesign, Open-Source KI-Kreativsuite, KI Design Workspace, KI Videoeditor, KI Spiele',
-  ],
-  fr: [
-    'Suite créative IA open source',
-    'Suite créative IA',
-    '. Créez interfaces UI, vidéos animées éditables, jeux jouables, images et audio dans un seul espace.',
-    'fr_FR',
-    'OpenDesign, suite créative IA open source, design UI IA, vidéo IA, jeux IA',
-  ],
-  ru: [
-    'Открытый AI-пакет для творчества',
-    'AI-пакет для творчества',
-    '. Создавайте UI-дизайн, редактируемые видео, браузерные игры, изображения и аудио в едином рабочем пространстве.',
-    'ru_RU',
-    'OpenDesign, открытый AI-пакет, ИИ-дизайн, видеоредактор ИИ, создание игр ИИ',
-  ],
-  es: [
-    'Suite creativa de IA open source',
-    'Suite creativa de IA',
-    '. Crea diseños UI, vídeos editables, juegos jugables, imágenes y audio en un solo espacio de trabajo.',
-    'es_ES',
-    'OpenDesign, suite creativa de IA open source, diseño UI IA, vídeo IA, juegos IA',
-  ],
-  'pt-BR': [
-    'Suíte criativa de IA open source',
-    'Suíte criativa de IA',
-    '. Crie designs de UI, vídeos editáveis, jogos jogáveis, imagens e áudio em um só workspace.',
-    'pt_BR',
-    'OpenDesign, suíte criativa de IA open source, design UI IA, vídeo IA, jogos IA',
-  ],
-  it: [
-    'Suite creativa IA open source',
-    'Suite creativa IA',
-    '. Crea interfacce UI, video modificabili, giochi giocabili, immagini e audio in un unico workspace.',
-    'it_IT',
-    'OpenDesign, suite creativa IA open source, design UI IA, video IA, giochi IA',
-  ],
-  tr: [
-    'Açık kaynaklı AI yaratıcı paketi',
-    'AI yaratıcı paketi',
-    '. Tek çalışma alanında UI tasarımları, düzenlenebilir videolar, oynanabilir oyunlar, görseller ve sesler üretin.',
-    'tr_TR',
-    'OpenDesign, açık kaynaklı AI yaratıcı paketi, AI tasarım, AI video, AI oyun',
-  ],
-};
+// Tuple: [ossIntro, cloudIntro, details, ogLocale, ossKeywords, cloudKeywords]
+const copy = localeCatalog.locales;
 
 // Shared OpenDesign creative suite Open Graph / Twitter artwork (aligned with od-landing PR #777).
 export const socialImage = Object.freeze({
@@ -93,14 +16,12 @@ export const socialImage = Object.freeze({
 });
 
 export function pageMetadata(locale = 'zh-CN', cloudDiskless = false, pathname = '/') {
-  const [ossIntro, cloudIntro, details, ogLocale, rootKeywords] = copy[locale] ?? copy.en;
+  const [ossIntro, cloudIntro, details, ogLocale, ossKeywords, cloudKeywords] = copy[locale] ?? copy.en;
   const routeKey = resolveStudioRouteKey(pathname);
   const routeEntry = routeKey !== '/' ? (studioRouteMetadata[routeKey]?.[locale] ?? studioRouteMetadata[routeKey]?.en) : undefined;
 
   const description = routeEntry ? routeEntry[1] : (cloudDiskless ? cloudIntro : ossIntro) + details;
-  const keywords = routeEntry
-    ? routeEntry[2]
-    : (cloudDiskless ? rootKeywords.replace(/open-source |开源 |オープンソース |오픈소스 |Open-Source |open source|открытый |açık kaynaklı /gi, '') : rootKeywords);
+  const keywords = routeEntry ? routeEntry[2] : (cloudDiskless ? cloudKeywords : ossKeywords);
   const tagline = cloudDiskless ? cloudIntro : brand.website.tagline;
   const title = routeEntry ? routeEntry[0] : `${brand.website.name} — ${tagline}`;
   const shareTitle = routeEntry ? routeEntry[0] : title;
@@ -180,7 +101,7 @@ export function renderPageMetadata(locale = 'zh-CN', surface = 'studio') {
   const meta = pageMetadata(locale);
   if (surface === 'design-system') {
     meta.title = `${brand.website.name} · Design System`;
-    meta.name.description = `${brand.website.name} 共享设计系统：颜色、字体、组件、图标与品牌资源。`;
+    meta.name.description = `${brand.website.name} ${localeCatalog.designSystemDescription}`;
     meta.name['twitter:title'] = meta.property['og:title'] = meta.title;
     meta.name['twitter:description'] = meta.property['og:description'] = meta.name.description;
   }
