@@ -19,7 +19,6 @@ export function OdiGuestLoginModal({ action, confirm, dismiss }: Props) {
 
   return (
     <Modal
-      className="om-studio-modal"
       open
       onOpenChange={open => { if (!open) dismiss(); }}
       title={title}
