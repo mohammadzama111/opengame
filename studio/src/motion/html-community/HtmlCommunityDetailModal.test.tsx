@@ -132,6 +132,31 @@ describe('HtmlCommunityDetailModal', () => {
     });
   });
 
+  it('opens Excalidraw outside the stage with its cover and a localized link', async () => {
+    await ensureLocaleNamespaces('zh-CN', ['core']);
+    const url = 'https://excalidraw.com/';
+    const item: HtmlCommunityItem = {
+      ...SAMPLE_ITEMS[0]!, slug: 'excalidraw-whiteboard', sourceKind: 'open-source',
+      previewUrl: url, shareUrl: url, coverUrl: '/whiteboard.webp',
+    };
+    vi.mocked(htmlCommunityClient.fetchItem).mockResolvedValueOnce({
+      item, comments: [], related: [], viewer: { liked: false, bookmarked: false, reactions: [] },
+    });
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<I18nProvider initialLocale="zh-CN"><HtmlCommunityDetailModal
+        itemId={item.id} poolItems={[item]} onClose={() => {}} onRemix={() => {}}
+        onItemUpdated={() => {}} onSelectTopic={() => {}} /></I18nProvider>);
+    });
+    expect(document.querySelector('.om-html-detail-iframe, .om-html-detail-loader')).toBeNull();
+    expect(document.querySelector('.om-html-detail-external-cover')?.getAttribute('src')).toBe(item.coverUrl);
+    const link = document.querySelector<HTMLAnchorElement>('.om-html-detail-external a');
+    expect(link?.textContent).toBe('在新窗口打开');
+    expect(link?.href).toBe(url);
+    expect(link?.target).toBe('_blank');
+    expect(link?.rel).toBe('noopener noreferrer');
+  });
+
   it('localizes the Chinese FAQ heading and remix action', async () => {
     await ensureLocaleNamespaces('zh-CN', ['core']);
     await act(async () => {

@@ -131,6 +131,8 @@ export const I18N_EXTENSION_SOURCES: readonly I18nExtensionSource[] = [
 export const CORE_SHELL_PROMOTED_KEYS: readonly string[] = [
   // The top-bar feedback dialog shares these labels with lazy feature modules.
   'Bilibili', 'Other', 'Sending…',
+  // Shared by Game Studio and HTML Explore.
+  'Open in new window',
   // Shared by the Design Studio and image creation pickers.
   'Auto (Recommended)',
   'Uses {model}',
