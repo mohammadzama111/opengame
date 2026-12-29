@@ -13,6 +13,7 @@ import { Skeleton } from '../components/ui/Skeleton';
 import { HomeDesignCards } from '../design/scenes/HomeDesignShelf';
 import { useNearViewport } from '../hooks/useNearViewport';
 import { useI18n } from '../i18n/I18n';
+import { useNanoPrompts } from '../motion/model-hubs/useNanoPrompts';
 import { isChineseLocale } from '../../../shared/studio-locale';
 import type { AssetDraft } from '../motion/AssetComposer';
 import { AssetHoverVideo } from '../motion/AssetHoverVideo';
@@ -233,8 +234,9 @@ function trackGalleryTemplateClick(category: Category, templateId: string | unde
   );
 }
 
-function PromptCard({ active, item, kind, position, onNavigate }: {
+function PromptCard({ active, item, kind, position, onNavigate, withPrompt }: {
   active: boolean; item: MediaTemplate; kind: 'image' | 'video'; position: number; onNavigate: GalleryProps['onNavigate'];
+  withPrompt: ReturnType<typeof useNanoPrompts>['withPrompt'];
 }) {
   const { t } = useI18n();
   const [failed, setFailed] = useState(false);
@@ -305,14 +307,13 @@ function PromptCard({ active, item, kind, position, onNavigate }: {
     const modelId = model && !model.startsWith('hub:') ? model : undefined;
     const scene = kind === 'image' ? options?.imageScene ?? 'text-to-image'
       : cinema?.scene ?? item.videoScene ?? (item.referenceImage ? 'image-to-video' : 'text-to-video');
-    const prompt = t(item.prompt);
-    onNavigate({ ...mediaEditorDestination(scene, modelId), workspaceRail: true }, {
+    withPrompt(item.id, t(item.prompt), prompt => onNavigate({ ...mediaEditorDestination(scene, modelId), workspaceRail: true }, {
       modality: kind, prompt, preferredModel: community ? `hub:${community.hubId}` : modelId, references: [],
       source: community && { hubId: community.hubId, templateId: item.id, initialPrompt: prompt, promptEdited: false },
       shotPreferences: community ? { aspect: aspectRatioLabel(community.aspectRatio), duration: community.durationSec }
         : cinema && { aspect: cinema.aspect, duration: cinema.duration },
       guideExample: { title, prompt, poster: item.referenceImage?.url ?? item.poster, posterAspect: community?.aspectRatio, clip: video },
-    });
+    }));
   };
   const showVideo = Boolean(active && playing && video && !reducedMotion && pageVisible && near);
   return (
@@ -392,6 +393,7 @@ type Group = {
 function useTemplateGroups({ active, onOpenGame, onOpenProject, onNavigate }: GalleryProps,
   enabled: boolean, filter: Filter, query: string, limit: number) {
   const { t, locale } = useI18n();
+  const { withPrompt } = useNanoPrompts(locale, active ? filter : null);
   const cloud = useCloudDisklessMode();
   const gamesEnabled = useCloudFeatureEnabled('gameStudio');
   const designEnabled = useCloudFeatureEnabled('designStudio');
@@ -531,7 +533,7 @@ function useTemplateGroups({ active, onOpenGame, onOpenProject, onNavigate }: Ga
       return {
         count: list.length,
         grid: <div className="om-home-template-grid">
-          {list.slice(0, size).map((item, index) => <PromptCard key={item.id} active={active} item={item} kind={id} position={index + 1} onNavigate={onNavigate} />)}
+          {list.slice(0, size).map((item, index) => <PromptCard key={item.id} active={active} item={item} kind={id} position={index + 1} onNavigate={onNavigate} withPrompt={withPrompt} />)}
         </div>,
       };
     }
