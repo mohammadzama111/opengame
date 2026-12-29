@@ -244,7 +244,7 @@
   min-width: 18px;
   box-sizing: border-box;
   border-radius: 10px;
-  background: #333;
+  background: var(--motion-neutral-n11);
   color: white;
   font: 600 11px/18px var(--motion-font-sans);
   text-align: center;
@@ -278,7 +278,7 @@
   border: 1px solid var(--motion-border);
   border-radius: 16px;
   background: var(--motion-panel);
-  box-shadow: 0 10px 24px #0005;
+  box-shadow: var(--motion-shadow-md);
 }
 .mc-ref-preview :is(img,video) {
   display: block;
