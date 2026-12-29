@@ -1879,8 +1879,8 @@ export function ModeResourceShowcase({
     onApplyTemplate();
   }
   const visibleGames = useMemo(
-    () => (showGameCards ? (pagedGames ? filteredGames : filteredGames.slice(0, visibleCount)) : null),
-    [showGameCards, pagedGames, filteredGames, visibleCount],
+    () => (showGameCards ? (pagedGames ? gallery.previousGames ?? filteredGames : filteredGames.slice(0, visibleCount)) : null),
+    [showGameCards, pagedGames, gallery.previousGames, filteredGames, visibleCount],
   );
   const gameCatalogById = useMemo(
     () => new Map(gameCatalog.map(item => [item.id, item])),
@@ -2430,9 +2430,6 @@ export function ModeResourceShowcase({
                     }, { studio: routeCtx.studio });
                   }
                   setActiveFilter(id);
-                  if (mode.id === 'game' && id !== 'all') {
-                    requestAnimationFrame(() => scrollToShowcase('templates'));
-                  }
                   if (mode.id === 'design') {
                     if (modeOptions?.designFormat === 'image') {
                       if (
@@ -2667,7 +2664,8 @@ export function ModeResourceShowcase({
             <GameMasonry
               onPreloadGameFeed={onPreloadGameFeed}
               games={visibleGames}
-              active={active}
+              active={active && !gallery.previousGames}
+              pending={Boolean(gallery.previousGames)}
               minColumn={220}
               gap={8}
               fixedAspectRatio={16 / 10}
