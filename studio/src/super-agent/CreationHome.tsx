@@ -1,3 +1,4 @@
+import { MediaThreadSkeleton } from './MediaThreadSkeleton';
 import { Activity, Suspense, useEffect, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { Button } from 'open-design-ui/button';
 import type { SuperAgentDesignModuleId } from '../../../shared/super-agent';
@@ -67,7 +68,7 @@ const MediaConversation = preloadableLazyWithChunkReload(async () => {
 
 export function CreationHome(props: ComponentProps<typeof CreationLanding> | { conversation: ComponentProps<typeof MediaConversation> }) {
   if ('conversation' in props) {
-    return <Suspense fallback={null}><MediaConversation key={props.conversation.thread.id} {...props.conversation} /></Suspense>;
+    return <Suspense fallback={<MediaThreadSkeleton />}><MediaConversation key={props.conversation.thread.id} {...props.conversation} /></Suspense>;
   }
   return <CreationLanding {...props} />;
 }

@@ -14,7 +14,7 @@ import HomeMediaComposer from './HomeMediaComposer';
 import { MediaResultCaption, type OutputMetadata } from './MediaResultCaption';
 import { ConversationTitle } from '../composer/ConversationTitle';
 import { cancelling, mediaThreadSummary, navigateMedia, pending, type MediaThread, type MediaTool, type MediaTurn, type useMediaThreads } from '../composer/mediaThreads';
-import './mediaConversation.css';
+import { MediaTurnSkeleton } from './MediaThreadSkeleton';
 
 function Spinner() {
   return <span className="om-sa-chat-status" data-state="running"><RemixIcon name="loader-4-line" size={14} /></span>;
@@ -160,7 +160,7 @@ function MediaTurnCard({ turn, media, busy, action, reset }: {
   if (!first && turn.ids.every(id => media.unavailable.has(id))) {
     return <article>{t('Task unavailable')}</article>;
   }
-  if (!first) return <article><Spinner /> {t('Loading task')}</article>;
+  if (!first) return <MediaTurnSkeleton />;
   const sound = first.modality === 'audio';
   const params = first.parameters ?? {};
   const aspect = sound ? '' : String(params.aspect_ratio ?? params.aspectRatio ?? params.ratio ?? '');
@@ -195,7 +195,8 @@ function MediaTurnCard({ turn, media, busy, action, reset }: {
           </div>;
         });
         if (!job && media.unavailable.has(turn.ids[index])) return <div key={turn.ids[index]}>{t('Task unavailable')}</div>;
-        const running = !job || pending(job);
+        if (!job) return <div key={turn.ids[index]} className="mc-placeholder" style={{ aspectRatio: sound ? undefined : ratio }} aria-busy="true" />;
+        const running = pending(job);
         const queued = job?.state === 'queued' && !job.remoteId && job.phase !== 'resuming' && job.phase !== 'saving';
         return <div className="mc-wait" key={turn.ids[index]} style={{ aspectRatio: sound ? undefined : ratio }}>
           {sound && running && <div className="mc-skeleton" aria-hidden><RemixIcon name="voiceprint-line" size={26} /><i /></div>}

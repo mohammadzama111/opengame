@@ -12,6 +12,7 @@
 }
 .mc-thread > footer { padding-block: 12px 24px; flex: none; }
 .mc-feed article { padding-block: 22px; }
+.mc-feed article + article { padding-top: 34px; }
 .mc-caption, .mc-tools, .mc-tools :is(button,a), .mc-wait, .mc-wait span, .mc-sound, .mc-skeleton {
   display: flex;
   align-items: center;
@@ -152,3 +153,18 @@
 }
 .mc-thread .om-sa-dock-slot[data-home-prompt] { width: 100%; min-width: 0; }
 .mc-thread .om-home-media .om-asset-composer { max-width: none; }
+
+.mc-placeholder {
+  border-radius: 4px;
+  background: linear-gradient(110deg, color-mix(in srgb, currentColor 8%, transparent) 25%,
+    color-mix(in srgb, currentColor 15%, transparent) 50%,
+    color-mix(in srgb, currentColor 8%, transparent) 75%) 100% 0 / 220% 100%;
+}
+.mc-placeholder-title { width: min(204px, 45%); height: 22px; margin-bottom: 12px; }
+.mc-placeholder-grid { gap: 2px; }
+.mc-placeholder-grid .mc-placeholder { aspect-ratio: 1; border-radius: 2px; }
+.mc-grid[data-sound="true"] .mc-placeholder { min-height: 110px; }
+@media (prefers-reduced-motion: no-preference) {
+  .mc-placeholder { animation: mc-placeholder-sweep 1.8s ease-in-out infinite; }
+}
+@keyframes mc-placeholder-sweep { to { background-position: -100% 0; } }

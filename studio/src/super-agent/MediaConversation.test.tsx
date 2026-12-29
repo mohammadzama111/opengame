@@ -204,3 +204,21 @@ it('restores per-mode drafts and only replaces the target draft when re-editing'
   await toggle();
   expect(input().value).toBe('video draft');
 });
+
+it('opens a workspace media destination with skeletons until the history arrives', async () => {
+  const { writeWorkspaceHistory } = await import('../utils/workspaceHistory');
+  const turns = ['history-a', 'history-b'].map(id => ({ ...tool, ids: [id] }));
+  writeStorage('local', 'od.media.threads.v1/test/', JSON.stringify([{ id: 'history', turns }]));
+  history.replaceState(null, '', '/agent/chat-1');
+  await act(async () => root.render(<View />));
+  await act(async () => writeWorkspaceHistory('/agent#media-history'));
+  expect(media.active?.id).toBe('history');
+  expect(host.querySelectorAll('article[aria-busy=true]')).toHaveLength(2);
+  expect(host.querySelectorAll('.mc-placeholder-grid > div')).toHaveLength(8);
+  expect(host.textContent).not.toContain('Loading task');
+  await act(async () => media.merge([job('history-a'), job('history-b', 'queued')]));
+  expect(host.querySelector('.mc-placeholder')).toBeNull();
+  expect(host.querySelectorAll('.mc-wait button')).toHaveLength(2);
+  await act(async () => writeWorkspaceHistory('/agent/chat-1'));
+  expect(media.active).toBeUndefined();
+});

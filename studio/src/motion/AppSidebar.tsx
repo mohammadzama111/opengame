@@ -1,5 +1,6 @@
 import { assetMediaUrl } from '../../../shared/asset-library';
 import { ConversationNameForm } from '../composer/ConversationTitle';
+import { writeWorkspaceHistory } from '../utils/workspaceHistory';
 import { mediaHash, mediaThreadSummary, useMediaThreads } from '../composer/mediaThreads';
 import { workspaceSearchTargets } from './workspaceSearchTargets';
 import { SectionErrorBoundary } from '../components/SectionErrorBoundary';
@@ -145,6 +146,7 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
   activeTaskKey,
   activeGameId,
   onSelectChat,
+  onSelectMedia,
   onSelectExternalGame,
   onNewTask,
   onNotify,
@@ -163,6 +165,7 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
   activeTaskKey: string | null;
   activeGameId: string | null;
   onSelectChat: (chatId: string) => void;
+  onSelectMedia: (id: string) => void;
   onSelectExternalGame?: (gameId: string) => void;
   onNewTask: () => void;
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
@@ -319,6 +322,11 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
         <Tooltip label={tip.label} description={tip.description} side="right" delay={220}>
           {kind === 'media' ? (
             <a className="om-sa-chat-row-btn" href={'/agent' + mediaHash(item.id)}
+              onClick={event => {
+                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                onSelectMedia(item.id);
+              }}
               aria-current={isActive ? 'page' : undefined} style={{ textDecoration: 'none' }}>
               {cover ? <img width="22" height="22" style={{ borderRadius: 5, objectFit: 'cover' }} alt="" src={assetMediaUrl(cover.assetId, cover.versionId)} />
                 : <RemixIcon name={first?.modality === 'audio' ? 'voiceprint-line' : first?.modality === 'video' ? 'film-line' : 'image-line'} size={16} />}
@@ -872,6 +880,12 @@ export function AppSidebar({
     const actions = taskActionsRef.current;
     actions.closeFlyoutNow();
     actions.onSelectChat(chatId);
+    actions.onAfterNavigate?.();
+  }, []);
+  const handleSelectMedia = useCallback((id: string) => {
+    const actions = taskActionsRef.current;
+    actions.closeFlyoutNow();
+    writeWorkspaceHistory('/agent' + mediaHash(id), false, { page: null, settings: null, selectedAgentMode: null });
     actions.onAfterNavigate?.();
   }, []);
   const handleSelectExternalGame = useCallback((gameId: string) => {
@@ -1626,6 +1640,7 @@ export function AppSidebar({
             activeTaskKey={activeTaskKey}
             activeGameId={activeExternalMirrorId}
             onSelectChat={handleSelectTask}
+            onSelectMedia={handleSelectMedia}
             onSelectExternalGame={handleSelectExternalGame}
             onNewTask={handleNewTaskFromList}
             onNotify={handleNotifyFromList}

@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import type { GenerationJob } from '../../../shared/gateway';
+import { WORKSPACE_LOCATION_CHANGED } from '../utils/workspaceHistory';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { useAccountSummary } from '../motion/AccountSettings';
 import { readStorage, writeStorage, subscribeStorage } from '../gameHostBoundary/storage';
@@ -43,7 +44,7 @@ export function navigateMedia(id?: string) {
 function subscribe(update: () => void) {
   subscribers.add(update);
   const unwatch = subscribeStorage('local', update);
-  const events = ['hashchange', 'popstate'];
+  const events = [WORKSPACE_LOCATION_CHANGED, 'hashchange', 'popstate'];
   events.forEach(event => window.addEventListener(event, update));
   return () => {
     unwatch();
