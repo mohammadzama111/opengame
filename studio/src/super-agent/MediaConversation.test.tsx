@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GenerationJob } from '../../../shared/gateway';
 import { assetRequest } from '../motion/assetClient';
-import { mediaThreadSummary, useMediaThreads, navigateMedia, type MediaTool } from '../composer/mediaThreads';
+import { mediaAgentInstructions, mediaThreadSummary, useMediaThreads, navigateMedia, type MediaTool } from '../composer/mediaThreads';
 import MediaConversation, { mediaColumns } from './MediaConversation';
 
 vi.mock('../i18n/I18n', () => ({ useI18n: () => ({ locale: 'zh', t: (text: string) => text }) }));
@@ -16,6 +16,7 @@ vi.mock('./HomeMediaComposer', () => ({
     <div data-editor={active ? kind : undefined}>
       <textarea defaultValue={seed?.prompt ?? ''} />
       <button onClick={() => onChange(kind === 'image' ? 'video' : 'image')}>Switch</button>
+      <button data-agent onClick={() => onChange('agent')}>Agent</button>
     </div>
   ),
 }));
@@ -26,7 +27,7 @@ let media: ReturnType<typeof useMediaThreads>;
 function View() {
   const current = useMediaThreads(false);
   useLayoutEffect(() => { media = current; });
-  return current.active && <MediaConversation media={current} thread={current.active} active onAgent={() => {}} />;
+  return current.active && <MediaConversation media={current} thread={current.active} active renderAgent={change => <button data-back onClick={() => change('image')}>Back</button>} />;
 }
 const tool: MediaTool = { kind: 'image', scene: 'text-to-image' };
 function job(id: string, state: GenerationJob['state'] = 'running') {
@@ -250,4 +251,29 @@ it('stacks ordered frame thumbnails in the same strip as other references', asyn
   expect(host.querySelector('.mc-refs')?.getAttribute('data-stack')).toBe('2');
   expect(Array.from(host.querySelectorAll('.mc-ref'), el => el.getAttribute('aria-label'))).toEqual(['First frame', 'End frame']);
   expect(host.querySelectorAll('.mc-ref img')).toHaveLength(2);
+});
+
+it('switches to Agent and back without leaving the thread or losing the media draft', async () => {
+  await act(async () => root.render(<View />));
+  await act(async () => media.append(undefined, [job('switch-agent', 'completed')], tool));
+  const url = location.href;
+  const card = host.querySelector('article');
+  host.querySelector('textarea')!.value = 'draft';
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-agent]')!.click());
+  expect(location.href).toBe(url);
+  expect(host.querySelector('article')).toBe(card);
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-back]')!.click());
+  expect(host.querySelector('[data-editor="image"] textarea')).toHaveProperty('value', 'draft');
+  expect(assetRequest).not.toHaveBeenCalled();
+});
+
+it('limits Agent history to loaded jobs from the selected thread and preserves instructions', () => {
+  const thread = { id: 'one', turns: [{ ...tool, ids: ['one', 'two'] }] };
+  const jobs = new Map(['one', 'two', 'other'].map(id => [id, job(id, 'completed')]));
+  const context = mediaAgentInstructions(thread, jobs, 'base')!;
+  expect(context).toContain('base');
+  expect(context).toContain('提示词one');
+  expect(context).toContain('"assetId":"two"');
+  expect(context).not.toContain('other');
+  expect(mediaAgentInstructions(thread, jobs, 'x'.repeat(19999))).toHaveLength(19999);
 });

@@ -151,7 +151,7 @@ import {
   type ModeComposerOptions,
 } from './ModeComposerControls';
 import { ConversationTitle, ConversationTitleIcon } from '../composer/ConversationTitle';
-import { useMediaThreads } from '../composer/mediaThreads';
+import { mediaAgentInstructions, useMediaThreads } from '../composer/mediaThreads';
 import { CreationHome } from './CreationHome';
 import { getCachedCloudDisklessMode, useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { getPrivateSwrIdentity } from '../motion/swrCache';
@@ -556,15 +556,6 @@ export function ConversationStream({
   const sampleUploadAbortRef = useRef<AbortController | null>(null);
   const activeUploadChatId = (routedChatId !== undefined ? routedChatId : chat?.id) ?? undefined;
   const activeUploadChatIdRef = useRef<string | undefined>(activeUploadChatId);
-  const effectiveScopeKey = composerScopeKey !== undefined
-    ? `scope:${composerScopeKey}`
-    : `chat:${routedChatId !== undefined ? (routedChatId ?? '') : (chat?.id ?? '')}`;
-  const effectiveScopeKeyRef = useRef<string>(effectiveScopeKey);
-  useLayoutEffect(() => {
-    activeRef.current = active;
-    activeUploadChatIdRef.current = activeUploadChatId;
-    effectiveScopeKeyRef.current = effectiveScopeKey;
-  }, [active, activeUploadChatId, effectiveScopeKey]);
   const [renaming, setRenaming] = useState(false);
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
   const [mentionMenuSource, setMentionMenuSource] = useState<ComposerMentionMenuSource>('plus');
@@ -578,7 +569,6 @@ export function ConversationStream({
   attachmentsRef.current = attachments;
   const prevInlineKeysRef = useRef<Set<string>>(new Set());
   const prevChatIdRef = useRef<string | undefined>(chat?.id);
-  const prevScopeKeyRef = useRef<string>(effectiveScopeKey);
   const autoFocusedHandoffRef = useRef<string | null>(null);
   useEffect(() => {
     if (!active || !chat?.id || !chat.externalHandoff || chat.messages.length > 0) return;
@@ -608,6 +598,21 @@ export function ConversationStream({
   const [scaffoldingGame, setScaffoldingGame] = useState(false);
   const [pendingSubmission, setPendingSubmission] = useState<SuperAgentPendingSubmission | null>(null);
   const effectivePendingSubmission = pendingSubmission ?? externalPendingSubmission;
+  const activeMode = findSuperAgentMode(activeModeId);
+  const starterStudio = resolvePromptStarterStudio(activeMode?.id, modeOptions.audioType);
+  const isHomeComposer = !chat && !effectivePendingSubmission && starterStudio === 'default';
+  const media = useMediaThreads(active && isHomeComposer);
+  const mediaThread = !chat && starterStudio === 'default' && !cloudGuest ? media.active : undefined;
+  const effectiveScopeKey = mediaThread ? `media:${mediaThread.id}` : composerScopeKey !== undefined
+    ? `scope:${composerScopeKey}`
+    : `chat:${routedChatId !== undefined ? (routedChatId ?? '') : (chat?.id ?? '')}`;
+  const effectiveScopeKeyRef = useRef<string>(effectiveScopeKey);
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    activeUploadChatIdRef.current = activeUploadChatId;
+    effectiveScopeKeyRef.current = effectiveScopeKey;
+  }, [active, activeUploadChatId, effectiveScopeKey]);
+  const prevScopeKeyRef = useRef<string>(effectiveScopeKey);
   const [previewingChipKey, setPreviewingChipKey] = useState<string | null>(null);
   const mediaModelsRef = useRef<Model[]>([]);
   const mediaRoutesRef = useRef<GatewayStatus['routes']>({});
@@ -624,7 +629,6 @@ export function ConversationStream({
   const scaffoldTokenRef = useRef(0);
   /** The ID of the game conversation's first send; an identical resend reuses it (OPEND-6092). */
   const firstSendRef = useRef<{ id: string; key: string } | null>(null);
-  const activeMode = findSuperAgentMode(activeModeId);
   const isExternalMirrorView = Boolean(!chat && !effectivePendingSubmission && externalMirrorGame && !loading && !loadFailed);
   const headerPresentation = chat ? superAgentChatPresentation(chat) : effectivePendingSubmission?.mode ? {
     intent: modeToSuperAgentIntent(effectivePendingSubmission.mode),
@@ -1016,7 +1020,6 @@ export function ConversationStream({
   const approvalKey = pendingApprovals.map(item => item.id).join(',');
   const busy = chat?.state === 'running' || chat?.state === 'waiting';
   const isRunning = chat?.state === 'running' && !hasPendingApproval;
-  const starterStudio = resolvePromptStarterStudio(activeMode?.id, modeOptions.audioType);
   const routeCtx = useV2RouteContext({ page: 'chat', studio: normalizeStudio(starterStudio) });
   const designScenarioKey = modeOptions.designSceneExplicit
     ? (modeOptions.designFormat === 'image' ? 'image' : modeOptions.designScenario)
@@ -1028,7 +1031,6 @@ export function ConversationStream({
   }, [starterStudio, designScenarioKey, locale, t]);
   const [creationType, setCreationType] = useState<CreationType>('agent');
   const [visitedMedia, setVisitedMedia] = useState<Exclude<CreationType, 'agent'>[]>([]);
-  const isHomeComposer = !chat && !effectivePendingSubmission && starterStudio === 'default';
   const motionTabs = useMemo(
     () => !chat && starterStudio === 'motion' && modeOptions.motionEngine === 'motion'
       ? getMotionSceneTabs(locale) : null,
@@ -2677,7 +2679,7 @@ export function ConversationStream({
         }
       }
 
-      const hiddenInstructions = [
+      const baseInstructions = [
         scaffoldNote,
         buildSocialTemplateHiddenDirective(cappedAttachments),
         motionStarterTemplate && !scaffoldNote
@@ -2691,6 +2693,9 @@ export function ConversationStream({
         ].filter(Boolean).join('\n'),
         pendingHiddenInstructionsRef.current,
       ].filter(Boolean).join('\n\n') || undefined;
+      const hiddenInstructions = mediaThread
+        ? mediaAgentInstructions(mediaThread, media.jobs, baseInstructions)
+        : baseInstructions;
       const builtTags = settingsMode
         ? buildModeContextTags(settingsMode, promptModeOptions, mediaModelsRef.current, t, locale, mediaExtra)
         : [];
@@ -3102,7 +3107,7 @@ export function ConversationStream({
   const integratedComposer = designIntegratedComposer || motionIntegratedComposer || gameIntegratedComposer;
   const compactAgentPicker = integratedComposer || isGameStudioRoute || isHomeComposer;
   const exampleIdle = !isRunning && !sending && !hasPendingApproval && !editingQueuedId && !starterTemplate && !remixBorderGlow;
-  const examplePrompt = (showDesignLandingTabs && exampleIdle && !designReferenceUrl(modeOptions)
+  const examplePrompt = mediaThread ? undefined : (showDesignLandingTabs && exampleIdle && !designReferenceUrl(modeOptions)
     ? t(designModuleExamplePrompt(modeOptions.designFormat, modeOptions.designScenario)) : undefined)
     ?? (showGameLandingTabs && exampleIdle && !modeOptions.gameTemplate && !scaffoldingGame
       ? (modeOptions.gameGenre ? t(genrePlaceholders[modeOptions.gameGenre]) : placeholderPrompts[Math.max(0, starterPlaceholderIndex) % Math.max(1, placeholderPrompts.length)]) : undefined)
@@ -3226,7 +3231,6 @@ export function ConversationStream({
     setMotionTabIndex(nextIndex);
   };
 
-  const media = useMediaThreads(active && isHomeComposer);
   const sidebarTriggerHost = active && (routedChatId || chat || (isHomeComposer && media.active) || isMotionHeader || playingGameId != null) && setSidebarTriggerHost && (
     <span ref={setSidebarTriggerHost} className="om-sa-sidebar-trigger-host" />
   );
@@ -3247,8 +3251,11 @@ export function ConversationStream({
       )}
     </>
   );
-  if (isHomeComposer && media.active && !cloudGuest) {
-    return <CreationHome conversation={{ thread: media.active, media, active, headerNavigation, onAgent: () => changeCreationType('agent') }} />;
+  if (isHomeComposer && mediaThread) {
+    return <CreationHome conversation={{
+      thread: mediaThread, media, active, headerNavigation,
+      renderAgent: switchMode => <>{composerPlacement}{renderComposer(switchMode)}</>,
+    }} />;
   }
   const stream = (
     <section
@@ -3751,7 +3758,31 @@ export function ConversationStream({
       </div>
 
       {!hasCreationLanding && !isExternalMirrorView && composerPlacement}
-      {createPortal(<div className="om-sa-composer-wrap">
+      {renderComposer()}
+    </section>
+  );
+
+  return (
+    <>
+      {!hideGameLandingHeader && (routedChatId || !(hasCreationLanding && isHomeComposer)) && (
+        <Tooltip label={viewerOpen ? t('Close viewer') : artifactCount > 0 ? `${t('Artifact Viewer')} (${artifactCount})` : t('Artifact Viewer')}>
+          <Button
+            variant="plain"
+            className="om-sa-viewer-toggle"
+            aria-label={t('Artifact Viewer')}
+            aria-pressed={viewerOpen}
+            onClick={onToggleViewer}
+          >
+            <RiLayoutColumnLine size={16} />
+          </Button>
+        </Tooltip>
+      )}
+      {stream}
+    </>
+  );
+
+  function renderComposer(switchMode?: (type: CreationType) => void) {
+    return createPortal(<div className="om-sa-composer-wrap">
         {hasPendingApproval && (
           <div className="om-sa-approval-dock" role="region" aria-label={t('Approval needed')}>
             <Suspense fallback={null}>
@@ -4412,6 +4443,7 @@ export function ConversationStream({
                     const followUp = resolveChatFollowUpPlaceholder({ activeMode: Boolean(activeMode), artifacts: chat.artifacts, chatTitle: chat.title, rotatingPlaceholder: rotatingFollowUpPlaceholder, t });
                     if (followUp) return followUp;
                   }
+                  if (mediaThread) return t('Message Super Agent');
                   return isHomeComposer ? '' : getModeComposerPlaceholder(activeMode, modeOptions, t);
                 })()}
                 example={examplePrompt ? {
@@ -4501,7 +4533,7 @@ export function ConversationStream({
                   {uploading ? <RiLoader4Line size={18} /> : <RiAddLine size={18} />}
                 </Button>
               )}
-              {isHomeComposer && <CreationTypeMenu value={creationType} onChange={changeCreationType} />}
+              {isHomeComposer && <CreationTypeMenu value={switchMode ? 'agent' : creationType} onChange={switchMode ?? changeCreationType} />}
 
               {!integratedComposer && randomInspiration}
 
@@ -4708,26 +4740,6 @@ export function ConversationStream({
             {integratedComposer && randomInspiration}
           </div>
         )}
-      </div>, composerHost)}
-    </section>
-  );
-
-  return (
-    <>
-      {!hideGameLandingHeader && (routedChatId || !(hasCreationLanding && isHomeComposer)) && (
-        <Tooltip label={viewerOpen ? t('Close viewer') : artifactCount > 0 ? `${t('Artifact Viewer')} (${artifactCount})` : t('Artifact Viewer')}>
-          <Button
-            variant="plain"
-            className="om-sa-viewer-toggle"
-            aria-label={t('Artifact Viewer')}
-            aria-pressed={viewerOpen}
-            onClick={onToggleViewer}
-          >
-            <RiLayoutColumnLine size={16} />
-          </Button>
-        </Tooltip>
-      )}
-      {stream}
-    </>
-  );
+      </div>, composerHost);
+  }
 }

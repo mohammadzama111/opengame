@@ -16,7 +16,8 @@ import { assertRetryEpoch, buildRetryAssetRequest } from '../motion/videoSubmiss
 import HomeMediaComposer from './HomeMediaComposer';
 import { MediaResultCaption, type OutputMetadata } from './MediaResultCaption';
 import { ConversationTitle } from '../composer/ConversationTitle';
-import { cancelling, mediaThreadSummary, navigateMedia, pending, type MediaThread, type MediaTool, type MediaTurn, type useMediaThreads } from '../composer/mediaThreads';
+import type { CreationType } from './CreationTypeMenu';
+import { cancelling, mediaThreadSummary, pending, type MediaThread, type MediaTool, type MediaTurn, type useMediaThreads } from '../composer/mediaThreads';
 import { MediaTurnSkeleton } from './MediaThreadSkeleton';
 
 function Spinner() {
@@ -99,14 +100,16 @@ export function mediaColumns(ratio: number, count: number) {
 
 type ModeEditor = { kind: MediaTool['kind']; tool?: MediaTool; seed?: AssetDraft; revision?: string | number };
 
-export default function MediaConversation({ thread, media, active, headerNavigation, onAgent }: {
-  thread: MediaThread; media: ReturnType<typeof useMediaThreads>; active: boolean; headerNavigation?: ReactNode; onAgent: () => void;
+export default function MediaConversation({ thread, media, active, headerNavigation, renderAgent }: {
+  thread: MediaThread; media: ReturnType<typeof useMediaThreads>; active: boolean; headerNavigation?: ReactNode;
+  renderAgent: (switchMode: (kind: CreationType) => void) => ReactNode;
 }) {
   const { t } = useI18n();
   const [renaming, setRenaming] = useState(false);
   const feed = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
-  const [editor, setEditor] = useState<{ kind: MediaTool['kind']; modes: ModeEditor[] }>();
+  const [agentVisited, setAgentVisited] = useState(false);
+  const [editor, setEditor] = useState<{ kind: CreationType; modes: ModeEditor[] }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const last = thread.turns[thread.turns.length - 1];
@@ -119,9 +122,9 @@ export default function MediaConversation({ thread, media, active, headerNavigat
   useLayoutEffect(() => {
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
   }, [thread.turns.length, latest?.id]);
-  const switchMode = (kind: MediaTool['kind'] | 'agent') => {
-    if (kind === 'agent') { navigateMedia(); onAgent(); return; }
-    setEditor({ kind, modes: modes.some(mode => mode.kind === kind) ? modes : [...modes, { kind }] });
+  const switchMode = (kind: CreationType) => {
+    if (kind === 'agent') setAgentVisited(true);
+    setEditor({ kind, modes: kind === 'agent' || modes.some(mode => mode.kind === kind) ? modes : [...modes, { kind }] });
   };
   // Re-edit or submit only replaces the affected mode's draft.
   const reset = (tool: MediaTool, seed?: AssetDraft) => setEditor(prev => {
@@ -167,6 +170,9 @@ export default function MediaConversation({ thread, media, active, headerNavigat
     </div>
     {(error || media.error) && <div role="alert">{error || t('Could not load tasks. Retrying…')}</div>}
     <footer>
+      {agentVisited && <Activity mode={currentKind === 'agent' ? 'visible' : 'hidden'}>
+        {renderAgent(switchMode)}
+      </Activity>}
       {modes.map(({ kind, tool, seed, revision }) => (
         <Activity key={kind} mode={currentKind === kind ? 'visible' : 'hidden'}>
           <HomeMediaComposer key={revision} threadId={thread.id} kind={kind} tool={tool} seed={seed}

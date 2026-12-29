@@ -291,3 +291,4 @@
 .mc-ref-arrow { width: 10px; height: 10px; background: var(--motion-panel); transform: rotate(45deg); }
 .mc-ref-arrow[data-side="top"] { bottom: -5px; }
 .mc-ref-arrow[data-side="bottom"] { top: -5px; }
+.mc-thread > footer .om-sa-composer-wrap { width: 100%; padding: 0; }
