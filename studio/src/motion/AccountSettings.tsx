@@ -22,6 +22,7 @@ import { finishHostedSignoutNavigation, isSigningOut, releaseHostedSignout, requ
 import { mergedSignoutEnabled, bindStudioSignoutOwner, noteOdSessionAccount, signOutMergedSiteAmrSessionBeforeNavigation, subscribeMergedSessionChanges, type MergedSessionSource, type MergedSessionState } from './odSessionChannel';
 import { isDesktopApp } from '../utils/platformHost';
 export { buildLoginUrl } from './accountLogin';
+import { AccountSignoutButton } from './SignoutConfirmation';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import * as tracking from './pageTracking';
@@ -969,10 +970,9 @@ export function AccountStatus({ account, busy: localBusy, action, showToast, ren
     if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
   }, []);
   const retry = failure === 'setup_failed' || failure === 'connector_unavailable';
-  const signInIcon = expired || failure
-    ? <RemixIcon name={retry ? 'refresh-line' : 'login-box-line'} size={17} />
+  const signInIcon = expired || failure ? <RemixIcon name={retry ? 'refresh-line' : 'login-box-line'} size={17} />
     : <span className="om-opendesign-mark" aria-hidden="true" />;
-  const signOut = <Button variant="ghost" className="om-button h-auto" onClick={() => void action('logout')} disabled={busy} aria-busy={signingOut}>{signingOut ? t('Signing out…') : t('Sign out')}</Button>;
+  const signOut = <AccountSignoutButton busy={busy} signingOut={signingOut} onSignOut={() => void action('logout')} />;
   const signIn = <Button variant="ghost" className="om-button h-auto" data-primary disabled={busy} onClick={() => void action('login', undefined, signInGuideEntryIdRef.current ?? signInGuideEntryId, showSignInGuide ? { v2Area: 'entitlement_gate' } : undefined)}>{signInIcon}{t(retry ? 'Retry' : expired || failure ? 'Sign in again' : 'Sign in with OpenDesign')}</Button>;
   // When the service cannot install the sign-in component itself, this command installs it where the service looks,
   // independent of the terminal's PATH; Retry then finds it without a restart.

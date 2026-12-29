@@ -1,6 +1,6 @@
 import { parseWorkspaceRetry, workspaceRetryKey } from '../../../shared/chat-submission';
 import { safeSessionStorage } from '../utils/safeStorage';
-import { clearPrivateAccountStorage, PRIVATE_SCOPE_STORAGE_KEY } from './privateAccountStorage';
+import { clearPrivateAccountStorage, PRIVATE_SCOPE_STORAGE_KEY, STUDIO_LOGOUT_REVISION } from './privateAccountStorage';
 
 export type SwrCacheScope = 'public' | 'private';
 
@@ -28,6 +28,8 @@ const privateStorageListeners = new Set<(leavingAccount: boolean) => void>();
 let privateStorageEpoch = 0;
 let verifyingOwner = false;
 let privateAccountLeaveEpoch = 0;
+let observedLogout: string | null | undefined;
+let lastAccountChange: string | null = null;
 let scopeVerifiedInTab = false;
 type RemoteAccountChange = 'account-changed' | 'signed-out' | 'scope-cleared' | 'scope-changed';
 const remoteAccountListeners = new Set<(change: RemoteAccountChange) => void>();
@@ -117,16 +119,19 @@ function invalidatePrivateAccountCaches(
     verifyingOwner = remote && leavingAccount && !!getPrivateSwrIdentity();
     if (remote) scopeVerifiedInTab = false;
     if (remote || !getPrivateSwrIdentity()) retireWorkspaceRetry(getPrivateSwrIdentity());
+    const revision = logoutRevision();
+    const missedLogout = revision !== null && observedLogout !== undefined && observedLogout !== revision;
     if (!remote) {
       try {
         const storage = getStorage();
         if (storage) clearPrivateAccountStorage(storage, leavingAccount);
       } catch { /* Storage may be unavailable; retire in-memory state regardless. */ }
     }
+    observedLogout = logoutRevision();
     privateStorageEpoch++;
-    if (leavingVerifiedAccount) privateAccountLeaveEpoch++;
+    if (leavingVerifiedAccount || missedLogout) privateAccountLeaveEpoch++;
     for (const listener of [...privateStorageListeners]) {
-      try { listener(leavingAccount); } catch { /* Keep invalidation independent of individual subscribers. */ }
+      try { listener(leavingAccount || missedLogout); } catch { /* Keep invalidation independent of individual subscribers. */ }
     }
   }
   privateCacheEpoch++;
@@ -203,6 +208,15 @@ export function verifiedPrivateScope(): string | null {
   return scopeVerifiedInTab && !verifyingOwner ? getPrivateSwrIdentity() : null;
 }
 
+function logoutRevision() {
+  try {
+    return getStorage()?.getItem(STUDIO_LOGOUT_REVISION) ?? null;
+  } catch {
+    console.warn('[swrCache] Could not check for a missed sign-out');
+    return null;
+  }
+}
+
 export function getPrivateSwrIdentity(): string | null {
   if (activePrivateScope !== undefined) {
     return activePrivateScope;
@@ -211,6 +225,7 @@ export function getPrivateSwrIdentity(): string | null {
   if (!storage) return null;
   try {
     const persisted = storage.getItem(PRIVATE_SCOPE_STORAGE_KEY);
+    observedLogout ??= logoutRevision();
     activePrivateScope = persisted && persisted.trim() ? persisted.trim() : null;
     return activePrivateScope;
   } catch {
@@ -394,8 +409,27 @@ function notifyRemoteAccountChange(change: RemoteAccountChange): void {
   }
 }
 
+// A frozen tab can miss all storage events, even a sign-out followed by a return to the same account.
+export function checkMissedLogout() {
+  const revision = logoutRevision();
+  if (!revision || revision === observedLogout || observedLogout === undefined) return;
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    const scope = storage.getItem(PRIVATE_SCOPE_STORAGE_KEY)?.trim() || null;
+    lastAccountChange = storage.getItem(ACCOUNT_CHANGE_STORAGE_KEY);
+    scopeVerifiedInTab = false;
+    activePrivateScope = scope;
+    notifyRemoteAccountChange(scope ? 'scope-changed' : 'signed-out');
+    invalidatePrivateAccountCaches(true, true, true, true);
+    notifyPrivateIdentityChanged();
+    dispatchPrivateAccountChanged(!scope, true);
+  } catch {
+    console.warn('[swrCache] Could not read the account on resume');
+  }
+}
+
 if (typeof window !== 'undefined') {
-  let lastAccountChange: string | null = null;
   try { lastAccountChange = getStorage()?.getItem(ACCOUNT_CHANGE_STORAGE_KEY) ?? null; } catch {}
 
   window.addEventListener('motion:account-changed', event => {
