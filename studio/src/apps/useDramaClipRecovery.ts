@@ -1,7 +1,8 @@
 import { useState } from 'react';
+import type { DramaShotEdit } from '../../../shared/drama-ad-shot-edit';
 import { retryDramaSplits } from '../../../shared/drama-ad-video';
 import { isModelRunnableOnProvider } from '../../../shared/gateway';
-import { failedClipKeys, type WorkflowAppRunRecord } from '../../../shared/workflow-apps';
+import { failedClipKeys, findDramaAdModelPreset, type WorkflowAppRunRecord } from '../../../shared/workflow-apps';
 import { useI18n } from '../i18n/I18n';
 import type { useDramaAdModels } from './useDramaAdModels';
 import {
@@ -27,14 +28,17 @@ export function useDramaClipRecovery({
   const [recoveringClips, setRecoveringClips] = useState(false);
   const [retryingClips, setRetryingClips] = useState(false);
 
-  const handleRerollShot = async (run: WorkflowAppRunRecord, shotIndex: number, retryAllFailed = false) => {
+  const handleRerollShot = async (
+    run: WorkflowAppRunRecord, shotIndex: number, retryAllFailed = false, shotEdit?: DramaShotEdit,
+  ) => {
     if (models.selectedVideoModel && models.catalogProviders.length > 0 && !isModelRunnableOnProvider(models.selectedVideoModel, models.catalogProviders)) {
       models.openLockedModelGate(models.selectedVideoModel, 'video');
       return;
     }
     if (retryingClips || recoveringClips) return;
     setRetryingClips(true);
-    const nextVideoModel = models.selectedVideoModel?.modelId;
+    const nextVideoModel = models.selectedVideoModel?.modelId ??
+      (shotEdit ? run.input.videoModel ?? findDramaAdModelPreset(run.input.modelPresetId).modelId : undefined);
     const retrySplits = retryAllFailed ? retryDramaSplits(run, models.selectedVideoModel) : undefined;
     const modelChanged = Boolean(nextVideoModel && nextVideoModel !== run.input.videoModel);
     try {
@@ -42,6 +46,7 @@ export function useDramaClipRecovery({
         videoModel: nextVideoModel,
         retryAllFailed,
         retrySplits,
+        shotEdit,
         ...(retryAllFailed && (run.status === 'running' || retrySplits) ? { expectedFailedClips: failedClipKeys(run) } : {}),
       }, sessionOwner);
       applyRunChanges([updated]);
@@ -71,6 +76,15 @@ export function useDramaClipRecovery({
         );
       }
     } catch (error) {
+      if (shotEdit && error instanceof Error) {
+        switch (error.message) {
+          case 'Invalid clip prompt or version. Review this clip before retrying.':
+          case 'Clip changed. Review its latest prompt before retrying.':
+            return reportActionError(new Error(t('Refresh and review the latest clip before retrying.')));
+          case 'Shorten the clip prompt and try again.':
+            return reportActionError(new Error(t('Shorten the clip prompt and try again.')));
+        }
+      }
       reportActionError(error);
     } finally {
       setRetryingClips(false);

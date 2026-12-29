@@ -84,6 +84,13 @@ describe('Studio UI layout regressions', () => {
     expect(readStudioCss('./appSidebar.css')).not.toContain('.om-default-avatar-icon-solid');
   });
 
+  it('applies the active tab offset only once in MCP tab strips (OPEND-9574)', () => {
+    const css = readStudioCss('./McpConnectionPage.css');
+    const indicator = css.match(/^\.om-mcp-tab-indicator\s*\{([^}]*)\}/m)?.[1];
+    expect(indicator).toContain('translate: none;');
+    expect(indicator).toContain('transform: translate(var(--active-tab-left), var(--active-tab-top));');
+  });
+
   it('scopes Black Friday negative hero offsets away from hosted MCP media guides (OPEND-6435)', () => {
     const css = readStudioCss('./McpConnectionPage.css');
     expect(css).toContain('.om-application[data-has-bf-banner="true"] .om-mcp-page:not([data-media-guide]) .om-mcp-hero-h1');
@@ -161,6 +168,11 @@ describe('Studio UI layout regressions', () => {
     expect(space).toBeDefined();
     const clearance = Number(tokens.match(new RegExp(`${space}: (\\d+)px`))?.[1]);
     expect(clearance).toBeGreaterThan(inset + size);
+  });
+
+  it('places the Skills action below the faded card row (OPEND-9720)', () => {
+    const css = readStudioCss('./sceneDiscovery.css');
+    expect(css).toMatch(/\.om-explore-skills-preview \.om-explore-grid-teaser \+ \.om-explore-grid-action\s*\{[^}]*grid-row: 2;/);
   });
 
   it('compensates the Explore arcade hero height when the campaign banner is mounted inside .om-app-shell (#986)', () => {

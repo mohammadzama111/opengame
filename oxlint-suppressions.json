@@ -9148,11 +9148,6 @@
       "count": 5
     }
   },
-  "studio/src/motion/monetization/FailureCardGateButton.tsx": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "studio/src/motion/monetization/FirstExportUpsellBar.tsx": {
     "od/no-product-token": {
       "count": 1

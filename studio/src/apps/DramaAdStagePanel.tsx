@@ -1,7 +1,7 @@
 import { Button } from 'open-design-ui/button';
-import { Modal } from 'open-design-ui/modal';
 import { useMemo, useState } from 'react';
-import { retryDramaSplits, supportsDramaProductReference } from '../../../shared/drama-ad-video';
+import { dramaShotEditor, type DramaShotEdit } from '../../../shared/drama-ad-shot-edit';
+import { retryDramaSplits, supportsDramaProductReference, supportsDramaSceneReference } from '../../../shared/drama-ad-video';
 import type { Model } from '../../../shared/gateway';
 import {
   canRecoverDuringRender,
@@ -32,6 +32,8 @@ import {
   type DramaAdDeliverMode,
   type DramaAdStageTab,
 } from './dramaAdHelpers';
+import { TurnaroundImage } from './TurnaroundImage';
+import { DramaRerollDialog, type RerollCharge } from './DramaRerollDialog';
 import { DramaTurnaroundTab } from './DramaTurnaroundTab';
 import { workflowArtifactDownloadUrl } from './workflowAppsClient';
 
@@ -42,6 +44,8 @@ interface DramaAdStagePanelProps {
   readonly selectedRunCastUsd: number | undefined;
   readonly rerollPreset: DramaAdModelPreset | undefined;
   readonly selectedVideoModel: Model | undefined;
+  readonly modelCheckWarning?: string;
+  readonly alternativeVideoModels: readonly Model[];
   readonly stageTab: DramaAdStageTab;
   readonly deliverMode: DramaAdDeliverMode;
   readonly castAdjustNote: string;
@@ -57,7 +61,9 @@ interface DramaAdStagePanelProps {
   readonly onCloseStage: () => void;
   readonly onConfirmRun: (run: WorkflowAppRunRecord) => void;
   readonly onRerollCast: (run: WorkflowAppRunRecord) => void;
-  readonly onRerollShot: (run: WorkflowAppRunRecord, shotIndex: number, retryAllFailed?: boolean) => void;
+  readonly onRerollShot: (
+    run: WorkflowAppRunRecord, shotIndex: number, retryAllFailed?: boolean, shotEdit?: DramaShotEdit,
+  ) => void;
   readonly onRetryStitch: (run: WorkflowAppRunRecord) => void;
   readonly recoveringClips: boolean;
   readonly retryingClips: boolean;
@@ -72,6 +78,8 @@ export function DramaAdStagePanel({
   selectedRunCastUsd,
   rerollPreset,
   selectedVideoModel,
+  modelCheckWarning,
+  alternativeVideoModels,
   stageTab,
   deliverMode,
   castAdjustNote,
@@ -95,12 +103,7 @@ export function DramaAdStagePanel({
   onCancelRun,
 }: DramaAdStagePanelProps) {
   const { t } = useI18n();
-  const [charge, setCharge] = useState<{
-    scope: string;
-    target: string;
-    estimate?: number;
-    shot?: { index: number; batch: boolean };
-  } | null>(null);
+  const [charge, setCharge] = useState<RerollCharge | null>(null);
 
   const availableDownloadSlots = useMemo(() => {
     if (!selectedRun) return [];
@@ -164,17 +167,22 @@ export function DramaAdStagePanel({
     (selectedRun.mode === 'auto' || selectedRun.state.turnaround.confirmedAt);
   const canRecover = canHandleFailures && allShots.some(s => (s.status === 'failed' || s.status === 'pending') && s.mediaJobId && s.stage !== 'invalid_output');
   const templateId = selectedRun?.state.plan?.templateId;
-  const missingReferenceSupport = !templateId && selectedRun?.input.productReference &&
-    selectedVideoModel && !supportsDramaProductReference(selectedVideoModel);
-  const retrySplits = selectedRun && !templateId
+  const runRatio = selectedRun?.input.aspectRatio ?? '9:16';
+  const directProduct = Boolean(!templateId && selectedRun?.input.productReference);
+  const scene = selectedRun?.input.sceneReference;
+  const acceptsReferences = (model: Model) => (!directProduct || supportsDramaProductReference(model)) &&
+    (!scene || supportsDramaSceneReference(model, directProduct));
+  const missingReferenceSupport = selectedVideoModel && !acceptsReferences(selectedVideoModel);
+  const frameWarning = dramaVideoWarning(selectedVideoModel, [], t, alternativeVideoModels.filter(acceptsReferences), [runRatio]);
+  const retrySplits = selectedRun && !templateId && !modelCheckWarning && !missingReferenceSupport
     ? retryDramaSplits(selectedRun, selectedVideoModel) : undefined;
   const retryCount = errCount + pendingClips.length + (retrySplits?.length ?? 0);
   // Invalidate consent if the run, selected model, rates or billable clips change during polling.
   const chargeScope = JSON.stringify([
     selectedRun?.runId, selectedRun?.status, selectedRun?.state.turnaround?.version, selectedRunCastUsd,
-    selectedRun?.mode, selectedRun?.input.imageModel, selectedRun?.input.videoModel, selectedRunPreset?.shotUsd,
-    selectedVideoModel?.modelId, rerollPreset?.shotUsd, retryCount, Boolean(selectedRun?.state.plan),
-    allShots.map(shot => [shot.index, shot.version, shot.status, shot.mediaJobId, shot.stage === 'recovery_only']),
+    runRatio, scene, selectedRun?.mode, selectedRun?.input.imageModel, selectedRun?.input.videoModel, selectedRunPreset?.shotUsd,
+    selectedVideoModel?.modelId, modelCheckWarning, rerollPreset?.shotUsd, retryCount, Boolean(selectedRun?.state.plan),
+    allShots.map(shot => [shot.index, shot.slot, shot.version, shot.durationSec, shot.status, shot.mediaJobId, shot.stage === 'recovery_only']),
   ]);
   const requestShot = (run: WorkflowAppRunRecord, index: number, batch = false) => {
     const count = batch ? retryCount : 1;
@@ -188,11 +196,13 @@ export function DramaAdStagePanel({
       shot: { index, batch },
     });
   };
-  const modelWarning = missingReferenceSupport
-    ? t('Choose a video model that accepts both the cast and product photos.')
+  const modelWarning = modelCheckWarning ?? frameWarning ?? (missingReferenceSupport
+    ? scene ? t('Choose a video model that supports all reference images, including the scene.')
+      : t('Choose a video model that accepts both the cast and product photos.')
     : canHandleFailures && (templateId || selectedRun.state.plan?.sourceTimeline) && !retrySplits
-      ? dramaVideoWarning(selectedVideoModel, allShots.filter(s => s.status === 'failed' || pendingClips.includes(s)), t)
-      : undefined;
+      ? dramaVideoWarning(selectedVideoModel, allShots.filter(s => s.status === 'failed' || pendingClips.includes(s)), t,
+        alternativeVideoModels.filter(acceptsReferences), [runRatio])
+      : undefined);
   const retryWarning = modelWarning && `${modelWarning} · ${t('Script Intake')} → ${t('Video model engine')}`;
   const recoverButton = canRecover && (
     <Button
@@ -255,26 +265,19 @@ export function DramaAdStagePanel({
   );
 
   return (
-    <section className="od-wa-pane od-wa-stage" aria-label={t('Stage & Delivery')}>
+    <section className="od-wa-pane od-wa-stage" data-ratio={runRatio} aria-label={t('Stage & Delivery')}>
       {selectedRun && charge && charge.scope === chargeScope && (
-        <Modal
-          open
-          title={t('Billed again')}
-          labels={{ close: t('Close'), cancel: t('Cancel'), confirm: t('Reroll') }}
-          onOpenChange={open => { if (!open) setCharge(null); }}
-          onConfirm={() => {
+        <DramaRerollDialog
+          charge={charge}
+          run={selectedRun}
+          model={selectedVideoModel}
+          onClose={() => setCharge(null)}
+          onConfirm={edit => {
             setCharge(null);
-            if (charge.shot) onRerollShot(selectedRun, charge.shot.index, charge.shot.batch);
+            if (charge.shot) onRerollShot(selectedRun, charge.shot.index, charge.shot.batch, edit);
             else onRerollCast(selectedRun);
           }}
-        >
-          <strong>{selectedRun.title}</strong>
-          <div>{charge.target}</div>
-          <div>
-            {charge.estimate === undefined ? t('Estimate unavailable') : t('Est. {usd}', { usd: fmtUsd(charge.estimate) })}
-            {' '}{t('Actual charges may vary.')}
-          </div>
-        </Modal>
+        />
       )}
       <div className="od-wa-pane-head">
         <div className="od-wa-pane-title">
@@ -344,7 +347,7 @@ export function DramaAdStagePanel({
               <div className="od-wa-stage-empty">
                 <div className="od-wa-stage-phone" aria-hidden="true">
                   <RemixIcon name="play-circle-line" size={24} />
-                  <span className="od-wa-mono">9:16</span>
+                  <span className="od-wa-mono">{runRatio}</span>
                 </div>
                 <div className="od-wa-stage-empty-title">{t('Ready for 24h Batch Production')}</div>
                 <div className="od-wa-stage-empty-desc">
@@ -392,7 +395,7 @@ export function DramaAdStagePanel({
                       </Button>
                     )}
                   <span className="od-wa-stage-meta od-wa-mono">
-                    {`9:16 · ${runVideoModelLabel(selectedRun)}`}
+                    {`${runRatio} · ${runVideoModelLabel(selectedRun)}`}
                   </span>
                 </div>
               </div>
@@ -407,13 +410,8 @@ export function DramaAdStagePanel({
                     preload="auto"
                     className="od-wa-media-el"
                   />
-                ) : deliveryArtifact && deliveryArtifact.kind === 'image' && deliveryArtifact.url ? (
-                  <img
-                    src={deliveryArtifact.url}
-                    alt={dramaMediaLabel(deliveryArtifact.label, t)}
-                    className="od-wa-cast-img"
-                    onClick={() => onOpenLightbox(deliveryArtifact.url ?? null)}
-                  />
+                ) : deliveryArtifact?.kind === 'image' ? (
+                  <TurnaroundImage run={selectedRun} sheet={deliveryArtifact} label={dramaMediaLabel(deliveryArtifact.label, t)} onZoom={onOpenLightbox} />
                 ) : (
                   <div className="od-wa-stage-empty">
                     <span className={statusTagClass(selectedRun.status)}>
@@ -583,6 +581,9 @@ export function DramaAdStagePanel({
               )}
             </div>
 
+            {!showShotsBanner && retryWarning && !awaitingReview && (
+              <div className="od-wa-shot-banner-err" role="alert">{retryWarning}</div>
+            )}
             {showShotsBanner && (
               <div className="od-wa-shots-progress">
                 <div className="od-wa-shots-progress-head">
@@ -759,12 +760,13 @@ export function DramaAdStagePanel({
                           size="sm"
                           type="button"
                           icon={<RemixIcon name="refresh-line" size={12} />}
-                          disabled={recoveringClips || retryingClips || selectedRun.status === 'queued' || selectedRun.status === 'running' ||
-                            selectedRun.state.turnaround?.status !== 'succeeded' || Boolean(missingReferenceSupport) ||
-                            Boolean((templateId || selectedRun.state.plan?.sourceTimeline) && dramaVideoWarning(selectedVideoModel, [shot], t))}
+                          disabled={recoveringClips || retryingClips || selectedRun.status === 'cancelled' || selectedRun.status === 'queued' || selectedRun.status === 'running' ||
+                            selectedRun.state.turnaround?.status !== 'succeeded' || Boolean(modelCheckWarning || frameWarning || missingReferenceSupport) ||
+                            Boolean((templateId || shot.promptEdited || selectedRun.state.plan?.sourceTimeline) && dramaVideoWarning(selectedVideoModel, [shot], t, [], [runRatio]))}
                           onClick={() => requestShot(selectedRun, shot.index)}
                         >
-                          {isErr ? `${t('Retry')} · ${t('Billed again')}` : t('Reroll')}
+                          {isErr ? `${t('Retry')} · ${t('Billed again')}`
+                            : selectedRun.state.plan && dramaShotEditor(shot, selectedRun.state.plan) ? t('Edit & Reroll') : t('Reroll')}
                           {isErr && rerollPreset && ` · ${t('Est. {usd}', { usd: fmtUsd(rerollPreset.shotUsd) })}`}
                         </Button>
                       )}

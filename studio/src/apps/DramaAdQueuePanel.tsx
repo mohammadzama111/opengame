@@ -1,5 +1,6 @@
 import { Button } from 'open-design-ui/button';
 import type { WorkflowAppQueueScope, WorkflowAppRunRecord } from '../../../shared/workflow-apps';
+import { TurnaroundImage, useImageReview } from './TurnaroundImage';
 import { FilterChip } from '../components/ui/FilterChip';
 import { Menu, MenuRadioGroup, MenuRadioItem } from '../components/ui/Menu';
 import { Tooltip } from '../components/ui/Tooltip';
@@ -15,7 +16,6 @@ import {
   statusTagClass,
   type DramaAdQueueFilter,
 } from './dramaAdHelpers';
-import { DramaResilientImage } from './DramaResilientImage';
 
 interface DramaAdQueuePanelProps {
   readonly queueScope: WorkflowAppQueueScope;
@@ -55,6 +55,7 @@ export function DramaAdQueuePanel({
   onOpenExport,
 }: DramaAdQueuePanelProps) {
   const { t } = useI18n();
+  const { batchBlocked } = useImageReview();
 
   return (
     <section id="od-wa-queue" className="od-wa-pane od-wa-pane-queue" aria-label={t('24h Production Queue')}>
@@ -122,7 +123,7 @@ export function DramaAdQueuePanel({
       {queueCounts.review > 0 && (
         <div className="od-wa-review-banner">
           <span>{t('{count} turnaround(s) awaiting approval', { count: queueCounts.review })}</span>
-          <Button variant="primary" size="sm" type="button" onClick={onBatchApprove}>
+          <Button variant="primary" size="sm" type="button" disabled={batchBlocked} onClick={onBatchApprove}>
             {t('Approve all')}
           </Button>
         </div>
@@ -177,16 +178,7 @@ export function DramaAdQueuePanel({
                   onClick={() => onSelectRun(run)}
                 >
                   <div className="od-wa-q-thumb">
-                    {run.state.turnaround?.url ? (
-                      <DramaResilientImage
-                        src={run.state.turnaround.url}
-                        alt=""
-                        thumbnailSpec="w320"
-                        compact
-                      />
-                    ) : (
-                      <span className="od-wa-mono">9:16</span>
-                    )}
+                    <TurnaroundImage run={run} sheet={run.state.turnaround} />
                   </div>
                   <div className="od-wa-q-main">
                     <div className="od-wa-q-top">
@@ -194,7 +186,7 @@ export function DramaAdQueuePanel({
                       <span className={statusTagClass(run.status)}>{dramaRunLabel(run, t)}</span>
                     </div>
                     <div className="od-wa-q-meta">
-                      {[stepProgressText, clipSummary(runShots, t), runVideoModelLabel(run)].filter(Boolean).join(' · ')}
+                      {[stepProgressText, run.input.aspectRatio, clipSummary(runShots, t), runVideoModelLabel(run)].filter(Boolean).join(' · ')}
                     </div>
                     <div className="od-wa-q-bar">
                       <div className={barClass} style={{ width: `${pct}%` }} />

@@ -40,6 +40,17 @@ describe('workflow run localization', () => {
     expect(dramaJobError('unmapped vendor failure', zh)).toBe('生成失败');
   });
 
+  it('localizes job diagnostics and model changes even with a clip prefix', () => {
+    expect(dramaJobError('cancelled', zh)).toBe('已取消');
+    expect(dramaJobError('Clip 02: cancelled', zh)).toBe('片段 02: 已取消');
+    expect(dramaJobError('Clip 02: unmapped vendor failure', zh)).toBe('片段 02: 生成失败');
+    expect(dramaJobError('Clip 02: Selected video model is unavailable for split retries. No substitute was submitted.', zh))
+      .toBe('片段 02: 当前视频模型不可用，请刷新或更换模型。');
+    expect(dramaJobError('Script analysis timed out in the LLM queue', zh)).toBe('脚本分析排队超时，尚未提交图片和视频。');
+    expect(dramaJobError('The video estimate changed. Review the new clip count and price before generating.', zh))
+      .toBe('视频预估已变化，请重新确认片段数量和价格后再生成。');
+  });
+
   it('maps a stale run conflict without displaying the server status enum', () => {
     const conflict = new WorkflowAppHttpError('Run abc is already cancelled', 409, 'VERSION_CONFLICT');
     expect(workflowRequestErrorMessage(conflict, zh)).toBe('任务已变更，请刷新队列查看最新状态。');

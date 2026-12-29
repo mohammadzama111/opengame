@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DramaRetrySplit } from '../../shared/drama-ad-video.ts';
+import { dramaShotEditor, type DramaShotEdit } from '../../shared/drama-ad-shot-edit.ts';
+import { compileDramaAdVideoPrompt } from './workflow-app-drama-director.ts';
 import { expandRetryShots } from './workflow-app-retry-split.ts';
 import { buildSrtFromBeats } from './workflow-app-runner-helpers.ts';
 import type { CloudDataOwner } from '../../shared/cloud-data-dir.ts';
@@ -174,6 +176,7 @@ export interface WorkflowAppsStore {
       readonly retryAllFailed?: boolean;
       readonly expectedFailedClips?: readonly string[];
       readonly retrySplits?: readonly DramaRetrySplit[];
+      readonly shotEdit?: DramaShotEdit;
     },
   ): Promise<WorkflowAppRunRecord | null>;
   recoverClips(owner: CloudDataOwner, appSlug: string, runId: string): Promise<WorkflowAppRunRecord | null>;
@@ -330,6 +333,7 @@ export function buildRerollShotState(
   retryAllFailed = false,
   expectedFailedClips?: readonly string[],
   retrySplits?: readonly DramaRetrySplit[],
+  shotEdit?: DramaShotEdit,
 ): WorkflowAppRunState {
   const shots = existing.state.shots ?? [];
   const target = shots.find((s) => s.index === shotIndex);
@@ -355,6 +359,31 @@ export function buildRerollShotState(
     shots.some(s => s.status !== 'succeeded' && s.status !== 'failed') ||
     retrySplits.some(split => !shots.some(s => s.index === split.index && s.status === 'failed' && !s.retryPart)))) {
     throw new CloudError('VERSION_CONFLICT', 'Only failed clips with a saved timeline can be split.', { status: 409 });
+  }
+
+  let edited: { camera: string; visualPrompt: string } | undefined;
+  if (shotEdit) {
+    const { plan, turnaround } = existing.state;
+    const editor = plan && dramaShotEditor(target, plan);
+    if (!editor || !plan || retryAllFailed || adjustPrompt !== undefined ||
+      (existing.status !== 'succeeded' && existing.status !== 'failed') ||
+      (target.status !== 'succeeded' && target.status !== 'failed') ||
+      turnaround?.status !== 'succeeded' || (existing.mode === 'confirm_turnaround' && !turnaround.confirmedAt) ||
+      turnaround.version !== shotEdit.turnaroundVersion || target.slot !== shotEdit.slot || target.version !== shotEdit.version) {
+      throw new CloudError('VERSION_CONFLICT', 'Clip changed. Review its latest prompt before retrying.', { status: 409 });
+    }
+    edited = editor.apply(shotEdit.prompt);
+    // Reject oversized prompts before resetting the user's finished video and clips.
+    try {
+      compileDramaAdVideoPrompt({
+        plan, shot: { ...target, ...edited, promptEdited: true }, script: existing.input.script,
+        feedback: turnaround.feedback, hasProductReference: Boolean(existing.input.productReference),
+        aspectRatio: existing.input.aspectRatio,
+        sceneReferenceIndex: existing.input.sceneReference ? (existing.input.productReference && !plan.templateId ? 3 : 2) : undefined,
+      });
+    } catch {
+      throw new CloudError('INVALID_ARGUMENT', 'Shorten the clip prompt and try again.', { status: 400 });
+    }
   }
 
   const shouldResetShot = (shot: WorkflowAppShotState): boolean =>
@@ -401,6 +430,7 @@ export function buildRerollShotState(
       ...shot,
       version: nextVersion,
       visualPrompt: nextVisualPrompt,
+      ...(edited && { ...edited, promptEdited: true as const }),
       mediaJobId: undefined,
       assetId: undefined,
       versionId: undefined,
@@ -423,6 +453,9 @@ export function buildRerollShotState(
   delete nextOutputs.clean;
 
   let plan = existing.state.plan;
+  if (edited && plan) {
+    plan = { ...plan, beats: plan.beats.map(beat => beat.index === shotIndex ? { ...beat, ...edited } : beat) };
+  }
   let nextShots: readonly WorkflowAppShotState[] = updatedShots;
   if (retrySplits && plan?.templateId) {
     throw new CloudError('INVALID_ARGUMENT', 'Select a model supporting the original scene durations.', { status: 400 });
@@ -505,6 +538,7 @@ export function createWorkflowRunResetMethods(
             Boolean(options?.retryAllFailed),
             options?.expectedFailedClips,
             options?.retrySplits,
+            options?.shotEdit,
           ),
         };
       });
