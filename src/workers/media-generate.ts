@@ -32,7 +32,6 @@ import type { ThumbnailFormat } from '../services/image-thumbnail.ts';
 import {
   GatewayError,
   type GatewayCallContext as ModelGatewayContext,
-  type GatewaySubmitInput,
   type GatewayTaskOutput,
   type GatewayTaskPollResult,
   type GatewayUploadedInput,
@@ -55,6 +54,7 @@ import {
   yieldCooperativeMediaPoll,
   type ParsedGenerationInput,
 } from './media-claim-lifecycle.ts';
+import { jobSubmissionInput, preflightJobReferences } from './media-job-submission.ts';
 import { classifyMediaGenerationFailure, mediaFailureDetails, type MediaFailureContext } from './media-generate-failure.ts';
 import {
   defaultGenerateThumbnailBuffer,
@@ -650,16 +650,6 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
           }
         }
       }
-      const submitInput = (inputs: readonly GatewayUploadedInput[]): GatewaySubmitInput => ({
-        jobId,
-        modality: spec.modality,
-        mode: spec.mode,
-        modelId: spec.modelId,
-        prompt: spec.prompt,
-        parameters: spec.parameters,
-        ...(spec.requireSignupGrant ? { requireSignupGrant: true } : {}),
-        inputs,
-      });
       const recordSubmitRefusal = (error: unknown): never => {
         submitRefused = error instanceof GatewayError && !error.outcomeUnknown;
         throw error;
@@ -673,15 +663,9 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             usedCachedUploads = true;
             uploadedInputs.push(...uploadedInputsSnapshot);
           } else {
-            if (callCtx.mediaSdkEnabled && uploadedInputsSnapshot.length < spec.references.length && deps.gateway.preflightReferences) {
-              if (callCtx.signal.aborted) throw new MediaJobCancelledError();
+            if (callCtx.mediaSdkEnabled && uploadedInputsSnapshot.length < spec.references.length) {
               usedCachedUploads = uploadedInputsSnapshot.length > 0;
-              const placeholders = spec.references.map(({ role }, index) => uploadedInputsSnapshot[index] ?? ({
-                remoteAssetId: `asset_placeholder_${index}`,
-                ...(role ? { role } : {}),
-              }));
-              await deps.gateway.preflightReferences(callCtx, submitInput(placeholders), uploadedInputsSnapshot.length)
-                .catch(recordSubmitRefusal);
+              await preflightJobReferences(deps.gateway, callCtx, jobId, spec, uploadedInputsSnapshot).catch(recordSubmitRefusal);
             }
             await publishProgress('running', 'uploading', 10);
             for (const [index, ref] of spec.references.entries()) {
@@ -719,7 +703,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
           }
           currentStage = 'upstream';
           await publishProgress('running', 'submitting', 20);
-          const submitted = await deps.gateway.submitTask(callCtx, submitInput(uploadedInputs), async key => {
+          const submitted = await deps.gateway.submitTask(callCtx, jobSubmissionInput(jobId, spec, uploadedInputs), async key => {
             callCtx.signal.throwIfAborted();
             await saveSubmissionCheckpoint(
               { db: deps.db, jobId, workspaceId, claimToken },

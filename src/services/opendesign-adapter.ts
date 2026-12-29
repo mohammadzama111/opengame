@@ -21,15 +21,14 @@ import { currentProductId, type ProductId } from '../../shared/product-identity.
 import { buildAmrUpstreamHeaders } from './amr-upstream-headers.ts';
 import type { Modality, Model } from '../../shared/gateway.ts';
 import { classifyAudioKind } from '../../shared/audio-kind.ts';
-import { buildAmrVideoSubmitPayload } from './amr-video-adaptation.ts';
-import { generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../../shared/generation-options.ts';
-import { buildImageSubmitRequest, imageSubmissionPath, normalizeImageParameters } from './image-profile-compat.ts';
+import { buildMediaSubmitRequest } from './media-submit-request.ts';
+import { generationOptions } from '../../shared/generation-options.ts';
+import { imageSubmissionPath } from './image-profile-compat.ts';
 import { createVelaCloudClient, resolveVelaRollout } from './vela-cloud-client.ts';
 import {
   paidSubmissionError, preflightVelaReferences, prepareVelaRequest, recoverPreparedTask, submitPreparedTask, VALID_REMOTE_ID_REGEX,
-  type VelaMediaEndpoint, type VelaPrepareClient,
+  type VelaPrepareClient,
 } from './vela-prepare.ts';
-import { buildAudioSubmitRequest } from './opendesign-audio-routing.ts';
 import { featureDeferredP2 } from '../contracts/errors.ts';
 import {
   buildObserveMediaTaskUrl,
@@ -682,49 +681,10 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
             source: 'live',
           });
 
-    const hasInputs = input.inputs.length > 0;
-    let resolved: Record<string, unknown>;
-    try {
-      if (hasInputs && input.parameters.images !== undefined) {
-        throw new Error('Cannot combine uploaded images with parameters.images.');
-      }
-      if (useSdk) {
-        resolved = input.parameters;
-      } else {
-        resolved = resolveGenerationParameters(
-          modelForValidation,
-          normalizeImageParameters(modelForValidation, input.parameters, hasInputs),
-          input.inputs,
-        );
-        validateGenerationOptions(modelForValidation, resolved, hasInputs);
-      }
-    } catch (error) {
-      if (error instanceof GatewayError) throw error;
-      throw new GatewayError(
-        'invalid_request',
-        error instanceof Error ? error.message : 'Invalid generation parameters',
-        { status: 400, retryable: false },
-      );
-    }
-
-    let endpoint: VelaMediaEndpoint;
-    let payload: Record<string, unknown>;
-
-    if (input.modality === 'audio') {
-      ({ endpoint, payload } = buildAudioSubmitRequest({
-        modelId: input.modelId,
-        prompt: input.prompt,
-        model: modelForValidation,
-        resolvedParameters: resolved,
-      }));
-    } else if (input.modality === 'image') {
-      ({ endpoint, payload } = buildImageSubmitRequest(input, resolved, useSdk, modelForValidation));
-    } else {
-      endpoint = '/videos/tasks';
-      payload = buildAmrVideoSubmitPayload(input, resolved);
-    }
-
-    return { endpoint, payload, headers: this.submissionHeaders(input) };
+    return {
+      ...buildMediaSubmitRequest(input, modelForValidation, useSdk),
+      headers: this.submissionHeaders(input),
+    };
   }
 
   async preflightReferences(ctx: GatewayCallContext, input: GatewaySubmitInput, cachedCount = 0): Promise<void> {
