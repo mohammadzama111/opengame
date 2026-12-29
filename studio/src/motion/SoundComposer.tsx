@@ -1,10 +1,10 @@
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { CloudEmptyModelsNotice, isCloudEmptyCatalog, isUnifiedCloudGateway } from './ProviderSetupNotice';
 import { upgradePlan, useAccountSummary } from './AccountSettings';
-import { hasEntitlementModalListeners, openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
+import { openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
 import { clearGuestStudioAutoSubmit, savePersistedStudioDraft } from './authRecoveryStore';
 import { useGuestStudioAutoSubmit, useGuestStudioSignIn } from './useGuestStudioSignIn';
-import { FreePlanGenerationGate } from './EntitlementTouchpointCards';
+import { StudioFreeGateCard } from './monetization/StudioFreeGateCard';
 import { needsUnifiedCloudMediaUpgrade } from './imageMenuModels';
 import { getStudioRandomInspirations, pickNextRandomInspiration, resolvePromptStarterStudio } from '../super-agent/studioPromptStarters';
 import { Button } from 'open-design-ui/button';
@@ -32,7 +32,7 @@ import type { StudioCreation } from './CreativeWorkspace';
 import { GenerationModelPickers, CreationModelPicker } from './GenerationModelPickers';
 import { emptyParameters, requestParameters, type ParameterDraft } from './GenerationParameters';
 import { setPendingAttribution } from './entitlementAttribution';
-import { handleMonetizationGateError } from './monetization/monetizationGateBus';
+import { handleMonetizationGateError, openBalanceGate } from './monetization/monetizationGateBus';
 import { openModelPickerPricing } from './ModelPickerMenu';
 import * as tracking from './pageTracking';
 import { send } from './reporting';
@@ -177,18 +177,13 @@ export function SoundComposer({
   const hostedPlanUpgrade = cloudWeb && cloudProvider && !selected && !cloudMediaLocked && !hasFreeWalletMediaAccess(cloudProvider) && cloudProvider.mediaEntitlement !== 'included'
     ? upgradePlan(account)
     : undefined;
-  const cloudFreeUpgradeSubmit = Boolean(hostedPlanUpgrade && compatible.length > 0 && hasEntitlementModalListeners());
+  const cloudFreeUpgradeSubmit = Boolean(hostedPlanUpgrade && compatible.length > 0);
   const entitlementGate = hostedPlanUpgrade
     ? (
-      <FreePlanGenerationGate
-        hookId="studio_free_gate"
-        attribution={{
-          modelId: preferred?.modelId,
-          modelProvider: preferred?.provider,
-          modality: 'audio',
-          gateReason: 'plan_locked',
-          userPlan: account?.plan ?? undefined,
-        }}
+      <StudioFreeGateCard
+        pageName="creative_studio"
+        studioId={studio.destination.studio.id}
+        modality="audio"
       />
     )
     : null;
@@ -333,10 +328,9 @@ export function SoundComposer({
     }
   };
   submitRef.current = submit;
-
   const soundDraftKey = studio.draftKey ?? `sound/${effectiveTab}`;
   useGuestStudioAutoSubmit({
-    draftKey: soundDraftKey,
+    draftKey: soundDraftKey, snapshot: JSON.stringify([draft, effectiveTab, modelId]),
     ready: Boolean(active && !cloudGuestSubmit && !cloudFreeUpgradeSubmit && canSubmit && selected),
     modelId: selected?.id,
     onTrack: (key, selectedId) => {
@@ -353,7 +347,7 @@ export function SoundComposer({
 
   const submitOrSignIn = async () => {
     if (!cloudGuestSubmit) {
-      if (cloudFreeUpgradeSubmit) openEntitlementModal({ mode: 'upgrade', hookId: 'studio_free_gate' });
+      if (cloudFreeUpgradeSubmit) openBalanceGate({ reason: 'plan_not_included', pageName: 'creative_studio', studioId: studio.destination.studio.id, modality: 'audio', hookId: 'studio_free_gate' });
       else await submit();
       return;
     }
@@ -397,6 +391,7 @@ export function SoundComposer({
     promptRef.current?.focus();
   };
   const handleParamChange = (model: Model, value: ParameterDraft) => {
+    clearGuestStudioAutoSubmit(soundDraftKey);
     setParameterDrafts(current => ({ ...current, [model.id]: value }));
     try {
       const parsed = requestParameters(value, model, false);

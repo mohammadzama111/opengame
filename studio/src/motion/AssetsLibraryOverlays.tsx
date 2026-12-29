@@ -7,7 +7,7 @@ import { Menu, MenuItem } from '../components/ui/Menu';
 import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n } from '../i18n/I18n';
 import { AssetGenerationCard } from './AssetCreationVisuals';
-import { ConcurrencyQueueUpgradeBar } from './monetization/ConcurrencyQueueUpgradeBar';
+import { GenerationWaitUpsellBar } from './monetization/GenerationWaitUpsellBar';
 import { SettingsDialog } from './settingsPrimitives';
 import type { useAssetBrowser } from './AssetBrowser';
 import { summarizeBulkRemovalSelection, type useAssetsLibraryActions } from './useAssetsLibraryActions';
@@ -76,7 +76,6 @@ export function AssetsDetailActivityPanel({
 }) {
   return (
     <div className="om-asset-current-job">
-      <ConcurrencyQueueUpgradeBar jobs={jobs} pageName={pageName} studioId={studioId} />
       <AssetGenerationCard
         job={job}
         pageName={pageName}
@@ -87,6 +86,7 @@ export function AssetsDetailActivityPanel({
         onResume={onResume}
         onRetryJob={onRetryJob}
       />
+      <GenerationWaitUpsellBar jobs={jobs} job={job} pageName={pageName} studioId={studioId ?? 'assets'} />
     </div>
   );
 }

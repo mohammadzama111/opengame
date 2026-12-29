@@ -1100,6 +1100,13 @@ export function gameResultStatusIsLifecycle(tool: string, input?: unknown) {
   return false;
 }
 
+function toolErrorOutcome(tool: string, code: typeof toolErrorCodes[number]) {
+  // Both MCP kernels and the worker pass the canonical tool name here.
+  if (tool.startsWith('motion_game_') && code === 'GAME_SELF_TEST_FAILED') return 'partial';
+  if (tool === 'motion_game_playtest' && (code === 'VERSION_CONFLICT' || code === 'GAME_SAVE_CONFLICT')) return 'cancelled';
+  return 'failure';
+}
+
 /** Shared `mcp_tool_finished` result & outcome field derivation used by both `mcp.ts` and `gateway/super-agent.ts`. */
 export function toolFinishedFields(
   publicTool: string,
@@ -1117,8 +1124,10 @@ export function toolFinishedFields(
   const hasValue = options?.hasValue ?? true;
   const gameToolRef = publicTool.startsWith('opendesign_') ? publicTool : legacyTool;
   const lifecycleStatus = gameResultStatusIsLifecycle(gameToolRef, input);
-  const outcome: 'success' | 'partial' | 'failure' | 'unknown' =
-    isError || (!lifecycleStatus && content?.status === 'failed')
+  const failure = isError ? toolFailureFields(options?.error !== undefined ? options.error : content?.error) : undefined;
+  const outcome: 'success' | 'partial' | 'failure' | 'cancelled' | 'unknown' = failure
+    ? toolErrorOutcome(legacyTool, failure.error_code)
+    : !lifecycleStatus && content?.status === 'failed'
       ? 'failure'
       : !lifecycleStatus && content?.status === 'partial'
         ? 'partial'
@@ -1133,11 +1142,7 @@ export function toolFinishedFields(
     ...toolResultFields(publicTool, input, content),
     ...(isError ? {} : gameToolFields(gameToolRef, input, content)),
     outcome,
-    ...(isError
-      ? toolFailureFields(options?.error !== undefined ? options.error : content?.error)
-      : importRejected
-        ? { error_code: 'ASSET_IMPORT_FAILED' as const }
-        : {}),
+    ...(failure ?? (importRejected ? { error_code: 'ASSET_IMPORT_FAILED' as const } : {})),
     ...(typeof content?.replayed === 'boolean' ? { replayed: content.replayed } : {}),
   };
 }

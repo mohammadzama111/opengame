@@ -11,6 +11,7 @@ import { mediaGenerationIdentity, splitCloudModelIdentity } from './media-job-re
 import { resolveGenerationModeAndModel, serializeJob, serializeListedJob } from './media-job-response.ts';
 import { sanitizeTelemetryIdentifier } from '../services/media-job-telemetry.ts';
 import { createPageRollout } from './legacy-page-rollout.ts';
+import { registerLegacyPageRedirects } from './legacy-redirect-routes.ts';
 import { buildCompressedStaticResponse, encodeHtmlResponsePayload } from './static-compression.ts';
 import { cloudDesignStudioEnabled, externalOpenDesignConfigured, externalOpenTvConfigured, isolatedPreviewOrigin, normalizeHostForOrigin, resolveApiCorsAllowedOrigins, resolveIncomingRequestHost } from './api-origins.ts';
 import { runCloudScenario, registerScenarioBundleRoutes } from './cloud-scenarios.ts';
@@ -39,7 +40,9 @@ import { set3dSpendBudgetStore } from '../../shared/spend-3d-budget.ts';
 import { RedisSpend3dBudgetStore } from '../services/spend-3d-budget-store.ts';
 import { pickGameTrials } from '../../gateway/game-trial-feed.ts';
 import { CatalogUnavailableError, configureModelCatalogCursorSecret, readBuiltInKitPreview, searchModels } from '../../gateway/model-catalog-search.ts';
-import { signupGrantImageModel, signupGrantUpgradeUrl, signupUsageState, type SignupGrantModel } from '../../shared/signup-grant.ts';
+import { SIGNUP_RESTRICTED } from '../services/signup-restriction.ts';
+import { resolveMediaSignupGrant } from '../services/media-signup-grant.ts';
+import { signupGrantUpgradeUrl } from '../../shared/signup-grant.ts';
 import { isGameTrialRequest } from '../../shared/game-trial-request.ts';
 import { registerPrismVisualRoute } from '../routes/prism-visual.ts';
 import { ToolInputError } from '../../shared/tool-input-error.ts';
@@ -97,6 +100,7 @@ import {
 import { publicDesignFiles, resolveDesignSystemFile } from '../../packages/design-system/index.js';
 import { injectRuntimeConfigIntoHtml } from '../../packages/observability/config.ts';
 import { studioWebObservability } from '../infra/web-sentry-build.ts';
+import { isEditorDraftLostContext } from '../../shared/editor-stability.ts';
 import { injectTrackingRuntimeConfigIntoHtml } from '../../shared/tracking-runtime-config.ts';
 import { studioScriptHashes } from './studio-script-hashes.ts';
 import { runtimeProductTag } from '../../shared/product-identity.ts';
@@ -371,7 +375,7 @@ import { jobs } from '../db/schema/jobs.ts';
 import { projects } from '../db/schema/projects.ts';
 import { cloudDataRoot, gamePlayOrigins, getConfig, isCloudBridgeEnabled, isProductionCloudConfig, type AppConfig } from '../infra/config.ts';
 import type { NodeLensClient } from '@powerformer/lens/node';
-import { createLogger, sanitizeLogErrorMessage, type Logger } from '../infra/logger.ts';
+import { createLogger, sanitizeLogErrorMessage, type CreateLoggerOptions, type Logger } from '../infra/logger.ts';
 import {
   createCloudNodeLens,
   lensLogContextProvider,
@@ -965,6 +969,7 @@ export interface CreateApiAppDeps {
   readonly startWorkflowAppRunner?: boolean;
   readonly requireBearerOnDevMcp?: boolean;
   readonly logger?: Logger;
+  readonly stabilityLogSink?: CreateLoggerOptions['sink'];
   readonly lens?: NodeLensClient;
   readonly trackingEnv?: NodeJS.ProcessEnv;
   readonly trackingOptions?: CloudTrackingOptions;
@@ -1244,8 +1249,12 @@ function createCloudMediaJobsPort(deps: {
         throwBalanceLow(context?.entrySurface ?? (auth.entry === 'mcp' ? 'mcp_assets_use' : 'studio'));
       }
     }
-    const requestedMode =
-      input.mode === 'text-to-image' || input.mode === 'text-to-video' || input.mode === 'text-to-audio' || input.mode === 'text-to-speech'
+    const rawRequestedMode =
+      input.mode === 'text-to-image'
+      || input.mode === 'text-to-video'
+      || input.mode === 'image-to-video'
+      || input.mode === 'text-to-audio'
+      || input.mode === 'text-to-speech'
         ? input.mode
         : modality === 'image' ? 'text-to-image' : modality === 'video' ? 'text-to-video' : 'text-to-audio';
     const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
@@ -1357,16 +1366,27 @@ function createCloudMediaJobsPort(deps: {
     // after queueing, even if the user's entitlement has since changed.
     const editTarget = Boolean(input.target || (input.assetId && input.parentVersionId));
     let grantOnly = input.requireSignupGrant === true;
-    if (grantOnly && (modality !== 'image' || rawRefs.length > 0 || editTarget || (Array.isArray(parameters.images) && parameters.images.length))) {
-      throw new CloudError('INVALID_ARGUMENT', 'Signup credit requires text-to-image generation.', { status: 400, applied: false });
+    if (modality === 'image' && (rawRefs.length !== resolvedRefs.length
+      || (input.references !== undefined && !Array.isArray(input.references)))) {
+      throw new CloudError('INVALID_ARGUMENT', 'Use pinned image references.', { status: 400, applied: false });
     }
+    if (grantOnly && (modality !== 'image' || editTarget || parameters.images !== undefined)) {
+      throw new CloudError('INVALID_ARGUMENT', 'Signup credit requires a new image using only pinned references.', { status: 400, applied: false });
+    }
+    const hasVideoImageInputs =
+      modality === 'video'
+      && (resolvedRefs.length > 0 || (Array.isArray(parameters.images) && parameters.images.length > 0));
+    const requestedMode =
+      hasVideoImageInputs && rawRequestedMode === 'text-to-video'
+        ? 'image-to-video'
+        : rawRequestedMode;
     const { requestHash, videoPolicy } = mediaGenerationIdentity({
       modality, mode: requestedMode, modelId, prompt, parameters,
       projectId: trackingWorkId ?? projectId, resolvedRefs,
     }, grantOnly, context);
 
     const existing = prior ?? await findExisting();
-    if (existing) {
+    if (existing?.idempotencyKey === requestId) {
       if (existing.requestHash && existing.requestHash !== requestHash) {
         throw new CloudError(
           'REQUEST_ID_CONFLICT',
@@ -1430,37 +1450,23 @@ function createCloudMediaJobsPort(deps: {
       requestedMode,
       modelId,
       matchedCatalogModel,
+      hasImageInputs: hasVideoImageInputs,
     });
     // Pre-billing library capacity gate (OPEND-8106). Replays returned above; retry_save/resume never reach here.
     // Only caller-supplied restrictions belong in the request hash. Freeze
     // automatic funding on the new job, after replaying any accepted request.
-    let preflightBilling: Awaited<ReturnType<NonNullable<PlatformModelGateway['getBillingSummary']>>> | undefined;
-    let signupGrantModelIds: string[] | undefined;
-    let activeGrantRule: SignupGrantModel | undefined;
-    if ((auth.entry === 'mcp' || grantOnly) && modality === 'image' && !rawRefs.length && !editTarget
-      && !(Array.isArray(parameters.images) && parameters.images.length)) {
-      preflightBilling = await deps.gateway.getBillingSummary?.(gatewayCallContextFromAuth(auth), { refresh: true });
-      if (hasSpendableWalletBalance(preflightBilling)) {
-        await clearMediaBalanceCircuit(auth.workspaceId, { redis: deps.balanceCircuitRedis });
-      }
-      const grant = preflightBilling?.signupGrantUsage;
-      if (grant?.models?.length) signupGrantModelIds = grant.models.map((m) => m.modelId).filter((id): id is string => typeof id === 'string');
-      const rule = signupGrantImageModel(grant, modelId);
-      if (grant && rule) {
-        const state = signupUsageState(grant);
-        const useSignupCredit = grantOnly || (preflightBilling?.plan === 'free' && !preflightBilling.unavailable
-          && preflightBilling.mediaEntitlement === 'not-included' && preflightBilling.hasWalletBalance !== true);
-        if (state === 'active' && useSignupCredit) {
-          grantOnly = true;
-          activeGrantRule = rule;
-        }
-        if (auth.entry === 'mcp' && preflightBilling?.plan === 'free' && !preflightBilling.unavailable && preflightBilling.hasBalance === false
-          && preflightBilling.hasWalletBalance !== true && (state === 'exhausted' || state === 'expired')) {
-          throw new CloudError('FORBIDDEN', 'Your free signup image credit is used up.', {
-            status: 403, applied: false, details: { upgradeUrl: signupGrantUpgradeUrl(deps.consoleUrl) },
-          });
-        }
-      }
+    const { preflightBilling, signupGrantModelIds, activeGrantRule } =
+      (auth.entry === 'mcp' || grantOnly) && modality === 'image' && !editTarget
+        ? await resolveMediaSignupGrant(deps, auth, {
+            modelId, grantOnly, referenceRequest: resolvedRefs.length > 0 || parameters.images !== undefined,
+          })
+        : {};
+    if (activeGrantRule) grantOnly = true;
+    if (grantOnly && !activeGrantRule) {
+      throw new CloudError('FORBIDDEN', 'No active signup credit is available for this model.', {
+        status: 403, applied: false, retryable: false,
+        details: { legacyCode: SIGNUP_RESTRICTED, upgradeUrl: signupGrantUpgradeUrl(deps.consoleUrl) },
+      });
     }
     if (isExternalMcp && !grantOnly) {
       const billing = preflightBilling
@@ -1504,6 +1510,7 @@ function createCloudMediaJobsPort(deps: {
     });
     parameters = runMediaGenerationPreflight({
       modelForValidation, matchedCatalogModel, catalogModels, parameters, prompt, resolvedRefs,
+      ...(caller === 'external_client' || caller === 'own_agent' ? { toolRequest: { capabilityId } } : {}),
       requireSignupGrant: grantOnly, signupGrantModelIds,
       signup: activeGrantRule && { rule: activeGrantRule, consoleUrl: deps.consoleUrl },
       tracking: {
@@ -4532,16 +4539,8 @@ export function createApiApp(deps: CreateApiAppDeps): {
   app.get('/api/github-stars', respondGithubStars);
   app.get('/motion-api/github-stars', respondGithubStars);
 
-  // Preserve legacy `/super-agent` bookmarks from OpenMotion by redirecting to `/agent`.
   const preparePage = createPageRollout(config, authStore, authCache);
-  app.on('GET', ['/super-agent', '/super-agent/*'], async (c) => {
-    const page = await preparePage(c, true);
-    if (page.redirect) return page.redirect;
-    const reqUrl = new URL(c.req.url);
-    const suffix = reqUrl.pathname.slice('/super-agent'.length);
-    // A cached alias could bypass later rollout or rollback decisions.
-    return page.finish(c.redirect(`/agent${suffix}${reqUrl.search}`, page.eligible ? 302 : 301));
-  });
+  registerLegacyPageRedirects(app, { config, preparePage });
 
   // -------------------------------------------------------------------------
   // 2. Auth & OAuth 2.1 Routes (`/auth/*`, `/.well-known/*`, `/oauth/*`, `/motion-api/tokens*`)
@@ -4903,6 +4902,10 @@ export function createApiApp(deps: CreateApiAppDeps): {
     return c.json({ ok: true, accepted: acceptedCount > 0, acceptedCount }, 202);
   });
 
+  // The request logger automatically attaches Lens session and trace identifiers.
+  const stabilityLogger = createLogger({
+    level: config.LOG_LEVEL, bindings: { service: 'api', role: 'api' }, sink: deps.stabilityLogSink,
+  });
   initBrowserStabilitySignals(config.APP_PRODUCT, stabilitySurface);
   initMotionExportMetrics(stabilitySurface);
 
@@ -4937,12 +4940,18 @@ export function createApiApp(deps: CreateApiAppDeps): {
       }
       const keys = Object.keys(raw as Record<string, unknown>);
       const signal = (raw as { signal?: unknown }).signal;
-      if (keys.length !== 1 || keys[0] !== 'signal' || !isBrowserStabilitySignal(signal)) {
+      // Older clients and auth beacons send only the signal. Only draft loss can add context.
+      const context = (raw as { context?: unknown }).context;
+      const legacy = keys.length === 1 && keys[0] === 'signal';
+      const enriched = keys.length === 2 && keys.includes('signal') && keys.includes('context') &&
+        signal === 'editor_draft_lost' && isEditorDraftLostContext(context);
+      if (!isBrowserStabilitySignal(signal) || (!legacy && !enriched)) {
         return c.json({ error: 'Invalid stability signal' }, 400);
       }
       const synthetic = (c.req.header('x-od-synthetic') ?? '').trim().toLowerCase();
       if (synthetic !== '1' && synthetic !== 'true') {
         recordBrowserStabilitySignal({ signal, product: config.APP_PRODUCT, surface: stabilitySurface });
+        if (enriched) stabilityLogger.info('editor_draft_lost', context);
       }
       return c.body(null, 204);
     });

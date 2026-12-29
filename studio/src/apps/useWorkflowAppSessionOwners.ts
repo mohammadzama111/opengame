@@ -3,6 +3,7 @@ import type { WorkflowAppBootstrapInfo } from '../../../shared/workflow-apps';
 import type { useToast } from '../hooks/useToast';
 import { useI18n } from '../i18n/I18n';
 import type { CloudAccountSummary } from '../motion/AccountSettings';
+import { workflowRequestErrorMessage } from './workflowAppErrors';
 import type { DraftScriptItem } from './dramaAdHelpers';
 import {
   getWorkflowAppSessionMismatch,
@@ -44,7 +45,8 @@ export function useWorkflowAppSessionOwners({
   const hasAuthoredDramaDraft = useMemo(
     () =>
       drafts.some((draft) => draft.title.trim().length > 0 || draft.script.trim().length > 0 ||
-        draft.productPhoto?.status === 'ready' || draft.productPhoto?.status === 'uploading') ||
+        draft.productPhoto?.status === 'ready' || draft.productPhoto?.status === 'uploading' ||
+        Boolean(draft.sceneJob || draft.scenePhoto)) ||
       adaptationNote.trim().length > 0,
     [drafts, adaptationNote],
   );
@@ -90,7 +92,7 @@ export function useWorkflowAppActionError(showToast: ReturnType<typeof useToast>
     }
     const mismatch = getWorkflowAppSessionMismatch(error);
     if (!mismatch) {
-      showToast(error instanceof Error ? error.message : String(error));
+      showToast(workflowRequestErrorMessage(error, t));
       return;
     }
     const message = mismatch.kind === 'workspace'

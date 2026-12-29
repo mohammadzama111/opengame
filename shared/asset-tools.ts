@@ -22,7 +22,7 @@ export const assetLibraryTool = {
     modality: { enum: ['image', 'video', 'audio', '3d'] }, audioKind: { enum: ['music', 'sfx', 'speech', 'upload'] }, source: { enum: ['upload', 'generated'] }, query: { type: 'string', maxLength: 200 },
     trash: { type: 'boolean' }, sort: { enum: ['newest', 'oldest', 'name'] }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100 },
     model: { type: 'string', minLength: 1, maxLength: 300 }, prompt: { type: 'string', minLength: 1, maxLength: 20000 },
-    mode: { enum: ['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'] }, parameters: { type: 'object', additionalProperties: true },
+    mode: { enum: ['text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech'] }, parameters: { type: 'object', additionalProperties: true },
     capabilityId: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,80}$' }, capabilityOptions: { type: 'object', additionalProperties: true },
     references: { type: 'array', items: generationReference, description: 'Pinned image versions in prompt order. The selected model limits the count: image edits up to its maxInputImages; video models support first_frame, optional last_frame (when maxInputImages >= 2), or reference roles.' }, conversationId: id,
     changes: object({ name: { type: 'string', minLength: 1, maxLength: 200 }, trashed: { type: 'boolean' }, currentVersionId: id }),
@@ -44,7 +44,7 @@ export const assetUseTool = {
     timestamps: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'number', minimum: 0 }, description: 'read video only: frame times in seconds (if more than 4 are provided, 4 timestamps are uniformly sampled). Defaults to the first frame.' },
     start: { type: 'number', minimum: 0, description: 'read audio only: clip start in seconds, default 0.' },
     duration: { type: 'number', minimum: 0.1, maximum: 15, description: 'read audio only: clip length in seconds, default 10 (clipped to available audio), maximum 15.' },
-    mode: { enum: ['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech', 'all', 'any'] },
+    mode: { enum: ['text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech', 'all', 'any'] },
   }, oneOf: [
     ...Object.entries({ list: [], get: ['assetId'], import: ['requestId', 'sourcePath'], update: ['assetId', 'changes'],
       generate: ['requestId', 'model', 'modality', 'prompt'], jobs: [], status: ['jobId'], wait_all: ['jobIds'], cancel: ['jobId'], retry_save: ['jobId', 'requestId'], resume: ['jobId', 'requestId'],

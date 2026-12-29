@@ -320,8 +320,8 @@ export function useMyMotionProjects(active: boolean, workspaceKey = ''): MyMotio
 }
 
 async function fetchMyTvProjects(tvWorkspaceId?: string): Promise<TvProjectSummary[]> {
-  const headers: Record<string, string> = {};
-  if (tvWorkspaceId) headers['x-od-workspace-id'] = tvWorkspaceId;
+  if (!tvWorkspaceId) return [];
+  const headers = { 'x-od-workspace-id': tvWorkspaceId };
   const res = await fetch(apiPath('/api/opentv/projects'), { credentials: 'include', headers });
   if (res.status === 401) {
     throw Object.assign(new Error('Unauthorized'), { status: 401 });
@@ -349,7 +349,7 @@ async function fetchMyTvProjects(tvWorkspaceId?: string): Promise<TvProjectSumma
 export function useMyTvProjects(active: boolean, workspaceKey = '', tvWorkspaceId?: string): MyTvProjects {
   const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
   const load = useCallback(() => fetchMyTvProjects(tvWorkspaceId), [tvWorkspaceId]);
-  return useCloudProjectList(active && opentvCloudEnabled, load, workspaceKey);
+  return useCloudProjectList(active && opentvCloudEnabled && Boolean(tvWorkspaceId), load, workspaceKey);
 }
 
 export function ProjectSkeletonGrid({ previewKind }: { previewKind?: string } = {}) {

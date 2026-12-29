@@ -63,6 +63,8 @@ it('leaves callbacks, payment, handoff, malformed and ambiguous routes on the or
   }
   for (const path of [
     '/404', '/?page=404', '/missing', '/open', '/open?type=game&slug=../', '/studios/unknown?page=agent',
+    '/pricing', '/pricing/', '/en/pricing', '/zh/pricing', '/zh-cn/pricing', '/ja/pricing', '/pt-br/pricing',
+    '/pricing/team', '/ja/studios/unknown',
     '/agent/../game', '/agent/%2e%2e/game', '/agent/./game', '/agent/%5C', '/agent/a\\b',
     '/editor/%2F', '/editor/%252F', '/editor/%09', '/editor/%7F', '/editor/%ZZ', '/editor/%ff',
     '/agent//x', '/game/play/%25', '/studios/game/play/x/y', '/super-agent/report.js', '/super-agent/x/y', '/assets/file%2Ejs',

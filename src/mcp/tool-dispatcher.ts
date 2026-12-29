@@ -1,3 +1,5 @@
+import { imageToolReferenceRanges } from '../../shared/capability-registry.ts';
+import { compactModelParameterSummary, imageToolModel } from '../../shared/generation-options.ts';
 import { requireToolScopes } from './tool-scopes.ts';
 import { balanceStopResult, isBalanceRefusal, isFailedBalanceJob } from './media-balance-result.ts';
 import { pilotGameToolError } from './tool-errors.ts';
@@ -21,6 +23,7 @@ import { assetReadToolResult, type AssetReadResult } from '../../shared/asset-li
 import { inlineVideoUri } from '../../shared/inline-video.ts';
 import type { externalGameTools } from '../../shared/external-game-mcp.ts';
 import { requireExternalGameAccess, type ExternalGameProjectTool } from '../services/external-game-projects.ts';
+import { assetUseTool } from '../../shared/cloud-asset-tools.ts';
 import { cloudPhase1Tools } from '../../shared/cloud-phase1-tools.ts';
 import { queryHostedCommunityFeed } from '../services/game-community.ts';
 import {
@@ -575,7 +578,7 @@ export class McpToolDispatcher {
         },
       );
     };
-    const isAssetsUseTool = name === 'openmotion_assets_use' || name === 'openmotion_assets';
+    const isAssetsUseTool = name === assetUseTool.name || name === 'openmotion_assets';
     const isMediaUseTool = name === 'openmotion_media_use';
     const externalMediaCall = ctx.auth.entry === 'mcp' && ctx.auth.authMethod !== 'pilot_turn'
       && (isAssetsUseTool || isMediaUseTool) && (argsObj.action === 'generate' || argsObj.action === 'status');
@@ -1441,7 +1444,8 @@ export class McpToolDispatcher {
       const probeAtMs = Date.now();
       if (hasSpendableWalletBalance(billing)) {
         if (auth.entry === 'mcp' && auth.authMethod !== 'pilot_turn' && auth.externalWorkspaceId && this.ports.mcpRecovery) {
-          await this.ports.mcpRecovery.reportClearedIfBlocked(auth.externalWorkspaceId, probeAtMs, { detachDelivery: true }).catch(() => {});
+          await this.ports.mcpRecovery.reportClearedIfBlocked(auth.externalWorkspaceId, probeAtMs, { detachDelivery: true })
+            .catch(() => this.logger?.warn('mcp_balance_recovery_notification_failed'));
         }
         await clearMediaBalanceCircuit(auth.workspaceId, { redis: this.ports.balanceCircuitRedis });
       }
@@ -1511,7 +1515,15 @@ export class McpToolDispatcher {
         total: filtered.length,
         offset,
         limit,
-        models: filtered.slice(offset, offset + limit),
+        models: filtered.slice(offset, offset + limit).map(model => {
+          if (model.modality !== 'image') return model;
+          const toolModel = imageToolModel(model);
+          return {
+            ...toolModel,
+            reference_images: imageToolReferenceRanges(toolModel),
+            supportedParameters: compactModelParameterSummary(toolModel, { includeEditDiff: true }),
+          };
+        }),
       };
     }
 

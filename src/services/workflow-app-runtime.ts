@@ -19,7 +19,6 @@ import type { LibraryQuotaGuard } from './library-quota-ledger.ts';
 import type { LibraryFileStore } from './shelf-asset-store.ts';
 import {
   WorkflowAppRunner,
-  createDefaultWorkflowAppLlmPort,
   hasLocalFfmpegBinary,
   type WorkflowAppAssetByteReader,
 } from './workflow-app-runner.ts';
@@ -102,7 +101,7 @@ export function mountWorkflowAppsApi(
     : undefined;
   if (deps.startBackgroundLoop && deps.config && !llm) {
     deps.logger.warn(
-      'Workflow apps Pilot LLM planner is not configured (missing PILOT_URLS or internal auth token); the original director requires Pilot for new dialogue scripts',
+      'Workflow apps Pilot LLM planner is not configured (missing PILOT_URLS or internal auth token); the director requires Pilot for all new drama scripts',
       { hasPilotUrls: Boolean(deps.config.PILOT_URLS?.trim()) },
     );
   }
@@ -114,8 +113,13 @@ export function mountWorkflowAppsApi(
     assets: deps.assets,
     resolveProducts: (actor, references) => deps.assets.resolveReferences(actor, references),
     storage: deps.storage,
-    // Without Pilot only the authored sample and non-template fallback can run.
-    llm: llm ?? { ...createDefaultWorkflowAppLlmPort({ logger: deps.logger }), commerceDirector: true },
+    // Never send a mock storyboard to paid generation if the planner is offline.
+    llm: llm ?? {
+      commerceDirector: true,
+      async planDramaAd() {
+        throw new Error('The drama director requires AMR Pilot. No images or videos were submitted.');
+      },
+    },
     logger: deps.logger,
     startBackgroundLoop: deps.startBackgroundLoop,
     readAssetBytes: createWorkflowAppAssetByteReader({

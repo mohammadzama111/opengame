@@ -3,7 +3,7 @@ import { act, createElement, Fragment } from 'react';
 import { flushSync } from 'react-dom';
 import { resetPublicBaseCache } from '../../../shared/public-base';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 const hooks = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('./gatewayClient', () => ({ gatewayRequest: hooks.request }));
@@ -15,7 +15,7 @@ vi.mock('./entitlementModalBus', async importOriginal => ({
 
 import * as motionLane from '../utils/motionLane';
 import { resetOdSessionChannelForTest } from './odSessionChannel';
-import { getCloudAuthHint, setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { getCloudAuthHint, setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { markHostedAccountSignedOut, readHostedAccountSummary, resetAccountSummaryCacheForTest, signOutHostedAccount, useAccountSummary } from './AccountSettings';
 import { isOdSilentSignInOptedOut, isOdSilentSignInPending, odSilentSignInFrame, odSilentSignInPage, optOutOfOdSilentSignIn, resetOdSilentSignInForTest } from './odSilentSignIn';
 import { dispatchPrivateAccountChanged, setPrivateSwrIdentity } from './swrCache';
@@ -127,6 +127,62 @@ it('keeps the hosted guest shell free of private account reads when silent sign-
   odSilentSignInFrame.run = vi.fn(async () => false);
   expect((await readHostedAccountSummary(false, true, true)).state).toBe('signed-out');
   expect(hooks.request).not.toHaveBeenCalled();
+});
+
+async function mountAgentHeader() {
+  const { ApplicationAccountMenu } = await import('./ApplicationChrome');
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  setCachedCloudDisklessMode(true);
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    resetAccountSummaryCacheForTest();
+    setPrivateSwrIdentity(null);
+    setCachedCloudDisklessMode(null);
+    vi.unstubAllGlobals();
+  });
+  await act(async () => root.render(createElement(ApplicationAccountMenu, {
+    settings: null, openSettings: vi.fn(), trackingPage: 'creative_studio',
+  })));
+  expect(host.querySelector('button')).toBeNull();
+  expect(host.querySelector('[data-slot="skeleton-block"][aria-hidden="true"]')).not.toBeNull();
+  return host;
+}
+
+it.each(['unknown', 'guest'] as const)('shows only Sign in after the Agent header resolves a visitor (%s hint)', async hint => {
+  setCloudAuthHint(hint);
+  const summary = Promise.withResolvers<never>();
+  hooks.request.mockReturnValue(summary.promise);
+  const frame = Promise.withResolvers<boolean>();
+  odSilentSignInFrame.run = vi.fn(() => frame.promise);
+  const host = await mountAgentHeader();
+  if (hint === 'unknown') await act(async () => summary.reject(unauthorized()));
+  expect(isOdSilentSignInPending()).toBe(true);
+  expect(host.querySelector('button')).toBeNull();
+  await act(async () => frame.resolve(false));
+  expect(host.querySelector('[data-slot="skeleton-block"]')).toBeNull();
+  expect(host.querySelector('[aria-label="Account menu"]')).toBeNull();
+  expect(host.querySelector('button')?.textContent).toBe('Sign in');
+});
+
+it('shows the Agent account menu only after the initial session resolves', async () => {
+  const summary = Promise.withResolvers<typeof signedInSummary>();
+  hooks.request.mockReturnValue(summary.promise);
+  const host = await mountAgentHeader();
+  await act(async () => summary.resolve(signedInSummary));
+  expect(host.querySelector('[data-slot="skeleton-block"]')).toBeNull();
+  expect(host.querySelector('button[aria-label="Account menu"]')?.textContent).toBe('A');
+});
+
+it('allows retry when the initial Agent account read fails', async () => {
+  const summary = Promise.withResolvers<never>();
+  hooks.request.mockReturnValueOnce(summary.promise).mockResolvedValue(signedInSummary);
+  const host = await mountAgentHeader();
+  await act(async () => summary.reject(new Error('Offline')));
+  expect(host.querySelector('button')?.textContent).toBe('Retry');
+  await act(async () => host.querySelector('button')!.click());
+  expect(host.querySelector('button[aria-label="Account menu"]')?.textContent).toBe('A');
 });
 
 it('preserves a development account response without starting browser OIDC', async () => {

@@ -1,7 +1,7 @@
-import { maxDramaClipSeconds } from '../../../shared/drama-ad-video-options';
-import { commerceSchedule } from '../../../shared/drama-ad-template';
+import { commerceSchedule, fitCommerceSchedule } from '../../../shared/drama-ad-template';
+import { dramaDurations, maxDramaClipSeconds } from '../../../shared/drama-ad-video-options';
 import { planDramaScript } from '../../../shared/drama-ad-timeline';
-import { incompatibleDramaClip, supportsDramaProductReference } from '../../../shared/drama-ad-video';
+import { incompatibleDramaClip, supportsDramaProductReference, supportsDramaSceneReference } from '../../../shared/drama-ad-video';
 import {
   isModelRunnableOnProvider,
   type Model,
@@ -18,7 +18,7 @@ import {
   type WorkflowAppShotState,
 } from '../../../shared/workflow-apps';
 import { formatGenerationJobError } from '../motion/jobErrors';
-import type { Translate } from '../i18n/manifest';
+import { isKnownMessage, type Translate } from '../i18n/messages';
 
 export type DraftProductPhoto =
   | { readonly status: 'uploading'; readonly controller: AbortController }
@@ -38,7 +38,11 @@ export interface DraftScriptItem {
   readonly script: string;
   readonly selected: boolean;
   readonly timingMode?: WorkflowAppRunInput['timingMode'];
+  readonly aspectRatio?: WorkflowAppRunInput['aspectRatio'];
   readonly productPhoto?: DraftProductPhoto;
+  readonly scenePhoto?: DraftProductPhoto;
+  readonly sceneJob?: { status: 'generating'; controller: AbortController }
+    | { status: 'unconfirmed'; requestId: string; jobId?: string };
 }
 
 export type DramaAdQueueFilter = 'all' | 'review' | 'running' | 'done' | 'error';
@@ -101,14 +105,49 @@ export function fmtUsd(value: number): string {
 }
 
 type TimedClip = { readonly durationSec: number };
+export type DramaAspectRatio = NonNullable<WorkflowAppRunInput['aspectRatio']>;
+export const portraitRatios: readonly DramaAspectRatio[] = ['9:16'];
 
-export function dramaVideoWarning(model: Model | undefined, clips: readonly TimedClip[], t: Translate): string | undefined {
-  if (!model) return undefined;
-  const sec = incompatibleDramaClip(model, clips);
+/** A shared video model must handle every selected draft, including mixed orientations. */
+export function supportsDramaBatch(
+  model: Model, clips: readonly TimedClip[], ratios: readonly DramaAspectRatio[],
+) {
+  return ratios.every(ratio => incompatibleDramaClip(model, clips, ratio) === undefined);
+}
+
+function clipLengths(model: Model): string | undefined {
+  const lengths = dramaDurations(model);
+  if (!lengths) return undefined;
+  if ('choices' in lengths) return lengths.choices.join(', ');
+  const { min, max, step } = lengths;
+  if (!Number.isFinite(max)) return undefined;
+  if (min === max) return String(min);
+  if (step === 1) return `${min}–${max}`;
+  const count = Math.floor((max - min) / step) + 1;
+  return count > 0 && count <= 30 ? Array.from({ length: count }, (_, i) => min + i * step).join(', ') : undefined;
+}
+
+export function dramaVideoWarning(
+  model: Model | undefined, clips: readonly TimedClip[], t: Translate, alternatives: readonly Model[] = [],
+  ratios: readonly DramaAspectRatio[] = portraitRatios,
+): string | undefined {
+  if (!model) return ratios.includes('16:9') ? t('Video model unavailable. Refresh or choose another model.') : undefined;
+  const incompatibleRatio = ratios.find(ratio => incompatibleDramaClip(model, [], ratio) === 0);
+  const sec = incompatibleRatio ? 0 : incompatibleDramaClip(model, clips, ratios[0]);
   if (sec === undefined) return undefined;
-  return sec === 0
-    ? t('{model} cannot use a turnaround for portrait video. Choose a different video model.', { model: model.label })
+  const issue = sec === 0
+    ? incompatibleRatio === '16:9'
+      ? t('{model} cannot use a turnaround for landscape video. Choose a different video model.', { model: model.label })
+      : t('{model} cannot use a turnaround for portrait video. Choose a different video model.', { model: model.label })
     : t('{model} cannot render {sec}s clips. Choose a different video model.', { model: model.label, sec });
+  const durations = sec ? clipLengths(model) : undefined;
+  const alternative = alternatives.find(candidate => candidate.modelId !== model.modelId &&
+    dramaDurations(candidate) && supportsDramaBatch(candidate, clips, ratios));
+  return [
+    issue,
+    durations && t('Supported clip lengths: {durations}s.', { durations }),
+    alternative && t('Compatible model: {model}.', { model: alternative.label }),
+  ].filter(Boolean).join(' ');
 }
 
 export function productPhotoWarning(
@@ -117,7 +156,16 @@ export function productPhotoWarning(
   videoModel: Model | undefined,
   t: Translate,
 ): string | undefined {
-  for (const { productPhoto, templateId } of selectedDrafts) {
+  for (const { productPhoto, scenePhoto, sceneJob, templateId } of selectedDrafts) {
+    if (sceneJob) return sceneJob.status === 'generating'
+      ? t('Generating scene image...') : t('Check the scene image or dismiss the pending request.');
+    if (scenePhoto) {
+      if (scenePhoto.status === 'uploading') return t('Uploading reference...');
+      if (scenePhoto.status !== 'ready') return t('Replace or remove the flagged scene image.');
+      if (!supportsDramaSceneReference(videoModel, Boolean(!templateId && productPhoto), scenePhoto)) {
+        return t('Choose a video model that supports all reference images, including the scene.');
+      }
+    }
     if (!productPhoto) continue;
     if (productPhoto.status === 'uploading') return t('Uploading reference...');
     if (productPhoto.status !== 'ready') return t('Replace or remove the flagged product photo.');
@@ -130,11 +178,27 @@ export function productPhotoWarning(
   return undefined;
 }
 
+export function dramaMediaLabel(label: string, t: Translate): string {
+  const clip = /^Clip (\d+)$/.exec(label);
+  if (clip) return t('Clip {index}', { index: clip[1] });
+  const cast = /^Turnaround (V\d+)$/.exec(label);
+  if (cast) return `${t('Turnaround')} ${cast[1]}`;
+  return t(label, undefined, 'drama ad');
+}
+
 export function dramaJobError(error: string | null | undefined, t: Translate): string | undefined {
   if (!error) return undefined;
-  const prefix = error.match(/^Clip \d+:\s*/u)?.[0] ?? '';
-  const details = formatGenerationJobError(error.slice(prefix.length), t);
-  return details ? prefix + details : error;
+  const prefix = /^(Clip \d+):\s*/u.exec(error);
+  const raw = error.slice(prefix?.[0].length ?? 0);
+  const message = formatGenerationJobError(raw, key => {
+    if (key === 'cancelled') return t('Cancelled');
+    if (key === 'Selected video model is unavailable. No substitute was submitted.' ||
+        key === 'Selected video model is unavailable for split retries. No substitute was submitted.') {
+      return t('Video model unavailable. Refresh or choose another model.');
+    }
+    return isKnownMessage(key) ? t(key) : t('Generation failed');
+  }) ?? t('Generation failed');
+  return prefix ? `${dramaMediaLabel(prefix[1], t)}: ${message}` : message;
 }
 
 function totalSeconds(clips: readonly TimedClip[]): number {
@@ -163,7 +227,45 @@ export function analyzeDraft(
   return { ...draft, templateId: schedule?.templateId, timingMode, canUseOriginal, plan, sec: totalSeconds(plan.shots), sections: [...sections.values()] };
 }
 
-export type PlannedDraft = ReturnType<typeof analyzeDraft>;
+export type PlannedDraft = ReturnType<typeof analyzeDraft> & {
+  readonly originalShots?: readonly TimedClip[];
+};
+
+function fitSelectedDraft(draft: PlannedDraft, model: Model): PlannedDraft {
+  const { plan, templateId } = draft;
+  if (!draft.selected || !templateId || model.source === 'builtin' || plan.timingMode !== 'smart' ||
+      plan.requestedSec !== undefined || plan.requestedSections || !incompatibleDramaClip(model, plan.shots, draft.aspectRatio)) return draft;
+  const original = { templateId, timeline: plan };
+  const fitted = fitCommerceSchedule(original, model, draft.aspectRatio);
+  if (!fitted || fitted === original) return draft;
+  return {
+    ...draft, plan: fitted.timeline, templateId: fitted.templateId, originalShots: plan.shots,
+    sec: totalSeconds(fitted.timeline.shots),
+  };
+}
+
+export function fittedClipNotice(drafts: readonly PlannedDraft[], model: Model | undefined, t: Translate) {
+  const adapted = drafts.filter(draft => draft.selected && draft.originalShots);
+  if (!model || !adapted.length) return undefined;
+  const before = adapted.flatMap(draft => draft.originalShots ?? []);
+  const after = adapted.flatMap(draft => draft.plan.shots);
+  return t('Adjusted for {model} · {before} → {after}', {
+    model: model.label, before: clipSummary(before, t), after: clipSummary(after, t),
+  });
+}
+
+export function draftRunItem(draft: PlannedDraft, title: string, videoModel?: string) {
+  return {
+    title,
+    script: draft.script,
+    timingMode: draft.timingMode,
+    ...(draft.aspectRatio && { aspectRatio: draft.aspectRatio }),
+    ...(videoModel && draft.timingMode === 'smart' && draft.plan.shots.length
+      ? { adaptedDurationsSec: draft.plan.shots.map(shot => shot.durationSec) } : {}),
+    ...(draft.scenePhoto?.status === 'ready' ? { sceneReference: draft.scenePhoto.reference } : {}),
+    ...(draft.productPhoto?.status === 'ready' ? { productReference: draft.productPhoto.reference } : {}),
+  };
+}
 
 export function analyzeDraftsForVideoModel(
   draftInputs: readonly DraftScriptItem[],
@@ -172,9 +274,19 @@ export function analyzeDraftsForVideoModel(
   maxShots?: number,
   adaptationNote?: string,
 ): readonly PlannedDraft[] {
+  if (!videoModel || videoModel.source === 'builtin') return baseDrafts;
   const cap = maxDramaClipSeconds(videoModel, true);
-  if (cap === undefined || cap >= 10) return baseDrafts;
-  return draftInputs.map((draft) => analyzeDraft(draft, maxShots, adaptationNote, cap));
+  return baseDrafts.map((draft, i) => {
+    if (!draft.selected || draft.plan.timingMode !== 'smart') return draft;
+    // Smart mode also covers an explicit opt-out of the script's authored timing.
+    if (draft.templateId && incompatibleDramaClip(videoModel, draft.plan.shots, draft.aspectRatio) === undefined) return draft;
+    const fitted = fitSelectedDraft(draft, videoModel);
+    if (fitted !== draft || cap === undefined || cap >= 10) return fitted;
+    const capped = analyzeDraft(draftInputs[i], maxShots, adaptationNote, cap);
+    if (draft.plan.shots.length === capped.plan.shots.length &&
+          draft.plan.shots.every((shot, index) => shot.durationSec === capped.plan.shots[index].durationSec)) return capped;
+    return { ...capped, originalShots: draft.plan.shots };
+  });
 }
 
 /** The cast step is billable before any video. Without an exact video preset,
@@ -326,8 +438,8 @@ export function dramaRunLabel(run: WorkflowAppRunRecord, t: Translate): string {
   return getRunStatusLabel(run.status, t);
 }
 
-export function getRunStepLabel(step: string, t: Translate): string {
-  switch (step) {
+export function getRunStepLabel(run: Pick<WorkflowAppRunRecord, 'currentStep' | 'status'>, t: Translate): string {
+  switch (run.currentStep) {
     case 'queued':
       return t('Step: Queued');
     case 'plan':
@@ -342,8 +454,11 @@ export function getRunStepLabel(step: string, t: Translate): string {
       return t('Step: Stitch');
     case 'completed':
       return t('Step: Completed');
+    case 'cancelled':
+      return t('Cancelled');
     default:
-      return step;
+      // Cancellation and unrecognized steps must never expose the server's step ID.
+      return getRunStatusLabel(run.status, t);
   }
 }
 
@@ -353,6 +468,7 @@ export function pickPreferredCatalogModel(
   preferredOrder: readonly string[],
   selectedId: string | null,
   clips?: readonly TimedClip[],
+  ratios: readonly DramaAspectRatio[] = portraitRatios,
 ): Model | undefined {
   if (models.length === 0) return undefined;
   if (selectedId) {
@@ -361,7 +477,7 @@ export function pickPreferredCatalogModel(
   }
   const runnable = models.filter((m) => isModelRunnableOnProvider(m, providers));
   const available = runnable.length > 0 ? runnable : models;
-  const compatible = clips && available.filter((m) => incompatibleDramaClip(m, clips) === undefined);
+  const compatible = clips && available.filter((m) => supportsDramaBatch(m, clips, ratios));
   const pool = compatible?.length ? compatible : available;
   for (const modelId of preferredOrder) {
     const hit = pool.find((m) => m.modelId === modelId);
@@ -411,19 +527,47 @@ export function buildPricingComparisonRows(
 export function buildExportTreePreview(
   selectedRun: WorkflowAppRunRecord | null,
   exportIncludes: readonly string[],
+  t: Translate,
 ): string {
   if (!selectedRun) return '';
   const folder = `${selectedRun.title.replace(/[\s/]+/g, '_')}/`;
   const lines = [folder];
-  if (exportIncludes.includes('clean')) lines.push('  |-- clean.mp4     (Subtitle-free clean cut for editors)');
-  if (exportIncludes.includes('film')) lines.push('  |-- film.mp4      (Subtitled final reference)');
-  if (exportIncludes.includes('subs')) lines.push('  |-- subs.srt      (Timecoded subtitles)');
-  if (exportIncludes.includes('cast')) lines.push('  |-- cast.png      (3:2 character & product turnaround)');
-  if (exportIncludes.includes('plan')) lines.push('  |-- plan.json     (Director storyboard & prompts)');
+  if (exportIncludes.includes('clean')) lines.push(`  |-- clean.mp4     (${t('Subtitle-free clean cut for editors')})`);
+  if (exportIncludes.includes('film')) lines.push(`  |-- film.mp4      (${t('Subtitled final reference')})`);
+  if (exportIncludes.includes('subs')) lines.push(`  |-- subs.srt      (${t('Timecoded subtitles')})`);
+  if (exportIncludes.includes('cast')) lines.push(`  |-- cast.png      (${t('3:2 character & product turnaround')})`);
+  if (exportIncludes.includes('plan')) lines.push(`  |-- plan.json     (${t('Director storyboard & prompts')})`);
   if (exportIncludes.includes('raw_clips')) {
     const n = selectedRun.state.shots?.length;
     const range = n && n > 1 ? `01.mp4 .. ${String(n).padStart(2, '0')}.mp4` : n === 1 ? '01.mp4' : '*.mp4';
     lines.push(`  +-- raw_clips/    (${range})`);
   }
   return lines.join('\n');
+}
+
+export const INITIAL_WORKFLOW_RUNS_LIMIT = 30;
+
+/**
+ * Decides whether a signed-in account transition should force-reload `/apps`, `/bootstrap`, and `/runs`.
+ * Skips redundant double-fetches when initial cookie-authenticated mount requests already succeeded
+ * while `useAccountSummary` was still in its initial `'loading'` state.
+ */
+export function shouldReloadWorkbenchOnAuth(input: {
+  readonly prevIdentity: string | null;
+  readonly nextIdentity: string | null;
+  readonly prevAccountState?: string;
+  readonly authRequired: boolean;
+  readonly lastRecoveryIdentity: string | null;
+  readonly bootstrapIdentity: string | null;
+}): { readonly reload: boolean; readonly force: boolean } {
+  const { prevIdentity, nextIdentity, prevAccountState, authRequired, lastRecoveryIdentity, bootstrapIdentity } = input;
+  if (!nextIdentity) return { reload: false, force: false };
+  const hydratedFromInitialLoad =
+    prevIdentity === null &&
+    (prevAccountState === undefined || prevAccountState === 'loading') &&
+    !authRequired &&
+    (!bootstrapIdentity || bootstrapIdentity === nextIdentity);
+  const newlySignedIn = prevIdentity !== nextIdentity && !hydratedFromInitialLoad;
+  const recoveringBanner = authRequired && lastRecoveryIdentity !== nextIdentity;
+  return { reload: newlySignedIn || recoveringBanner, force: newlySignedIn };
 }

@@ -658,6 +658,7 @@ describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', 
           j.errorMessage = (params[4] as string | null) ?? null;
           return { rows: [], rowCount: 1 };
         }
+        if (sql.includes('INSERT INTO tv_project_assets') || sql.includes('UPDATE tv_canvases')) return { rows: [], rowCount: 1 };
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           const o = orderState.get(String(params[1]))!;
           return { rows: [{ project_id: 'p1', canvas_id: 'c1', node_id: o.nodeId }], rowCount: 1 };
@@ -935,6 +936,7 @@ describe('Cloud Multimodal Generation Pipeline (Image / Video / Audio / Text)', 
         }
         if (sql.includes('UPDATE tv_video_orders SET task_id=$2,inspect_at=')) return { rows: [], rowCount: 1 };
         if (sql.includes('UPDATE tv_video_orders SET status=$2, task_id=$3')) return { rows: [{ status: params[1] }], rowCount: 1 };
+        if (sql.includes('UPDATE tv_jobs SET status=$3') || sql.includes('INSERT INTO tv_project_assets') || sql.includes('UPDATE tv_canvases')) return { rows: [], rowCount: 1 };
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           const item = orderMap.get(String(params[1]))!;
           return { rows: [{ project_id: 'p1', canvas_id: 'c1', node_id: item.nodeId }], rowCount: 1 };
@@ -1104,11 +1106,21 @@ describe('OPEND-8361 generation recovery', () => {
     const takes: unknown[] = [];
     const outputs: string[] = [];
     const canvas = { exists: true };
+    const pendingAssets: unknown[][] = [];
     let originalJob = { ...job };
+    let originalOrder = { ...order };
     const client = {
       async query(sql: string, args: unknown[] = []) {
-        if (sql === 'BEGIN') originalJob = { ...job };
-        if (sql === 'ROLLBACK') Object.assign(job, originalJob);
+        if (sql === 'BEGIN') {
+          originalJob = { ...job };
+          originalOrder = { ...order };
+        }
+        if (sql === 'COMMIT') assets.push(...pendingAssets.splice(0));
+        if (sql === 'ROLLBACK') {
+          pendingAssets.length = 0;
+          Object.assign(job, originalJob);
+          Object.assign(order, originalOrder);
+        }
         if (sql.includes('WITH due AS') && ['failed', 'succeeded', 'cancelled'].includes(order.status)) {
           return { rows: [], rowCount: 0 };
         }
@@ -1122,7 +1134,8 @@ describe('OPEND-8361 generation recovery', () => {
         if (sql.includes('SELECT auth_user_id,app_user_id')) return { rows: [{ auth_user_id: 'user', app_user_id: 'app' }] };
         if (sql.includes('SELECT j.job_id AS id') && sql.includes('j.run_id=$2')) return { rows: [{ ...job }, ...dependents] };
         if (sql.includes('SELECT status FROM tv_jobs') || sql.includes('SELECT j.job_id AS id')) return { rows: [{ ...job }] };
-        if (sql.includes('INSERT INTO tv_project_assets')) assets.push(args);
+        if (sql.includes('INSERT INTO tv_project_assets')) pendingAssets.push(args);
+        if (sql.includes('UPDATE tv_canvases') && !canvas.exists) return { rows: [], rowCount: 0 };
         if (sql.includes("jsonb_build_object('takes'")) takes.push(args[4]);
         if (sql.includes("UPDATE tv_jobs SET status='submitting'")) job.status = 'submitting';
         if (sql.includes("UPDATE tv_video_orders SET status='submitting'")) {
@@ -1131,6 +1144,11 @@ describe('OPEND-8361 generation recovery', () => {
         }
         if (sql.includes('UPDATE tv_video_orders SET status=$2, task_id=$3')) {
           Object.assign(order, { status: args[1], task_id: args[2] });
+        }
+        if (sql.includes("UPDATE tv_video_orders SET status='failed' WHERE idempotency_key=$1 AND status='succeeded'")) {
+          assert.equal(order.status, 'succeeded');
+          assert.equal(args[0], order.idempotency_key);
+          order.status = 'failed';
         }
         if (sql.includes('UPDATE tv_video_orders o SET task_id=$2')) {
           Object.assign(order, { task_id: args[1], status: args[2] });
@@ -1147,7 +1165,6 @@ describe('OPEND-8361 generation recovery', () => {
           return { rows: [{ project_id: 'p', canvas_id: 'c', node_id: 'node' }] };
         }
         if (sql.includes("'outputText'")) {
-          if (!canvas.exists) return { rows: [], rowCount: 0 };
           outputs.push(String(args[4]));
         }
         return { rows: [], rowCount: 1 };
@@ -1160,7 +1177,7 @@ describe('OPEND-8361 generation recovery', () => {
       client: { publish: async () => 1 },
       queue: { remove: async () => 1 },
     } as unknown as Transport;
-    const services = { bus, media: {} } as Services;
+    const services = { bus, media: { saveBytes: async () => ({ sha: 'a'.repeat(64), size: 3 }) } } as unknown as Services;
     const calls: string[] = [];
     const requests: Array<[string | undefined, string | null]> = [];
     const api = (reply: () => Response) => ({
@@ -1524,6 +1541,61 @@ describe('OPEND-8361 generation recovery', () => {
       assert.ok(f.job.errorMessage);
       assert.doesNotMatch(f.job.errorMessage, /private/);
     }
+  });
+
+  it('keeps the paid image in assets and fails the job when the canvas update affects zero rows', async () => {
+    const f = fixture('image');
+    f.canvas.exists = false;
+    await f.send(() => Response.json({ assets: [{ b64_json: 'YWJj' }] }));
+    assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64), 'image', 'image/png']]);
+    assert.equal(f.order.status, 'failed');
+    assert.equal(f.job.status, 'failed');
+    assert.equal(f.job.errorCode, 'GENERATION_PERSIST_FAILED');
+    assert.equal(f.calls.length, 1);
+  });
+
+  it('commits a paid async image and terminates the order without publishing a missing canvas update', async t => {
+    const f = fixture('image');
+    f.canvas.exists = false;
+    f.job.status = f.order.status = 'running';
+    f.order.task_id = 'img-paid';
+    const publish = t.mock.method(f.bus.client, 'publish');
+    const release = t.mock.method(f.bus, 'release');
+    await f.inspect(() => Response.json({
+      task_id: 'img-paid', status: 'succeeded', assets: [{ b64_json: 'YWJj', content_type: 'image/png' }],
+    }));
+    assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64), 'image', 'image/png']]);
+    assert.deepEqual(f.takes, []);
+    assert.equal(f.order.task_id, 'img-paid');
+    assert.equal(f.order.status, 'failed');
+    assert.equal(f.job.status, 'failed');
+    assert.equal(f.job.errorCode, 'GENERATION_PERSIST_FAILED');
+    assert.match(String(f.job.errorMessage), /project assets/);
+    assert.equal(release.mock.callCount(), 1);
+    const events = publish.mock.calls.map(call => JSON.parse(String(call.arguments[1])));
+    assert.partialDeepStrictEqual(events, [
+      { type: 'job:progress', payload: { job: { status: 'failed', errorCode: 'GENERATION_PERSIST_FAILED' } } },
+      { type: 'run:completed', payload: { status: 'failed' } },
+    ]);
+    assert.ok(!events.some(event => event.type === 'canvas:updated'));
+    await f.inspect(() => assert.fail('a terminal order must not be polled or submitted again'));
+    assert.equal(f.calls.length, 1);
+    assert.match(f.calls[0], /img-paid/);
+    assert.equal(f.assets.length, 1);
+  });
+
+  it('does not claim project asset recovery when the missing node has no stored output', async () => {
+    const f = fixture('image');
+    f.canvas.exists = false;
+    f.job.status = f.order.status = 'running';
+    f.order.task_id = 'img-incomplete';
+    await assert.rejects(f.inspect(() => Response.json({
+      task_id: 'img-incomplete', status: 'succeeded',
+    })), /Media completion target no longer exists/);
+    assert.deepEqual(f.assets, []);
+    assert.equal(f.order.status, 'running');
+    assert.equal(f.job.status, 'running');
+    assert.doesNotMatch(String(f.job.errorMessage), /project assets/);
   });
 
   it('records a persistence failure if the text node vanished before completion', async () => {
@@ -2119,7 +2191,7 @@ describe('OPEND-8361 generation recovery', () => {
       await f.inspect(() => Response.json({ task_id: 'vwt_paid', status: 'succeeded' }));
       assert.deepEqual(deleted, ['DELETE https://amr.test/api/v1/media/videos/tasks/vwt_paid']);
       assert.deepEqual(saved, ['vwt_paid']);
-      assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64)]]);
+      assert.deepEqual(f.assets, [['ws', 'p', 'job', 'a'.repeat(64), 'video', 'video/mp4']]);
       assert.partialDeepStrictEqual(f.takes, [{ id: 'job', outputAssets: [{ id: 'job', kind: 'video' }] }]);
       assert.equal(f.job.status, 'succeeded');
       assert.equal(f.order.status, 'succeeded');
@@ -3304,6 +3376,7 @@ it('paces 20 concurrent happywan video jobs per workspace on video_concurrency_l
           j.errorMessage = (params[4] as string | null) ?? null;
           return { rows: [], rowCount: 1 };
         }
+        if (sql.includes('INSERT INTO tv_project_assets') || sql.includes('UPDATE tv_canvases')) return { rows: [], rowCount: 1 };
         if (sql.includes('SELECT r.project_id, r.canvas_id, j.node_id')) {
           const o = orderState.get(String(params[1]))!;
           return { rows: [{ project_id: 'p1', canvas_id: 'c1', node_id: o.nodeId }], rowCount: 1 };

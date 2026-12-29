@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { rpc } from '../mcp.ts';
+import { GameError } from '../shared/game-error.ts';
+import { sanitizeTracertProperties } from '../tracking/node.ts';
 import { Phase1Service } from '../phase1.ts';
 import { pluginRoot } from '../hyperframes.ts';
 import { WorkspaceStore } from '../workspace.ts';
@@ -14,6 +16,7 @@ import {
   resolveCanonicalMcpToolName,
   resolveKernelToolStudioId,
   toolFailureDimensions,
+  toolFinishedFields,
   toolInputFields,
 } from '../tracking/tool-fields.ts';
 import {
@@ -437,6 +440,64 @@ test('rpc() emits Plan A canonical mcp_tool_started/finished + game_id/status + 
     assert.equal(validProperties(omEvents, ev.event, ev.properties), true, `Invalid event properties for ${ev.event}`);
   }
 }));
+
+test('Playtest MCP errors keep their wire contract and distinguish acceptance, stale results and browser faults', () => withTrackedStore(async ({ store, events, flush }) => {
+  const projectId = randomUUID();
+  const cases = [
+    ['GAME_SELF_TEST_FAILED', 422, 'partial'],
+    ['VERSION_CONFLICT', 409, 'cancelled'],
+    ['GAME_SAVE_CONFLICT', 409, 'cancelled'],
+    ['GAME_BROWSER_BUSY', 409, 'failure'],
+    ['GAME_BROWSER_UNAVAILABLE', 503, 'failure'],
+    ['GAME_BROWSER_LAUNCH_FAILED', 500, 'failure'],
+    ['GAME_BROWSER_EXECUTION_FAILED', 500, 'failure'],
+  ] as const;
+  for (const kernelMode of ['legacy', 'v2'] as const) {
+    const params = kernelMode === 'legacy'
+      ? { name: 'openmotion_game_playtest', arguments: { id: projectId, requireSelfTests: true } }
+      : { name: 'opendesign_verify', arguments: { studio: 'game', projectId, verifier: 'playtest' } };
+    for (const [code, status, outcome] of cases) {
+      const message = 'PRIVATE game diagnostics';
+      const error = new GameError(message, status, code, false);
+      const reply: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }, store, undefined, undefined, undefined, {
+        kernelMode, callPhase1: async () => { throw error; },
+      });
+      assert.equal(reply.result.isError, true);
+      assert.deepEqual(reply.result.structuredContent.error, { code, message, applied: false });
+      await flush();
+      const [finished, ...extra] = events.splice(0).filter(e => e.event === 'mcp_tool_finished');
+      assert.ok(finished);
+      assert.equal(extra.length, 0);
+      assert.ok(validProperties(omEvents, finished.event, finished.properties));
+      const fields = sanitizeTracertProperties(finished.properties);
+      assert.equal(fields.tool_name, 'motion_game_playtest');
+      assert.equal(fields.accepted, true);
+      assert.equal(fields.game_id, projectId);
+      assert.equal(fields.outcome, outcome);
+      assert.equal(fields.error_code, code);
+      assert.doesNotMatch(JSON.stringify(fields), /PRIVATE/);
+    }
+  }
+}));
+
+test('Worker errors use bounded game codes without changing unrelated tools or successful results', () => {
+  const failure = (tool: string, code: string) => toolFinishedFields(tool, tool, {}, undefined, {
+    isError: true, error: new GameError('private', 409, code, false),
+  });
+  for (const tool of ['motion_game_playtest', 'motion_game_validate', 'motion_game_set_status', 'motion_game_publish']) {
+    assert.deepEqual(failure(tool, 'GAME_SELF_TEST_FAILED'), { outcome: 'partial', error_code: 'GAME_SELF_TEST_FAILED' });
+  }
+  assert.deepEqual(failure('motion_game_playtest', 'VERSION_CONFLICT'), { outcome: 'cancelled', error_code: 'VERSION_CONFLICT' });
+  assert.deepEqual(failure('motion_edit_project', 'VERSION_CONFLICT'), { outcome: 'failure', error_code: 'VERSION_CONFLICT' });
+  assert.deepEqual(failure('motion_game_playtest', 'GAME_BROWSER_EXECUTION_FAILED'), { outcome: 'failure', error_code: 'GAME_BROWSER_EXECUTION_FAILED' });
+  assert.deepEqual(failure('motion_game_playtest', 'PRIVATE_CODE'), { outcome: 'failure', error_code: 'TOOL_FAILED' });
+  const legacy = { tool_name: 'motion_game_playtest', call_id: randomUUID(), accepted: true, duration_ms: 1, outcome: 'failure', error_code: 'TOOL_FAILED' };
+  assert.ok(validProperties(omEvents, 'mcp_tool_finished', legacy));
+  assert.ok(!validProperties(omEvents, 'mcp_tool_finished', { ...legacy, error_code: 'PRIVATE_CODE' }));
+  assert.deepEqual(toolFinishedFields('openmotion_game_playtest', 'motion_game_playtest', {}, {
+    error: { code: 'GAME_SELF_TEST_FAILED' }, replayed: true,
+  }), { outcome: 'success', replayed: true });
+});
 
 test('rpc() records failure outcome when authorizeToolCall throws JSON-RPC error in Kernel v2', () => withTrackedStore(async ({ store, events, flush }) => {
   const reply: any = await rpc(

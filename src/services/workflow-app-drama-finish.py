@@ -199,7 +199,9 @@ def _align_cues(raw, voice, anchors):
 def _captions(folder, cues, plan):
     font = re.sub(r'[^\w .-]', '', plan.get('font') or '')[:100].strip() or 'Noto Sans CJK SC'
     width, height = plan['width'], plan['height']
-    res_y = max(1920, round(1080 * height / width))
+    wide = plan.get('aspectRatio') == '16:9'
+    size, bottom = (60, 90) if wide else (76, 425)
+    res_y = 1080 if wide else max(1920, round(1080 * height / width))
     res_x = round(res_y * width / height)
     keywords = sorted(filter(None, plan.get('keywords', [])), key=len, reverse=True)
     accents = [re.escape(k) for k in keywords]
@@ -215,7 +217,7 @@ YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Voice,{font},76,&H00FFFFFF,&H00FFFFFF,&H000C0A0A,&H65070504,-1,0,0,0,100,100,1,0,1,5,3,2,64,64,425,1
+Style: Voice,{font},{size},&H00FFFFFF,&H00FFFFFF,&H000C0A0A,&H65070504,-1,0,0,0,100,100,1,0,1,5,3,2,64,64,{bottom},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""]
