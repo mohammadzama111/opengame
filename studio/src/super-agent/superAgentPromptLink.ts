@@ -1,4 +1,5 @@
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
+import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 
 /**
  * `/agent?prompt=…[&mode=game]` or `/agent?prompt_key=…[&mode=website]` opens a
@@ -15,17 +16,18 @@ const MAX_STORED_PROMPT_AGE_MS = 10 * 60 * 1000;
 const PROMPT_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const MODES = new Set<NonNullable<SuperAgentHandoffPayload['mode']>>(['game', 'website', 'motion', 'deck', 'image', 'media', 'audio']);
 
-function defaultSessionStorage(): Pick<Storage, 'getItem' | 'removeItem'> | null {
-  try {
-    return typeof window !== 'undefined' ? window.sessionStorage : null;
-  } catch {
-    return null;
-  }
-}
+type PromptDraftStorage = Pick<Storage, 'getItem' | 'removeItem'>;
+
+const boundarySessionStorage: PromptDraftStorage = {
+  getItem: (key: string) => readStorage('session', key),
+  removeItem: (key: string) => {
+    writeStorage('session', key, null);
+  },
+};
 
 function consumeStoredPrompt(
   promptKey: string | null,
-  storage: Pick<Storage, 'getItem' | 'removeItem'> | null,
+  storage: PromptDraftStorage | null,
   now: number,
 ): string | null {
   if (!promptKey || !PROMPT_KEY_RE.test(promptKey) || !storage) return null;
@@ -57,7 +59,7 @@ function consumeStoredPrompt(
 export function readSuperAgentPromptLink(
   search: string,
   options?: {
-    storage?: Pick<Storage, 'getItem' | 'removeItem'> | null;
+    storage?: PromptDraftStorage | null;
     now?: number;
   },
 ): SuperAgentHandoffPayload | null {
@@ -67,7 +69,7 @@ export function readSuperAgentPromptLink(
     ? inlinePrompt.slice(0, MAX_PROMPT)
     : consumeStoredPrompt(
         params.get('prompt_key'),
-        options && 'storage' in options ? options.storage ?? null : defaultSessionStorage(),
+        options && 'storage' in options ? options.storage ?? null : boundarySessionStorage,
         options?.now ?? Date.now(),
       );
   if (!prompt) return null;
