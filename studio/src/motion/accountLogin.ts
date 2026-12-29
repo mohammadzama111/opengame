@@ -10,7 +10,7 @@ import { isOdSilentSignInOptedOut } from './odSilentSignIn';
 import { isBrowserTrackingSuppressed } from './tracking';
 import { appendV2AuthHandoffParams } from './trackingV2';
 import { hostedPopupApi } from '../utils/hostedPopup';
-import { hasEntitlementModalListeners, openEntitlementModal } from './entitlementModalBus';
+import { hasEntitlementModalListeners, openEntitlementModal, requiresInvitationRedirect } from './entitlementModalBus';
 import { guestLoginFragment } from './guestAction';
 import { publicUrl } from '../utils/publicBase';
 import { mergedHostReturnTo } from '../utils/draftCarry';
@@ -88,7 +88,7 @@ export async function startAccountLogin(
   if (attribution.hookId !== 'studio_generate') clearGuestStudioAutoSubmit();
   const returnTo = currentReturnToPath();
   const cloud = await resolvePendingCloudDisklessMode();
-  const opensModal = Boolean(cloud && !isDesktopApp() && hostedPopupApi && hasEntitlementModalListeners());
+  const opensModal = Boolean(cloud && !isDesktopApp() && hostedPopupApi && hasEntitlementModalListeners() && !requiresInvitationRedirect());
   onStart?.(opensModal);
   if (!cloud) {
     return gatewayRequest<AccountSummary>('settings/account/login', 'POST', attribution);

@@ -4,7 +4,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { captureV2AttributionFromLocation, resetTrackingV2ForTests, setTrackingV2Enabled } from './trackingV2';
 import { collectOneTapAttribution, persistOneTapLandingAttribution } from './googleOneTap';
-import { buildLoginUrl } from './accountLogin';
+import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { subscribeEntitlementModal } from './entitlementModalBus';
+import { buildLoginUrl, startAccountLogin } from './accountLogin';
 import { beginStudioLogin } from './hostedPopupLogin';
 import { directEmail } from '../api/directEmail';
 import { signInAttribution, hostedPopupClient } from '../api/hostedPopup';
@@ -18,7 +20,9 @@ afterEach(() => {
   safeSessionStorage()?.clear();
   safeLocalStorage()?.clear();
   resetTrackingV2ForTests();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  setCachedCloudDisklessMode(null);
   for (const cookie of document.cookie.split(';')) {
     const key = cookie.split('=')[0].trim();
     document.cookie = key + '=; Max-Age=0; Path=/';
@@ -26,11 +30,64 @@ afterEach(() => {
   }
 });
 
-const referralUrl = 'https://accounts.example.test/api/v1/public/referral-visits';
-const campaign = { ref: 'invite_b', utm_source: 'stream', utm_medium: 'creator', utm_campaign: 'launch', utm_content: 'clip', utm_term: 'test' };
+const utm = { utm_source: 'stream', utm_medium: 'creator', utm_campaign: 'launch', utm_content: 'clip', utm_term: 'test' };
+const campaign = { ref: 'invite_b', shareId: 'post.1', channel: 'social', ...utm };
 
-it.each(['/agent', '/studio/agent'])('keeps one campaign on hosted email and social requests after cleanup at %s', async path => {
-  history.replaceState(null, '', path + '?' + new URLSearchParams(campaign));
+async function clickSignIn() {
+  setCachedCloudDisklessMode(true);
+  const modal = vi.fn();
+  const unsubscribe = subscribeEntitlementModal(modal);
+  const assign = vi.spyOn(location, 'assign').mockImplementation(() => {});
+  const onStart = vi.fn();
+  try {
+    await startAccountLogin({ hookId: 'studio_generate', entryId: 'trigger' }, onStart);
+    return { assign, modal, onStart };
+  } finally {
+    unsubscribe();
+  }
+}
+
+it.each([false, true])('redirects invited guests without contacting AMR from Studio (URL cleaned=%s)', async cleaned => {
+  history.replaceState(null, '', '/agent?' + new URLSearchParams(campaign));
+  if (cleaned) {
+    captureV2AttributionFromLocation();
+    history.replaceState(null, '', '/agent');
+  }
+  const fetcher = vi.fn<typeof fetch>();
+  vi.stubGlobal('fetch', fetcher);
+  const { assign, modal, onStart } = await clickSignIn();
+  expect(onStart).toHaveBeenCalledExactlyOnceWith(false);
+  expect(modal).not.toHaveBeenCalled();
+  expect(assign).toHaveBeenCalledOnce();
+  const login = new URL(String(assign.mock.calls[0][0]), location.origin);
+  expect(login.pathname).toBe('/auth/login');
+  expect(login.searchParams.has('popup')).toBe(false);
+  expect(Object.fromEntries(login.searchParams)).toMatchObject({ ...campaign, entry_id: 'trigger' });
+  expect(login.searchParams.get('returnTo')).toBe(location.pathname + location.search);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it.each(['', 'utm_source=organic', 'ref=bad%2Fvalue', 'ref=a&ref=b', 'shareId=post&channel=qr'])(
+  'keeps hosted sign-in without a valid invitation (%s)', async query => {
+    history.replaceState(null, '', '/agent?' + query);
+    const { assign, modal, onStart } = await clickSignIn();
+    expect(onStart).toHaveBeenCalledExactlyOnceWith(true);
+    expect(modal).toHaveBeenCalledOnce();
+    expect(assign).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['expired', 'replaced'])('keeps hosted sign-in when the invitation is %s', async reason => {
+  captureV2AttributionFromLocation('?ref=previous', '');
+  if (reason === 'expired') safeSessionStorage()?.setItem('od_v2_visit_ts', '1');
+  else history.replaceState(null, '', '/agent?utm_source=organic');
+  const { assign, modal } = await clickSignIn();
+  expect(modal).toHaveBeenCalledOnce();
+  expect(assign).not.toHaveBeenCalled();
+});
+
+it.each(['/agent', '/studio/agent'])('keeps UTM fields on hosted email and social requests without an invitation at %s', async path => {
+  history.replaceState(null, '', path + '?' + new URLSearchParams(utm));
   captureV2AttributionFromLocation();
   history.replaceState(null, '', path);
   const attempt = beginStudioLogin({
@@ -38,33 +95,27 @@ it.each(['/agent', '/studio/agent'])('keeps one campaign on hosted email and soc
     complete: vi.fn(), cancel: vi.fn(), disconnect: vi.fn(), beforeRedirect: vi.fn(),
   });
   const queries: URLSearchParams[] = [];
-  let captures = 0;
   const fetcher: typeof fetch = async input => {
     const url = new URL(String(input));
-    if (url.href === referralUrl) {
-      captures++;
-      return Response.json({});
-    }
     queries.push(url.searchParams);
     return Response.json({ kind: 'password', url: 'https://github.com/' });
   };
   try {
     const login = new URL(buildLoginUrl(path, { hookId: 'studio_generate', entryId: 'trigger', popup: true }), location.origin);
-    await hostedPopupClient(new AbortController().signal, fetcher, attempt.signal).authorization('github', login, 'attempt');
+    await hostedPopupClient(new AbortController().signal, fetcher).authorization('github', login, 'attempt');
     const { transport } = directEmail(attempt, fetcher);
     const address = { email: 'fixture', turnstileToken: 'fixture' };
     await transport.start({ ...address, locale: 'en', resend: false });
     await transport.password({ ...address, password: 'fixture' });
-    expect(captures).toBe(1);
     expect(queries).toHaveLength(3);
     for (const query of queries) {
       expect(Object.fromEntries(query)).toEqual({
-        surface: 'cloud_web', ...campaign, entry_id: 'trigger', hook_id: 'onboarding_signin', attempt_id: expect.any(String),
+        surface: 'cloud_web', ...utm, entry_id: 'trigger', hook_id: 'onboarding_signin', attempt_id: expect.any(String),
       });
     }
     expect(queries[1].get('attempt_id')).toBe(queries[2].get('attempt_id'));
     expect(collectOneTapAttribution()).toMatchObject({
-      referralCode: campaign.ref, attribution: {
+      attribution: {
         utmSource: campaign.utm_source, utmMedium: campaign.utm_medium, utmCampaign: campaign.utm_campaign,
         utmContent: campaign.utm_content, utmTerm: campaign.utm_term,
       },
@@ -118,6 +169,14 @@ it.each(['doNotTrack', 'globalPrivacyControl', 'optOut'])('removes nested attrib
   history.replaceState(null, '', '/agent?mode=design&ref=inv&shareId=id&channel=qr&utm_source=creator_x&od_ref_share=old#compose');
   if (privacy === 'optOut') setTrackingV2Enabled(false);
   else vi.stubGlobal('navigator', { [privacy]: privacy === 'doNotTrack' ? '1' : true });
+  const { assign, modal, onStart } = await clickSignIn();
+  expect(onStart).toHaveBeenCalledExactlyOnceWith(true);
+  expect(assign).not.toHaveBeenCalled();
+  expect(modal).toHaveBeenCalledOnce();
+  for (const key of ['shareId', 'channel']) {
+    const login = new URL(buildLoginUrl('/agent?mode=design#compose?' + key + '=private'), location.origin);
+    expect(login.searchParams.get('returnTo')).toBe('/agent?mode=design');
+  }
   const callback = new URL(buildLoginUrl(undefined, { popup: true }), location.origin);
   const fetcher = vi.fn<typeof fetch>(async () => Response.json({ url: 'https://github.com/' }));
   await hostedPopupClient(new AbortController().signal, fetcher).authorization('github', callback, 'attempt');
@@ -127,72 +186,4 @@ it.each(['doNotTrack', 'globalPrivacyControl', 'optOut'])('removes nested attrib
   const sent = new URL(JSON.parse(String(init?.body)).callbackURL);
   expect(sent.searchParams.get('returnTo')).toBe('/agent?mode=design#compose');
   expect(sent.searchParams.get('tracking')).toBe('off');
-});
-
-it.each(['social', 'email'])('captures once before hosted %s registration and tolerates a failed capture', async provider => {
-  history.replaceState(null, '', '/agent?ref=invite_b&channel=social&shareId=post.1&utm_source=creator_demo');
-  const attempt = beginStudioLogin({
-    returnTo: '/agent', hookId: 'studio_generate', complete: vi.fn(), cancel: vi.fn(), disconnect: vi.fn(), beforeRedirect: vi.fn(),
-  });
-  const urls: string[] = [];
-  let captureInit: RequestInit | undefined;
-  const capture = Promise.withResolvers<Response>();
-  const fetcher: typeof fetch = async (input, init) => {
-    const url = new URL(String(input));
-    urls.push(url.href);
-    if (url.href === referralUrl) {
-      captureInit = init;
-      return capture.promise;
-    }
-    return Response.json({ kind: 'register', stage: url.pathname.endsWith('/verify') ? 'profile' : 'verify',
-      email: 'signup', needsName: false, flowId: 'flow', url: 'https://github.com/' });
-  };
-  try {
-    const { transport } = directEmail(attempt, fetcher);
-    const authorize = () => hostedPopupClient(attempt.signal, fetcher).authorization('github', new URL(buildLoginUrl(), location.origin), 'attempt');
-    const pending = provider === 'social' ? authorize() : transport.start({ email: 'signup', locale: 'en', resend: false, turnstileToken: 'fixture' });
-    expect(urls).toEqual([referralUrl]);
-    expect(captureInit).toMatchObject({ credentials: 'include', method: 'POST', referrerPolicy: 'no-referrer' });
-    expect(JSON.parse(String(captureInit?.body))).toEqual({ ref: 'invite_b', shareId: 'post.1', channel: 'social' });
-    if (provider === 'social') capture.reject(new TypeError('offline'));
-    else capture.resolve(Response.json({ status: 'active' }));
-    await pending;
-    if (provider === 'social') await authorize();
-    else {
-      await transport.verify({ otp: 'fixture' });
-      await transport.complete({ password: 'fixture', name: 'fixture' });
-    }
-    expect(urls.filter(url => url === referralUrl)).toHaveLength(1);
-    const last = new URL(urls.at(-1)!);
-    expect(last.pathname.endsWith(provider === 'social' ? '/sign-in/social' : '/email-flow/complete')).toBe(true);
-    expect(Object.fromEntries(last.searchParams)).toMatchObject({ ref: 'invite_b', shareId: 'post.1', channel: 'social' });
-  } finally {
-    attempt.abort();
-  }
-});
-
-it('bounds a stalled capture and registers a changed invitation without stale metadata', async () => {
-  vi.useFakeTimers();
-  const controller = new AbortController();
-  const bodies: unknown[] = [];
-  const fetcher: typeof fetch = async (input, init) => {
-    if (String(input) !== referralUrl) return Response.json({ url: 'https://github.com/' });
-    bodies.push(JSON.parse(String(init?.body)));
-    if (bodies.length === 1) return new Promise<Response>(() => {});
-    return Response.json({});
-  };
-  const client = hostedPopupClient(controller.signal, fetcher);
-  const authorize = () => client.authorization('github', new URL(buildLoginUrl(), location.origin), 'attempt');
-  try {
-    history.replaceState(null, '', '/agent?ref=one&shareId=post&channel=copy');
-    const pending = authorize();
-    await vi.advanceTimersByTimeAsync(2500);
-    await expect(pending).resolves.toBe('https://github.com/');
-    history.replaceState(null, '', '/agent?ref=two');
-    await authorize();
-    expect(bodies).toEqual([{ ref: 'one', shareId: 'post', channel: 'copy' }, { ref: 'two' }]);
-  } finally {
-    controller.abort();
-    vi.useRealTimers();
-  }
 });

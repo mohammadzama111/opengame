@@ -1372,7 +1372,7 @@ export function ConversationStream({
         page_name: 'creative_studio', area: studioId ? 'game_composer' : 'asset_create',
         element: 'sign_in', hook_id: hookId, entry_id: entryId, ...(studioId ? { studio_id: studioId } : {}),
       });
-      trackComposerSignInClick(routeCtx, signInCtx, opensModal);
+      if (!opensModal) trackComposerSignInClick(routeCtx, signInCtx, false);
     }
     const shouldAutoSend = !pickerEntryId && !resolvedInstantHandoff && hasDraft;
     const { draft, hasSavedDraft, serializedDraft } = resolvedInstantHandoff
@@ -1426,7 +1426,7 @@ export function ConversationStream({
           clearPendingAutoSend(entryId);
           clearMatchingGuestSendDraft(serializedDraft);
         },
-      });
+      }, opensModal && !pickerEntryId && !instantTrackingAlreadyReported ? { onSignInStart: modal => trackComposerSignInClick(routeCtx, signInCtx, modal) } : undefined);
       return;
     }
     setStartingSignIn(true);

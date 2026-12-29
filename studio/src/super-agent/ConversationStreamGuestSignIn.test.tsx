@@ -417,7 +417,12 @@ it('shows cloud models to a cloud guest while still triggering sign-in on send b
   expect(onSend).not.toHaveBeenCalled();
 });
 
-it.each([false, true])('classifies a single send click with the real host (embedded=%s)', async embedded => {
+it.each(['direct', 'embedded', 'invited'] as const)('classifies a single send click with the real host (%s)', async mode => {
+  const embedded = mode === 'embedded';
+  const hosted = await import('../utils/hostedPopup');
+  const api = vi.spyOn(hosted, 'hostedPopupApi', 'get').mockReturnValue(mode === 'invited' ? 'https://accounts.example.test' : null);
+  const original = location.href;
+  if (mode === 'invited') history.replaceState(null, '', '/agent?ref=guest_invite');
   const events = captureGuestComposerEvents();
   const assign = vi.spyOn(location, 'assign').mockImplementation(() => {});
   const host = createRoot(document.createElement('div'));
@@ -435,11 +440,20 @@ it.each([false, true])('classifies a single send click with the real host (embed
     const gate = packets.find(p => p.event_name === 'element_viewed' && p.properties.area === 'entitlement_gate');
     expect(gate?.properties.entry_id).toBeTruthy();
     expect(assign).toHaveBeenCalledTimes(embedded ? 0 : 1);
+    if (mode === 'invited') {
+      const login = new URL(String(assign.mock.calls[0][0]), location.origin);
+      expect(login.pathname).toBe('/auth/login');
+      expect(login.searchParams.get('ref')).toBe('guest_invite');
+      expect(login.searchParams.get('entry_id')).toBe(gate!.properties.entry_id);
+      expect(login.searchParams.has('popup')).toBe(false);
+    }
     expect(packets.filter(p => p.event_name === 'element_clicked')).toMatchObject([{
       properties: { area: 'composer', element: embedded ? 'open_sign_in_modal' : 'sign_in', entry_id: gate!.properties.entry_id },
     }]);
   } finally {
     act(() => host.unmount());
+    history.replaceState(null, '', original);
+    api.mockRestore();
     meta.remove();
     assign.mockRestore();
   }

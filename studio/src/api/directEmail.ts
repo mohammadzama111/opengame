@@ -1,4 +1,3 @@
-import { hostedPopupClient } from './hostedPopup';
 import { runWithRequestTimeout } from '../motion/requestTimeout';
 import type { EmbeddedAuthTransport } from '../motion/EmbeddedAuthForm';
 import { hostedPopupApi } from '../utils/hostedPopup';
@@ -71,7 +70,6 @@ function rememberSend(address: string) {
 
 export function directEmail(attempt: Attempt, fetcher: typeof fetch = fetch) {
   const { signal, current, fallback } = attempt;
-  const client = hostedPopupClient(signal, fetcher);
   let email = '';
   let flowId: string | undefined;
   let attemptId: string | undefined;
@@ -86,10 +84,6 @@ export function directEmail(attempt: Attempt, fetcher: typeof fetch = fetch) {
     quota.reserve();
     const terminal = path === 'sign-in/email' || path === 'email-flow/complete';
     const query = attempt.emailAttribution(attemptId);
-    if (query.has('ref')) {
-      await client.captureInvitation(query);
-      if (signal.aborted || !current()) throw unavailable;
-    }
     // Only continue a successful intermediate step. A retry after a server failure
     // must not reuse the previous result event ID.
     attemptId = undefined;

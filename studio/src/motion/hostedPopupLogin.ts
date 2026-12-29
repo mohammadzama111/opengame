@@ -135,7 +135,7 @@ export function beginStudioLogin(options: Options) {
     waitingForProvider = true;
     activePopup = new AbortController();
     const popupSignal = activePopup.signal;
-    const providerClient = hostedPopupClient(popupSignal, fetch, signal);
+    const providerClient = hostedPopupClient(popupSignal);
     const id = 'studio_' + createAuthPopupAttemptId();
     const owns = () => current() && !popupSignal.aborted;
     const callback = new URL(buildLoginUrl(options.returnTo, {

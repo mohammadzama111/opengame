@@ -672,17 +672,27 @@ export function appendV2AuthHandoffParams(
   appendLoginCampaign(params, campaign);
 }
 
+function readLoginVisit() {
+  const current = typeof window !== 'undefined' ? readLoginCampaign(new URLSearchParams(window.location.search)) : undefined;
+  return { current, campaign: current ?? readVisitScopedUtm()?.landing };
+}
+
+// Choosing a sign-in surface must not capture a marketing touch or reuse a historical invitation.
+export function hasV2LoginInvitation(): boolean {
+  if (isV2AttributionSuppressed() || runtimeConfigState?.enabled === false) return false;
+  return Boolean(readLoginVisit().campaign?.referral_code);
+}
+
 export function readV2LoginAttribution() {
   const lastTouch = readV2LastTouch();
   const firstTouch = readV2FirstTouch();
   const refShare = lastTouch?.ref_share_id ?? firstTouch?.ref_share_id;
   const refWork = lastTouch?.ref_work_id ?? firstTouch?.ref_work_id;
-  const current = typeof window !== 'undefined' ? readLoginCampaign(new URLSearchParams(window.location.search)) : undefined;
+  const { current, campaign } = readLoginVisit();
   // A click can precede page-view capture. Replace the whole visit before URL cleanup.
   if (current) captureVisitCampaign(current);
   const firstCampaign = captureAgentAttribution(firstTouch, attributionCookies, runtimeConfigState, current);
-  const campaign = current ?? readVisitScopedUtm()?.landing ?? firstCampaign;
-  return { refShare, refWork, campaign };
+  return { refShare, refWork, campaign: campaign ?? firstCampaign };
 }
 
 export function appendV2CheckoutParams(

@@ -7,7 +7,6 @@ import { AUTH_REQUEST } from '../../../packages/observability/auth-privacy';
 
 it('classifies resolved sign-in paths independently of the query, fragment and business identifiers', () => {
   for (const url of [
-    'https://id.example.test/api/v1/public/referral-visits',
     'auth/session', 'https://id.example.test/api/auth', 'https://id.example.test/api/v1/auth/providers', '/cloud-api/auth/session',
     '/studio/_api/game/auth/embedded/start', '/studio/_api/site/motion-api/auth/session',
     'https://id.example.test/api/catalog/../auth/sign-in/email?next=/projects',

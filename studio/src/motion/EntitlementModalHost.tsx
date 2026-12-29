@@ -222,6 +222,7 @@ export function EntitlementModalHost() {
       hookId: request.hookId,
       entryId: request.entryId,
       signInClickTracked: isRetry ? false : request.signInClickTracked,
+      invitationRedirect: request.invitationRedirect,
       attribution: request.attribution,
       returnTo: request.returnTo,
       preferPopup: request.preferPopup,
@@ -339,7 +340,7 @@ export function EntitlementModalHost() {
         return;
       }
 
-      if (usesEmbeddedGuestSignIn()) {
+      if (!resolvedRequest.invitationRedirect && usesEmbeddedGuestSignIn()) {
         const embeddedState: ActiveEmbeddedRequest = { kind: 'embedded', id, request: resolvedRequest };
         activeRef.current = embeddedState;
         setEntitlementModalOpenSignal(true);
