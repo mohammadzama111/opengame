@@ -24,7 +24,7 @@ export function OdiGuestLoginModal({ action, confirm, dismiss }: Props) {
 
   return (
     <Modal
-      className="om-studio-modal om-pa-login"
+      className="om-pa-login"
       open
       onOpenChange={open => { if (!open) dismiss(); }}
       title={<span className="om-pa-login-title" tabIndex={-1} ref={focusTitle}>{title}</span>}
