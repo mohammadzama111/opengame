@@ -425,7 +425,7 @@ const ExploreSkillsShelf = memo(function ExploreSkillsShelf({ home, onSkill, vie
         setSkillFilter(next);
       }}
       extraAction={<SkillSubmissionLink explore />}>
-      <ExploreGridPreview sectionLabel="Skills" onViewAll={trigger => {
+      <ExploreGridPreview className="om-explore-skills-preview" sectionLabel="Skills" onViewAll={trigger => {
         trackV2ElementClicked(
           {
             page: 'explore',
