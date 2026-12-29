@@ -18,6 +18,7 @@ import {
   resetAccountSummaryCacheForTest,
   syncHostedAccountAfterSignIn,
 } from './AccountSettings';
+import { closeMonetizationGate, getMonetizationGateSnapshot } from './monetization/monetizationGateBus';
 import { PersonalAgentPanel } from './PersonalAgentPanel';
 import { clearPrivateSwrCache, dispatchPrivateAccountChanged, setPrivateSwrIdentity } from './swrCache';
 
@@ -160,6 +161,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   act(() => root.unmount());
+  closeMonetizationGate();
   container.remove();
   document.head
     .querySelectorAll('meta[name="openmotion-runtime"], meta[name="openmotion-auth"]')
@@ -760,6 +762,95 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     expect(container.querySelector('.om-pa-persona-prose')?.textContent).toBe('Custom director persona in English.');
   });
 
+  it('fills the displayed example with plain Tab only and sends the draft with Enter', async () => {
+    const snapshot = makeSnapshot();
+    snapshot.messages = [];
+    const turns: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes(apiUrl('personal-agent/turns'))) {
+        turns.push(JSON.parse(String(init?.body)).text);
+        return jsonResponse({ state: snapshot });
+      }
+      return jsonResponse(snapshot);
+    }));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    const editor = container.querySelector<HTMLTextAreaElement>('.om-pa-composer textarea')!;
+    const press = async (key: string, options: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options });
+      await act(async () => { editor.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    expect(editor.placeholder).toContain('Tab 填入');
+    const example = editor.placeholder.slice('例如：'.length, -'（Tab 填入）'.length);
+    await press('Enter');
+    expect(await press('Tab', { shiftKey: true })).toBe(false);
+    expect(await press('Tab', { isComposing: true })).toBe(false);
+    expect(editor.value).toBe('');
+    expect(await press('Tab')).toBe(true);
+    expect(editor.value).toBe(example);
+    expect(await press('Tab')).toBe(false);
+    expect(turns).toEqual([]);
+    await press('Enter');
+    expect(turns).toEqual([example]);
+  });
+
+  it.each([
+    [402, 'BILLING_INSUFFICIENT_CREDITS', 'insufficient_balance'],
+    [422, 'BILLING_DAILY_LIMIT_EXCEEDED', 'quota_exceeded'],
+    [503, 'BILLING_UPSTREAM_ERROR', null],
+  ] as const)('restores the draft and handles a %i billing response', async (status, errorCode, reason) => {
+    const snapshot = makeSnapshot();
+    let retried = false;
+    if (status === 402) snapshot.messages = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes(apiUrl('personal-agent/turns'))) {
+        if (retried) return jsonResponse({ state: snapshot });
+        return jsonResponse({
+          code: status === 503 ? 'SERVICE_UNAVAILABLE' : 'QUOTA_EXCEEDED',
+          error: 'Billing preflight rejected',
+          details: { billingGate: 'amr_preflight', errorCode },
+        }, status);
+      }
+      return jsonResponse(snapshot);
+    }));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    const editor = container.querySelector<HTMLTextAreaElement>('.om-pa-composer textarea')!;
+    await act(async () => { setNativeValue(editor, 'Make a poster'); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('.om-pa-send-circle')!.click(); });
+    await flushMicrotasks();
+    expect(editor.value).toBe('Make a poster');
+    expect(getMonetizationGateSnapshot()).toBeNull();
+    const log = container.querySelector('[role="log"]')!;
+    const topUp = log.querySelector<HTMLAnchorElement>('a.om-pa-link-chip');
+    if (reason === 'insufficient_balance') {
+      expect(log.textContent).toContain('积分不足，这条消息还没发出去。');
+      expect(log.textContent).toContain('已为你保留草稿，充值后可以重新发送。');
+      expect(topUp?.dataset.tone).toBe('primary');
+      expect(topUp?.textContent).toContain('去充值');
+      expect(topUp?.href).toMatch(/billing=recharge|\/r[?]/);
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+      retried = true;
+      await act(async () => { container.querySelector<HTMLButtonElement>('.om-pa-send-circle')!.click(); });
+      await flushMicrotasks();
+      expect(editor.value).toBe('');
+      expect(log.textContent).not.toContain('积分不足');
+      expect(log.querySelector('a.om-pa-link-chip')).toBeNull();
+    } else if (reason === 'quota_exceeded') {
+      expect(log.textContent).toContain('今日额度已用完');
+      expect(topUp).toBeNull();
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+    } else {
+      expect(topUp).toBeNull();
+      expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    }
+  });
+
   it('shows error toast for upstream service 401 on turn send without flipping to authRequired', async () => {
     const snapshot = makeSnapshot();
     vi.stubGlobal(
@@ -1136,7 +1227,7 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     await act(async () => { root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>); });
     const composer = () => container.querySelector<HTMLTextAreaElement>('.om-pa-composer textarea');
     expect(composer()?.disabled).toBe(true);
-    expect(composer()?.placeholder).not.toMatch(/按回车填入|Enter to fill/);
+    expect(composer()?.placeholder).not.toMatch(/Tab 填入|Tab to fill/);
     expect(container.querySelector('.om-pa-error-bar')).not.toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); dispatchPrivateAccountChanged(false); await vi.advanceTimersByTimeAsync(10_000); });
     expect(odiCalls()).toHaveLength(0);
@@ -1182,7 +1273,7 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     const composer = container.querySelector<HTMLTextAreaElement>('.om-pa-composer textarea');
     expect(calls.filter((u) => u.includes(apiUrl('personal-agent')))).toHaveLength(0);
     expect(composer?.disabled).toBe(true);
-    expect(composer?.placeholder).not.toMatch(/按回车填入|Enter to fill/);
+    expect(composer?.placeholder).not.toMatch(/Tab 填入|Tab to fill/);
 
     await act(async () => { setCloudAuthHint('guest'); });
     await flushMicrotasks();

@@ -114,7 +114,7 @@ export function PersonalAgentDock({
 
   const activeExamplePrompt = t(ROTATING_PROMPT_PLACEHOLDERS[promptIndex] ?? ROTATING_PROMPT_PLACEHOLDERS[0]);
   const composerPlaceholder = isEmpty
-    ? t('Try: {prompt} (Enter to fill)', { prompt: activeExamplePrompt })
+    ? t('Try: {prompt} (Tab to fill)', { prompt: activeExamplePrompt })
     : t('Tell me what to create in plain language, or type / for commands…');
 
   return (
@@ -332,13 +332,17 @@ export function PersonalAgentDock({
                 onClearReply();
                 return;
               }
+              if (
+                e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
+                && isEmpty && !composerLocked && composerText.length === 0
+              ) {
+                e.preventDefault();
+                onComposerChange(activeExamplePrompt, activeExamplePrompt.length);
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                if (isEmpty && !composerText.trim()) {
-                  onComposerChange(activeExamplePrompt, activeExamplePrompt.length);
-                  return;
-                }
-                onSend();
+                if (composerText.trim()) onSend();
               }
             }}
           />
