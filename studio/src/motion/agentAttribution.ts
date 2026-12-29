@@ -1,6 +1,23 @@
 import { LANDING_UTM_KEYS } from '../../../tracking/landing-attribution.ts';
 import { sanitizeV2EntityId, sanitizeV2ShortText } from '../../../tracking/v2/contract.ts';
-import type { V2FirstTouch } from './trackingV2';
+import type { V2ReferrerKind } from '../../../tracking/v2/enums.ts';
+import {
+  readTrackingRuntimeConfigFromDocument,
+  type BrowserTrackingRuntimeConfig,
+} from '../../../shared/tracking-runtime-config.ts';
+
+export interface V2FirstTouch {
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+  utm_content?: string;
+  utm_term?: string;
+  ref_share_id?: string;
+  ref_work_id?: string;
+  referral_code?: string;
+  referrer_kind?: V2ReferrerKind;
+  at?: string;
+}
 
 const FIRST = 'od_first_attribution';
 const PROMOTION = 'od_registration_utm';
@@ -85,8 +102,18 @@ interface Cookies {
 
 /** AMR has independent first-visit, first-promotion and first-creator records. Never combine their fields. */
 export function captureAgentAttribution(
-  params: URLSearchParams, first: V2FirstTouch | undefined, now: Date, cookies: Cookies,
-): V2FirstTouch {
+  first: V2FirstTouch | undefined,
+  cookies: Cookies,
+  runtime: BrowserTrackingRuntimeConfig | null,
+  landing?: { params: URLSearchParams; now: Date },
+): V2FirstTouch | undefined {
+  if (!isAgentLanding()) return first;
+  const config = runtime ?? readTrackingRuntimeConfigFromDocument();
+  if (config?.enabled === false || (config?.env && config.env !== 'production')) return first;
+
+  // The first sign-in click can precede the route's page-view effect.
+  const params = landing?.params ?? new URLSearchParams(window.location.search);
+  const now = landing?.now ?? new Date();
   const nowMs = now.getTime();
   copyAgentCampaign(params, params);
   const remainingMs = (time: number) => time + cookies.ttl * 1000 - nowMs;

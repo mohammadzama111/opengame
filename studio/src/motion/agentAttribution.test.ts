@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options {"url":"https://apps.open-design.ai/agent"}
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { TRACKING_RUNTIME_CONFIG_ELEMENT_ID } from '../../../shared/tracking-runtime-config.ts';
 import { signInAttribution } from '../api/hostedPopup';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { buildLoginUrl } from './accountLogin';
@@ -164,6 +165,24 @@ it.each(['doNotTrack', 'globalPrivacyControl', 'optOut'])('honors %s on landing 
   expect(params.has('ref')).toBe(false);
   expect(params.has('utm_source')).toBe(false);
   expect(marketingWrites()).toEqual([]);
+});
+
+it.each([
+  { enabled: false, env: 'production' },
+  { enabled: true, env: 'test' },
+])('skips marketing cookies on immediate sign-in and page view with $env tracking enabled=$enabled', config => {
+  const element = document.createElement('script');
+  element.type = 'application/json';
+  element.id = TRACKING_RUNTIME_CONFIG_ELEMENT_ID;
+  element.textContent = JSON.stringify({ ...config, tracert: { spmA: 3 } });
+  document.head.append(element);
+  try {
+    login();
+    captureV2AttributionFromLocation();
+    expect(marketingWrites()).toEqual([]);
+  } finally {
+    element.remove();
+  }
 });
 
 it.each(['http://localhost:5173/agent', 'https://apps.open-design.cn/agent', 'https://preview.open-design.ai/agent',

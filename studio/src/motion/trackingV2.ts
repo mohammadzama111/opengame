@@ -47,7 +47,7 @@ import type {
   V2SearchFinishedProps,
   V2WorkLoadFinishedProps,
 } from '../../../tracking/v2/contract.ts';
-import { captureAgentAttribution, isAgentLanding } from './agentAttribution';
+import { captureAgentAttribution, type V2FirstTouch } from './agentAttribution';
 import {
   readTrackingRuntimeConfigFromDocument,
   type BrowserTrackingRuntimeConfig,
@@ -72,18 +72,7 @@ const AUTH_CONTEXT_COOKIE = 'od_v2_auth_ctx';
 export type V2TrackStatus = 'queued' | 'duplicate' | 'invalid' | 'full' | 'disabled';
 export type V2FlushStatus = 'accepted' | 'retry' | 'drop' | 'disabled' | 'empty';
 
-export interface V2FirstTouch {
-  utm_source?: string;
-  utm_medium?: string;
-  utm_campaign?: string;
-  utm_content?: string;
-  utm_term?: string;
-  ref_share_id?: string;
-  ref_work_id?: string;
-  referral_code?: string;
-  referrer_kind?: V2ReferrerKind;
-  at?: string;
-}
+export type { V2FirstTouch } from './agentAttribution';
 
 export interface V2LastTouch {
   ref_share_id?: string;
@@ -296,12 +285,6 @@ function parseJsonCookie<T extends Record<string, unknown>>(name: string): T | u
 }
 
 const attributionCookies = { read: parseJsonCookie, write: writeCookie, ttl: THIRTY_DAYS_SEC };
-
-function agentLandingEnabled(): boolean {
-  if (!isAgentLanding()) return false;
-  const config = runtimeConfigState ?? readTrackingRuntimeConfigFromDocument();
-  return config?.enabled !== false && (!config?.env || config.env === 'production');
-}
 
 function localCalendarDay(now: Date): string {
   const y = now.getFullYear();
@@ -532,9 +515,10 @@ export function captureV2AttributionFromLocation(
   };
 
   const suppressed = isBrowserDnt() || userOptedOut;
-  const agent = !suppressed && agentLandingEnabled();
   let firstTouch = readV2FirstTouch();
-  if (agent) captureAgentAttribution(params, firstTouch, now, attributionCookies);
+  if (!suppressed) {
+    captureAgentAttribution(firstTouch, attributionCookies, runtimeConfigState, { params, now });
+  }
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : undefined;
   const internalHosts = [
     'open-design.ai',
@@ -694,10 +678,7 @@ export function appendV2AuthHandoffParams(
   if (workType && workType !== 'none') params.set('work_type', workType);
 
   const lastTouch = readV2LastTouch();
-  // The first sign-in click can precede the route's page-view effect.
-  const firstTouch = agentLandingEnabled()
-    ? captureAgentAttribution(new URLSearchParams(window.location.search), readV2FirstTouch(), new Date(), attributionCookies)
-    : readV2FirstTouch();
+  const firstTouch = captureAgentAttribution(readV2FirstTouch(), attributionCookies, runtimeConfigState);
   const refShare = lastTouch?.ref_share_id ?? firstTouch?.ref_share_id;
   const refWork = lastTouch?.ref_work_id ?? firstTouch?.ref_work_id;
   if (refShare && !params.has('od_ref_share')) params.set('od_ref_share', refShare);

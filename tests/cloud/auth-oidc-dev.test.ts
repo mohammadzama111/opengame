@@ -1890,12 +1890,8 @@ describe('AUTH_MODE=oidc HS256 ID Token Interop (OpenDesign / Vela Better Auth) 
     // 1. Tracking v2 handoff: GET /auth/login forwards surface=cloud_web, device_id, attribution params to AMR authorize URL
     //    and preserves deviceId in om_auth_attr without emitting legacy web_sign_in_result (AMR owns signin_finished).
     const browserDeviceId = '11111111-2222-4333-8444-555555555555';
-    const campaign = new URLSearchParams({
-      utm_source: 'x', utm_medium: 'creator', utm_campaign: 'launch', utm_content: 'clip', utm_term: 'demo', ref: 'invite_1',
-    });
-    const returnTo = `/agent?${campaign}#compose`;
     const loginRes = await app.request(
-      `/auth/login?returnTo=${encodeURIComponent(returnTo)}&device_id=${encodeURIComponent(browserDeviceId)}&od_ref_share=share_abc&od_ref_work=work_xyz&${campaign}`,
+      `/auth/login?returnTo=/studio&device_id=${encodeURIComponent(browserDeviceId)}&od_ref_share=share_abc&od_ref_work=work_xyz&utm_source=x`,
     );
     assert.equal(loginRes.status, 302);
     const authUrl = new URL(loginRes.headers.get('location')!);
@@ -1903,8 +1899,7 @@ describe('AUTH_MODE=oidc HS256 ID Token Interop (OpenDesign / Vela Better Auth) 
     assert.equal(authUrl.searchParams.get('device_id'), browserDeviceId);
     assert.equal(authUrl.searchParams.get('od_ref_share'), 'share_abc');
     assert.equal(authUrl.searchParams.get('od_ref_work'), 'work_xyz');
-    for (const [key, value] of campaign) assert.equal(authUrl.searchParams.get(key), value);
-    assert.equal(authUrl.searchParams.has('returnTo'), false);
+    assert.equal(authUrl.searchParams.get('utm_source'), 'x');
     capturedNonce = authUrl.searchParams.get('nonce')!;
     const loginCookies = loginRes.headers.getSetCookie();
     const txCookie = extractCookieValue(loginCookies, 'om_oidc_tx');
@@ -1923,7 +1918,7 @@ describe('AUTH_MODE=oidc HS256 ID Token Interop (OpenDesign / Vela Better Auth) 
       },
     );
     assert.equal(cbRes.status, 302);
-    assert.equal(cbRes.headers.get('location'), returnTo);
+    assert.equal(cbRes.headers.get('location'), '/studio');
     assert.ok(extractCookieValue(cbRes.headers.getSetCookie(), SESSION_COOKIE_NAME));
 
     // 2. Cancelled callback also carries v2 hook_id/entry_id/device_id into AMR authorize URL and redirects cleanly.

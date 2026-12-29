@@ -562,6 +562,33 @@ describe('Popup OIDC Login & Callback Flow', () => {
 });
 
 describe('Hosted OIDC attribution and client diagnostics', () => {
+  it('forwards the Agent campaign to the provider and keeps the return path local through sign-in', async () => {
+    const { app, startLogin } = await createOidcHarness();
+    const campaign = new URLSearchParams({
+      utm_source: 'x',
+      utm_medium: 'creator',
+      utm_campaign: 'launch',
+      utm_content: 'clip',
+      utm_term: 'demo',
+      ref: 'invite_1',
+    });
+    const returnTo = `/agent?${campaign}#compose`;
+    const { state, txCookie, authorize } = await startLogin(
+      `/auth/login?returnTo=${encodeURIComponent(returnTo)}&${campaign}`,
+    );
+    for (const [key, value] of campaign) {
+      assert.deepEqual(authorize.searchParams.getAll(key), [value]);
+    }
+    assert.equal(authorize.searchParams.has('returnTo'), false);
+
+    const response = await app.request(`/auth/callback?code=ok&state=${encodeURIComponent(state)}`, {
+      headers: { Cookie: `om_oidc_tx=${encodeURIComponent(txCookie)}` },
+    });
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), returnTo);
+    assert.ok(extractCookieValue(response.headers.getSetCookie(), SESSION_COOKIE_NAME));
+  });
+
   it('omits unknown, orphaned and privacy-suppressed entry pairs at the authorization boundary', async () => {
     const { app } = await createOidcHarness();
     for (const [query, headers] of [
