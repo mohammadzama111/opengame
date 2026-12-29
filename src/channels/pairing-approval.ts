@@ -82,7 +82,10 @@ async function resolveOwnerDmTarget(
     if (channel.platform === 'slack') {
       return session.externalChatId.startsWith('D');
     }
-    return session.externalThreadKey === session.externalChatId || session.contextMeta?.chatType === 'dm';
+    // Only trust an explicitly recorded DM session; Discord guild channels and non-threaded
+    // Feishu groups also have externalThreadKey === externalChatId and must never receive
+    // owner pairing approval cards.
+    return session.contextMeta?.chatType === 'dm';
   });
   if (dmSession?.externalChatId) {
     return { chatId: dmSession.externalChatId };
@@ -163,8 +166,9 @@ async function notifyOwnersOfPairingRequest(params: {
     .slice(0, 3);
   if (ownerSenderIds.length === 0) return false;
 
+  const notifyDedupEventId = `pairing_notify:${pairing.id}`;
   const shouldNotify = await deps.coordinator
-    .claimEventDedup(channel.id, `pairing_notify:${pairing.id}`, PAIRING_NOTIFY_DEDUP_TTL_SEC)
+    .claimEventDedup(channel.id, notifyDedupEventId, PAIRING_NOTIFY_DEDUP_TTL_SEC)
     .catch(() => {
       // fail-open: allow notification if coordinator dedup is temporarily unavailable.
       return true;
@@ -238,6 +242,11 @@ async function notifyOwnersOfPairingRequest(params: {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+  if (!delivered) {
+    await deps.coordinator.releaseEventDedup?.(channel.id, notifyDedupEventId).catch(() => {
+      // fail-open: dedup expires via TTL if explicit release fails.
+    });
   }
   return delivered;
 }

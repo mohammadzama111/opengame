@@ -1258,3 +1258,93 @@ test('OPEND-8931: Discord and Slack proactively open Owner DM channel when no pr
   assert.equal(slackRes.replies.length, 1);
   assert.ok(slackRes.replies[0]?.links?.some((l) => l.url.includes('/settings/channels?channelId=ch_slack_bound&pairingCode=')));
 });
+
+test('OPEND-8931: Discord owner guild session never receives pairing approval card; failed owner push releases dedup for retry', async () => {
+  const ownerId = makeSyntheticSnowflake('111222', '333444', '555666');
+  const discordChannel = makeChannelFixture({
+    id: 'ch_discord_guild_guard',
+    platform: 'discord',
+    workspaceName: 'Team Basic',
+    credentials: { botToken: 'tok-discord-guild' },
+    config: normalizeChannelConfig('discord', {
+      accessPolicy: 'pairing',
+      allowedSenders: [ownerId],
+      collaboratorSenders: [],
+    }),
+  });
+  const store = createRichMemoryChannelStore([discordChannel]);
+  // Seed a prior Discord guild session where externalThreadKey === externalChatId and chatType is absent/group.
+  await store.upsertSession({
+    channelId: discordChannel.id,
+    externalChatId: 'guild_public_chan_99',
+    externalThreadKey: 'guild_public_chan_99',
+    externalSenderId: ownerId,
+    externalSenderName: 'Owner',
+    superAgentChatId: 'chat_guild_1',
+    contextMeta: { guildId: 'guild_1' },
+  });
+
+  let dmOpenCalls = 0;
+  let dmSendAttempts = 0;
+  const sentUrls: string[] = [];
+  const router = createChannelRouter({
+    store,
+    coordinator: createLocalChannelCoordinator(),
+    runner: makeStubRunner(),
+    publicOrigin: 'https://cloud.example.test',
+    fetchImpl: async (input) => {
+      const url = String(input);
+      sentUrls.push(url);
+      if (url.endsWith('/users/@me/channels')) {
+        dmOpenCalls += 1;
+        // Fail the first owner DM push to verify dedup is released and retry succeeds on the second DM.
+        if (dmOpenCalls === 1) {
+          return Response.json({ message: 'temporary error' }, { status: 503 });
+        }
+        return Response.json({ id: 'dm_private_owner_42' });
+      }
+      if (url.endsWith('/channels/dm_private_owner_42/messages')) {
+        dmSendAttempts += 1;
+      }
+      return Response.json({ id: 'msg_ok' });
+    },
+  });
+
+  const requesterId = makeSyntheticSnowflake('888777', '666555', '444333');
+  // 1st attempt: owner DM push fails -> must NOT post to guild_public_chan_99, and requester gets non-notified fallback copy.
+  const first = await router.handleInbound(discordChannel, {
+    channelId: discordChannel.id,
+    platform: 'discord',
+    eventId: 'ev_dc_guild_1',
+    chatId: 'dm_requester_1',
+    threadKey: 'dm_requester_1',
+    senderId: requesterId,
+    senderName: 'GuestOne',
+    chatType: 'dm',
+    isMentioned: true,
+    text: 'hello',
+  }, { dryRun: false });
+  assert.equal(first.ignoredReason, 'pairing_required');
+  assert.equal(sentUrls.some((u) => u.includes('guild_public_chan_99')), false, 'Must never leak owner pairing card to a Discord guild channel');
+  assert.equal(dmSendAttempts, 0);
+  assert.equal(first.replies[0]?.text.includes('notified'), false, 'Failed owner push must not claim owner was notified');
+
+  // 2nd attempt: dedup key was released after failure, so owner DM push retries and succeeds via private DM channel.
+  const second = await router.handleInbound(discordChannel, {
+    channelId: discordChannel.id,
+    platform: 'discord',
+    eventId: 'ev_dc_guild_2',
+    chatId: 'dm_requester_1',
+    threadKey: 'dm_requester_1',
+    senderId: requesterId,
+    senderName: 'GuestOne',
+    chatType: 'dm',
+    isMentioned: true,
+    text: 'hello again',
+  }, { dryRun: false });
+  assert.equal(second.ignoredReason, 'pairing_required');
+  assert.equal(sentUrls.some((u) => u.includes('guild_public_chan_99')), false);
+  assert.equal(dmOpenCalls, 2);
+  assert.equal(dmSendAttempts, 1, 'Retry after failed first push must deliver the approval card to private DM');
+  assert.ok(second.replies[0]?.text.includes('approval request'), 'Succeeded retry should reflect owner notification');
+});

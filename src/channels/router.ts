@@ -449,6 +449,7 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
           Object.assign(contextMeta, sanitized);
         }
         contextMeta.routingMode = 'personal_agent';
+        contextMeta.chatType = event.chatType;
         if (workerChatId) {
           contextMeta.activeWorkerChatId = workerChatId;
         }
@@ -756,7 +757,7 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
         externalSenderId: event.senderId,
         externalSenderName: event.senderName ?? null,
         superAgentChatId: result.chatId,
-        contextMeta: sanitizeSessionContextMeta(event.contextMeta),
+        contextMeta: { ...sanitizeSessionContextMeta(event.contextMeta), chatType: event.chatType },
       }, event, fallbackThreadKey);
 
       const isAsyncTurnHandoff = result.state === 'running'

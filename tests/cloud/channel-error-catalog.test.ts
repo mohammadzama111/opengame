@@ -144,6 +144,25 @@ test('classifyChannelError maps explicit codes, platform patterns, HTTP statuses
   const fallback = classifyChannelError({ rawMessage: 'completely unknown glitch' });
   assert.equal(fallback.code, 'TURN_EXECUTION_FAILED');
   assert.equal(fallback.confidence, 'fallback');
+
+  // Non-bot HTTP 409 conflicts (stale approvals, pairing revision conflicts) must not
+  // misclassify as CHANNEL_BOT_ALREADY_BOUND, while explicit code and bot-conflict messages do.
+  assert.equal(
+    classifyChannelError({ httpStatus: 409, code: 'APPROVAL_NOT_PENDING', rawMessage: 'Approval already resolved' }).code,
+    'TURN_EXECUTION_FAILED',
+  );
+  assert.equal(
+    classifyChannelError({ httpStatus: 409, code: 'REVISION_CONFLICT', rawMessage: 'Pairing request has already been rejected.' }).code,
+    'TURN_EXECUTION_FAILED',
+  );
+  assert.equal(
+    classifyChannelError({ httpStatus: 409, code: 'CHANNEL_BOT_ALREADY_BOUND' }).code,
+    'CHANNEL_BOT_ALREADY_BOUND',
+  );
+  assert.equal(
+    classifyChannelError({ httpStatus: 409, rawMessage: 'This bot is already connected to workspace Team Alpha.' }).code,
+    'CHANNEL_BOT_ALREADY_BOUND',
+  );
 });
 
 test('10-locale deterministic fallback chain and template interpolation work end-to-end', () => {
