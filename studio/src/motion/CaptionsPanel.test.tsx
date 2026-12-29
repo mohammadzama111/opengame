@@ -254,6 +254,29 @@ it('a late created-clip refresh does not replace a newer manual-caption draft', 
 });
 
 
+it('a timeline reload of the selected caption clip keeps the manual caption draft open', async () => {
+  const clip = { id: 'clip', domId: 'transcript-doc-cue', tag: 'div', sourceFile: 'index.html' };
+  state.elements = [clip]; usePlayerStore.setState({ selectedElementId: clip.id });
+  await render(); expect(button('Paper card')).toBeDefined();
+  await act(async () => button('Add captions').click());
+  const draft = () => document.querySelector<HTMLTextAreaElement>('section[aria-label="Manual captions"] textarea');
+  const textarea = draft(); expect(textarea).not.toBeNull();
+  // The preview republishes its clip list after every saved edit.
+  state.elements = []; await render(); state.elements = [{ ...clip }]; await render();
+  expect(draft()).toBe(textarea);
+  // Picking another caption clip is a new request and still opens its style.
+  state.elements = [clip, { ...clip, id: 'other', domId: 'transcript-doc-second' }]; await render();
+  await act(async () => usePlayerStore.setState({ selectedElementId: 'other' }));
+  expect(draft()).toBeNull(); expect(button('Paper card')).toBeDefined();
+});
+it('reselecting the same caption clip after clearing the selection opens its style', async () => {
+  const clip = { id: 'clip', domId: 'transcript-doc-cue', tag: 'div', sourceFile: 'index.html' };
+  state.elements = [clip]; usePlayerStore.setState({ selectedElementId: clip.id });
+  await render(); await act(async () => button('Add captions').click());
+  await act(async () => usePlayerStore.setState({ selectedElementId: null }));
+  await act(async () => usePlayerStore.setState({ selectedElementId: clip.id }));
+  expect(button('Paper card')).toBeDefined();
+});
 it('the CC switch enables an empty track once and retains Off after reload', async () => {
   state.tracks = [];
   await render(<TimelineCaptionsMenu />); expect(button('Caption visibility').textContent).toBe('Off');

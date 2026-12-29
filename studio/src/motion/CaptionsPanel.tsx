@@ -38,9 +38,13 @@ function CaptionControls() {
   const epoch = useCaptionWorkspace(s => s.epoch);
   const [mode, setMode] = useState<'auto' | 'manual' | 'style'>(() => transcriptServiceAvailable ? 'auto' : 'manual');
   const initialMode = useRef(false);
+  // Each clip selection opens its style once. The clip and track lists reload after every save,
+  // so their return is not a new selection and must not replace a tool the user has opened since.
+  const followedClip = useRef<string | null>(null);
   const chooseMode = (next: typeof mode) => {
     // A newer user action supersedes selection waiting for a created clip to load.
     pendingClip.current = undefined;
+    followedClip.current = usePlayerStore.getState().selectedElementId;
     initialMode.current = true;
     setMode(next);
   };
@@ -72,7 +76,11 @@ function CaptionControls() {
   }, [loading, failed, tracks, target]);
   useEffect(() => { if (visible && selection?.transcriptId) { setMode('style'); setSource(selection.transcriptId); setTarget(tracks.some(track => track.id === selection.transcriptId) ? selection.transcriptId : 'new'); } }, [visible, selection?.nonce]);
   useEffect(() => { if (current) { setSettings(current.settings); setSource(current.id); } }, [target, current?.id]);
-  useEffect(() => { if (visible && selectedTrackId && !pendingClip.current) { setMode('style'); setTarget(selectedTrackId); } }, [visible, selectedTrackId]);
+  useEffect(() => {
+    if (!visible || !selectedId) { followedClip.current = null; return; }
+    if (!selectedTrackId || pendingClip.current || followedClip.current === selectedId) return;
+    followedClip.current = selectedId; setMode('style'); setTarget(selectedTrackId);
+  }, [visible, selectedId, selectedTrackId]);
   useEffect(() => {
     if (!visible || !request || request.compositionPath !== (shell.activeCompPath || 'index.html') || appliedRequest.current === request.nonce) return;
     appliedRequest.current = request.nonce; initialMode.current = true;
