@@ -16,7 +16,7 @@ import { ONETAP_ANCHOR_ID, ONETAP_DESKTOP_MIN_WIDTH, removeOneTapAnchor, syncOne
 export { ONETAP_ANCHOR_ID, ONETAP_DESKTOP_MIN_WIDTH, removeOneTapAnchor, syncOneTapAnchorPosition };
 import { clearPrivateSwrCache } from './swrCache';
 import { clearGuestStudioAutoSubmit } from './authRecoveryStore';
-import { isBrowserTrackingSuppressed, trackMotion } from './tracking';
+import { trackMotion } from './tracking';
 import { readLoginCampaign } from './loginReferral';
 import { syncMotionTrackingIdentity } from './trackingIdentity';
 import {
@@ -347,7 +347,7 @@ function readUrlAttribution(): StoredAttribution {
 
 // Keep product entry metadata separate from the tab-local campaign used by all login methods.
 export function persistOneTapLandingAttribution(): void {
-  if (typeof window === 'undefined' || isV2AttributionSuppressed() || isBrowserTrackingSuppressed()) return;
+  if (typeof window === 'undefined' || isV2AttributionSuppressed()) return;
   const landing = readLoginCampaign(new URLSearchParams(window.location.search));
   if (landing) captureVisitCampaign(landing);
   const fromUrl = readUrlAttribution();
@@ -361,7 +361,7 @@ export function persistOneTapLandingAttribution(): void {
 }
 
 export function collectOneTapAttribution() {
-  const suppressed = isV2AttributionSuppressed() || isBrowserTrackingSuppressed();
+  const suppressed = isV2AttributionSuppressed();
   const fromUrl = suppressed ? {} : readUrlAttribution();
   let fromStorage: StoredAttribution = {};
   let fromOdAttrStorage: StoredAttribution = {};

@@ -621,7 +621,7 @@ export function captureV2AttributionFromLocation(
 }
 
 export function isV2AttributionSuppressed(): boolean {
-  return isBrowserDnt() || userOptedOut;
+  return isBrowserDnt() || userOptedOut || runtimeConfigState?.enabled === false;
 }
 
 /**
@@ -679,7 +679,7 @@ function readLoginVisit() {
 
 // Choosing a sign-in surface must not capture a marketing touch or reuse a historical invitation.
 export function hasV2LoginInvitation(): boolean {
-  if (isV2AttributionSuppressed() || runtimeConfigState?.enabled === false) return false;
+  if (isV2AttributionSuppressed()) return false;
   return Boolean(readLoginVisit().campaign?.referral_code);
 }
 

@@ -4,7 +4,6 @@ import { getCachedCloudDisklessMode, isEmbeddedAuthEnabled, useCloudDisklessMode
 import { ENTITLEMENT_HOOK_IDS, type EntitlementHookId } from '../../../shared/entitlement-hooks';
 import { readAuthPendingDraft, type AuthPendingDraft } from './authRecoveryStore';
 import { beginGuestAction } from './guestAction';
-import { isBrowserTrackingSuppressed } from './tracking';
 import { hasV2LoginInvitation } from './trackingV2';
 
 export { ENTITLEMENT_HOOK_IDS, type EntitlementHookId };
@@ -114,7 +113,7 @@ export function setEntitlementModalOpenSignal(open: boolean): void {
 
 export function requiresInvitationRedirect(): boolean {
   // A credentialed visit before authentication could bind a different AMR session.
-  return !isDesktopApp() && hasV2LoginInvitation() && !isBrowserTrackingSuppressed();
+  return !isDesktopApp() && hasV2LoginInvitation();
 }
 
 export function openEntitlementModal(request: EntitlementModalRequest, options?: {
