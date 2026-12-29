@@ -13,6 +13,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { rankSearchResults } from '../../../../shared/fuzzy-search';
 import { StudioToastViewport } from '../../components/StudioToastViewport';
 import { useToast } from '../../hooks/useToast';
+import { useUnsentContent } from '../../motion/unsentContent';
 import { useI18n } from '../../i18n/I18n';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { GallerySearchField } from '../../motion/GalleryFilters';
@@ -112,6 +113,8 @@ export function DesignScenePage({
   const mentionMenuRef = useRef<HTMLDivElement>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const mentionActive = mention !== null;
+  useUnsentContent(() => Boolean(selectedBrandKit || selectedTemplates.length || selectedSkills.length)
+    || brief.trim().split('\n').some(line => line.trim() && !scenario?.examples.some(example => line.trim() === t(example))));
 
   useEffect(() => {
     if (!mentionActive) return;
