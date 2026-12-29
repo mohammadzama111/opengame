@@ -609,11 +609,11 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--motion-space-8);
   width: 100%;
   min-height: 160px;
   max-height: 360px;
-  padding: 16px;
+  padding: var(--motion-space-16);
   background: var(--motion-inset);
   color: var(--motion-muted);
 }
