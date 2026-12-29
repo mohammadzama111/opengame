@@ -28,7 +28,7 @@ import { connectReplayStore, installGameBoundary } from '../auth/game-test/bound
 import { serveDesignCatalog } from '../../shared/design-catalog-http.ts';
 import { createRoutePreloadManifestLoader, renderRoutePreloadHints, routePreloadKeyForPath } from './route-preloads.ts';
 import { mountOpentvStaticApp } from '../opentv/static-app.ts';
-import { configuredMergedSiteBase, mergedSiteAmrSignoutMeta, renderMergedSiteDocument, resolveMergedSiteBase } from '../infra/merged-site.ts';
+import { configuredMergedSiteBase, mergedSiteAmrSignoutMeta, mergedSiteOrigins, renderMergedSiteDocument, resolveMergedSiteBase } from '../infra/merged-site.ts';
 import { installMergedSite, mergedSiteBridgeRequest, studioDocumentOrigin } from './merged-site-middleware.ts';
 import { mountLegacyHostHandoff } from '../auth/legacy-host-handoff.ts';
 import { stopPilotSessionsOnLogout } from '../auth/session-lineage.ts';
@@ -338,6 +338,10 @@ import {
   tracertRelayRoutes,
   webPublicationRoutes,
 } from '../routes/games/publication.ts';
+import {
+  gameShareShellRoutes,
+  resolveGameShareShellBaseUrl,
+} from '../routes/games/share-shell.ts';
 import {
   CatalogGameTemplateSearchPort,
   CloudUserGameProjectReadPort,
@@ -3136,7 +3140,10 @@ export function createApiApp(deps: CreateApiAppDeps): {
           create_mode: event.createMode,
           ...(event.templateId ? { template_id: event.templateId } : {}),
           ...(event.sourceWorkId ? { source_work_id: event.sourceWorkId } : {}),
-          ...(event.refShareId ? { ref_share_id: event.refShareId } : {}),
+          ...(() => {
+            const refShareId = sanitizeV2EntityId(event.refShareId ?? actor.refShareId);
+            return refShareId ? { ref_share_id: refShareId } : {};
+          })(),
           ...(event.chatId ? { chat_id: event.chatId } : {}),
           caller: event.caller,
           ...(event.clientApp ? { client_app: event.clientApp } : {}),
@@ -3593,6 +3600,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
   const publication = bundleFiles && shelfGames ? new GameWebPublishService({
     projects: deps.gameProjectReadPort ?? shelfGames, files: bundleFiles, store: deps.gamePublicationStore ?? pgGamePublications(db),
     origin: shareOrigin.origin,
+    shareShellBaseUrl: resolveGameShareShellBaseUrl(config),
     retire: fleetRetireWorkspace(),
     cloudTracking,
     ...(gameRuntimeAnalytics
@@ -4117,6 +4125,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
     cloudTracking,
     rateLimiter: requestRateLimiter,
     trustProxyHops: config.TRUST_PROXY_HOPS,
+    extraFrameAncestors: mergedSiteOrigins(config.APP_MERGED_SITE_ORIGIN),
   };
   app.route('/share/motion', publicPreviewRoutes('motion', motionPublication, appOriginUrl.origin, sharePreviewTrackingOptions));
   app.route('/share/design', publicPreviewRoutes('design', designPublication, appOriginUrl.origin, sharePreviewTrackingOptions));
@@ -5645,7 +5654,20 @@ export function createApiApp(deps: CreateApiAppDeps): {
   const designShareRouter = webPublicationRoutes(designPublication, authWithWelcome, { approvals: publishApprovals, origin: appOriginUrl.origin, kind: 'design' });
   app.route('/motion-api/web-publish/design', designShareRouter);
   app.route('/cloud-api/web-publish/design', designShareRouter);
-  if (publication) app.route('/motion-api/web-publish/game', webPublicationRoutes(publication, authWithWelcome, { approvals: publishApprovals, origin: appOriginUrl.origin, kind: 'game' }));
+  if (publication) {
+    app.route('/motion-api/web-publish/game', webPublicationRoutes(publication, authWithWelcome, {
+      approvals: publishApprovals,
+      origin: appOriginUrl.origin,
+      kind: 'game',
+      resolveShareShellBaseUrl: (request) => resolveGameShareShellBaseUrl(config, request),
+    }));
+    app.route('/', gameShareShellRoutes({
+      publication,
+      config,
+      resolveOptionalAuth: (request) => resolveOptionalTrackingAuth(authDeps, request),
+      getTrackingConfig: () => cloudTracking.browserConfig(),
+    }));
+  }
   const handleGameVisibilityUpdate = async (c: Context<AuthEnv>) => {
     const auth = getAuthContext(c);
     if (!hasMinRole(auth, 'editor') || !isWorkspaceWritable(auth)) {
