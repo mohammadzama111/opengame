@@ -624,6 +624,41 @@ describe('HtmlCommunityDetailModal', () => {
     expect(document.body.querySelector('iframe.om-html-detail-iframe')!.getAttribute('data-ready')).toBe('true');
   });
 
+  it.each([
+    [new HtmlCommunityApiError('HTML creation not found', 404, 'NOT_FOUND'), '找不到该作品。'],
+    [new HtmlCommunityApiError('HTML creation not found', 503, 'UNAVAILABLE'), '无法加载该作品。'],
+    [new TypeError('Failed to fetch'), '无法加载该作品。'],
+  ] as const)('localizes the failed deep link and removes empty details for %s', async (error, message) => {
+    await ensureLocaleNamespaces('zh-CN', ['core']);
+    vi.mocked(htmlCommunityClient.fetchItem).mockRejectedValueOnce(error);
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<I18nProvider initialLocale="zh-CN"><HtmlCommunityDetailModal openComments
+        itemId="nonexistent-qa-slug-check" poolItems={SAMPLE_ITEMS} onClose={() => {}} onRemix={() => {}}
+        onItemUpdated={() => {}} onSelectTopic={() => {}} /></I18nProvider>);
+    });
+    expect(document.querySelector('.om-html-detail-bar-title')?.textContent).toBe(message);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(message);
+    expect(document.querySelector('.om-html-detail-loader, .om-html-detail-aside, [data-aside-open]')).toBeNull();
+    expect(document.querySelector('.om-html-detail-title-btn, [data-action="comments"]')).toBeNull();
+    await act(async () => { document.querySelector<HTMLButtonElement>('.om-html-detail-bar-right button')!.click(); });
+    expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('详情与评论');
+  });
+
+  it('does not keep an outdated feed preview after the detail endpoint returns 404', async () => {
+    vi.mocked(htmlCommunityClient.fetchItem).mockRejectedValueOnce(
+      new HtmlCommunityApiError('HTML creation not found', 404, 'NOT_FOUND'),
+    );
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<I18nProvider locale="en"><HtmlCommunityDetailModal openComments
+        itemId="item-1" poolItems={SAMPLE_ITEMS} onClose={() => {}} onRemix={() => {}}
+        onItemUpdated={() => {}} onSelectTopic={() => {}} /></I18nProvider>);
+    });
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Creation not found.');
+    expect(document.querySelector('.om-html-detail-iframe, .om-html-detail-aside')).toBeNull();
+  });
+
   it('shows a graceful recovery error state when fetchItem fails on a broken deep link', async () => {
     vi.spyOn(htmlCommunityClient, 'fetchItem').mockRejectedValueOnce(new Error('HTML item not found'));
     vi.spyOn(htmlCommunityClient, 'fetchFeed').mockResolvedValueOnce({
