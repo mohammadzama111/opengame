@@ -193,7 +193,7 @@ export const V2_PAGE_SCENES = [
   'other',
   'image', 'audio', 'website', 'deck', 'document',
   'prototype', 'mobile_app', 'poster', 'web_clone', 'live_artifact', 'webgl',
-  'coding', 'research', 'visualization', 'workflows', 'model_hub', 'plugins',
+  'coding', 'research', 'visualization', 'workflows', 'short_drama', 'model_hub', 'plugins',
 ] as const;
 export type V2PageScene = (typeof V2_PAGE_SCENES)[number];
 
@@ -496,7 +496,7 @@ export const V2_OPTION_VALUES = [
   'brand_covers', 'motion_techniques', 'mcp', 'prev', 'next', 'preview_new_tab', 'use_with_agent', 'expand_marketing_kit', 'product_photo', 'style_template', 'quick_hero', 'short_video', 'social_seed', 'storefront', 'all_channel', 'launch_x', 'auto', 'style_studio', 'style_luxury', 'style_bold', 'style_lifestyle', 'marketing_campaign', '2k', '4k', '8k', '1440p', '2160p', 'wait_upsell', 'wait_upsell_plus', 'wait_upsell_pro', 'wait_upsell_max', 'returning_upsell', 'returning_upsell_plus', 'annual_switch_nudge', 'annual_switch_go', 'annual_switch_plus', 'annual_switch_pro', 'annual_switch_max', 'annual_switch_ultra', 'tier_upgrade_bar', 'tier_upgrade_pro', 'tier_upgrade_max', 'tier_upgrade_ultra', 'healthy', 'low', 'depleted', 'year_end_promo', 'low_balance_upgrade_plus', 'low_balance_upgrade_pro', 'low_balance_upgrade_max', 'low_balance_upgrade_ultra', 'low_balance_recharge_ultra', 'source_all', 'source_template', 'source_blank', 'source_import', 'source_duplicate', 'updated_desc', 'created_desc', 'updated_asc', 'title_asc', 'title_desc',
   'explain', 'launch', 'social', 'logo', 'type',
   'prompt', 'prompt_edited', 'random_inspiration', 'random_inspiration_edited', 'starter_prompt',
-  'starter_prompt_edited', 'use_template', 'use_template_edited', 'paste', 'unknown',
+  'starter_prompt_edited', 'use_template', 'use_template_edited', 'paste', 'unknown', 'asset_image', 'asset_video', 'asset_audio', 'asset_3d', 'motion_export', 'game_zip', 'brand_kit_zip', 'workspace_file', 'kit_zip', 'zip', 'pdf', 'png', 'pptx', 'open_design',
 ] as const;
 export type V2OptionValue = string;
 

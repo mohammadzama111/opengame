@@ -21,12 +21,8 @@ import { RemixIcon } from '../icons/RemixIcons';
 import { ModelAssetPreview } from '../motion/ModelAssetPreview';
 import { useModelThumbnail } from '../motion/modelThumbnail';
 import { deterministicWaveform, resampleWaveform } from '../motion/soundPresets';
-import {
-  appendDownloadParam,
-  formatArtifactSubDetail,
-  safeFilenameSlug,
-  triggerFetchDownload,
-} from './ArtifactDeliverableCard';
+import { appendDownloadParam, formatArtifactSubDetail, safeFilenameSlug, triggerFetchDownload } from './ArtifactDeliverableCard';
+import { runTrackedSupportingMediaDownload } from './superAgentDownloadTracking';
 import { ParticleMatrixAudioCanvas, ParticleMatrixVisualCanvas } from './MediaLoadingParticles';
 import { formatAudioClock, useInlineAudioPlayer } from './MediaPreviewLightbox';
 import {
@@ -388,18 +384,7 @@ function VisualAssetCard({
 
   const handleDownload = async () => {
     if (!mediaDownloadUrl || downloadBusy) return;
-    setDownloadBusy(true);
-    try {
-      const filename = await triggerFetchDownload(
-        mediaDownloadUrl,
-        `${safeFilenameSlug(artifact.title, artifact.id)}.${downloadExtFor(artifact.kind)}`,
-      );
-      onNotify?.(t('Downloaded {name}', { name: filename }), 'info');
-    } catch (error) {
-      onNotify?.(error instanceof Error ? error.message : t('Download failed'), 'error');
-    } finally {
-      setDownloadBusy(false);
-    }
+    await runTrackedSupportingMediaDownload({ artifact, url: mediaDownloadUrl, fallbackFilename: `${safeFilenameSlug(artifact.title, artifact.id)}.${downloadExtFor(artifact.kind)}`, area: 'chat_action_card', triggerDownload: triggerFetchDownload, setBusy: setDownloadBusy, onNotify, t });
   };
 
   const visualModality: 'image' | '3d' | 'video' = is3d ? '3d' : isVideo ? 'video' : 'image';
@@ -729,18 +714,7 @@ function AudioAssetRow({
 
   const handleDownload = async () => {
     if (!mediaDownloadUrl || downloadBusy) return;
-    setDownloadBusy(true);
-    try {
-      const filename = await triggerFetchDownload(
-        mediaDownloadUrl,
-        `${safeFilenameSlug(artifact.title, artifact.id)}.mp3`,
-      );
-      onNotify?.(t('Downloaded {name}', { name: filename }), 'info');
-    } catch (error) {
-      onNotify?.(error instanceof Error ? error.message : t('Download failed'), 'error');
-    } finally {
-      setDownloadBusy(false);
-    }
+    await runTrackedSupportingMediaDownload({ artifact, url: mediaDownloadUrl, fallbackFilename: `${safeFilenameSlug(artifact.title, artifact.id)}.mp3`, area: 'chat_action_card', optionValue: 'asset_audio', workType: 'other', triggerDownload: triggerFetchDownload, setBusy: setDownloadBusy, onNotify, t });
   };
 
   const effectiveDuration = audio.duration > 0 ? audio.duration : (artifact.durationSec ?? 0);
@@ -1029,18 +1003,7 @@ export function SupportingAssetLightbox({
 
   const handleDownload = async () => {
     if (!mediaDownloadUrl || downloadBusy) return;
-    setDownloadBusy(true);
-    try {
-      const filename = await triggerFetchDownload(
-        mediaDownloadUrl,
-        `${safeFilenameSlug(artifact.title, artifact.id)}.${downloadExtFor(artifact.kind)}`,
-      );
-      onNotify?.(t('Downloaded {name}', { name: filename }), 'info');
-    } catch (error) {
-      onNotify?.(error instanceof Error ? error.message : t('Download failed'), 'error');
-    } finally {
-      setDownloadBusy(false);
-    }
+    await runTrackedSupportingMediaDownload({ artifact, url: mediaDownloadUrl, fallbackFilename: `${safeFilenameSlug(artifact.title, artifact.id)}.${downloadExtFor(artifact.kind)}`, area: 'modal', triggerDownload: triggerFetchDownload, setBusy: setDownloadBusy, onNotify, t });
   };
 
   return (

@@ -46,6 +46,7 @@ import {
   type SuperAgentResourceAttachment,
 } from '../../../shared/super-agent';
 import { sanitizePreviewBridgeText } from '../../../shared/preview-bridge';
+import { trackSuperAgentWorkspaceFileDownload } from './superAgentDownloadTracking';
 import { OpenDesignLoadingMark } from '../components/ui/OpenDesignLoadingMark';
 import { Popover } from '../components/ui/Popover';
 import { MenuPanel } from '../components/ui/MenuPanel';
@@ -2678,12 +2679,7 @@ function WorkspaceFileArtifactView({
           )}
           {downloadHref && (
             <Tooltip label={t('Download')}>
-              <a
-                className="motion-icon-button"
-                href={downloadHref}
-                download={downloadName}
-                aria-label={t('Download')}
-              >
+              <a className="motion-icon-button" href={downloadHref} download={downloadName} aria-label={t('Download')} onClick={trackSuperAgentWorkspaceFileDownload}>
                 <RemixIcon name="download-2-line" size={14} />
               </a>
             </Tooltip>
@@ -2757,7 +2753,7 @@ function WorkspaceFileArtifactView({
               {[data?.mimeType || artifact.mimeType, sizeLabel].filter(Boolean).join(' · ')}
             </p>
             {downloadHref && (
-              <a className="om-button" href={downloadHref} download={downloadName}>
+              <a className="om-button" href={downloadHref} download={downloadName} onClick={trackSuperAgentWorkspaceFileDownload}>
                 {t('Download')}
               </a>
             )}

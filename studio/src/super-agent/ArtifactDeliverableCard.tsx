@@ -14,6 +14,7 @@ import type { WebPublishTargetKind } from '../../../shared/web-publish';
 import { Popover } from '../components/ui/Popover';
 import { WebPublishPopover } from '../components/WebPublishPopover';
 import { resolveRemixOutputRevision } from '../motion/game/gameSkins';
+import { trackSuperAgentDownloadClick } from './superAgentDownloadTracking';
 import { designClient } from '../design/designClient';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
@@ -44,13 +45,7 @@ export type ArtifactDeliverableMeta = {
   primaryActionIcon: string;
 };
 
-export type ArtifactCloudTarget = {
-  targetKind: WebPublishTargetKind;
-  revision?: string;
-  targetId: string;
-  embedUrl?: string;
-  filePath?: string;
-};
+export type ArtifactCloudTarget = { targetKind: WebPublishTargetKind; revision?: string; targetId: string; embedUrl?: string; filePath?: string };
 
 export function artifactDeliverableMeta(artifact: SuperAgentArtifact): ArtifactDeliverableMeta {
   switch (artifact.kind) {
@@ -591,6 +586,7 @@ export function ArtifactDeliverableCard({
 
   const handleGameExport = async () => {
     if (!artifact.projectId || exportBusy) return;
+    trackSuperAgentDownloadClick(artifact, { element: 'download_export', optionValue: 'game_zip', workType: 'game' });
     setExportBusy(true);
     try {
       const revision = await resolveRemixOutputRevision(artifact.projectId, resolveGameCloudTarget(artifact)?.revision);
@@ -610,6 +606,7 @@ export function ArtifactDeliverableCard({
 
   const handleDesignExport = async (format: DesignExportFormat) => {
     if (!artifact.projectId || exportBusy) return;
+    trackSuperAgentDownloadClick(artifact, { element: 'export', optionValue: format });
     setExportMenuOpen(false);
     setExportBusy(true);
     try {
@@ -641,6 +638,7 @@ export function ArtifactDeliverableCard({
   const handleDownloadMediaArtifact = useCallback((target: SuperAgentArtifact) => {
     const url = resolveMediaDownloadUrl(target, cloud);
     if (!url) return;
+    trackSuperAgentDownloadClick(target);
     const ext = mediaDownloadExtension(target.kind);
     void handleDirectDownload(url, `${safeFilenameSlug(target.title, target.id)}.${ext}`);
   }, [cloud, handleDirectDownload]);
@@ -831,12 +829,10 @@ export function ArtifactDeliverableCard({
           type="button"
           className="om-sa-deliverable-btn"
           disabled={exportBusy}
-          onClick={() =>
-            void handleDirectDownload(
-              `/motion-api/brand-kits/${encodeURIComponent(artifact.kitId!)}/files/package.zip`,
-              `${safeFilenameSlug(artifact.title, artifact.kitId!)}.zip`,
-            )
-          }
+          onClick={() => {
+            trackSuperAgentDownloadClick(artifact, { element: 'download_package', optionValue: 'brand_kit_zip', workType: 'design' });
+            void handleDirectDownload(`/motion-api/brand-kits/${encodeURIComponent(artifact.kitId!)}/files/package.zip`, `${safeFilenameSlug(artifact.title, artifact.kitId!)}.zip`);
+          }}
         >
           <RemixIcon name={exportBusy ? 'loader-4-line' : 'download-2-line'} size={13} className={exportBusy ? 'om-sa-deliverable-spin' : undefined} />
           <span>{t('Export ZIP')}</span>
