@@ -116,24 +116,30 @@ function readLegacyRootFirstTouch(
   const pickExternalSource = (...candidates: Array<string | undefined>): string | undefined =>
     candidates.find((val) => val && !isInternalLandingUtmSource(val));
 
-  const utm_source = pickExternalSource(
-    cleanText(odAttr?.s),
-    cleanText(regUtm?.utmSource),
-    creator.utm_source,
-  );
+  const odAttrSource = cleanText(odAttr?.s);
+  const allowOdAttrUtm = !isInternalLandingUtmSource(odAttrSource);
+  const regSource = cleanText(regUtm?.utmSource);
+  const allowRegUtm = !isInternalLandingUtmSource(regSource);
+  const creatorSource = creator.utm_source;
+  const allowCreatorUtm = !isInternalLandingUtmSource(creatorSource);
+
+  const utm_source = pickExternalSource(odAttrSource, regSource, creatorSource);
   const utm_medium =
-    (cleanText(odAttr?.s) && !isInternalLandingUtmSource(cleanText(odAttr?.s)) ? cleanText(odAttr?.m) : undefined) ??
-    cleanText(regUtm?.utmMedium) ??
-    creator.utm_medium;
+    (allowOdAttrUtm ? cleanText(odAttr?.m) : undefined) ??
+    (allowRegUtm ? cleanText(regUtm?.utmMedium) : undefined) ??
+    (allowCreatorUtm ? creator.utm_medium : undefined);
   const utm_campaign =
-    (cleanText(odAttr?.s) && !isInternalLandingUtmSource(cleanText(odAttr?.s)) ? cleanText(odAttr?.c) : undefined) ??
-    cleanText(odAttr?.c) ??
-    cleanText(regUtm?.utmCampaign) ??
-    creator.utm_campaign;
+    (allowOdAttrUtm ? cleanText(odAttr?.c) : undefined) ??
+    (allowRegUtm ? cleanText(regUtm?.utmCampaign) : undefined) ??
+    (allowCreatorUtm ? creator.utm_campaign : undefined);
   const utm_content =
-    cleanText(odAttr?.ct) ?? cleanText(regUtm?.utmContent) ?? creator.utm_content;
+    (allowOdAttrUtm ? cleanText(odAttr?.ct) : undefined) ??
+    (allowRegUtm ? cleanText(regUtm?.utmContent) : undefined) ??
+    (allowCreatorUtm ? creator.utm_content : undefined);
   const utm_term =
-    cleanText(odAttr?.tm) ?? cleanText(regUtm?.utmTerm) ?? creator.utm_term;
+    (allowOdAttrUtm ? cleanText(odAttr?.tm) : undefined) ??
+    (allowRegUtm ? cleanText(regUtm?.utmTerm) : undefined) ??
+    (allowCreatorUtm ? creator.utm_term : undefined);
 
   const referrerKind = classifyLegacyRefHost(cleanText(odAttr?.ref), internalHosts);
   if (!utm_source && !utm_campaign && !referrerKind) return undefined;
@@ -186,14 +192,15 @@ export function resolveFirstTouchForCapture(input: ResolveFirstTouchInput): {
       input.referralCode ||
       (referrerKind !== 'direct' && referrerKind !== 'internal'),
   );
+  const shouldHealExisting = isInternalOnlyFirstTouch(existing);
   const legacyFirstTouch =
-    !existing || isInternalOnlyFirstTouch(existing)
+    !existing || shouldHealExisting
       ? readLegacyRootFirstTouch(internalHosts, isoNow)
       : undefined;
   if (legacyFirstTouch && !hasExplicitExternalSignal) {
     return { firstTouch: legacyFirstTouch, legacyFirstTouch, shouldPersist: true };
   }
-  if (existing) {
+  if (existing && !(shouldHealExisting && hasExplicitExternalSignal)) {
     return { firstTouch: existing, legacyFirstTouch, shouldPersist: false };
   }
   const candidate: V2FirstTouch = {

@@ -133,6 +133,51 @@ describe('Tracking v2 legacy root-cookie first-touch recovery (od_attr / od_regi
     expect(params.get('utm_campaign')).toBe('jp_kol');
   });
 
+  it('ignores internal od_landing UTM fields inside od_attr so they never leak into od_first_touch', () => {
+    document.cookie = `od_attr=${encodeURIComponent(
+      JSON.stringify({
+        s: 'od_landing',
+        m: 'home_composer',
+        c: 'signed_in',
+        ct: 'motion',
+        tm: 'hero',
+      }),
+    )}; Path=/`;
+
+    captureV2AttributionFromLocation('', 'https://open-design.ai/', new Date('2026-12-29T06:10:00.000Z'));
+
+    const firstTouch = readV2FirstTouch();
+    expect(firstTouch?.referrer_kind).toBe('internal');
+    expect(firstTouch?.utm_campaign).toBeUndefined();
+    expect(firstTouch?.utm_content).toBeUndefined();
+    expect(firstTouch?.utm_term).toBeUndefined();
+  });
+
+  it('heals a polluted internal-only od_first_touch when the current capture carries an explicit external UTM', () => {
+    document.cookie = `od_first_touch=${encodeURIComponent(
+      JSON.stringify({
+        utm_source: 'od_landing',
+        utm_medium: 'home_composer',
+        referrer_kind: 'internal',
+        at: '2026-12-28T15:00:00.000Z',
+      }),
+    )}; Path=/`;
+
+    captureV2AttributionFromLocation(
+      '?utm_source=google&utm_medium=cpc&utm_campaign=launch_q4',
+      'https://www.google.com/',
+      new Date('2026-12-29T06:15:00.000Z'),
+    );
+
+    expect(readV2FirstTouch()).toMatchObject({
+      utm_source: 'google',
+      utm_medium: 'cpc',
+      utm_campaign: 'launch_q4',
+      referrer_kind: 'search',
+      at: '2026-12-29T06:15:00.000Z',
+    });
+  });
+
   it('never writes od_first_touch when DNT=1 even if legacy root cookies exist', () => {
     Object.defineProperty(navigator, 'doNotTrack', { value: '1', configurable: true });
     document.cookie = `od_registration_utm=${encodeURIComponent(
