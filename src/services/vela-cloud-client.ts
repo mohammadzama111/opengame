@@ -50,7 +50,9 @@ export function createVelaCloudClient(options: {
   timeoutMs: number;
   headers: (ctx: GatewayCallContext) => Record<string, string>;
 }, injectedFactory?: Factory): (ctx: GatewayCallContext) => VelaPrepareClient {
-  const sdk = injectedFactory ? { createMediaClient: injectedFactory, mediaGuidance: undefined } : loadSdk();
+  const sdk = injectedFactory
+    ? { createMediaClient: injectedFactory, mediaGuidance: undefined, mediaPrepareInput: undefined }
+    : loadSdk();
   // No per-user state, pending requests or credentials may cross this boundary.
   return ctx => {
     const { 'x-internal-token': internalToken, ...headers } = options.headers(ctx);
