@@ -1594,19 +1594,17 @@ describe('Hono Routes: /motion-api/models/* & /motion-api/account/*', () => {
 
     const path = apiUrl('account/resolution-cap');
     assert.equal((await app.request(path)).status, 401);
-    for (const [plan, modelId, cap, unavailable] of [
-      ['plus', 'nano-banana-2-lite', '1K', false],
-      ['Go Plus', 'gpt-image-2.0', '2K', false],
-      ['plus', 'gpt-image-2', '2K', false],
-      ['plus', 'gpt-image-2.6-flare', '1K', false],
-      ['pro', '', '2K', false],
-      ['go_max', 'nano-banana-2-lite', '4K', false],
-      ['free', 'nano-banana-2-lite', null, false],
-      ['max', 'nano-banana-2-lite', null, true],
+    const limits = { default: '2K', models: { 'custom-image': '4K' } } as const;
+    for (const [modelId, cap, unavailable, imageResolutionLimits] of [
+      ['custom-image', '4K', false, limits],
+      ['custom-image-xl', '2K', false, limits],
+      ['', '2K', false, limits],
+      ['custom-image', null, true, limits],
+      ['gpt-image-2', null, false, undefined],
     ] as const) {
       gateway.getBillingSummary = async (ctx) => {
         assert.equal(ctx.workspaceId, workspace.id);
-        return { plan, mediaEntitlement: 'unknown', unavailable };
+        return { plan: 'plus', mediaEntitlement: 'unknown', unavailable, imageResolutionLimits };
       };
       const response = await app.request(modelId ? path + '?modelId=' + modelId : path, {
         headers: { Cookie: `${SESSION_COOKIE_NAME}=${session.token}` },
@@ -2139,7 +2137,7 @@ describe('NB3 Lite signup gift projection', () => {
       assert.equal(nextStatus.signupGrantState, state);
       if (state === 'active') assert.equal(nextStatus.signupGrantCoversLite, false);
       assert.deepEqual(nextStatus.entitledModelIds, []);
-      assert.equal(isModelRunnableOnProvider(live, [nextStatus]), state === 'unknown');
+      assert.equal(isModelRunnableOnProvider(live, [nextStatus]), false);
       assert.equal(isModelRunnableOnProvider(preview, [nextStatus]), false);
     }
     billingUnavailable = true;
@@ -2151,7 +2149,7 @@ describe('NB3 Lite signup gift projection', () => {
     assert.equal(failedStatus.signupGrantCoversLite, undefined);
     assert.equal(failedStatus.signupGrantExpiresAt, undefined);
     assert.deepEqual(failedStatus.entitledModelIds, []);
-    assert.equal(isModelRunnableOnProvider(live, [failedStatus]), true);
+    assert.equal(isModelRunnableOnProvider(live, [failedStatus]), false);
     assert.equal(isModelRunnableOnProvider(preview, [failedStatus]), false);
   });
 
@@ -2278,6 +2276,26 @@ describe('OpenDesign media submission and terminal task failures (OPEND-6675)', 
       assert.equal(submissions, 1);
     });
   }
+});
+
+it('uses the legacy Go live catalog and requires explicit catalog access during a billing outage', async () => {
+  const { buildGatewayStatus } = await import('../../src/services/model-gateway.ts');
+  const { isModelRunnableOnProvider } = await import('../../shared/gateway.ts');
+  const { buildOpenDesignPreviewModels } = await import('../../shared/opendesign-preview-catalog.ts');
+  const lite = { ...buildOpenDesignPreviewModels().find(model => model.modelId === 'nano-banana-3-lite')!, source: 'live' as const };
+  const flagship = { ...lite, id: 'opendesign:nano-banana-3', modelId: 'nano-banana-3' };
+  const go = buildGatewayStatus([flagship, lite], {}, { plan: 'go', mediaEntitlement: 'not-included' }).providers;
+  assert.deepEqual(go[0]!.entitledModelIds, [flagship.id, lite.id]);
+  assert.equal(isModelRunnableOnProvider(lite, go), true);
+  assert.equal(isModelRunnableOnProvider(flagship, go), true);
+  const unknown = buildGatewayStatus([{ ...flagship, imageAccess: 'catalog' }, lite], {}, { plan: 'unknown', mediaEntitlement: 'unknown', unavailable: true }).providers;
+  assert.equal(isModelRunnableOnProvider(flagship, unknown), true);
+  assert.equal(isModelRunnableOnProvider(lite, unknown), false);
+  assert.equal(isModelRunnableOnProvider({ ...lite, source: undefined }, unknown), false);
+  assert.deepEqual(unknown[0]!.entitledModelIds, [flagship.id]);
+  const publicStatus = buildGatewayStatus([flagship, lite], {}, null).providers;
+  assert.equal(isModelRunnableOnProvider(flagship, publicStatus), false);
+  assert.equal(isModelRunnableOnProvider(lite, publicStatus), false);
 });
 
 it('prefers AMR display_name over raw model slug when mapping Cloud media catalog models', async () => {

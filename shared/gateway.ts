@@ -1,4 +1,4 @@
-import { NB3_FLAGSHIP_MODEL, NB3_LITE_MODEL, type SignupGrantState } from './signup-grant.ts';
+import type { SignupGrantState } from './signup-grant.ts';
 import type { AssetReferenceRole, LibraryGeneration } from './asset-library.ts';
 import type { ModelAudioKind } from './audio-kind.ts';
 import type { GenerationOptions } from './generation-options.ts';
@@ -29,6 +29,8 @@ export type MediaModelLimits = {
 export type Model = {
   id: string; provider: ProviderId; modelId: string; label: string; modality: Modality;
   source: 'builtin' | 'live' | 'custom'; mode: string;
+  /** Scoped AMR image catalog access. A grant row has no ordinary funding route. */
+  imageAccess?: 'catalog' | 'grant';
   /** Provider-published audio domain (`speech` | `music` | `sfx`) when known from catalog metadata. */
   audioKind?: ModelAudioKind;
   defaults?: Record<string, unknown>; description?: string;
@@ -36,6 +38,8 @@ export type Model = {
   recommendedCapabilities?: string[];
   /** Cloud: true/false is explicit provider evidence; absent means editing capability is unknown. */
   supportsImageReference?: boolean;
+  /** Available only for a reference request pinned to an active signup grant. */
+  supportsSignupGrantReference?: boolean;
   /** Most input images the provider accepts: edit references for images, a first frame for video. */
   maxInputImages?: number;
   /** Provider-published native options (durations, resolutions, ratios, quality, sizes) shown during discovery. */
@@ -54,8 +58,11 @@ export type AccountMediaEntitlement = {
   mediaEntitlement: 'included' | 'not-included' | 'unknown';
   plan?: string;
   hasBalance?: boolean;
-  /** Runnable live model IDs from the scoped catalog. Availability does not imply free usage. */
+  imageResolutionLimits?: import('./image-resolution-cap.ts').ImageResolutionLimits;
+  /** Scoped live model IDs, including paid routes and limited grant access. Listing does not imply free usage. */
   entitledModelIds?: string[];
+  /** Subset of the live image catalog that requires an active signup grant. */
+  signupGrantOnlyModelIds?: string[];
   /** Advisory status of the current workspace's AMR signup gift (no balance amounts). */
   signupGrantState?: SignupGrantState;
   signupGrantExpiresAt?: string;
@@ -130,48 +137,37 @@ export type GenerationJob = { id: string; projectId?: string; library?: LibraryG
   lastFailurePhase?: MediaGenerationFailurePhase;
   trackingHost?: { host_agent: string; host_agent_source: string; mcp_client_name?: string; mcp_client_version?: string } };
 
-export function isCloudGoProvider(provider: Pick<ProviderState, 'id'> & Partial<Pick<ProviderState, 'credentialSource' | 'plan'>>): boolean {
-  return provider.id === 'opendesign' && provider.credentialSource === 'environment' && provider.plan === 'go';
+type RunnableModel = Pick<Model, 'id' | 'provider'> & Partial<Pick<Model, 'source' | 'modality' | 'imageAccess'>>;
+type RunnableProvider = Pick<ProviderState, 'id' | 'available' | 'mediaEntitlement' | 'entitledModelIds'>
+  & Partial<Pick<ProviderState, 'plan' | 'credentialSource' | 'signupGrantState' | 'signupGrantExpiresAt' | 'signupGrantOnlyModelIds'>>;
+
+export function requiresImageSignupGrant(model: RunnableModel, provider: RunnableProvider): boolean {
+  if (model.imageAccess === 'grant') return true;
+  if (provider.signupGrantOnlyModelIds) return provider.signupGrantOnlyModelIds.includes(model.id);
+  // Older status payloads listed scoped grants without separate funding metadata.
+  return model.imageAccess !== 'catalog' && provider.mediaEntitlement === 'not-included'
+    && provider.plan !== 'go' && provider.signupGrantState !== undefined && Boolean(provider.entitledModelIds?.includes(model.id));
 }
 
-/**
- * True when a model is runnable on its provider's live status.
- * Signed-in Free/Go accounts (`mediaEntitlement === 'not-included'`) still run specific
- * live models explicitly listed in `provider.entitledModelIds` by the server catalog
- * (e.g. Go-entitled MAGI-2), while keeping all other account models and placeholders locked.
- */
-export function isModelRunnableOnProvider(
-  model: Pick<Model, 'id' | 'provider'> & Partial<Pick<Model, 'source'>>,
-  providers: readonly (Pick<ProviderState, 'id' | 'available' | 'mediaEntitlement' | 'entitledModelIds'> & Partial<Pick<ProviderState, 'plan' | 'credentialSource' | 'signupGrantState' | 'signupGrantExpiresAt'>>)[],
-): boolean {
+export function isModelRunnableOnProvider(model: RunnableModel, providers: readonly RunnableProvider[]): boolean {
   const provider = providers.find(item => item.id === model.provider);
   if (!provider?.available) return false;
-  if (isCloudGoProvider(provider)) {
+  const hosted = model.provider === 'opendesign' && provider.credentialSource === 'environment';
+  // Go's scoped list can include paid video and audio. Never authorize a same-ID preview.
+  if (hosted && provider.plan === 'go' && model.modality !== 'image') {
     return model.source === 'live' && Boolean(provider.entitledModelIds?.includes(model.id));
   }
-  if (model.provider === 'opendesign' && provider.credentialSource === 'environment'
-      && (model.id === `opendesign:${NB3_LITE_MODEL}` || model.id === `opendesign:${NB3_FLAGSHIP_MODEL}`)) {
-    // Preview descriptions are never evidence of scoped authorization.
-    if (model.source && model.source !== 'live') return false;
-    // An authenticated live Lite catalog entry can be submitted when AMR cannot
-    // report the gift. This is availability, not a grant entitlement: AMR still
-    // decides admission and funding. Public status has no signupGrantState.
-    if (model.id === `opendesign:${NB3_LITE_MODEL}` && provider.signupGrantState === 'unknown') {
-      return model.source === 'live';
-    }
-    if (provider.mediaEntitlement === 'not-included' || provider.plan === 'free') {
-      if (model.id !== `opendesign:${NB3_LITE_MODEL}` || !provider.entitledModelIds?.includes(model.id)) return false;
-      return provider.plan === 'free'
-        && provider.signupGrantState === 'active'
-        // Active grants without a deadline omit this field. Reject malformed explicit dates.
-        && (provider.signupGrantExpiresAt === undefined || Date.parse(provider.signupGrantExpiresAt) > Date.now());
-    }
-    if (provider.mediaEntitlement === 'unknown' || provider.signupGrantState === 'unknown') {
-      return model.id === `opendesign:${NB3_FLAGSHIP_MODEL}` && Boolean(provider.entitledModelIds?.includes(model.id));
-    }
+  // A local OpenDesign BYOK credential can also come from the environment.
+  if (model.modality === 'image' && hosted && provider.mediaEntitlement !== undefined) {
+    if (model.source !== 'live') return false;
+    const grantOnly = requiresImageSignupGrant(model, provider);
+    const legacyIncluded = !provider.signupGrantOnlyModelIds && provider.mediaEntitlement === 'included' && !grantOnly;
+    if (!legacyIncluded && !provider.entitledModelIds?.includes(model.id)) return false;
+    if (!grantOnly) return true;
+    return provider.signupGrantState === 'active'
+      && (provider.signupGrantExpiresAt === undefined || Date.parse(provider.signupGrantExpiresAt) > Date.now());
   }
-  const accountBilled = model.provider === 'account'
-    || (model.provider === 'opendesign' && provider.credentialSource === 'environment');
+  const accountBilled = model.provider === 'account' || hosted;
   if (!accountBilled || provider.mediaEntitlement !== 'not-included') return true;
   return Boolean(provider.entitledModelIds?.includes(model.id));
 }

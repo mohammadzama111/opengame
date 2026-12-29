@@ -17,6 +17,13 @@ it('follows scoped Go catalog changes across modalities while preserving other b
   const go = buildGatewayStatus([...live, preview, foreign], {}, billing).providers;
   assert.deepEqual(go[0]!.entitledModelIds, live.map(model => model.id));
   assert.equal(go[0]!.mediaEntitlement, 'not-included');
+  assert.equal(go[0]!.hasBalance, false);
+  assert.deepEqual(go[0]!.signupGrantOnlyModelIds, []);
+  for (const model of [video, audio]) {
+    assert.equal(isModelRunnableOnProvider({ ...model, source: 'builtin' }, go), false);
+    assert.equal(isModelRunnableOnProvider({ ...model, source: undefined }, go), false);
+    assert.equal(isModelRunnableOnProvider(model, [{ ...go[0]!, available: false }]), false);
+  }
   assert.ok(live.every(model => isModelRunnableOnProvider(model, go)));
   assert.equal(isModelRunnableOnProvider(preview, go), false);
   const refreshed = buildGatewayStatus([video], {}, billing).providers;
@@ -29,21 +36,47 @@ it('follows scoped Go catalog changes across modalities while preserving other b
   assert.deepEqual(live.filter(model => isModelRunnableOnProvider(model, free)), []);
   const pro = buildGatewayStatus(live, {}, { plan: 'pro', mediaEntitlement: 'included' }).providers;
   assert.deepEqual(live.filter(model => isModelRunnableOnProvider(model, pro)), live);
-  const unknown = buildGatewayStatus([flagship, lite], {}, { plan: 'unknown', mediaEntitlement: 'unknown', unavailable: true }).providers;
+  const outage = { plan: 'unknown', mediaEntitlement: 'unknown' as const, unavailable: true };
+  const legacy = buildGatewayStatus([flagship, lite], {}, outage).providers;
+  assert.deepEqual(legacy[0]!.entitledModelIds, []);
+  assert.equal(isModelRunnableOnProvider(flagship, legacy), false);
+  assert.equal(isModelRunnableOnProvider(lite, legacy), false);
+  const unknown = buildGatewayStatus([flagship, lite].map(model => ({ ...model, imageAccess: 'catalog' })), {}, outage).providers;
   assert.equal(isModelRunnableOnProvider(flagship, unknown), true);
   assert.equal(isModelRunnableOnProvider(lite, unknown), true);
   assert.equal(isModelRunnableOnProvider({ ...lite, source: undefined }, unknown), false);
-  assert.deepEqual(unknown[0]!.entitledModelIds, [flagship.id]);
+  assert.deepEqual(unknown[0]!.entitledModelIds, [flagship.id, lite.id]);
   const publicStatus = buildGatewayStatus([flagship, lite], {}, null).providers;
   assert.equal(isModelRunnableOnProvider(flagship, publicStatus), false);
   assert.equal(isModelRunnableOnProvider(lite, publicStatus), false);
+});
+
+it('keeps grant-only Go images separate from ordinary media when the gift expires', () => {
+  const gift = { ...buildOpenDesignPreviewModels().find(model => model.modelId === 'nano-banana-3-lite')!,
+    source: 'live' as const, imageAccess: 'grant' as const };
+  const video = { ...gift, imageAccess: undefined, modality: 'video' as const, id: 'opendesign:video', modelId: 'video' };
+  const billing = { plan: 'go', mediaEntitlement: 'not-included' as const };
+  const models = [gift, video];
+  const inactive = buildGatewayStatus(models, {}, billing);
+  assert.deepEqual(inactive.providers[0]!.entitledModelIds, [video.id]);
+  assert.equal(inactive.routes.image, undefined);
+  const active = buildGatewayStatus(models, {}, {
+    ...billing,
+    signupGrant: { status: 'active', expiresAt: '2099-01-01', remainingUsd: '1', allowedModels: [gift.modelId] },
+  }).providers[0]!;
+  assert.deepEqual(active.entitledModelIds, [gift.id, video.id]);
+  assert.deepEqual(active.signupGrantOnlyModelIds, [gift.id]);
+  assert.equal(isModelRunnableOnProvider(gift, [active]), true);
+  const expired = { ...active, signupGrantExpiresAt: '2000-01-01' };
+  assert.equal(isModelRunnableOnProvider(gift, [expired]), false);
+  assert.equal(isModelRunnableOnProvider(video, [expired]), true);
 });
 
 it('keeps the existing unknown-billing fallback when a downgrade leaves a cached Go catalog', async () => {
   const cache = new Map<string, string>();
   const ctx = { workspaceId: 'workspace', appUserId: 'member' };
   const rows = [
-    { model: 'nano-banana-3', kind: 'image' },
+    { model: 'nano-banana-3', kind: 'image', image_access: 'catalog' },
     { model: 'nano-banana-3-lite', kind: 'image' },
     { model: 'previous-video', kind: 'video' },
   ];
@@ -81,10 +114,10 @@ it('keeps the existing unknown-billing fallback when a downgrade leaves a cached
   const fallback = buildGatewayStatus(cached, {}, billing).providers;
   assert.equal(fallback[0]?.plan, undefined);
   assert.equal(fallback[0]?.mediaEntitlement, 'unknown');
-  // Main permits discovery during an outage but only lists the live flagship explicitly.
+  // Only explicit image_access survives the outage. Video discovery remains advisory.
   assert.deepEqual(fallback[0]?.entitledModelIds, ['opendesign:nano-banana-3']);
   assert.deepEqual(cached.filter(model => isModelRunnableOnProvider(model, fallback)).map(model => model.modelId),
-    rows.map(row => row.model));
+    ['nano-banana-3', 'previous-video']);
   const refreshed = await gateway.listMediaModels(ctx, { refresh: true });
   assert.deepEqual(buildGatewayStatus(refreshed, {}, billing).providers[0]?.entitledModelIds, []);
 });

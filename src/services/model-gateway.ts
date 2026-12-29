@@ -1,4 +1,4 @@
-import { activeSignupGrant, signupGrantImageModel, NB3_FLAGSHIP_MODEL, NB3_LITE_MODEL, signupGrantState, signupUsageState, type SignupGrant } from '../../shared/signup-grant.ts';
+import { signupGrantImageModel, NB3_LITE_MODEL, signupGrantState, signupUsageState, type SignupGrant } from '../../shared/signup-grant.ts';
 import type { GatewayStatus, Modality, Model } from '../../shared/gateway.ts';
 import type { ObservedRemoteMediaTask, SuperAgentLiveMediaRemoteEndpoint } from '../../shared/live-media-types.ts';
 import { BILLING_ATTENTION_ERROR_CODES, CONCURRENCY_GATE_ERROR_CODES } from '../../shared/monetization-gate.ts';
@@ -103,6 +103,7 @@ export interface GatewayBillingSummary {
   readonly billingInterval?: 'month' | 'year';
   readonly signupGrant?: SignupGrant | null;
   readonly signupGrantUsage?: SignupGrantUsage;
+  readonly imageResolutionLimits?: import('../../shared/image-resolution-cap.ts').ImageResolutionLimits;
   readonly unavailable?: boolean;
   readonly errorStatus?: number;
 }
@@ -377,9 +378,38 @@ export function buildGatewayStatus(
   defaultModels: WorkspaceDefaultModels,
   billing?: GatewayBillingSummary | null,
 ): GatewayStatus {
+  const usage = billing?.signupGrantUsage;
+  const grantState = usage ? signupUsageState(usage) : signupGrantState(billing?.signupGrant);
+  const signupGrantCoversLite = usage
+    ? Boolean(signupGrantImageModel(usage, NB3_LITE_MODEL))
+    : billing?.signupGrant?.allowedModels.includes(NB3_LITE_MODEL);
+  const grantExpiry = usage ? usage.expiresAt : billing?.signupGrant?.expiresAt;
+  const nonIncluded = billing?.mediaEntitlement === 'not-included';
+  const entitledModelIds: string[] = [];
+  const signupGrantOnlyModelIds: string[] = [];
+  const imageIds = new Set<string>();
+  const scopedGo = nonIncluded && billing.plan === 'go' && !billing.unavailable;
+  for (const model of models) {
+    if (!billing || model.provider !== 'opendesign' || model.source !== 'live') continue;
+    if (model.modality !== 'image') {
+      if (scopedGo) entitledModelIds.push(model.id);
+      continue;
+    }
+    // Before image_access, the scoped Go catalog and included plans were ordinary routes.
+    const ordinary = model.imageAccess === 'catalog' || (model.imageAccess === undefined
+      && (billing.mediaEntitlement === 'included' || (!billing.unavailable && billing.plan === 'go')));
+    if (!ordinary) {
+      const covered = usage ? signupGrantImageModel(usage, model.modelId) : billing.signupGrant?.allowedModels.includes(model.modelId);
+      if (billing.unavailable || grantState !== 'active' || !covered) continue;
+      signupGrantOnlyModelIds.push(model.id);
+    }
+    imageIds.add(model.id);
+    entitledModelIds.push(model.id);
+  }
   const modalities: readonly Modality[] = ['image', 'video', 'audio'];
   const capabilities = modalities.map((modality) => {
-    const matching = models.filter((model) => model.modality === modality);
+    const matching = models.filter((model) => model.modality === modality
+      && (modality !== 'image' || model.provider !== 'opendesign' || imageIds.has(model.id)));
     const preferred = defaultModels[modality];
     const selectedModelId =
       preferred && matching.some((m) => m.id === preferred || m.modelId === preferred)
@@ -398,23 +428,6 @@ export function buildGatewayStatus(
     if (cap.selectedModelId) routes[cap.modality] = cap.selectedModelId;
   }
 
-  const usage = billing?.signupGrantUsage;
-  const grantState = usage ? signupUsageState(usage) : signupGrantState(billing?.signupGrant);
-  const signupGrantCoversLite = usage
-    ? Boolean(signupGrantImageModel(usage, NB3_LITE_MODEL))
-    : billing?.signupGrant?.allowedModels.includes(NB3_LITE_MODEL);
-  const grantExpiry = usage ? usage.expiresAt : billing?.signupGrant?.expiresAt;
-  const nonIncluded = billing?.mediaEntitlement === 'not-included';
-  const freeLite = nonIncluded && billing.plan === 'free' && grantState === 'active' && signupGrantCoversLite;
-  const grant = activeSignupGrant(billing?.signupGrantUsage);
-  const entitledModelIds = models.filter(model => {
-    if (model.provider !== 'opendesign' || model.source !== 'live') return false;
-    // Go's actor-scoped catalog includes paid routes. AMR decides admission and funding.
-    if (billing?.plan === 'go') return nonIncluded && !billing.unavailable;
-    if (model.modality !== 'image') return false;
-    return signupGrantImageModel(grant, model.modelId) || (freeLite && model.modelId === NB3_LITE_MODEL)
-      || (billing?.mediaEntitlement === 'unknown' && model.modelId === NB3_FLAGSHIP_MODEL);
-  }).map(model => model.id);
   const reason =
     models.length > 0
       ? 'Unified OpenDesign platform gateway'
@@ -438,12 +451,13 @@ export function buildGatewayStatus(
               mediaEntitlement: billing.mediaEntitlement,
               ...(!billing.unavailable && billing.plan ? { plan: billing.plan } : {}),
               ...(billing.hasBalance !== undefined ? { hasBalance: billing.hasBalance } : {}),
-              ...(nonIncluded ? {
+              entitledModelIds,
+              signupGrantOnlyModelIds,
+              ...(nonIncluded || signupGrantOnlyModelIds.length ? {
                 signupGrantState: grantState,
                 ...(grantState === 'active' && signupGrantCoversLite !== undefined ? { signupGrantCoversLite } : {}),
                 ...(grantExpiry ? { signupGrantExpiresAt: grantExpiry } : {}),
-                entitledModelIds,
-              } : billing.mediaEntitlement === 'unknown' ? { signupGrantState: 'unknown' as const, entitledModelIds } : {}),
+              } : billing.mediaEntitlement === 'unknown' ? { signupGrantState: 'unknown' as const } : {}),
             }
           : { mediaEntitlement: 'unknown' as const }),
       },
