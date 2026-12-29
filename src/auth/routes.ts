@@ -188,7 +188,7 @@ function resolveGuestPricingRedirectUrl(targetPath: string, config: AppConfig): 
 const RECOMMENDED_PLAN_VALUES = new Set(['go', 'plus', 'pro', 'max', 'ultra']), BILLING_CYCLE_VALUES = new Set(['monthly', 'yearly']);
 function sanitizeUpgradeAttributionValue(key: string, value: string | null): string | undefined {
   if (key === 'plan' || key === 'plan_id') return value && RECOMMENDED_PLAN_VALUES.has(value.trim()) ? value.trim() : undefined;
-  if (key === 'interval' && value === 'month') return value;
+  if (key === 'interval' && (value === 'month' || value === 'year')) return value;
   if (key === 'billing_cycle' || key === 'interval' || key === 'billing_interval') return value && BILLING_CYCLE_VALUES.has(value.trim()) ? value.trim() : undefined;
   if (key === 'checkout') return value?.trim() === 'auto' ? 'auto' : undefined;
   const landingKey = LANDING_ATTRIBUTION_KEYS.find(candidate => candidate === key);
@@ -2804,7 +2804,7 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
       {
         accountId: payload.aid ?? payload.uid,
         workspaceId: payload.ewid ?? null,
-        workspaceType: 'personal',
+        workspaceType: payload.wt ?? 'personal',
         surface: 'external_mcp',
       },
       {

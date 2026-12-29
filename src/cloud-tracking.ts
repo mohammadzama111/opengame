@@ -1166,16 +1166,23 @@ export function createCloudTracking(
       if (!isActive()) return false;
       const accountId = sanitizeV2EntityId(actor.accountId) ?? null;
       const workspaceId = sanitizeV2EntityId(actor.workspaceId) ?? null;
+      const workspaceType = normalizeWorkspaceType(actor.workspaceType);
       const distinctId = accountId ?? sanitizeV2Uuid(actor.deviceId) ?? props.entry_id;
       if (!distinctId) return false;
-      const digest = createHash('sha256')
-        .update([eventName, props.entry_id, props.job_id ?? props.target_kind].join('|'))
-        .digest();
-      digest[6] = (digest[6]! & 0x0f) | 0x50;
-      digest[8] = (digest[8]! & 0x3f) | 0x80;
-      const hex = digest.subarray(0, 16).toString('hex');
-      const eventId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-      if (!rememberSeen(eventId)) return false;
+      let eventId: string;
+      if (eventName === 'mcp_billing_link_clicked') {
+        // Count every genuine shortlink click instead of silently dropping repeat clicks on the same pod.
+        eventId = generateRandomUuid();
+      } else {
+        const digest = createHash('sha256')
+          .update([eventName, props.entry_id, props.job_id ?? props.target_kind].join('|'))
+          .digest();
+        digest[6] = (digest[6]! & 0x0f) | 0x50;
+        digest[8] = (digest[8]! & 0x3f) | 0x80;
+        const hex = digest.subarray(0, 16).toString('hex');
+        eventId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+        if (!rememberSeen(eventId)) return false;
+      }
       const now = new Date();
       const payload: Record<string, unknown> = stripUndefined({
         event_id: eventId,
@@ -1191,6 +1198,7 @@ export function createCloudTracking(
         env: trackingEnv,
         account_id: accountId,
         workspace_id: workspaceId,
+        workspace_type: workspaceType,
         distinct_id: distinctId,
         is_internal: principalsMatcher.isInternal({
           accountId,

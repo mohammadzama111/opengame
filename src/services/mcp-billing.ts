@@ -1,4 +1,12 @@
-import { nextMcpSubscription } from '../../shared/external-media-mcp.ts';
+import {
+  DEFAULT_MCP_TOPUP_AMOUNT_USD,
+  MCP_PLAN_MONTHLY_PRICES,
+  MCP_TOPUP_AMOUNTS,
+  nextMcpSubscription,
+  normalizeMcpPlanBaseTier,
+  type McpBillingPlanTier,
+  type McpTopupAmountUsd,
+} from '../../shared/external-media-mcp.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   buildPlacementId,
@@ -46,7 +54,7 @@ export type McpBillingReason =
   | 'proactive_checkout';
 
 export type McpBillingTargetKind = 'topup' | 'upgrade';
-export type McpBillingPlanTier = 'plus' | 'pro' | 'max';
+export type { McpBillingPlanTier, McpTopupAmountUsd };
 export type McpBillingLocale = 'en' | 'zh' | 'ja' | 'ko';
 export type McpBillingHookId =
   | 'insufficient_balance_gate'
@@ -117,8 +125,8 @@ export const MCP_PLAN_OPTIONS: readonly McpPlanOption[] = [
   {
     kind: 'upgrade',
     plan: 'plus',
-    label: 'Plus ($16/mo)',
-    monthlyPriceUsd: 16,
+    label: `Plus ($${MCP_PLAN_MONTHLY_PRICES.plus}/mo)`,
+    monthlyPriceUsd: MCP_PLAN_MONTHLY_PRICES.plus,
     includesMultimodal: true,
     summary: 'Unlocks all multimodal image, video, speech & music models in MCP + monthly usage allowance',
     recommended: true,
@@ -126,16 +134,16 @@ export const MCP_PLAN_OPTIONS: readonly McpPlanOption[] = [
   {
     kind: 'upgrade',
     plan: 'pro',
-    label: 'Pro ($80/mo)',
-    monthlyPriceUsd: 80,
+    label: `Pro ($${MCP_PLAN_MONTHLY_PRICES.pro}/mo)`,
+    monthlyPriceUsd: MCP_PLAN_MONTHLY_PRICES.pro,
     includesMultimodal: true,
     summary: 'Higher monthly usage allowance for frequent video & creative production',
   },
   {
     kind: 'upgrade',
     plan: 'max',
-    label: 'Max ($160/mo)',
-    monthlyPriceUsd: 160,
+    label: `Max ($${MCP_PLAN_MONTHLY_PRICES.max}/mo)`,
+    monthlyPriceUsd: MCP_PLAN_MONTHLY_PRICES.max,
     includesMultimodal: true,
     summary: 'Maximum monthly usage allowance for high-volume studio & team workloads',
   },
@@ -148,7 +156,7 @@ const ESTIMATED_COST_USD_BY_MODALITY: Readonly<Record<MonetizationModality, numb
   all: 0.15,
 };
 
-const VALID_TOPUP_AMOUNTS = new Set<number>([10, 20, 50]);
+const VALID_TOPUP_AMOUNTS = new Set<number>(MCP_TOPUP_AMOUNTS);
 const VALID_PLANS = new Set<string>(['plus', 'pro', 'max']);
 
 export interface McpBillingTokenPayload {
@@ -157,8 +165,9 @@ export interface McpBillingTokenPayload {
   readonly aid: string | null;
   readonly wid: string;
   readonly ewid: string | null;
+  readonly wt?: 'personal' | 'team';
   readonly k: McpBillingTargetKind;
-  readonly amt?: 10 | 20 | 50;
+  readonly amt?: McpTopupAmountUsd;
   readonly plan?: McpBillingPlanTier;
   readonly iv?: 'month' | 'year';
   readonly eid: string;
@@ -179,11 +188,12 @@ export interface McpBillingGuidance {
   readonly estimatedCostUsd: number;
   readonly shortfallUsd: number | null;
   readonly recommendedKind: McpBillingTargetKind;
-  readonly recommendedAmountUsd?: 10 | 20 | 50;
+  readonly recommendedAmountUsd?: McpTopupAmountUsd;
   readonly recommendedPlan?: McpBillingPlanTier;
   readonly checkoutUrl: string;
   readonly topupUrl: string;
   readonly upgradeUrl?: string;
+  readonly billingManagementBlocked?: 'team_non_owner' | 'workspace_locked';
   readonly entryId: string;
   readonly hookId: McpBillingHookId;
   readonly entrySource: McpBillingEntrySource;
@@ -212,9 +222,12 @@ export interface McpBillingLinkOptions {
 // Helpers
 // ---------------------------------------------------------------------------
 
-export function resolveMcpBillingSecret(
-  config: Pick<AppConfig, 'SESSION_SECRET' | 'OIDC_CLIENT_SECRET' | 'OPENDESIGN_S2S_API_KEY'>,
-): string {
+export type McpBillingSecretConfig = Pick<
+  AppConfig,
+  'SESSION_SECRET' | 'OIDC_CLIENT_SECRET' | 'OPENDESIGN_S2S_API_KEY'
+> & { readonly AUTH_MODE?: AppConfig['AUTH_MODE'] };
+
+export function resolveMcpBillingSecret(config: McpBillingSecretConfig): string {
   const candidates = [
     config.SESSION_SECRET,
     config.OIDC_CLIENT_SECRET,
@@ -225,30 +238,71 @@ export function resolveMcpBillingSecret(
       return candidate.trim();
     }
   }
-  return 'dev-local-mcp-billing-secret-do-not-use-in-prod';
+  const allowDevFallback =
+    config.AUTH_MODE === 'dev' ||
+    (config.AUTH_MODE === undefined && process.env.NODE_ENV !== 'production');
+  if (allowDevFallback) {
+    return 'dev-local-mcp-billing-secret-do-not-use-in-prod';
+  }
+  throw new Error(
+    'MCP billing signing secret is not configured (set SESSION_SECRET, OIDC_CLIENT_SECRET, or OPENDESIGN_S2S_API_KEY).',
+  );
+}
+
+const KNOWN_MCP_CLIENT_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/workbuddy/, 'workbuddy'],
+  [/codex/, 'codex'],
+  [/claude/, 'claude'],
+  [/deepseek|\bdsh\b/, 'deepseek_harness'],
+  [/antigravity/, 'antigravity'],
+  [/cursor/, 'cursor'],
+  [/opencode/, 'opencode'],
+  [/windsurf/, 'windsurf'],
+  [/chatgpt/, 'chatgpt'],
+  [/doubao/, 'doubao'],
+  [/hermes/, 'hermes'],
+  [/trae/, 'trae'],
+];
+
+/**
+ * Returns the canonical MCP client ID only when `raw` matches a recognized MCP client
+ * (used by PAT creation so arbitrary human PAT labels like "my-test" do not pollute `first_mcp_client`).
+ */
+export function detectKnownMcpClientSegment(raw: string | null | undefined): string | null {
+  const cleaned = (raw ?? '').trim().toLowerCase();
+  if (!cleaned) return null;
+  for (const [pattern, canonical] of KNOWN_MCP_CLIENT_PATTERNS) {
+    if (pattern.test(cleaned)) return canonical;
+  }
+  return null;
 }
 
 export function normalizeMcpClientSegment(raw: string | null | undefined): string {
   const cleaned = (raw ?? '').trim().toLowerCase();
   if (!cleaned) return 'unknown';
-  if (cleaned.includes('workbuddy')) return 'workbuddy';
-  if (cleaned.includes('codex')) return 'codex';
-  if (cleaned.includes('claude')) return 'claude';
-  if (cleaned.includes('deepseek') || cleaned.includes('dsh')) return 'deepseek_harness';
-  if (cleaned.includes('antigravity')) return 'antigravity';
-  if (cleaned.includes('cursor')) return 'cursor';
-  if (cleaned.includes('opencode')) return 'opencode';
-  if (cleaned.includes('windsurf')) return 'windsurf';
-  if (cleaned.includes('chatgpt')) return 'chatgpt';
-  if (cleaned.includes('doubao')) return 'doubao';
-  if (cleaned.includes('hermes')) return 'hermes';
-  if (cleaned.includes('trae')) return 'trae';
+  const known = detectKnownMcpClientSegment(cleaned);
+  if (known) return known;
   if (cleaned.includes('pat')) return 'pat';
   return cleaned
     .replace(/[^a-z0-9_-]+/g, '_')
     .replace(/_{2,}/g, '_')
     .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
     .slice(0, 31) || 'other';
+}
+
+export function resolveMcpBillingManagementBlock(
+  auth: Pick<AuthContext, 'workspaceType' | 'role' | 'writeAccessBlockedReason'>,
+): 'team_non_owner' | 'workspace_locked' | undefined {
+  if (auth.workspaceType === 'team' && auth.role !== 'owner') {
+    return 'team_non_owner';
+  }
+  if (
+    auth.writeAccessBlockedReason &&
+    auth.writeAccessBlockedReason !== 'workspace_write_access_unknown'
+  ) {
+    return 'workspace_locked';
+  }
+  return undefined;
 }
 
 export function normalizeModalitySegment(raw: string | null | undefined): MonetizationModality {
@@ -333,7 +387,7 @@ export function classifyMcpBillingErrorCode(rawCode?: string | null): McpBilling
 // ---------------------------------------------------------------------------
 
 export function mintMcpBillingShortlink(
-  config: Pick<AppConfig, 'APP_PUBLIC_ORIGIN' | 'SESSION_SECRET' | 'OIDC_CLIENT_SECRET' | 'OPENDESIGN_S2S_API_KEY'>,
+  config: Pick<AppConfig, 'APP_PUBLIC_ORIGIN'> & McpBillingSecretConfig,
   auth: AuthContext,
   options: McpBillingLinkOptions,
 ): {
@@ -362,6 +416,7 @@ export function mintMcpBillingShortlink(
     aid: auth.appUserId ?? null,
     wid: auth.workspaceId,
     ewid: auth.externalWorkspaceId ?? null,
+    wt: auth.workspaceType === 'team' ? 'team' : 'personal',
     k: options.kind,
     ...(options.kind === 'topup' ? { amt: normalizeTopupAmount(options.amountUsd) } : {}),
     ...(options.kind === 'upgrade'
@@ -399,7 +454,7 @@ export function mintMcpBillingShortlink(
 
 export function verifyMcpBillingToken(
   token: string | null | undefined,
-  config: Pick<AppConfig, 'SESSION_SECRET' | 'OIDC_CLIENT_SECRET' | 'OPENDESIGN_S2S_API_KEY'>,
+  config: McpBillingSecretConfig,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): McpBillingTokenPayload | null {
   const secret = resolveMcpBillingSecret(config);
@@ -455,7 +510,7 @@ export async function shortenMcpBillingToken(
  */
 export async function resolveMcpBillingToken(
   rawToken: string | null | undefined,
-  config: Pick<AppConfig, 'SESSION_SECRET' | 'OIDC_CLIENT_SECRET' | 'OPENDESIGN_S2S_API_KEY'>,
+  config: McpBillingSecretConfig,
   cache?: Pick<AuthKeyValueCache, 'get'>,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<McpBillingTokenPayload | null> {
@@ -547,7 +602,7 @@ function formatUsd(value: number): string {
 }
 
 export interface BuildMcpBillingGuidanceInput {
-  readonly config: Pick<AppConfig, 'APP_PUBLIC_ORIGIN' | 'SESSION_SECRET' | 'OIDC_CLIENT_SECRET' | 'OPENDESIGN_S2S_API_KEY'>;
+  readonly config: Pick<AppConfig, 'APP_PUBLIC_ORIGIN'> & McpBillingSecretConfig;
   readonly auth: AuthContext;
   readonly reason: McpBillingReason;
   readonly billing: GatewayBillingSummary | null;
@@ -567,6 +622,7 @@ function prepareMcpBillingContext(input: BuildMcpBillingGuidanceInput) {
   const modality = normalizeModalitySegment(input.modality);
   const currentPlan = input.billing?.plan ?? 'unknown';
   const mediaEntitlement = input.billing?.mediaEntitlement ?? 'unknown';
+  const billingManagementBlocked = resolveMcpBillingManagementBlock(input.auth);
   const parsedBalance =
     input.billing?.balanceUsd !== null && input.billing?.balanceUsd !== undefined
       ? Number(input.billing.balanceUsd)
@@ -581,18 +637,21 @@ function prepareMcpBillingContext(input: BuildMcpBillingGuidanceInput) {
 
   const billingInterval: 'month' | 'year' = input.billing?.billingInterval === 'year' ? 'year' : 'month';
   const isYearlyPaid = billingInterval === 'year' && mediaEntitlement !== 'not-included';
+  const canUsePayAsYouGoTopup = mediaEntitlement !== 'not-included';
   const nextUpgradePlan = resolveNextUpgradePlan(
     currentPlan,
     input.preferredKind === 'upgrade' ? input.preferredPlan : undefined,
     mediaEntitlement,
   );
   const recommendedKind: McpBillingTargetKind =
-    input.preferredKind === 'topup' ||
+    (input.preferredKind === 'topup' && canUsePayAsYouGoTopup) ||
     !nextUpgradePlan ||
     (isYearlyPaid && input.preferredKind !== 'upgrade')
       ? 'topup'
       : 'upgrade';
-  const recommendedAmountUsd = normalizeTopupAmount(input.preferredKind === 'topup' ? input.preferredAmountUsd : 10);
+  const recommendedAmountUsd = normalizeTopupAmount(
+    input.preferredKind === 'topup' ? input.preferredAmountUsd : DEFAULT_MCP_TOPUP_AMOUNT_USD,
+  );
   const recommendedPlan: McpBillingPlanTier = nextUpgradePlan ?? 'max';
   const showUpgradeOption = recommendedKind === 'upgrade' || nextUpgradePlan !== null;
 
@@ -600,7 +659,7 @@ function prepareMcpBillingContext(input: BuildMcpBillingGuidanceInput) {
     input.reason === 'proactive_checkout'
       ? recommendedKind === 'upgrade' ? 'plan_tier_gate' : 'recharge_prompt'
       : input.reason === 'tier_model_not_entitled' ? 'plan_tier_gate' : 'insufficient_balance_gate';
-  const sourcePlan = currentPlan.trim().toLowerCase();
+  const sourcePlan = normalizeMcpPlanBaseTier(currentPlan);
   const upgradeSource: McpBillingEntrySource =
     sourcePlan === 'go' || sourcePlan === 'plus' || sourcePlan === 'pro'
       ? `agent_media_upgrade_${sourcePlan}`
@@ -639,6 +698,8 @@ function prepareMcpBillingContext(input: BuildMcpBillingGuidanceInput) {
     currentPlan,
     billingInterval,
     mediaEntitlement,
+    billingManagementBlocked,
+    canUsePayAsYouGoTopup,
     currentBalanceUsd,
     estimatedCostUsd,
     shortfallUsd,
@@ -663,9 +724,11 @@ function renderLocalizedBillingCard(params: {
   readonly estimatedCostUsd: number;
   readonly shortfallUsd: number | null;
   readonly recommendedKind: McpBillingTargetKind;
-  readonly recommendedAmountUsd: 10 | 20 | 50;
+  readonly recommendedAmountUsd: McpTopupAmountUsd;
   readonly recommendedPlanLabel: string;
   readonly showUpgradeOption: boolean;
+  readonly showPayAsYouGoOption: boolean;
+  readonly billingManagementBlocked?: 'team_non_owner' | 'workspace_locked';
   readonly primaryUrl: string;
   readonly topupUrl: string;
   readonly upgradeUrl: string;
@@ -687,6 +750,60 @@ function renderLocalizedBillingCard(params: {
       ? formatUsd(params.shortfallUsd)
       : estText;
 
+  if (params.billingManagementBlocked) {
+    const isTeamNonOwner = params.billingManagementBlocked === 'team_non_owner';
+    if (locale === 'zh') {
+      const title = isTeamNonOwner
+        ? 'OpenDesign — 请联系团队工作空间所有者处理计费'
+        : 'OpenDesign — 当前工作空间已锁定';
+      const detail = isTeamNonOwner
+        ? '当前为团队工作空间，仅工作空间所有者（Owner）可以升级套餐或充值余额。请联系团队所有者处理，或切换到个人工作空间后再试。'
+        : '当前工作空间处于只读/锁定状态，暂时无法发起生成或购买。请联系管理员恢复工作空间状态后再试。';
+      return [
+        `**${title}**`,
+        `- **当前余额**：${balText}（\`${params.currentPlan}\`）· **本次预计消耗**：${estText}（\`${params.modality}\`）· **还差**：${shortText}`,
+        `- ${detail}`,
+      ].join('\n');
+    }
+    if (locale === 'ja') {
+      const title = isTeamNonOwner
+        ? 'OpenDesign — チームワークスペースのオーナーへご連絡ください'
+        : 'OpenDesign — ワークスペースがロックされています';
+      const detail = isTeamNonOwner
+        ? 'チームワークスペースのアップグレードや残高チャージはオーナーのみ実行できます。オーナーへ依頼するか、個人ワークスペースへ切り替えてください。'
+        : 'このワークスペースは現在読み取り専用またはロック状態です。管理者へご確認ください。';
+      return [
+        `**${title}**`,
+        `- **残高**: ${balText}（\`${params.currentPlan}\`）· **想定消費**: ${estText}（\`${params.modality}\`）· **不足分**: ${shortText}`,
+        `- ${detail}`,
+      ].join('\n');
+    }
+    if (locale === 'ko') {
+      const title = isTeamNonOwner
+        ? 'OpenDesign — 팀 워크스페이스 소유자에게 문의해 주세요'
+        : 'OpenDesign — 워크스페이스가 잠겨 있습니다';
+      const detail = isTeamNonOwner
+        ? '팀 워크스페이스의 플랜 업그레이드와 잔액 충전은 소유자(Owner)만 진행할 수 있습니다. 팀 소유자에게 요청하거나 개인 워크스페이스로 전환해 주세요.'
+        : '현재 워크스페이스는 읽기 전용 또는 잠금 상태입니다. 관리자에게 문의해 주세요.';
+      return [
+        `**${title}**`,
+        `- **잔액**: ${balText} (\`${params.currentPlan}\`) · **예상 비용**: ${estText} (\`${params.modality}\`) · **부족분**: ${shortText}`,
+        `- ${detail}`,
+      ].join('\n');
+    }
+    const title = isTeamNonOwner
+      ? 'OpenDesign — Contact Team Workspace Owner for Billing'
+      : 'OpenDesign — Workspace Billing Unavailable';
+    const detail = isTeamNonOwner
+      ? 'Only the Team workspace owner can upgrade the plan or top up balance. Ask your workspace owner to manage billing, or switch to a personal workspace.'
+      : 'This workspace is currently locked or read-only. Contact your workspace administrator to restore write access before billing.';
+    return [
+      `**${title}**`,
+      `- **Balance**: ${balText} (\`${params.currentPlan}\`) · **Est. cost**: ${estText} (\`${params.modality}\`) · **Shortfall**: ${shortText}`,
+      `- ${detail}`,
+    ].join('\n');
+  }
+
   if (locale === 'zh') {
     const title =
       params.recommendedKind === 'upgrade' && params.reason === 'tier_model_not_entitled'
@@ -702,7 +819,9 @@ function renderLocalizedBillingCard(params: {
         : `👉 **[立即充值 $${params.recommendedAmountUsd} 余额 →](${params.primaryUrl})**（按量付费 · 15 分钟有效）`;
     const secondaryNote =
       params.recommendedKind === 'upgrade'
-        ? `_也可以[充值 $${params.recommendedAmountUsd} 按量余额](${params.topupUrl})。_`
+        ? params.showPayAsYouGoOption
+          ? `_也可以[充值 $${params.recommendedAmountUsd} 按量余额](${params.topupUrl})。_`
+          : ''
         : params.showUpgradeOption
           ? `_需要更高月度额度？也可以[查看定价升级至 ${params.recommendedPlanLabel}](${params.upgradeUrl})。_`
           : '';
@@ -731,7 +850,9 @@ function renderLocalizedBillingCard(params: {
         : `👉 **[$${params.recommendedAmountUsd} 残高をチャージ →](${params.primaryUrl})**（従量課金・15分間有効）`;
     const secondaryNote =
       params.recommendedKind === 'upgrade'
-        ? `_従量課金をご希望の場合は [$${params.recommendedAmountUsd} をチャージ](${params.topupUrl}) できます。_`
+        ? params.showPayAsYouGoOption
+          ? `_従量課金をご希望の場合は [$${params.recommendedAmountUsd} をチャージ](${params.topupUrl}) できます。_`
+          : ''
         : params.showUpgradeOption
           ? `_月間枠を増やしたい場合は [${params.recommendedPlanLabel} へアップグレード](${params.upgradeUrl}) も可能です。_`
           : '';
@@ -760,7 +881,9 @@ function renderLocalizedBillingCard(params: {
         : `👉 **[$${params.recommendedAmountUsd} 잔액 충전 →](${params.primaryUrl})** (종량제 · 15분 유효)`;
     const secondaryNote =
       params.recommendedKind === 'upgrade'
-        ? `_또는 [$${params.recommendedAmountUsd} 종량제 충전](${params.topupUrl})도 가능합니다._`
+        ? params.showPayAsYouGoOption
+          ? `_또는 [$${params.recommendedAmountUsd} 종량제 충전](${params.topupUrl})도 가능합니다._`
+          : ''
         : params.showUpgradeOption
           ? `_더 많은 월간 한도가 필요하면 [${params.recommendedPlanLabel} 플랜으로 업그레이드](${params.upgradeUrl})할 수도 있습니다._`
           : '';
@@ -789,7 +912,9 @@ function renderLocalizedBillingCard(params: {
       : `👉 **[Top up $${params.recommendedAmountUsd} Balance →](${params.primaryUrl})** (pay-as-you-go · 15m link)`;
   const secondaryNote =
     params.recommendedKind === 'upgrade'
-      ? `_Prefer pay-as-you-go? You can also [top up $${params.recommendedAmountUsd} balance](${params.topupUrl})._`
+      ? params.showPayAsYouGoOption
+        ? `_Prefer pay-as-you-go? You can also [top up $${params.recommendedAmountUsd} balance](${params.topupUrl})._`
+        : ''
       : params.showUpgradeOption
         ? `_Need higher monthly allowance? You can also [view pricing & upgrade to ${params.recommendedPlanLabel}](${params.upgradeUrl})._`
         : '';
@@ -829,13 +954,18 @@ function assembleMcpBillingGuidance(
 
   const secondaryInstruction =
     ctx.recommendedKind === 'upgrade'
-      ? `optionally mention the $${ctx.recommendedAmountUsd} pay-as-you-go balance top-up (${topupUrl}) only in a short final note`
+      ? ctx.canUsePayAsYouGoTopup
+        ? `optionally mention the $${ctx.recommendedAmountUsd} pay-as-you-go balance top-up (${topupUrl}) only in a short final note`
+        : 'do not suggest a pay-as-you-go top-up because multimodal generation requires upgrading to Plus or higher first'
       : ctx.showUpgradeOption
         ? `optionally mention upgrading to ${recommendedPlanLabel} (${upgradeUrl}) lightly at the end as a secondary option`
         : 'do not suggest a plan upgrade because the user is already on a high/top tier or their plan tier cannot be upgraded further';
 
-  const instruction =
-    ctx.recommendedKind === 'upgrade'
+  const instruction = ctx.billingManagementBlocked
+    ? ctx.billingManagementBlocked === 'team_non_owner'
+      ? "Reply in the user's current conversation language. Explain that this is a Team workspace and only the workspace owner can manage upgrades or top-ups, and do not present a self-serve checkout link."
+      : "Reply in the user's current conversation language. Explain that this workspace is currently locked or read-only and ask the user to contact their administrator before attempting billing or generation."
+    : ctx.recommendedKind === 'upgrade'
       ? `Reply in the user's current conversation language (e.g. Chinese, English, Japanese, Korean, etc.). Quote USD amounts directly, lead with the upgrade to ${recommendedPlanLabel} link (${primaryUrl}) prominently, ${secondaryInstruction}, and preserve every URL verbatim without modifying query parameters. Once payment completes, call get_balance_and_plans or retry the generation.`
       : `Reply in the user's current conversation language (e.g. Chinese, English, Japanese, Korean, etc.). Quote USD balance and estimated task cost directly, present the primary $${ctx.recommendedAmountUsd} top-up link (${primaryUrl}) prominently (Alipay / WeChat Pay / Card supported), ${secondaryInstruction}, and preserve every URL verbatim without modifying query parameters. Once payment completes, retry the original request.`;
 
@@ -851,6 +981,8 @@ function assembleMcpBillingGuidance(
     recommendedAmountUsd: ctx.recommendedAmountUsd,
     recommendedPlanLabel,
     showUpgradeOption: ctx.showUpgradeOption,
+    showPayAsYouGoOption: ctx.canUsePayAsYouGoTopup,
+    billingManagementBlocked: ctx.billingManagementBlocked,
     primaryUrl,
     topupUrl,
     upgradeUrl,
@@ -865,9 +997,10 @@ function assembleMcpBillingGuidance(
     shortfallUsd: ctx.shortfallUsd,
     recommendedKind: ctx.recommendedKind,
     ...(ctx.recommendedKind === 'topup' ? { recommendedAmountUsd: ctx.recommendedAmountUsd } : { recommendedPlan: ctx.recommendedPlan }),
-    checkoutUrl: primaryUrl,
-    topupUrl,
-    ...(ctx.showUpgradeOption ? { upgradeUrl } : {}),
+    checkoutUrl: ctx.billingManagementBlocked ? '' : primaryUrl,
+    topupUrl: ctx.billingManagementBlocked ? '' : topupUrl,
+    ...(!ctx.billingManagementBlocked && ctx.showUpgradeOption ? { upgradeUrl } : {}),
+    ...(ctx.billingManagementBlocked ? { billingManagementBlocked: ctx.billingManagementBlocked } : {}),
     entryId: ctx.sharedEntryId,
     hookId: ctx.hookId,
     entrySource: ctx.entrySource,
@@ -892,7 +1025,7 @@ export async function buildMcpBillingGuidanceAsync(
   input: BuildMcpBillingGuidanceInput & { readonly cache?: Pick<AuthKeyValueCache, 'set'> },
 ): Promise<McpBillingGuidance> {
   const ctx = prepareMcpBillingContext(input);
-  if (!input.cache) {
+  if (ctx.billingManagementBlocked || !input.cache) {
     return assembleMcpBillingGuidance(ctx, ctx.topupLink.url, ctx.upgradeLink.url);
   }
   const [shortTopup, shortUpgrade] = await Promise.all([

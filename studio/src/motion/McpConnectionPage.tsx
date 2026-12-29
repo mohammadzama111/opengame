@@ -1,10 +1,11 @@
 import { buildCursorDeeplink, DSH_PLUGIN_URL } from './mcpInstallLinks';
-import { nextMcpSubscription } from '../../../shared/external-media-mcp';
+import { MCP_PLAN_MONTHLY_PRICES, nextMcpSubscription } from '../../../shared/external-media-mcp';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Button } from 'open-design-ui/button';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { buildPlacementId, currentProductId } from '../../../shared/product-identity';
 import { buildCloudSubscriptionUrl, getHostedSubscriptionAccount, type HostedSubscriptionAccount } from './accountOffer';
+import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import { claudeDesktopManualConnection, integrationConfig, isHostedOpenDesignIntegration, isStreamableHttpTransport, manualConnection, setupGuideUrl, setupPrompt, transcriptExamplePrompt } from '../../../shared/integration';
 import { clipMoveExample, projectEditExample } from '../../../shared/clip-move-guide';
 import { projectFileExample } from '../../../shared/project-file-guide';
@@ -167,7 +168,10 @@ export function McpConnectionPage({
   const parsedBalance =
     account?.balance != null ? Number(String(account.balance).replace(/[^0-9.-]/g, '')) : Number.NaN;
   const zeroBalance = Number.isFinite(parsedBalance) && parsedBalance <= 0;
+  const { isTeamNonOwner } = resolveWorkspaceBillingNotice(account);
+  const workspaceReadOnly = account?.activeWorkspace?.effectiveWriteAccess === 'read_only';
   const showBilling = cloudWeb && !isDesktopApp() && account?.state === 'signed-in' &&
+    !isTeamNonOwner && !workspaceReadOnly &&
     (zeroBalance || account.mediaEntitlement === 'not-included');
   const isYearlyPaid = account?.billingInterval === 'year' && account?.mediaEntitlement !== 'not-included';
   const baseNextPlan = nextMcpSubscription(account?.plan, account?.mediaEntitlement);
@@ -208,7 +212,7 @@ export function McpConnectionPage({
     const win = window.open(checkoutUrl, '_blank');
     if (win) win.opener = null;
   }
-  const monthlyPrice = nextPlan === 'max' ? 160 : nextPlan === 'pro' ? 80 : 16;
+  const monthlyPrice = nextPlan ? MCP_PLAN_MONTHLY_PRICES[nextPlan] : MCP_PLAN_MONTHLY_PRICES.plus;
   const [galleryPosition] = useState(readMcpGalleryPosition);
   const example = (route ?? localRoute).mcpExample;
   const availableCloudTools = new Set(info?.tools.map(tool => tool.name));

@@ -13,9 +13,11 @@ import {
   buildMcpBillingGuidanceAsync,
   mintMcpBillingShortlink,
   resolveMcpBillingDestination,
+  resolveMcpBillingSecret,
   resolveMcpBillingToken,
   verifyMcpBillingToken,
 } from '../../src/services/mcp-billing.ts';
+import { createPerRequestMcpServer } from '../../src/mcp/server.ts';
 import { GatewayError, type GatewayBillingSummary, type PlatformModelGateway } from '../../src/services/model-gateway.ts';
 
 const TEST_CONFIG = parseConfig({
@@ -50,7 +52,8 @@ function makeMcpAuth(overrides: Partial<AuthContext> = {}): AuthContext {
 }
 
 function makeTrackingSpy() {
-  const events: Array<{ eventName: McpBillingTrackingEventName; props: McpBillingTrackingProps }> = [];
+  const events: Array<{ eventName: McpBillingTrackingEventName; actor: unknown; props: McpBillingTrackingProps }> = [];
+  const toolFinished: Array<{ toolName: string; outcome: string }> = [];
   const handle = {
     isEnabled: () => true,
     isPosthogEnabled: () => false,
@@ -67,20 +70,23 @@ function makeTrackingSpy() {
     trackWorkCreated: () => true,
     trackWorkUsableReached: () => true,
     trackTurnFinished: () => true,
-    trackToolCallFinished: () => true,
+    trackToolCallFinished: (_actor: unknown, props: { tool_name: string; outcome: string }) => {
+      toolFinished.push({ toolName: props.tool_name, outcome: props.outcome });
+      return true;
+    },
     trackGenerationFinished: () => true,
     trackExportFinished: () => true,
     trackShareCreated: () => true,
     trackFeedbackSubmitted: () => true,
     trackTurnLabeled: () => true,
-    trackMcpBillingEvent: (eventName: McpBillingTrackingEventName, _actor: unknown, props: McpBillingTrackingProps) => {
-      events.push({ eventName, props });
+    trackMcpBillingEvent: (eventName: McpBillingTrackingEventName, actor: unknown, props: McpBillingTrackingProps) => {
+      events.push({ eventName, actor, props });
       return true;
     },
     flush: async () => null,
     shutdown: async () => {},
   } satisfies CloudTrackingHandle;
-  return { events, handle };
+  return { events, toolFinished, handle };
 }
 
 function makeGatewayStub(billing: GatewayBillingSummary): PlatformModelGateway {
@@ -631,5 +637,163 @@ test('MCP inspect describes the same checkout as the primary action', async () =
     assert.ok(data[plan === 'max' ? 'topup' : 'upgrade']);
     assert.equal(data[plan === 'max' ? 'upgrade' : 'topup'], undefined);
     assert.doesNotMatch(JSON.stringify(data), /Upgrade your plan|credits|积分|クレジット|크레딧/i);
+    // Preserve machine-readable inspect payload in content[0] and append human billing card in content[1]
+    const parsedFirst = JSON.parse(firstTextContent(result)) as Record<string, unknown>;
+    assert.ok(Array.isArray(parsedFirst.providers));
+    assert.equal(result.content.length, 2);
+    assert.match(result.content[1]?.type === 'text' ? result.content[1].text : '', /OpenDesign —/);
   }
+});
+
+test('resolveMcpBillingSecret fails closed in non-dev mode without configured secrets', () => {
+  assert.throws(
+    () =>
+      resolveMcpBillingSecret({
+        AUTH_MODE: 'oidc',
+        SESSION_SECRET: '',
+        OIDC_CLIENT_SECRET: '',
+        OPENDESIGN_S2S_API_KEY: '',
+      }),
+    /MCP billing signing secret is not configured/,
+  );
+  assert.equal(
+    resolveMcpBillingSecret({
+      AUTH_MODE: 'dev',
+      SESSION_SECRET: '',
+      OIDC_CLIENT_SECRET: '',
+      OPENDESIGN_S2S_API_KEY: '',
+    }),
+    'dev-local-mcp-billing-secret-do-not-use-in-prod',
+  );
+});
+
+test('Free/Go unentitled users are never pitched $10 pay-as-you-go top-up in billing cards or get_balance_and_plans', async () => {
+  const { toolFinished, handle } = makeTrackingSpy();
+  const auth = makeMcpAuth();
+  const freeGuidance = await buildMcpBillingGuidanceAsync({
+    config: TEST_CONFIG,
+    auth,
+    reason: 'tier_model_not_entitled',
+    billing: { plan: 'free', mediaEntitlement: 'not-included', hasBalance: false, balanceUsd: '0.00' },
+    locale: 'zh-CN',
+    cache: new InMemoryAuthCache(),
+  });
+  assert.equal(freeGuidance.recommendedKind, 'upgrade');
+  assert.equal(freeGuidance.recommendedPlan, 'plus');
+  assert.doesNotMatch(freeGuidance.cardText, /按量余额|top up \$10|pay-as-you-go/i);
+
+  const dispatcher = new McpToolDispatcher(
+    TEST_CONFIG,
+    { gateway: makeGatewayStub({ plan: 'free', mediaEntitlement: 'not-included', hasBalance: false, balanceUsd: '0.00' }) },
+    { cloudTracking: handle },
+  );
+  const res = await dispatcher.dispatch('get_balance_and_plans', { locale: 'zh-CN' }, { auth, supportsMcpAppsUi: false });
+  assert.doesNotMatch(firstTextContent(res), /按量充值/);
+  assert.deepEqual((res.structuredContent as { topupPacks: unknown[] }).topupPacks, []);
+  // get_balance_and_plans emits success telemetry (canonicalized via V2 tool_name dictionary)
+  assert.ok(toolFinished.some((item) => item.outcome === 'success'));
+});
+
+test('Team non-owner cannot self-checkout and team workspaceType propagates to signed click telemetry', async () => {
+  const teamMemberAuth = makeMcpAuth({ workspaceType: 'team', role: 'editor' });
+  const guidance = await buildMcpBillingGuidanceAsync({
+    config: TEST_CONFIG,
+    auth: teamMemberAuth,
+    reason: 'insufficient_balance',
+    billing: { plan: 'plus', mediaEntitlement: 'included', hasBalance: false, balanceUsd: '0.00' },
+    locale: 'zh-CN',
+    cache: new InMemoryAuthCache(),
+  });
+  assert.equal(guidance.billingManagementBlocked, 'team_non_owner');
+  assert.equal(guidance.checkoutUrl, '');
+  assert.match(guidance.cardText, /团队工作空间所有者/);
+
+  const teamOwnerAuth = makeMcpAuth({ workspaceType: 'team', role: 'owner' });
+  const minted = mintMcpBillingShortlink(TEST_CONFIG, teamOwnerAuth, { kind: 'topup', amountUsd: 10 });
+  assert.equal(minted.payload.wt, 'team');
+
+  const { events, handle } = makeTrackingSpy();
+  const app = createAuthRoutes({ config: TEST_CONFIG, store: new InMemoryAuthStore(), cloudTracking: handle });
+  const res = await app.request(`/auth/mcp-billing?t=${encodeURIComponent(minted.token)}`);
+  assert.equal(res.status, 302);
+  assert.equal(events.length, 1);
+  assert.equal((events[0]?.actor as { workspaceType?: string })?.workspaceType, 'team');
+});
+
+test('cross-pod failed job billing guidance deduplicates wall telemetry via shared authCache', async () => {
+  const sharedCache = new InMemoryAuthCache();
+  const { events, handle } = makeTrackingSpy();
+  const failedStatus = {
+    job: {
+      id: '50200000-0000-4000-8000-000000000502',
+      state: 'failed',
+      modality: 'image',
+      errorCode: 'insufficient_balance',
+      error: 'Balance too low.',
+    },
+  };
+  const ports = {
+    gateway: makeGatewayStub({ plan: 'plus', mediaEntitlement: 'included', hasBalance: false, balanceUsd: '0.00' }),
+    assets: { handleAssetsUse: async () => failedStatus },
+  };
+  const podA = new McpToolDispatcher(TEST_CONFIG, ports, { cloudTracking: handle, authCache: sharedCache });
+  const podB = new McpToolDispatcher(TEST_CONFIG, ports, { cloudTracking: handle, authCache: sharedCache });
+  const auth = makeMcpAuth();
+
+  const resA = await podA.dispatch('openmotion_assets_use', { action: 'status', jobId: failedStatus.job.id }, { auth, supportsMcpAppsUi: false });
+  const resB = await podB.dispatch('openmotion_assets_use', { action: 'status', jobId: failedStatus.job.id }, { auth, supportsMcpAppsUi: false });
+  assert.equal(
+    ((resB.structuredContent as { upgrade?: { entryId: string } }).upgrade)?.entryId,
+    ((resA.structuredContent as { upgrade?: { entryId: string } }).upgrade)?.entryId,
+  );
+  assert.equal(events.length, 1);
+});
+
+test('arbitrary PAT names do not pollute first_mcp_client before a real OAuth MCP client connects', async () => {
+  const store = new InMemoryAuthStore();
+  const { user, workspace } = await store.upsertOidcUserAndWorkspace({
+    oidcSub: 'sub_pat_clean_1',
+    email: 'clean@example.com',
+    displayName: 'Clean',
+  });
+  const auth = makeMcpAuth({ userId: user.id, workspaceId: workspace.id });
+  await createPat(store, auth, { name: 'my-laptop-debug-token' });
+  assert.equal((await store.findUserById(user.id))?.firstMcpClient ?? null, null);
+
+  const client = await store.createOAuthClient({
+    clientId: 'cid_claude_after_pat',
+    clientSecretHash: null,
+    clientName: 'Claude Code',
+    redirectUris: ['http://127.0.0.1:9997/cb'],
+    grantTypes: ['authorization_code'],
+    tokenEndpointAuthMethod: 'none',
+  });
+  await issueAuthorizationCode(store, auth, {
+    client,
+    redirectUri: 'http://127.0.0.1:9997/cb',
+    scope: 'mcp:tools assets:read',
+    scopes: ['mcp:tools', 'assets:read'],
+    codeChallenge: 'challenge_1234567890123456789012345678901234567890123',
+    state: 's_after_pat',
+    resource: null,
+  });
+  assert.equal((await store.findUserById(user.id))?.firstMcpClient, 'claude');
+});
+
+test('non-hosted MCP server gates billing tools behind assets:read scope', async () => {
+  const dispatcher = new McpToolDispatcher(TEST_CONFIG, {});
+  const noAssetsAuth = makeMcpAuth({ scopes: ['projects:read', 'mcp:tools'] });
+  const server = createPerRequestMcpServer({
+    publicOrigin: TEST_CONFIG.APP_PUBLIC_ORIGIN,
+    auth: noAssetsAuth,
+    sessionState: null,
+    dispatcher,
+  });
+  const handler = (server as unknown as { _requestHandlers: Map<string, (req: unknown) => Promise<{ tools: Array<{ name: string }> }>> })
+    ._requestHandlers.get('tools/list');
+  assert.ok(handler);
+  const listed = await handler({ method: 'tools/list', params: {} });
+  const names = new Set(listed.tools.map((t) => t.name));
+  assert.equal(names.has('get_balance_and_plans'), false);
+  assert.equal(names.has('create_topup_checkout'), false);
 });

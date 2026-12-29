@@ -20,23 +20,13 @@ import { readFile } from 'node:fs/promises';
 import { assetReadToolResult, type AssetReadResult } from '../../shared/asset-library.ts';
 import { inlineVideoUri } from '../../shared/inline-video.ts';
 import type { externalGameTools } from '../../shared/external-game-mcp.ts';
-import { externalBillingTools } from '../../shared/external-media-mcp.ts';
-import type { AuthKeyValueCache } from '../auth/store.ts';
 import {
-  MCP_PLAN_OPTIONS,
-  resolveNextUpgradePlan,
-  MCP_TOPUP_PACKS,
-  buildMcpBillingGuidanceAsync,
-  classifyMcpBillingErrorCode,
-  estimateTaskCostUsd,
-  normalizeMcpBillingLocale,
-  normalizeMcpClientSegment,
-  normalizeModalitySegment,
-  type McpBillingGuidance,
-  type McpBillingPlanTier,
-  type McpBillingReason,
-  type McpBillingTargetKind,
-} from '../services/mcp-billing.ts';
+  McpBillingHandler,
+  billingAction,
+  billingTitle,
+  type McpBillingCache,
+} from './billing-handler.ts';
+import { classifyMcpBillingErrorCode } from '../services/mcp-billing.ts';
 import { requireExternalGameAccess, type ExternalGameProjectTool } from '../services/external-game-projects.ts';
 import { assetUseTool } from '../../shared/cloud-asset-tools.ts';
 import { cloudPhase1Tools } from '../../shared/cloud-phase1-tools.ts';
@@ -413,9 +403,8 @@ export class McpToolDispatcher {
   private readonly cloudTracking?: CloudTrackingHandle;
   private readonly logger?: Logger;
   private readonly toolTimeoutMs?: number;
-  private readonly authCache?: Pick<AuthKeyValueCache, 'set'>;
+  private readonly billingHandler: McpBillingHandler;
   private readonly phase1ByName: Map<string, ReturnType<typeof cloudPhase1Tools>[number]>;
-  private readonly billedJobGuidance = new Map<string, McpBillingGuidance>();
 
   constructor(
     config: AppConfig,
@@ -424,7 +413,7 @@ export class McpToolDispatcher {
       readonly cloudTracking?: CloudTrackingHandle;
       readonly logger?: Logger;
       readonly toolTimeoutMs?: number;
-      readonly authCache?: Pick<AuthKeyValueCache, 'set'>;
+      readonly authCache?: McpBillingCache;
     },
   ) {
     this.config = config;
@@ -432,7 +421,12 @@ export class McpToolDispatcher {
     this.cloudTracking = options?.cloudTracking;
     this.logger = options?.logger;
     this.toolTimeoutMs = options?.toolTimeoutMs;
-    this.authCache = options?.authCache;
+    this.billingHandler = new McpBillingHandler({
+      config,
+      gateway: ports.gateway,
+      cloudTracking: options?.cloudTracking,
+      authCache: options?.authCache,
+    });
     this.phase1ByName = new Map(cloudPhase1Tools(config.APP_PUBLIC_ORIGIN, Boolean(ports.wechatPublish), Boolean(ports.customizeGame)).map(tool => [tool.name, tool]));
   }
 
@@ -619,14 +613,18 @@ export class McpToolDispatcher {
       });
       if (!this.ports.gateway?.getBillingSummary) return stopped;
       const job = result?.job as { id?: string; jobId?: string; modality?: string } | undefined;
-      const guidance = await this.buildAndTrackBillingGuidance(ctx, 'insufficient_balance', {
+      const guidance = await this.billingHandler.buildAndTrackGuidance(ctx, 'insufficient_balance', {
         modality: job?.modality ?? requestedModality ?? 'all', studioId: 'assets', jobId: job?.id ?? job?.jobId,
       }).catch(() => null);
       if (!guidance) return stopped;
+      const structuredContent = { ...stopped.structuredContent, billing: guidance, ...billingAction(guidance) };
       return {
         ...stopped,
-        content: [{ type: 'text', text: guidance.cardText }],
-        structuredContent: { ...stopped.structuredContent, billing: guidance, ...billingAction(guidance) },
+        content: [
+          { type: 'text', text: guidance.cardText },
+          { type: 'text', text: JSON.stringify(structuredContent) },
+        ],
+        structuredContent,
       };
     };
     const execute = async (): Promise<McpToolCallResponse> => {
@@ -1049,111 +1047,11 @@ export class McpToolDispatcher {
             applied: false,
           });
         }
-        requireToolScopes(ctx.auth, ['assets:read']);
-        const billingDef = externalBillingTools.find((tool) => tool.name === name)!;
-        validateInput(billingDef.inputSchema, argsObj);
-        accepted = true;
-        const explicitClientName =
-          typeof ctx.clientName === 'string' && ctx.clientName.trim()
-            ? ctx.clientName.trim()
-            : ctx.clientInfo?.name;
-        const mcpClient = normalizeMcpClientSegment(resolveAuthClientAppRaw(ctx.auth, explicitClientName));
-        const callCtx = gatewayCallContextFromAuth(ctx.auth);
-        const billing = this.ports.gateway?.getBillingSummary
-          ? await this.ports.gateway.getBillingSummary(callCtx, {
-              refresh: name === 'create_topup_checkout' || argsObj.refresh === true,
-            })
-          : null;
-
-        if (name === 'get_balance_and_plans') {
-          const locale = normalizeMcpBillingLocale(typeof argsObj.locale === 'string' ? argsObj.locale : undefined);
-          const modality = normalizeModalitySegment(typeof argsObj.modality === 'string' ? argsObj.modality : 'all');
-          const parsedBalance =
-            billing?.balanceUsd !== null && billing?.balanceUsd !== undefined
-              ? Number(billing.balanceUsd)
-              : NaN;
-          const balanceUsd = Number.isFinite(parsedBalance) ? Math.max(0, Number(parsedBalance.toFixed(4))) : null;
-          const estimatedCostUsd = estimateTaskCostUsd(modality);
-          const shortfallUsd =
-            balanceUsd !== null ? Math.max(0, Number((estimatedCostUsd - balanceUsd).toFixed(4))) : null;
-          const needsTopup =
-            billing?.mediaEntitlement === 'not-included' ||
-            billing?.hasBalance === false ||
-            (balanceUsd !== null && balanceUsd < estimatedCostUsd);
-          const nextPlan = resolveNextUpgradePlan(billing?.plan ?? 'unknown');
-          const recommendation = MCP_PLAN_OPTIONS.find(option => option.plan === nextPlan);
-          const responseObj = {
-            plan: billing?.plan ?? 'unknown',
-            ...(billing?.billingInterval ? { billingInterval: billing.billingInterval } : {}),
-            mediaEntitlement: billing?.mediaEntitlement ?? 'unknown',
-            hasBalance: billing?.hasBalance ?? null,
-            balanceUsd,
-            estimatedTaskCost: {
-              modality,
-              costUsd: estimatedCostUsd,
-              shortfallUsd,
-            },
-            needsTopupOrUpgrade: needsTopup,
-            plans: MCP_PLAN_OPTIONS.map(option => ({ ...option, recommended: option.plan === nextPlan })),
-            topupPacks: MCP_TOPUP_PACKS.map(pack => ({ ...pack, recommended: !nextPlan && pack.amountUsd === 10 })),
-            nextStep: needsTopup
-              ? `Reply in the user's current conversation language using USD. Call create_topup_checkout with matching locale and omit kind. Lead with ${recommendation?.label ?? '$10 pay-as-you-go top-up'}.`
-              : 'Account is ready for generation.',
-          };
-          const [title, balance, cost, plans, recharge, unavailable] = {
-            zh: ['余额与套餐', '当前余额', '预计消耗', '订阅套餐', '按量充值', '暂不可用'],
-            ja: ['残高とプラン', '残高', '想定費用', '月額プラン', '従量課金のチャージ', '取得できません'],
-            ko: ['잔액 및 요금제', '잔액', '예상 비용', '구독 요금제', '종량제 충전', '확인 불가'],
-            en: ['Balance & Pricing', 'Balance', 'Est. cost', 'Subscriptions', 'Pay-as-you-go top-up', 'Unavailable'],
-          }[locale];
-          const summaryLines = [
-            `**OpenDesign — ${title}**`,
-            `- **${balance}**: ${balanceUsd !== null ? `$${balanceUsd.toFixed(2)}` : unavailable} (${responseObj.plan} · ${responseObj.mediaEntitlement})`,
-            `- **${cost}** (${modality}): ~$${estimatedCostUsd.toFixed(2)}`,
-            ...(recommendation ? [
-              `- **${plans}: ${recommendation.label}**`,
-              `- ${MCP_PLAN_OPTIONS.filter(option => option !== recommendation).map(option => option.label).join(' · ')}`,
-              `_${recharge}: $10_`,
-            ] : [`- **${recharge}: $10**`]),
-          ].join('\n');
-          return {
-            content: [{ type: 'text', text: summaryLines }],
-            structuredContent: responseObj as unknown as Record<string, unknown>,
-          };
-        }
-
-        // create_topup_checkout
-        const kindArg = argsObj.kind === 'topup' || argsObj.kind === 'upgrade'
-          ? (argsObj.kind as McpBillingTargetKind)
-          : undefined;
-        const planArg =
-          argsObj.plan === 'plus' || argsObj.plan === 'pro' || argsObj.plan === 'max'
-            ? (argsObj.plan as McpBillingPlanTier)
-            : undefined;
-        const amountArg = typeof argsObj.amountUsd === 'number' ? argsObj.amountUsd : undefined;
-        const modalityArg = typeof argsObj.modality === 'string' ? argsObj.modality : 'all';
-        const studioArg = typeof argsObj.studioId === 'string' ? argsObj.studioId : 'assets';
-        const localeArg = typeof argsObj.locale === 'string' ? argsObj.locale : undefined;
-        const guidance = await buildMcpBillingGuidanceAsync({
-          config: this.config,
-          auth: ctx.auth,
-          reason: 'proactive_checkout',
-          billing,
-          mcpClient,
-          studioId: studioArg,
-          modality: modalityArg,
-          preferredKind: kindArg,
-          preferredAmountUsd: amountArg,
-          preferredPlan: planArg,
-          locale: localeArg,
-          cache: this.authCache,
+        return this.billingHandler.handleBillingTool(name, argsObj, ctx, {
+          validateInput,
+          markAccepted: () => { accepted = true; },
+          emitSuccess: () => emitToolFinished('success'),
         });
-        this.emitMcpBillingWallShown(ctx.auth, guidance, { studio: studioArg, modality: modalityArg });
-        emitToolFinished('success');
-        return {
-          content: [{ type: 'text', text: guidance.cardText }],
-          structuredContent: guidance as unknown as Record<string, unknown>,
-        };
       }
 
       // 3. Domain tools.
@@ -1249,7 +1147,7 @@ export class McpToolDispatcher {
       if (externalMediaCall && isFailedBalanceJob(normalized.job)) {
         return stopMediaBatch(normalized);
       }
-      const enriched = await this.maybeEnrichMcpBillingResult(name, argsObj, ctx, normalized);
+      const enriched = await this.billingHandler.maybeEnrichToolResult(name, argsObj, ctx, normalized);
       emitToolFinished('success', {
         replayed,
         workId: typeof result.projectId === 'string' ? result.projectId : undefined,
@@ -1260,10 +1158,8 @@ export class McpToolDispatcher {
           : null;
       return {
         content: [
-          {
-            type: 'text',
-            text: billingCardText ?? JSON.stringify(enriched),
-          },
+          { type: 'text' as const, text: JSON.stringify(enriched) },
+          ...(billingCardText ? [{ type: 'text' as const, text: billingCardText }] : []),
         ],
         structuredContent: enriched,
       };
@@ -1290,7 +1186,7 @@ export class McpToolDispatcher {
         && !error.outcomeUnknown && !error.retryable && (error.status ?? 402) < 500) {
         const billingReason = classifyMcpBillingErrorCode(error.code) ?? (error.status === 402 ? 'insufficient_balance' : null);
         if (billingReason) {
-          const guidance = await this.buildAndTrackBillingGuidance(ctx, billingReason, {
+          const guidance = await this.billingHandler.buildAndTrackGuidance(ctx, billingReason, {
             modality: typeof argsObj.modality === 'string' ? argsObj.modality : 'all',
             studioId: typeof argsObj.studio === 'string' ? argsObj.studio : 'assets',
           });
@@ -1308,7 +1204,10 @@ export class McpToolDispatcher {
           };
           return {
             isError: true,
-            content: [{ type: 'text', text: guidance.cardText }],
+            content: [
+              { type: 'text', text: guidance.cardText },
+              { type: 'text', text: JSON.stringify(payload) },
+            ],
             structuredContent: payload,
           };
         }
@@ -1652,41 +1551,7 @@ export class McpToolDispatcher {
         ...buildGatewayStatus(models, defaults, safeBilling),
         references: { opendesign: 'openmotion://workflow/media/opendesign' },
       };
-      if (
-        auth.entry === 'mcp' &&
-        auth.authMethod !== 'pilot_turn' &&
-        billing &&
-        (billing.mediaEntitlement === 'not-included' || billing.hasBalance === false)
-      ) {
-        const reason: McpBillingReason =
-          billing.mediaEntitlement === 'not-included'
-            ? 'tier_model_not_entitled'
-            : 'insufficient_balance';
-        const guidance = await buildMcpBillingGuidanceAsync({
-          config: this.config,
-          auth,
-          reason,
-          billing,
-          mcpClient: hostContext?.host_agent ?? auth.clientName,
-          studioId: 'assets',
-          modality: typeof args.modality === 'string' ? args.modality : 'all',
-          cache: this.authCache,
-        });
-        this.emitMcpBillingWallShown(auth, guidance, {
-          studio: 'assets',
-          modality: typeof args.modality === 'string' ? args.modality : 'all',
-        });
-        return {
-          ...statusResult,
-          providers: statusResult.providers.map(provider => provider.available ? provider : {
-            ...provider,
-            reason: billingTitle(guidance),
-          }),
-          billing: guidance,
-          ...billingAction(guidance),
-        };
-      }
-      return statusResult;
+      return this.billingHandler.enrichInspectResult(auth, args, billing, statusResult, hostContext);
     }
 
     if (action === 'reference') {
@@ -2031,152 +1896,4 @@ export class McpToolDispatcher {
     }
     return result;
   }
-
-  private emitMcpBillingWallShown(
-    auth: AuthContext,
-    guidance: McpBillingGuidance,
-    extra: { studio?: string; modality?: string; jobId?: string },
-  ): void {
-    this.cloudTracking?.trackMcpBillingEvent?.(
-      'mcp_billing_wall_shown',
-      {
-        accountId: auth.appUserId ?? auth.userId,
-        workspaceId: auth.externalWorkspaceId ?? null,
-        workspaceType: auth.workspaceType ?? 'personal',
-        email: auth.email ?? null,
-        surface: 'external_mcp',
-      },
-      {
-        entry_id: guidance.entryId,
-        hook_id: guidance.hookId,
-        entry_source: guidance.entrySource,
-        mcp_client: guidance.mcpClient,
-        placement_id: guidance.placementId,
-        target_kind: guidance.recommendedKind,
-        reason: guidance.reason,
-        ...(guidance.recommendedAmountUsd ? { amount_usd: guidance.recommendedAmountUsd } : {}),
-        ...(guidance.recommendedPlan ? { plan: guidance.recommendedPlan } : {}),
-        current_balance_usd: guidance.currentBalanceUsd,
-        estimated_cost_usd: guidance.estimatedCostUsd,
-        shortfall_usd: guidance.shortfallUsd,
-        ...(extra.modality ? { modality: extra.modality } : {}),
-        ...(extra.studio ? { studio: extra.studio } : {}),
-        ...(extra.jobId ? { job_id: extra.jobId } : {}),
-      },
-    );
-  }
-
-  private async buildAndTrackBillingGuidance(
-    ctx: McpDispatchContext,
-    reason: McpBillingReason,
-    options: { modality?: string; studioId?: string; jobId?: string },
-  ): Promise<McpBillingGuidance> {
-    const cacheKey = options.jobId
-      ? `${ctx.auth.workspaceId}:${ctx.auth.userId}:${options.jobId}`
-      : null;
-    if (cacheKey) {
-      const cached = this.billedJobGuidance.get(cacheKey);
-      if (cached && Date.parse(cached.expiresAt) > Date.now() + 60_000) {
-        return cached;
-      }
-    }
-    const explicitClientName =
-      typeof ctx.clientName === 'string' && ctx.clientName.trim()
-        ? ctx.clientName.trim()
-        : ctx.clientInfo?.name;
-    const mcpClient = normalizeMcpClientSegment(resolveAuthClientAppRaw(ctx.auth, explicitClientName));
-    const billing = this.ports.gateway?.getBillingSummary
-      ? await this.ports.gateway.getBillingSummary(gatewayCallContextFromAuth(ctx.auth), { refresh: true }).catch(() => null)
-      : null;
-    const guidance = await buildMcpBillingGuidanceAsync({
-      config: this.config,
-      auth: ctx.auth,
-      reason,
-      billing,
-      mcpClient,
-      studioId: options.studioId ?? 'assets',
-      modality: options.modality ?? 'all',
-      cache: this.authCache,
-    });
-    if (cacheKey) {
-      if (this.billedJobGuidance.size >= 500) {
-        const oldest = this.billedJobGuidance.keys().next().value;
-        if (oldest !== undefined) this.billedJobGuidance.delete(oldest);
-      }
-      this.billedJobGuidance.set(cacheKey, guidance);
-    }
-    this.emitMcpBillingWallShown(ctx.auth, guidance, {
-      studio: options.studioId ?? 'assets',
-      modality: options.modality ?? 'all',
-      ...(options.jobId ? { jobId: options.jobId } : {}),
-    });
-    return guidance;
-  }
-
-  private async maybeEnrichMcpBillingResult(
-    name: string,
-    args: Record<string, unknown>,
-    ctx: McpDispatchContext,
-    normalized: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    if (ctx.auth.entry !== 'mcp' || ctx.auth.authMethod === 'pilot_turn') {
-      return normalized;
-    }
-    if (
-      (name !== 'openmotion_assets_use' && name !== 'openmotion_assets' && name !== 'openmotion_media_use') ||
-      (args.action !== 'status' && args.action !== 'wait_all')
-    ) {
-      return normalized;
-    }
-    const candidateJobs: Array<Record<string, unknown>> = [];
-    if (normalized.job && typeof normalized.job === 'object' && !Array.isArray(normalized.job)) {
-      candidateJobs.push(normalized.job as Record<string, unknown>);
-    }
-    if (Array.isArray(normalized.jobs)) {
-      for (const item of normalized.jobs) {
-        if (item && typeof item === 'object' && !Array.isArray(item)) {
-          candidateJobs.push(item as Record<string, unknown>);
-        }
-      }
-    }
-    let matchedJob: Record<string, unknown> | null = null;
-    let billingReason: McpBillingReason | null = null;
-    for (const candidate of candidateJobs) {
-      if (candidate.state !== 'failed') continue;
-      const rawCode = typeof candidate.errorCode === 'string' ? candidate.errorCode : null;
-      const reason = classifyMcpBillingErrorCode(rawCode);
-      if (reason === 'insufficient_balance' && !isFailedBalanceJob(candidate)) continue;
-      if (reason) {
-        matchedJob = candidate;
-        billingReason = reason;
-        break;
-      }
-    }
-    if (!matchedJob || !billingReason) {
-      return normalized;
-    }
-    const jobId = typeof matchedJob.id === 'string' ? matchedJob.id : undefined;
-    const modality = typeof matchedJob.modality === 'string' ? matchedJob.modality : 'all';
-    const guidance = await this.buildAndTrackBillingGuidance(ctx, billingReason, {
-      modality,
-      studioId: 'assets',
-      ...(jobId ? { jobId } : {}),
-    });
-    return {
-      ...normalized,
-      billing: guidance,
-      ...billingAction(guidance),
-    };
-  }
-}
-
-function billingTitle(guidance: McpBillingGuidance) {
-  return guidance.cardText.split('\n', 1)[0]!.replaceAll('**', '');
-}
-
-function billingAction(guidance: McpBillingGuidance) {
-  const action = { url: guidance.checkoutUrl, entryId: guidance.entryId, instruction: guidance.instruction };
-  return guidance.recommendedKind === 'upgrade'
-    ? { upgrade: { ...action, plan: guidance.recommendedPlan } }
-    : { topup: action };
 }

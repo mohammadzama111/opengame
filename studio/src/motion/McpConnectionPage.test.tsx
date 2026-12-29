@@ -448,6 +448,33 @@ describe('hosted OpenDesign MCP onboarding', () => {
     }
   });
 
+  it('hides the /mcp-setup billing CTA strip for Team non-owners and read-only workspaces', async () => {
+    for (const activeWorkspace of [
+      { id: 'ws-team', name: 'Design Squad', workspaceType: 'team', role: 'editor', effectiveWriteAccess: 'writable' },
+      { id: 'ws-locked', name: 'Locked', workspaceType: 'personal', role: 'owner', effectiveWriteAccess: 'read_only' },
+    ]) {
+      Object.assign(accountState, {
+        state: 'signed-in',
+        plan: 'free',
+        balance: '0.00',
+        mediaEntitlement: 'not-included',
+        activeWorkspace,
+      });
+      try {
+        await mount();
+        expect(document.querySelector('[data-testid="mcp-setup-topup-strip"]')).toBeNull();
+      } finally {
+        Object.assign(accountState, {
+          state: 'signed-out',
+          plan: '',
+          balance: '',
+          mediaEntitlement: undefined,
+          activeWorkspace: undefined,
+        });
+      }
+    }
+  });
+
   it.each(languages)('names OpenDesign in supported product descriptions in $locale', async ({ locale }) => {
     await mount(locale);
     for (const id of ['claude', 'deepseek', 'cursor']) {

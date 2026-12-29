@@ -29,13 +29,25 @@ export const signupCreditInstruction = signupCreditFlow('Generate one yellow flo
 export const signupCreditPolicy = signupCreditFlow("Submit the user's requested image once");
 
 
+export type McpBillingPlanTier = 'plus' | 'pro' | 'max';
+
+export const MCP_PLAN_MONTHLY_PRICES: Readonly<Record<McpBillingPlanTier, number>> = {
+  plus: 16,
+  pro: 80,
+  max: 160,
+};
+
+export const MCP_TOPUP_AMOUNTS = [10, 20, 50] as const;
+export type McpTopupAmountUsd = (typeof MCP_TOPUP_AMOUNTS)[number];
+export const DEFAULT_MCP_TOPUP_AMOUNT_USD: McpTopupAmountUsd = 10;
+
 /** Standard in-chat MCP monetization tools exposed to external MCP clients (excluded from internal Pilot turns). */
 export const externalBillingTools = [
   {
     name: 'get_balance_and_plans',
     title: 'Check OpenDesign Balance & Plans',
     description:
-      'Check your current OpenDesign plan, available USD balance, multimodal entitlement status, and subscription plans (Plus $16/mo, Pro $80/mo, Max $160/mo), with a secondary $10 pay-as-you-go option. Use before generation or whenever balance/plan limits are hit.',
+      `Check your current OpenDesign plan, available USD balance, multimodal entitlement status, and subscription plans (Plus $${MCP_PLAN_MONTHLY_PRICES.plus}/mo, Pro $${MCP_PLAN_MONTHLY_PRICES.pro}/mo, Max $${MCP_PLAN_MONTHLY_PRICES.max}/mo), with a secondary $${DEFAULT_MCP_TOPUP_AMOUNT_USD} pay-as-you-go option for entitled plans. Use before generation or whenever balance/plan limits are hit.`,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -65,7 +77,7 @@ export const externalBillingTools = [
     name: 'create_topup_checkout',
     title: 'Create OpenDesign Upgrade / Top-Up Link',
     description:
-      'Generate a signed, workspace-bound 15-minute checkout shortlink for the next paid subscription (Plus $16/mo, Pro $80/mo, Max $160/mo) or a $10 pay-as-you-go top-up, along with a structured billing card showing current USD balance, estimated cost, and shortfall. Present the returned checkoutUrl directly to the user.',
+      `Generate a signed, workspace-bound 15-minute checkout shortlink for the next paid subscription (Plus $${MCP_PLAN_MONTHLY_PRICES.plus}/mo, Pro $${MCP_PLAN_MONTHLY_PRICES.pro}/mo, Max $${MCP_PLAN_MONTHLY_PRICES.max}/mo) or a $${DEFAULT_MCP_TOPUP_AMOUNT_USD} pay-as-you-go top-up, along with a structured billing card showing current USD balance, estimated cost, and shortfall. Present the returned checkoutUrl directly to the user.`,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -73,11 +85,11 @@ export const externalBillingTools = [
         kind: {
           type: 'string',
           enum: ['topup', 'upgrade'],
-          description: 'Omit for the next subscription tier or a $10 top-up on Max. Set topup only when explicitly requested.',
+          description: `Omit for the next subscription tier or a $${DEFAULT_MCP_TOPUP_AMOUNT_USD} top-up on Max/Ultra/yearly plans. Set topup only when explicitly requested.`,
         },
         amountUsd: {
           type: 'number',
-          enum: [10, 20, 50],
+          enum: [...MCP_TOPUP_AMOUNTS],
           description: 'Pay-as-you-go balance top-up amount in USD ($10, $20, or $50). Defaults to 10.',
         },
         plan: {
@@ -112,11 +124,25 @@ export const EXTERNAL_BILLING_TOOL_NAMES: ReadonlySet<string> = new Set(
   externalBillingTools.map((tool) => tool.name),
 );
 
+/**
+ * Normalizes suffixed plan IDs (e.g. `plus_yearly`, `pro_monthly`, `go_monthly`) to their base tier
+ * without misclassifying high-tier/enterprise/team identifiers (`max*`, `ultra*`, `team*`).
+ */
+export function normalizeMcpPlanBaseTier(currentPlan?: string | null): string {
+  const cleaned = (currentPlan ?? '').trim().toLowerCase();
+  if (!cleaned) return '';
+  if (cleaned === 'free' || /^free[_-]/.test(cleaned)) return 'free';
+  if (cleaned === 'go' || /^go[_-](?:month|monthly|year|yearly|plan|tier)/.test(cleaned)) return 'go';
+  if (cleaned === 'plus' || /^plus[_-](?:month|monthly|year|yearly|plan|tier)/.test(cleaned)) return 'plus';
+  if (cleaned === 'pro' || /^pro[_-](?:month|monthly|year|yearly|plan|tier)/.test(cleaned)) return 'pro';
+  return cleaned;
+}
+
 export function nextMcpSubscription(
   currentPlan?: string | null,
   mediaEntitlement?: 'included' | 'not-included' | 'unknown' | null,
-): 'plus' | 'pro' | 'max' | null {
-  switch (currentPlan?.trim().toLowerCase()) {
+): McpBillingPlanTier | null {
+  switch (normalizeMcpPlanBaseTier(currentPlan)) {
     case 'free':
     case 'go':
       return 'plus';

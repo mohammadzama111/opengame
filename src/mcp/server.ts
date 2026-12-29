@@ -168,7 +168,10 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
     ? discoverExternalTools(options.auth)
     : pilotTurn
       ? pilotTurnTools(registry.tools)
-      : [...registry.tools, ...externalBillingTools];
+      : [
+          ...registry.tools,
+          ...(hasScope(options.auth, 'assets:read') ? externalBillingTools : []),
+        ];
   const envLine = `Connected cloud server origin: ${options.publicOrigin.replace(/\/+$/, '')} (workspace: ${options.auth.workspaceId}, auth: ${options.auth.authMode}).`;
   const instructions = (pilotTurn
     ? [
