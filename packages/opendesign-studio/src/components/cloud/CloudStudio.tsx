@@ -9,7 +9,7 @@ import {
   RiSidebarFoldLine, RiSidebarUnfoldLine, RiSmartphoneLine, RiTabletLine,
 } from 'open-design-ui/icons';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
-import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react';
 import { PresenceBar } from '../../collab/PresenceBar';
 import { CloudProjectActions } from '../../collab/CloudProjectActions';
 import { cloudProjectAccess, type CloudProjectContext } from '../../collab/cloud-project';
@@ -208,7 +208,8 @@ export function CloudStudio({
   const headerRef = useRef<HTMLElement | null>(null);
   const [headerWidth, setHeaderWidth] = useState(0);
   const [filesOpen, setFilesOpen] = useState(!embedded);
-  useEffect(() => {
+  // Restore compact tools before the first split-view paint, without waiting for ResizeObserver.
+  useLayoutEffect(() => {
     if (!embedded) {
       setHeaderWidth(0);
       return;
@@ -224,7 +225,7 @@ export function CloudStudio({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [embedded]);
+  }, [embedded, browserFullscreen]);
   useEffect(() => { onFilesOpenChange(embedded && filesOpen); }, [onFilesOpenChange, embedded, filesOpen]);
   useEffect(() => {
     if (embedded && panel) setFilesOpen(false);
@@ -275,7 +276,7 @@ export function CloudStudio({
     );
     return Tooltip ? <Tooltip label={label} side="bottom" disabled={!ultraTightHeader}>{trigger}</Tooltip> : trigger;
   };
-  return <section ref={editorRef} className={styles.editor} data-embedded={embedded} data-theme={theme}>
+  return <section ref={editorRef} className={styles.editor} data-browser-fullscreen={browserFullscreen || undefined} data-embedded={embedded} data-theme={theme}>
     <header
       ref={headerRef}
       className={styles.header}
@@ -383,13 +384,13 @@ export function CloudStudio({
             onClick={onCaptureScreenshot}
           />
         )}
-        {showPreviewTools && onToggleBrowserFullscreen && (
+        {(showPreviewTools || browserFullscreen) && onToggleBrowserFullscreen && (
           <CloudToolbarButton
             label={browserFullscreen ? t('common.exitFullscreen') : t('common.fullscreen')}
             icon={browserFullscreen ? <Minimize /> : <Maximize />}
             data-testid="cloud-studio-fullscreen-toggle"
             aria-pressed={browserFullscreen}
-            disabled={revoked}
+            disabled={revoked && !browserFullscreen}
             onClick={onToggleBrowserFullscreen}
           />
         )}

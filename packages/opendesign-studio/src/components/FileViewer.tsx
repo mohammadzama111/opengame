@@ -729,7 +729,11 @@ export function CloudFileViewer(props: CloudEditorProps) {
           versionId={versionId}
           historical={!!version}
           inspect={!archived && panel === 'inspect'}
-          onModeEscape={onModeEscape}
+          onModeEscape={event => {
+            onModeEscape(event);
+            // Static previews keep Escape inside their iframe, so the window fallback cannot hear it.
+            if (!event.defaultPrevented && !event.isComposing && browserFullscreen.active) browserFullscreen.toggle?.();
+          }}
           staticPreview={panel === 'comments'}
           annotate={panel === 'comments' && canAnnotateHtml && !revoked}
           focusedCommentId={focusedCommentId}
