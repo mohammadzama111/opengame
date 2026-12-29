@@ -35,13 +35,14 @@ import { openDesignLocalizedUrl } from './navigationUrls';
 import { SettingsSurfaceBoundary } from './SettingsSurfaceBoundary';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useToast } from '../hooks/useToast';
-import { getDesktopBridge, isDesktopApp, useDesktopUpdateState } from '../utils/platformHost';
+import { getDesktopBridge, getDesktopHostBridge, isDesktopApp, loadHostRuntimeInfo, useDesktopUpdateState } from '../utils/platformHost';
 import { useAutoMultimodalGeneration, useFollowUpBehavior } from '../utils/superAgentPreferences';
 import type { SuperAgentFollowUpMode } from '../../../shared/super-agent';
 
 import type { SettingsSection } from './workspacePageRouting';
 export type { SettingsSection } from './workspacePageRouting';
 import { visibleSettingsCenterSections, settingsSectionLabel } from './settingsMeta';
+import { ChannelSettings } from './ChannelSettings';
 import { RiArrowLeftLine, RiArrowRightLine, RiDownload2Line, RiExternalLinkLine, RiFolderOpenLine, RiPlugLine, RiRefreshLine, RiSearchLine } from 'open-design-ui/icons';
 
 const cloudModelKinds = ['image', 'video', 'audio'] as const;
@@ -61,8 +62,26 @@ export function SettingsCenter({ openFreeImages, section: requestedSection, onSe
     aliases: [item.label, item.group],
   })).map(r => r.item);
   // One view per section shown; the section is remounted for each route.
-  useEffect(() => { tracking.reportSettingsPageView(section, hasProject); }, [section]);
-  const onSection = (next: SettingsSection) => { if (next !== section) tracking.reportSettingsClick('settings_nav', 'section_select', { settings_section: next }); onSectionRaw(next); };
+  useEffect(() => { tracking.reportSettingsPageView(section === 'channels' ? 'general' : section, hasProject); }, [section]);
+  const onSection = (next: SettingsSection) => {
+    if (next !== section) {
+      if (next === 'channels') {
+        trackV2ElementClicked(
+          {
+            page: 'settings',
+            area: 'sidebar',
+            element: 'nav_channels',
+            nav_target: 'settings',
+            option_value: 'channels',
+          },
+          { studio: 'none', workType: 'none' },
+        );
+      } else {
+        tracking.reportSettingsClick('settings_nav', 'section_select', { settings_section: next });
+      }
+    }
+    onSectionRaw(next);
+  };
   return <div className="om-settings-center" onKeyDown={event => event.stopPropagation()}>
     <div className="om-settings-navigation-slot"><div className="om-settings-navigation-clip"><aside className="om-settings-navigation">
       <div className="om-settings-heading">
@@ -84,7 +103,7 @@ export function SettingsCenter({ openFreeImages, section: requestedSection, onSe
     </aside></div></div>
     <main key={section} className="om-settings-main" aria-label={t(settingsSectionLabel(section, localAgentsEnabled, modelProvidersEnabled, cloudDiskless))}>
       <SettingsSurfaceBoundary surface={`settings:${section}`}>
-      {section === 'mcp' ? mcp : section === 'local' ? <AgentSettings /> : section === 'providers' ? <ModelSettings key={section} openAccount={() => onSection('account')} providerId={providerId} onProviderChange={onProviderChange} />
+      {section === 'channels' ? <ChannelSettings /> : section === 'mcp' ? mcp : section === 'local' ? <AgentSettings /> : section === 'providers' ? <ModelSettings key={section} openAccount={() => onSection('account')} providerId={providerId} onProviderChange={onProviderChange} />
         : section === 'account' || section === 'subscription' ? <AccountSettings openFreeImages={openFreeImages} key={section} subscription={section === 'subscription'} openProviders={() => onSection('providers')} onHome={onHome} />
         : section === 'models' && !localAgentsEnabled ? <CloudDefaultModels openProviders={modelProvidersEnabled ? () => onSection('providers') : undefined} openAccount={() => onSection('subscription')} openSignIn={() => onSection('account')} />
         : section === 'models' ? <DefaultModels openProviders={modelProvidersEnabled ? () => onSection('providers') : undefined} />
@@ -246,12 +265,19 @@ function readBootstrapAppVersion(): string | undefined {
   return commit && !/^0+$/.test(commit) ? `${base} (${commit})` : base;
 }
 
+async function readDesktopVersion() {
+  const host = getDesktopHostBridge();
+  const version = host && (await loadHostRuntimeInfo(host))?.shellVersion?.trim();
+  return version || (await getDesktopBridge()?.getAppInfo())?.appVersion?.trim();
+}
+
 function ResourceSettings({ about, openConnections }: { about: boolean; openConnections?: () => void }) {
   const { t, locale } = useI18n();
   const desktopApp = isDesktopApp();
   const cloud = useCloudDisklessMode();
   const updater = useDesktopUpdateState();
   const communityLinks = locale === 'zh-CN' ? [feishu, discord] : [discord, feishu];
+  const [desktopVersion, setDesktopVersion] = useState<string>();
   const [version, setVersion] = useState<string | undefined>(() => readBootstrapAppVersion());
   const [versionLoaded, setVersionLoaded] = useState<boolean>(() => Boolean(readBootstrapAppVersion()));
   useEffect(() => {
@@ -259,8 +285,8 @@ function ResourceSettings({ about, openConnections }: { about: boolean; openConn
     const tasks: Promise<unknown>[] = [];
     if (desktopApp) {
       tasks.push(
-        Promise.resolve(getDesktopBridge()?.getAppInfo())
-          .then(info => { if (active && info?.appVersion) setVersion(info.appVersion); })
+        readDesktopVersion()
+          .then(value => { if (active) setDesktopVersion(value); })
           .catch(() => {}),
       );
     }
@@ -322,7 +348,11 @@ function ResourceSettings({ about, openConnections }: { about: boolean; openConn
             <p className="om-muted">{t('An editable workspace for AI video and motion.')}</p>
           </>
         )}
-        {version ? <span className="om-badge">{`${t('Version')} ${version}`}</span> : !cloud && versionLoaded ? <span className="om-badge">{t('Version unavailable')}</span> : null}
+        {desktopVersion && <span className="om-badge">{t('Desktop version {version}', { version: desktopVersion })}</span>}
+        {version && (cloud || !desktopVersion) && <span className="om-badge">
+          {desktopApp ? t('Web Studio build {version}', { version }) : `${t('Version')} ${version}`}
+        </span>}
+        {!desktopVersion && !version && !cloud && versionLoaded && <span className="om-badge">{t('Version unavailable')}</span>}
       </section>
     )}
     {about && desktopApp && (

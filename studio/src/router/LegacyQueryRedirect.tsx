@@ -46,6 +46,8 @@ const MIGRATED_LEGACY_QUERY_PAGES = new Set([
   'explore',
   'motion',
   'settings',
+  'odi',
+  'channels',
   'editor',
   'api',
 ]);
