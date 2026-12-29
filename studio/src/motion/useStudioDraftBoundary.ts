@@ -4,7 +4,7 @@ import type { AssetDraft } from './AssetComposer';
 import { getPrivateAccountLeaveEpoch, getPrivateStorageEpoch, getPrivateSwrIdentity, isCurrentPrivateStorageEpoch, isVerifyingPrivateOwner, subscribePrivateStorageInvalidation, subscribePrivateSwrIdentity } from './swrCache';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { clearGuestStudioAutoSubmit, matchesAuthReturnPath, retireUnclaimedStudioIntent, type AuthPendingDraft } from './authRecoveryStore';
-import { deferGuestLoginReturn, guestActionStore, revokeGuestAction, verifyGuestLoginReturn } from './guestAction';
+import { deferGuestLoginReturn, guestActionStore, verifyGuestLoginReturn } from './guestAction';
 import type { useAccountSummary } from './AccountSettings';
 import { subscribeStudioDraftReset } from './studioDraftSession';
 
