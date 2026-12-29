@@ -131,9 +131,10 @@ export function parameterInputImageRatio(model: Model, draft: ParameterDraft, in
 
 /** Pixel-aligned aspect-ratio glyph inside a uniform square box. */
 /** `hidden` fields are set by the feature itself, so they are not offered as choices. */
-export function GenerationParameters({ modelLocked, isLockedParameter, onLockedParameterClick, model, draft, defaultValues, references, hasInputImage = Boolean(references?.length), hidden = [], appearance = 'standard', layout = 'default', popupClassName, batchCount, onBatchCountChange, isLockedResolution, onLockedResolutionClick, renderImagePicker, parametersTitle, suppressCampaign = false, onChange }: {
+export function GenerationParameters({ modelLocked, isLockedParameter, onLockedParameterClick, model, draft, defaultValues, references, hasInputImage = Boolean(references?.length), hidden = [], appearance = 'standard', layout = 'default', compact = false, popupClassName, batchCount, onBatchCountChange, isLockedResolution, onLockedResolutionClick, renderImagePicker, parametersTitle, suppressCampaign = false, onChange }: {
   model: Model; draft: ParameterDraft; defaultValues?: Record<string, unknown>; references?: readonly { role?: string }[]; hasInputImage?: boolean; hidden?: readonly string[];
   appearance?: 'standard' | 'boxed'; layout?: 'default' | 'video-strip' | 'image-dock'; popupClassName?: string;
+  compact?: boolean;
   batchCount?: number;
   onBatchCountChange?: (next: number) => void;
   modelLocked?: boolean;
@@ -591,8 +592,9 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
     const countVal = count ? Number(value(count) ?? countMin) : Math.max(countMin, Math.min(countMax, batchCount ?? 1));
     const ratioLabel = dockRatioField && label(dockRatioField);
     const resolutionLabel = dockResolutionField && label(dockResolutionField);
-    const qualityLabel = dockQualityField && label(dockQualityField);
-    const countLabel = hasDockBatch ? `x${countVal}` : undefined;
+    const compactImage = compact && model.modality === 'image';
+    const qualityLabel = !compactImage && dockQualityField && label(dockQualityField);
+    const countLabel = hasDockBatch || compactImage ? `x${countVal}` : undefined;
     const open = openPopover === 'image-settings';
     const onOpenChange = popoverOpenChange('image-settings');
     const renderSection = (title: string, content: ReactNode, field?: GenerationOption) => (
@@ -665,9 +667,9 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
     if (renderImagePicker) {
       const summary = [ratioLabel, resolutionLabel, durationField && label(durationField), qualityLabel,
         dockBackgroundField && value(dockBackgroundField) === 'transparent' && t('Transparent'),
-        (countVal > 1 || (!ratioLabel && !resolutionLabel && !qualityLabel && !durationField)) && countLabel,
+        (compactImage || countVal > 1 || (!ratioLabel && !resolutionLabel && !qualityLabel && !durationField)) && countLabel,
       ].filter((part): part is string => Boolean(part));
-      return renderImagePicker({ summary, panel, open, onOpenChange });
+      return renderImagePicker({ compact, summary, panel, open, onOpenChange });
     }
     const labels = [ratioLabel, resolutionLabel, qualityLabel, countLabel].filter(Boolean);
     return <div className="om-dock-params">

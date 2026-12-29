@@ -1014,7 +1014,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const modelPicker = renderModelPicker();
   const parametersLayout = isVideoSidebar ? 'video-strip' : isDock ? 'image-dock' : 'default';
   const generationSettings = parameterModel && <GenerationParameters key={isDock ? scene?.id : parameterKey} model={parameterModel} draft={parameters}
-    defaultValues={activeDefaultValues} appearance={formAppearance} layout={parametersLayout} popupClassName={formPopupClass}
+    defaultValues={activeDefaultValues} appearance={formAppearance} layout={parametersLayout} compact={Boolean(studio?.homeMediaControls)} popupClassName={formPopupClass}
     references={submittedReferences} hidden={Object.keys(featureRule?.parameters ?? {})}
     batchCount={showStudioBatch ? batchCount : undefined}
     onBatchCountChange={showStudioBatch ? setBatchCount : undefined}
@@ -1026,7 +1026,6 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     parametersTitle={studio?.homeMediaControls ? t('Generation parameters') : undefined}
     renderImagePicker={isDock && studio ? settings => renderModelPicker({
       ...settings,
-      compact: Boolean(studio.homeMediaControls),
       automatic: resolvedModels.automatic,
       autoSelected: !modelId,
       preview: studio.guestPreview,

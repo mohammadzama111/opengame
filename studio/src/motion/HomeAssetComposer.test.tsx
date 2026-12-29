@@ -5,13 +5,16 @@ import { expect, it, vi } from 'vitest';
 import { AssetComposer, type AssetDraft } from './AssetComposer';
 import type { Model } from '../../../shared/gateway';
 
-it('separates the home image model and its active parameters within one trigger', async () => {
+it.each([
+  { modelId: 'nano-banana-3-lite', label: 'Nano Banana 3 Lite', parameters: { aspect_ratio: '3:2', resolution: '1K' }, summary: ['3:2', '1K'] },
+  { modelId: 'gpt-image-2.6-flare', label: 'GPT Image 2.6 Flare', parameters: { quality: 'low' }, summary: [] },
+])('shows the output count and keeps quality inside the home $label panel', async ({ modelId, label, parameters, summary }) => {
   const { mediaEditorDestination } = await import('./creativeStudios');
   const { buildOpenDesignPreviewModels } = await import('../../../shared/opendesign-preview-catalog');
-  const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === 'nano-banana-3-lite')!;
+  const preview = buildOpenDesignPreviewModels().find(candidate => candidate.modelId === modelId)!;
   const image: Model = { ...preview, source: 'live' };
   await act(async () => root.render(<AssetComposer {...props} composerLayout="dock"
-    draft={{ modality: 'image', prompt: '', references: [], parameters: { aspect_ratio: '3:2', resolution: '1K' } }}
+    draft={{ modality: 'image', prompt: '', references: [], parameters }}
     studio={{
       destination: mediaEditorDestination('text-to-image', image.id),
       catalog: { catalog: cloudState([image]), failed: false, retry: vi.fn() },
@@ -19,9 +22,19 @@ it('separates the home image model and its active parameters within one trigger'
       homeMediaControls: { mode: 'Image generation', feature: 'All-in-one', scrollRef: { current: null } },
     }} />));
   const trigger = container.querySelector<HTMLButtonElement>('.om-image-settings-trigger')!;
-  expect(trigger.querySelector('.om-sa-composer-top-pill-label')?.textContent).toBe('Nano Banana 3 Lite');
+  expect(trigger.querySelector('.om-sa-composer-top-pill-label')?.textContent).toBe(label);
   expect(trigger.textContent).not.toContain('·');
-  expect([...trigger.querySelectorAll('.om-home-media-params > span')].map(part => part.textContent)).toEqual(['3:2', '1K']);
+  const params = () => [...trigger.querySelectorAll('.om-home-media-params > span')].map(part => part.textContent);
+  expect(params()).toEqual([...summary, 'x1']);
+  await openImageSettings();
+  if (parameters.quality) {
+    const quality = imageOptions('Quality');
+    expect(quality[0].getAttribute('aria-pressed')).toBe('true');
+    await act(async () => quality[2].click());
+    expect(quality[2].getAttribute('aria-pressed')).toBe('true');
+  }
+  await act(async () => imageOptions('Output count')[2].click());
+  expect(params()).toEqual([...summary, 'x3']);
 });
 
 async function renderHomeVideo(scene: 'text-to-video' | 'image-to-video' | 'video-camera-control' | 'video-multi-shot', references: AssetDraft['references'] = []) {
