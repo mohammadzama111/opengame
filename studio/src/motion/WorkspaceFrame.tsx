@@ -1265,16 +1265,13 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     const wasDocked = prevDockWorkspaceRailRef.current;
     prevDockWorkspaceRailRef.current = dockWorkspaceRail;
     // Entering a Studio/workspace from a full-width page (e.g. Explore) always expands the workspace rail.
-    if (!wasDocked && dockWorkspaceRail && !appSidebarOpen) {
-      updateAppSidebarOpen(true);
-    }
+    if (!wasDocked && dockWorkspaceRail && !appSidebarOpen) updateAppSidebarOpen(true);
   }, [dockWorkspaceRail, appSidebarOpen, updateAppSidebarOpen]);
   const showCollapsedWorkspaceBar = dockWorkspaceRail && !appSidebarOpen;
   const showTopHeader = showMobileNavigation || showCollapsedWorkspaceBar;
   const communityHeader = navPage.workspaceRail && routerLocation.pathname.replace(/\/$/, '') === HOME_COMMUNITY_PATH;
   const mediaTabs = (isMediaToolPage || communityHeader) && !showHomeTopNav ? <div data-media-tabs ref={setMediaTabsHost} /> : null;
-  const isGameDeepLinkRoute = navPage.specialty?.id === 'game' || Boolean(navPage.superAgent && navPage.superAgentMode === 'game');
-  const gamePreviewHeader = !hostChrome && !navSettings && !navTemplatesPage && isGameDeepLinkRoute && Boolean(navPage.gameId) && activeGameId != null;
+  const gamePreviewHeader = !hostChrome && !navSettings && !navTemplatesPage && (navPage.specialty?.id === 'game' || Boolean(navPage.superAgent && navPage.superAgentMode === 'game')) && Boolean(navPage.gameId) && activeGameId != null;
   const sessionHeader = gamePreviewHeader || (!hostChrome && navSuperAgentActive && Boolean(navPage.superAgentChat));
   const bfBannerVisible = !hostChrome && bfBannerShown;
   const desktopApp = isDesktopApp();
