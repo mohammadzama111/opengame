@@ -206,6 +206,26 @@ it.each(routes)('guards $path (desktop=$desktop, settings=$settings)', async ({ 
   expect(restored instanceof HTMLTextAreaElement ? restored.value : restored.textContent).toBe('Work in progress');
 });
 
+it('preserves the owner draft on Cancel and retires it for guests and other accounts on Sign out', async () => {
+  const input = await mount(editors[3]);
+  await type(input);
+  const prompt = () => readPersistedStudioDrafts()['design/text-to-image']?.prompt;
+  await waitFor(() => prompt() === 'Work in progress', 'saved prompt');
+  await click((await entry(false)).action);
+  await click(await find('.om-dialog button', 'Cancel'));
+  expect(logout).not.toHaveBeenCalled();
+  expect(prompt()).toBe('Work in progress');
+  expect((input as HTMLTextAreaElement).value).toBe('Work in progress');
+
+  await click((await entry(false)).action);
+  await click(await find('.om-dialog button', 'Sign out'));
+  expect(logout).toHaveBeenCalledTimes(1);
+  expect(getHostedAccountState()).toBe('signed-out');
+  expect(prompt()).toBeUndefined();
+  await act(async () => { setPrivateSwrIdentity({ userId: 'other', workspaceId: 'ws' }); });
+  expect(prompt()).toBeUndefined();
+});
+
 it.each([false, true])('runs the original logout once after confirmation (settings=%s)', async settings => {
   await type(await mount(editors[0], settings));
   const { action } = await entry(settings);
