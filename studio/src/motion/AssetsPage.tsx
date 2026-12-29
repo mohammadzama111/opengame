@@ -527,7 +527,8 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       knownJobs.current = mergeAssetJobs(knownJobs.current, [next]); setJobs(knownJobs.current);
     } catch (error) { onError((error as Error).message); }
   };
-  const registerGeneratedJob = (job: GenerationJob, { announce = true } = {}) => {
+  const registerGeneratedJob = (job: GenerationJob, { announce = true, batch = [job] } = {}) => {
+    if (studio?.homeMediaControls?.onJobs) return studio.homeMediaControls.onJobs(batch);
     knownJobs.current = mergeAssetJobs(knownJobs.current, [job]); setJobs(knownJobs.current); setTaskIds(current => ({ ...current, direct: job.id }));
     setSessionJobIds(prev => prev.includes(job.id) ? prev : [...prev, job.id]);
     setDismissedJobIds(prev => { if (!prev.has(job.id)) return prev; const next = new Set(prev); next.delete(job.id); return next; });
@@ -985,10 +986,10 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
         input.multiple = !role && studioAttachableReferences > 1;
         input.click();
       }
-    } : undefined} onUploadFiles={studioForm ? (files, source, framesTarget) => { void uploadReferenceFiles(files, source === 'paste' ? 'other' : 'library_drop', undefined, framesTarget); } : undefined} onReference={openReferencePicker} onCreated={job => {
+    } : undefined} onUploadFiles={studioForm ? (files, source, framesTarget) => { void uploadReferenceFiles(files, source === 'paste' ? 'other' : 'library_drop', undefined, framesTarget); } : undefined} onReference={openReferencePicker} onCreated={(job, batch) => {
       recordSubmission(setDraft, draft, job);
       if (!studio) clearPersistedStudioDraft('assets/create');
-      registerGeneratedJob(job);
+      registerGeneratedJob(job, { batch });
     }} onError={onError} onInfo={onInfo} onClose={() => {
       if (!studio) { clearGuestStudioAutoSubmit('assets/create'); clearPersistedStudioDraft('assets/create'); }
       selectionRequest.current++; setSelectingTask(false); setCreating(false); setPromptAppliedToken(0);

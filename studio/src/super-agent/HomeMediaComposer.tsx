@@ -1,3 +1,6 @@
+import type { GenerationJob } from '../../../shared/gateway';
+import type { MediaTool } from '../composer/mediaThreads';
+import { asFramePair } from '../motion/homeMediaDraft';
 import { Button } from 'open-design-ui-studio/button';
 import { type RefObject, useMemo, useRef, useState } from 'react';
 import { Menu, MenuGroup, MenuItem } from '../components/ui/Menu';
@@ -5,7 +8,7 @@ import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import type { AssetDraft } from '../motion/AssetComposer';
 import { AssetsPage } from '../motion/AssetsPage';
-import { readPersistedStudioDrafts, savePersistedStudioDraft } from '../motion/authRecoveryStore';
+import { clearGuestStudioAutoSubmit, clearPersistedStudioDraft, readPersistedStudioDrafts, savePersistedStudioDraft } from '../motion/authRecoveryStore';
 import { mediaEditorDestination, scenesForStudio, supportsScene, type StudioScene } from '../motion/creativeStudios';
 import { guestMediaCatalog } from '../motion/guestMediaCatalog';
 import { resolveSoundTabs, type SoundTabId } from '../motion/soundTabs';
@@ -16,7 +19,11 @@ import { CreationTypeMenu, type CreationType } from './CreationTypeMenu';
 import '../motion/assets.css';
 import './homeMediaComposer.css';
 
-export default function HomeMediaComposer({ kind, scrollRef, active, guest, returnKey, onChange }: {
+export default function HomeMediaComposer({ kind, scrollRef, active, guest, returnKey, onChange, onJobs, tool, seed, threadId }: {
+  threadId?: string;
+  tool?: MediaTool;
+  seed?: AssetDraft;
+  onJobs?: (jobs: GenerationJob[], tool: MediaTool) => void;
   kind: Exclude<CreationType, 'agent'>;
   scrollRef: RefObject<HTMLDivElement | null>;
   active: boolean;
@@ -28,10 +35,10 @@ export default function HomeMediaComposer({ kind, scrollRef, active, guest, retu
   const guestPreview = Boolean(useOptionalWorkspaceChrome()?.guestMode || guest);
   const live = useMediaCatalog(active && !guestPreview, true);
   const catalog = guestPreview ? { ...live, failed: false, settled: true, catalog: guestMediaCatalog } : live;
-  const prefix = `home-${kind}/`;
+  const prefix = threadId ? `media-${threadId}/${kind}/` : `home-${kind}/`;
   const returningTool = returnKey?.startsWith(prefix) ? returnKey.slice(prefix.length) : undefined;
   const [sceneId, setScene] = useState<StudioScene['id']>(() => {
-    const fallback = kind === 'video' ? 'text-to-video' : 'text-to-image';
+    const fallback = tool?.scene ?? (kind === 'music' ? 'music' : kind === 'video' ? 'text-to-video' : 'text-to-image');
     if (!returningTool || kind === 'music') return fallback;
     return scenesForStudio(mediaEditorDestination(fallback).studio)
       .find(item => item.id !== 'image-edit' && item.id === returningTool)?.id ?? fallback;
@@ -39,16 +46,37 @@ export default function HomeMediaComposer({ kind, scrollRef, active, guest, retu
   const soundEffectsEnabled = useCloudFeatureEnabled('soundEffects');
   const audioTools = kind === 'music' ? resolveSoundTabs(catalog.catalog?.capabilities)
     .filter(tab => tab.status === 'live' && (soundEffectsEnabled || tab.id !== 'sfx')) : [];
-  const [soundTab, setSoundTab] = useState<SoundTabId>(() => audioTools.find(tab => tab.id === returningTool)?.id ?? 'music');
-  const audioTool = audioTools.find(tab => tab.id === soundTab) ?? audioTools[0];
-  // Music and sound effects share a scene, but have separate models and drafts.
+  const [soundTab, setSoundTab] = useState<SoundTabId>(() => audioTools.find(tab => tab.id === returningTool)?.id ?? tool?.sound ?? 'music');
+  const audioTool = audioTools.find(tab => tab.id === soundTab) ?? audioTools.at(0);
+  // Each mode shares prompt and sources across tools, keeping model settings per tool.
   const toolId = audioTool?.id ?? sceneId;
   const editorScene = audioTool?.backingScene ?? sceneId;
   const [models, setModels] = useState<Record<string, string | null>>({});
   const drafts = useRef(new Map<string, AssetDraft>());
   const draftKey = prefix + toolId;
-  const initialDraft = useMemo(() => drafts.current.get(draftKey)
-    ?? readPersistedStudioDrafts<AssetDraft>()[draftKey], [draftKey]);
+  const content = useRef<Pick<AssetDraft, 'prompt' | 'references'> | undefined>(undefined);
+  const initialDraft = useMemo(() => {
+    const saved = drafts.current.get(draftKey) ?? (threadId
+      ? (tool?.sound ?? tool?.scene) === toolId ? seed : undefined
+      : readPersistedStudioDrafts<AssetDraft>()[draftKey]);
+    const shared = content.current ?? saved;
+    if (!shared) return;
+    return {
+      ...saved, modality: kind === 'music' ? 'audio' as const : kind, prompt: shared.prompt,
+      references: editorScene === 'image-to-video' ? asFramePair(shared.references) : shared.references,
+    };
+  }, [draftKey, threadId, tool, toolId, seed, kind, editorScene]);
+  const submitted = useRef(false);
+  const receiveJobs = (jobs: GenerationJob[]) => {
+    if (!threadId) {
+      submitted.current = true;
+      for (const key of drafts.current.keys()) {
+        clearPersistedStudioDraft(key);
+        clearGuestStudioAutoSubmit(key);
+      }
+    }
+    onJobs?.(jobs, { kind, scene: editorScene, sound: audioTool?.id });
+  };
   const model = models[toolId] === undefined ? initialDraft?.model ?? null : models[toolId];
   const destination = useMemo(() => mediaEditorDestination(editorScene, model), [editorScene, model]);
   const isDefault = (item: StudioScene) => item.id === 'text-to-image' || item.id === 'text-to-video';
@@ -92,10 +120,12 @@ export default function HomeMediaComposer({ kind, scrollRef, active, guest, retu
     destination, catalog, guestPreview, soundTab: audioTool?.id, draftKey, initialDraft,
     remember: draft => {
       if (drafts.current.get(draftKey) === draft) return;
+      content.current = { prompt: draft.prompt, references: draft.references };
       drafts.current.set(draftKey, draft);
+      if (threadId || submitted.current) return;
       savePersistedStudioDraft(draftKey, draft);
     },
     chooseModel: next => setModels(prev => prev[toolId] === next ? prev : { ...prev, [toolId]: next }),
-    homeMediaControls: { scrollRef, mode: active ? <CreationTypeMenu value={kind} onChange={onChange} /> : null, feature },
+    homeMediaControls: { onJobs: onJobs && receiveJobs, scrollRef, mode: active ? <CreationTypeMenu value={kind} onChange={onChange} /> : null, feature },
   }} />;
 }

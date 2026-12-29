@@ -1,3 +1,4 @@
+import { asFramePair } from './homeMediaDraft';
 import { DockableModeComposer } from '../composer/DockableModeComposer';
 import { HomePromptInput, HomeSendButton } from '../composer/HomePromptInput';
 import { MotionMediaTray } from '../composer/MotionMediaTray';
@@ -98,7 +99,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   onChatChanged: (chat: AssetChatSummary) => void; onChatStarted: (id: string) => void;
   onCancel: (job: GenerationJob) => void; onView: (job: GenerationJob) => void; onRetrySave?: (job: GenerationJob) => Promise<void>; onRetryJob?: (job: GenerationJob) => Promise<void>; onReference: (targetRole?: AssetReferenceRole) => void; onUploadReference?: (role?: AssetReferenceRole) => void;
   onUploadFiles?: (files: File[], source?: 'drop' | 'paste', target?: { mode: 'frames'; supportsEndFrame: boolean }) => void; uploadingReferences?: boolean;
-  onCreated: (job: GenerationJob) => void; onResume?: (job: GenerationJob) => Promise<void>; onError: (message: string) => void; onInfo?: (message: string) => void; onClose: () => void;
+  onCreated: (job: GenerationJob, batch?: GenerationJob[]) => void; onResume?: (job: GenerationJob) => Promise<void>; onError: (message: string) => void; onInfo?: (message: string) => void; onClose: () => void;
 }) {
   const { t, locale } = useI18n(), { openModelSettings, openProviderSettings, openAccountSettings, openSubscriptionSettings } = useWorkspaceChrome();
   const modelProvidersEnabled = useCloudFeatureEnabled('modelProviders');
@@ -273,6 +274,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const showReferenceSection = Boolean(scene && (needsImage(scene) || ((scene.modality === 'image' || scene.modality === 'video' || Boolean(videoFeature)) && maximumReferences > 0)));
   const gridReferences = Boolean(isDock || (mediaWorkspace && attachableReferences > 1));
   const [videoMediaMode, setVideoMediaMode] = useState<'reference' | 'frames'>(() => {
+    if (studio?.homeMediaControls) return scene?.id === 'image-to-video' ? 'frames' : 'reference';
     if (draft.references.some(item => item.reference.role === 'first_frame' || item.reference.role === 'last_frame')) return 'frames';
     if (draft.references.some(item => item.reference.role === 'reference')) return 'reference';
     return scene?.id === 'image-to-video' ? 'frames' : 'reference';
@@ -371,7 +373,8 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     featureRule?.minReferences ?? (scene && needsImage(scene) ? 1 : 0),
   );
   const missingFirstFrameForEnd = Boolean(videoWorkspace && videoMediaMode === 'frames' && videoLastFrameItem && !videoFirstFrameItem);
-  const invalidReferences = draft.references.length < minimumReferences
+  const excessFrames = Boolean(framesUploadTarget && studio?.homeMediaControls && draft.references.length > 2);
+  const invalidReferences = excessFrames || draft.references.length < minimumReferences
     || draft.references.length > maximumReferences
     || missingFirstFrameForEnd
     || Boolean(videoLastFrameItem && !videoSupportsEndFrame);
@@ -444,7 +447,9 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const promptOptional = Boolean(featureRule?.promptOptional || (activeCapability && !activeCapability.input.promptRequired));
   const hasFirstFrame = Boolean(videoFirstFrameItem);
   const hasEndFrame = Boolean(videoLastFrameItem);
-  const frameWarning = framesUploadTarget && hasEndFrame
+  const referenceWarning = excessFrames || (studio?.homeMediaControls && attachableReferences > 0 && draft.references.length > attachableReferences)
+    ? t('Reference limit reached.')
+    : framesUploadTarget && hasEndFrame
     ? !videoSupportsEndFrame ? t('First frame only')
       : !hasFirstFrame ? t('Please upload the first frame') : undefined
     : undefined;
@@ -549,7 +554,8 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
           for (const job of createdJobs) trackNb3GiftJob(job.id, jobScope);
           if (mounted.current) {
             setDraft(current => current === draft ? { ...current, model: selected.id, parameters: { ...parameters.values, ...parsed }, source: undefined } : current);
-            for (const job of createdJobs) onCreated(job);
+            if (studio?.homeMediaControls?.onJobs) onCreated(createdJobs[0], createdJobs);
+            else for (const job of createdJobs) onCreated(job);
             if (primaryFailure) {
               const gate = handleMonetizationGateError(
                 primaryFailure,
@@ -1060,8 +1066,8 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     : !hostedGuest && busy ? 'Submitting your idea…' : (!hostedGuest && currentGrantModel && !draft.references.length) ? 'Free Generate' : featureRule?.actionLabel ?? kind.action);
   const generateButton = studio?.homeMediaControls ? (
     <HomeSendButton label={generateLabel} loading={busy || uploadingReferences} {...generateAction}
-      disabledHint={frameWarning}
-      disabled={generateAction.disabled || Boolean(frameWarning) || (hostedGuest && (videoWorkspace
+      disabledHint={referenceWarning}
+      disabled={generateAction.disabled || Boolean(referenceWarning) || (hostedGuest && (videoWorkspace
         ? !promptReady || (minimumReferences > 0 && !videoFirstFrameItem)
         : !draft.prompt.trim() && !draft.references.length))} />
   ) : guestGrantSignup && hostedGuest ? <Button variant="primary" type="button" className="om-creation-submit-button w-full whitespace-normal" data-primary {...generateAction}>
@@ -1170,14 +1176,16 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
           kind: 'asset', id: reference.assetId, versionId: reference.versionId, title: name,
           modality: 'image', previewUrl: assetMediaUrl(reference.assetId, reference.versionId),
         }))}
-        canAdd={items.length < limit}
+        canAdd={!excessFrames && items.length < limit}
         disabled={uploadingReferences || (!hostedGuest && attachableReferences === 0)} uploading={uploadingReferences}
         onUpload={() => onUploadReference(role)} onLibrary={() => onReference(role)}
-        onRemove={item => setDraft(current => ({ ...current, references: current.references.filter(({ reference }) =>
-          role ? reference !== items[0].reference
-            : reference.assetId !== item.id || reference.versionId !== item.versionId) }))} />;
+        onRemove={item => setDraft(current => {
+          const references = current.references.filter(({ reference }) => role ? reference !== items[0].reference
+            : reference.assetId !== item.id || reference.versionId !== item.versionId);
+          return { ...current, references: excessFrames ? asFramePair(references) : references };
+        })} />;
     };
-    if (!framesUploadTarget) return renderTray(draft.references);
+    if (!framesUploadTarget || excessFrames) return renderTray(draft.references);
     const showEnd = videoSupportsEndFrame || hasEndFrame;
     return <div className="om-home-video-frames">
       {renderTray(videoFirstFrameItem ? [videoFirstFrameItem] : [], 'first_frame')}

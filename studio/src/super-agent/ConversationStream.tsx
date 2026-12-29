@@ -28,7 +28,7 @@ import { designClient } from '../design/designClient';
 import { isReadyBuiltInTemplate, type GameCard } from '../../../shared/game-contract';
 import type { GatewayStatus, Model } from '../../../shared/gateway';
 import type { LocalAgent } from '../../../shared/local-agents';
-import { findChoiceCardOriginTurn, modeToSuperAgentIntent, summarizeChoiceCardSelections, superAgentChatPresentation, superAgentIntentMeta, type SuperAgentArtifact, type SuperAgentChoiceCardResponse, type SuperAgentContextTag, type SuperAgentDesignModuleId, type SuperAgentEngine, type SuperAgentFollowUpMode, type SuperAgentPromptSegment, type SuperAgentQueuedMessage, type SuperAgentResourceAttachment } from '../../../shared/super-agent';
+import { findChoiceCardOriginTurn, modeToSuperAgentIntent, summarizeChoiceCardSelections, superAgentChatPresentation, type SuperAgentArtifact, type SuperAgentChoiceCardResponse, type SuperAgentContextTag, type SuperAgentDesignModuleId, type SuperAgentEngine, type SuperAgentFollowUpMode, type SuperAgentPromptSegment, type SuperAgentQueuedMessage, type SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { OpenDesignLoadingMark } from '../components/ui/OpenDesignLoadingMark';
 import { Popover } from '../components/ui/Popover';
 import { Select } from '../components/ui/Select';
@@ -142,6 +142,8 @@ import {
   type MediaPromptExtra,
   type ModeComposerOptions,
 } from './ModeComposerControls';
+import { ConversationTitle, ConversationTitleIcon } from '../composer/ConversationTitle';
+import { useMediaThreads } from '../composer/mediaThreads';
 import { CreationHome } from './CreationHome';
 import { getCachedCloudDisklessMode, useCloudDisklessMode, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { getPrivateSwrIdentity } from '../motion/swrCache';
@@ -368,8 +370,6 @@ export function ConversationStream({
     effectiveScopeKeyRef.current = effectiveScopeKey;
   }, [active, activeUploadChatId, effectiveScopeKey]);
   const [renaming, setRenaming] = useState(false);
-  const [draftTitle, setDraftTitle] = useState('');
-  const cancelRenameRef = useRef(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
   const [mentionMenuSource, setMentionMenuSource] = useState<ComposerMentionMenuSource>('plus');
@@ -440,23 +440,8 @@ export function ConversationStream({
     isGeneratedVideo: (activeMode?.id === 'motion' && modeOptions.motionEngine === 'video-model')
       || (activeMode?.id === 'media' && modeOptions.mediaSubMode === 'video'),
   };
-  const headerIntentMeta = superAgentIntentMeta(headerPresentation.intent, headerPresentation);
-  const isGameHeader = headerPresentation.intent === 'game';
   const isMotionHeader = activeMode?.id === 'motion' || (headerPresentation.intent === 'video' && !headerPresentation.isGeneratedVideo);
   const setSidebarTriggerHost = useOptionalWorkspaceChrome()?.setSidebarTriggerHost;
-  const sidebarTriggerHost = active && (routedChatId || chat || isMotionHeader || playingGameId != null) && setSidebarTriggerHost && (
-    <span ref={setSidebarTriggerHost} className="om-sa-sidebar-trigger-host" />
-  );
-  const headerIntentIcon = !isGameHeader && (
-    <span
-      className="om-sa-stream-title-icon"
-      data-tone={headerIntentMeta.tone}
-      title={t(headerIntentMeta.label)}
-      aria-hidden="true"
-    >
-      <RemixIcon name={headerIntentMeta.icon} size={15} />
-    </span>
-  );
   const modeOptionsRef = useRef<ModeComposerOptions>(modeOptions);
   modeOptionsRef.current = modeOptions;
   const appliedMoneyDefaultPortraitRef = useRef(false);
@@ -2990,6 +2975,30 @@ export function ConversationStream({
     setMotionTabIndex(nextIndex);
   };
 
+  const media = useMediaThreads(active && isHomeComposer);
+  const sidebarTriggerHost = active && (routedChatId || chat || (isHomeComposer && media.active) || isMotionHeader || playingGameId != null) && setSidebarTriggerHost && (
+    <span ref={setSidebarTriggerHost} className="om-sa-sidebar-trigger-host" />
+  );
+  const headerNavigation = (
+    <>
+      {sidebarTriggerHost}
+      {onBack && <WorkspaceBack inline fallback={onBack} />}
+      {!sidebarOpen && (
+        <Tooltip label={t('Open sidebar')}>
+          <IconButton
+            variant="ghost"
+            className="motion-icon-button"
+            aria-label={t('Open sidebar')}
+            onClick={onOpenSidebar}
+            icon={<RemixIcon name="side-bar-line" size={16} />}
+          />
+        </Tooltip>
+      )}
+    </>
+  );
+  if (isHomeComposer && media.active && !cloudGuest) {
+    return <CreationHome conversation={{ thread: media.active, media, active, headerNavigation, onAgent: () => changeCreationType('agent') }} />;
+  }
   return (
     <section
       ref={entries.host}
@@ -3034,72 +3043,13 @@ export function ConversationStream({
       {hideGameLandingHeader && sidebarTriggerHost}
       {!hideGameLandingHeader && <header className="om-sa-stream-head">
         <div className="om-sa-stream-head-left">
-          {sidebarTriggerHost}
-          {onBack && <WorkspaceBack inline fallback={onBack} />}
-          {!sidebarOpen && (
-            <Tooltip label={t('Open sidebar')}>
-              <IconButton
-                variant="ghost"
-                className="motion-icon-button"
-                aria-label={t('Open sidebar')}
-                onClick={onOpenSidebar}
-                icon={<RemixIcon name="side-bar-line" size={16} />}
-              />
-            </Tooltip>
-          )}
-          {chat && renaming ? (
-            <form
-              className="om-sa-head-rename"
-              onSubmit={event => {
-                event.preventDefault();
-                const next = draftTitle.trim();
-                setRenaming(false);
-                if (next && next !== chat.title) void onRenameChat(next);
-              }}
-            >
-              {headerIntentIcon}
-              <input
-                autoFocus
-                maxLength={100}
-                value={draftTitle}
-                aria-label={t('Conversation name')}
-                onFocus={event => event.currentTarget.select()}
-                onChange={event => setDraftTitle(event.target.value)}
-                onBlur={() => {
-                  if (cancelRenameRef.current) {
-                    cancelRenameRef.current = false;
-                    return;
-                  }
-                  const next = draftTitle.trim();
-                  setRenaming(false);
-                  if (next && next !== chat.title) void onRenameChat(next);
-                }}
-                onKeyDown={event => {
-                  if (event.key === 'Escape') {
-                    cancelRenameRef.current = true;
-                    setRenaming(false);
-                  }
-                }}
-              />
-            </form>
-          ) : chat ? (
-            <Button
-              variant="plain"
-              type="button"
-              className="om-sa-stream-title"
-              title={isGameHeader ? t('Rename conversation') : undefined}
-              onClick={() => {
-                setDraftTitle(chat.title);
-                setRenaming(true);
-              }}
-            >
-              {headerIntentIcon}
-              <span>{chat.title}</span>
-              {!isGameHeader && <RemixIcon name="edit-line" size={12} />}
-            </Button>
+          {headerNavigation}
+          {chat ? (
+            <ConversationTitle key={chat.id} presentation={headerPresentation} title={chat.title}
+              editing={renaming} onEditingChange={setRenaming} onRename={onRenameChat} />
           ) : effectivePendingSubmission ? (
             <span className="om-sa-stream-title" data-pending="true">
-              {headerIntentIcon}
+              <ConversationTitleIcon presentation={headerPresentation} />
               <span>{effectivePendingSubmission.title || effectivePendingSubmission.text.slice(0, 60) || t('New conversation')}</span>
             </span>
           ) : null}
@@ -3306,7 +3256,7 @@ export function ConversationStream({
               }}
               composer={landingComposer}
               media={{ owner: draftOwner, visited: visitedMedia, type: mediaMode ? creationType : 'agent', scrollRef: listRef,
-                guest: cloudGuest, onChange: changeCreationType }}
+                guest: cloudGuest, onJobs: (jobs, tool) => media.append(undefined, jobs, tool), onChange: changeCreationType }}
               examples={isHomeComposer && showPromptStarters && (
                 <div className="om-sa-prompt-starters" role="group" aria-label={t('Quick start prompts')} data-composer-source>
                   {visibleStarters.map((starter, index) => (

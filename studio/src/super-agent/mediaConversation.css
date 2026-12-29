@@ -1,0 +1,154 @@
+.om-sa-stream.mc-thread {
+  --sa-composer-max-width: 920px;
+  --mc-panel: color-mix(in srgb, currentColor 7%, transparent);
+  color: var(--motion-text);
+  font-size: 14px;
+}
+.mc-thread > .om-sa-stream-head { padding-right: min(40%, 390px); }
+.mc-feed { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; }
+.mc-feed article, .mc-thread > footer {
+  width: min(calc(100% - 40px), var(--sa-composer-max-width));
+  margin-inline: auto;
+}
+.mc-thread > footer { padding-block: 12px 24px; flex: none; }
+.mc-feed article { padding-block: 22px; }
+.mc-caption, .mc-tools, .mc-tools :is(button,a), .mc-wait, .mc-wait span, .mc-sound, .mc-skeleton {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mc-caption { flex-wrap: wrap; margin-bottom: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.mc-prompt { white-space: pre-wrap; }
+.mc-caption img { width: 38px; height: 38px; border-radius: 7px; object-fit: cover; }
+.mc-feed small { font-size: 12px; color: var(--motion-muted); }
+.mc-specs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--motion-space-4) var(--motion-space-8);
+  min-width: 0;
+  color: var(--motion-placeholder);
+  font-size: var(--motion-text-body);
+  font-weight: var(--motion-weight-regular);
+}
+.mc-spec {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--motion-space-8);
+  min-width: 0;
+}
+.mc-spec:not(:last-child)::after {
+  content: '';
+  height: .8em;
+  width: 1px;
+  background: currentColor;
+  opacity: .32;
+}
+.mc-feed .mc-specs .mc-details-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--motion-space-4);
+  color: inherit;
+  padding: 0;
+  background: transparent;
+  min-height: 0;
+  height: auto;
+  white-space: nowrap;
+}
+.mc-thread .mc-feed .mc-specs .mc-details-trigger[data-quiet]:is(:hover, :focus-visible, [data-popup-open]) {
+  text-decoration: none;
+  color: var(--motion-muted);
+  background: transparent;
+}
+.mc-details-panel[role] {
+  width: min(280px, calc(100vw - var(--motion-space-16)));
+  max-height: min(var(--available-height), 80dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--motion-radius-xl);
+  padding: var(--motion-space-14) var(--motion-space-16);
+  background: var(--motion-floating-surface);
+  color: var(--motion-text);
+  font-size: var(--motion-text-sm);
+}
+.mc-details-panel dl, .mc-details-panel dd { margin: 0; }
+.mc-details-panel dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--motion-space-16);
+  padding-block: var(--motion-space-10);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.mc-details-panel dt { color: var(--motion-muted); }
+.mc-details-panel dd { text-align: right; font-variant-numeric: tabular-nums; }
+.mc-grid { display: grid; grid-template-columns: repeat(var(--cols, 1), minmax(0,1fr)); gap: 12px; }
+.mc-grid[data-cols="2"] { --cols: 2; }
+.mc-grid[data-cols="3"] { --cols: 3; }
+.mc-grid[data-cols="4"] { --cols: 4; }
+.mc-result { position: relative; min-width: 0; align-self: start; }
+.mc-feed .mc-result .mc-download {
+  position: absolute;
+  z-index: 1;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--motion-overlay-ink);
+  background: color-mix(in srgb, var(--motion-neutral-n11) 70%, transparent);
+  backdrop-filter: blur(8px);
+}
+.mc-feed .mc-result .mc-download:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--motion-neutral-n11) 92%, transparent); }
+.mc-result .mc-download:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.mc-result :is(img,video) { display: block; width: 100%; max-height: 56vh; object-fit: contain; border-radius: 14px; background: var(--mc-panel); }
+.mc-tools { margin-top: 10px; flex-wrap: wrap; }
+.mc-feed :is(button, a) { border: none; color: inherit; cursor: pointer; text-decoration: none; font: inherit; }
+.mc-feed .mc-tools :is(button,a), .mc-wait button {
+  font-size: 12px;
+  background: var(--mc-panel);
+  border-radius: 9px;
+  padding: 7px 11px;
+}
+.mc-feed .mc-tools :is(button,a):hover, .mc-feed button:not(.mc-details-trigger):hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+@media (hover: hover) and (pointer: fine) {
+  .mc-result:not(:hover) > .mc-download:not(:focus-visible) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.mc-wait, .mc-sound {
+  border-radius: 15px;
+  background: var(--mc-panel);
+  min-height: 110px;
+  padding: 16px;
+  box-sizing: border-box;
+  gap: 16px;
+}
+.mc-wait { width: 100%; max-height: 56vh; justify-content: center; position: relative; font-size: 13px; }
+.mc-wait button { position: absolute; bottom: 10px; right: 10px; }
+.mc-sound { background: linear-gradient(115deg, var(--mc-panel), transparent), var(--mc-panel); }
+.mc-sound > div, .mc-skeleton { flex: 1; min-width: 0; }
+.mc-sound strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.mc-sound .mc-seek { width: 100%; margin-top: 14px; }
+.mc-sound button, .mc-skeleton svg { background: var(--mc-panel); border-radius: 50%; width: 48px; height: 48px; display: grid; place-items: center; }
+.mc-skeleton svg { padding: 10px; box-sizing: border-box; color: var(--motion-muted); }
+.mc-skeleton i { width: 54%; height: 10px; background: var(--mc-panel); border-radius: 5px; box-shadow: 0 18px var(--mc-panel); margin-top: -18px; }
+.mc-grid[data-sound="true"] .mc-wait { padding-right: 84px; }
+.mc-grid[data-sound="true"] .mc-wait button { bottom: auto; }
+@container sa-stream (max-width: 760px) {
+  .mc-grid:is([data-cols="3"],[data-cols="4"]) { --cols: 2; }
+  .mc-thread > .om-sa-stream-head { padding-right: var(--motion-space-14); margin-top: 54px; }
+}
+@container sa-stream (max-width: 520px) {
+  .mc-grid[data-wide="true"] { --cols: 1; }
+  .mc-feed article, .mc-thread > footer { width: calc(100% - 24px); }
+  .mc-sound { flex-wrap: wrap; gap: 10px; }
+  .mc-sound small { font-size: 10px; }
+  .mc-skeleton i { display: none; }
+}
+.mc-thread .om-sa-dock-slot[data-home-prompt] { width: 100%; min-width: 0; }
+.mc-thread .om-home-media .om-asset-composer { max-width: none; }

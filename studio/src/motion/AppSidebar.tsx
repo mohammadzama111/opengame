@@ -1,3 +1,6 @@
+import { assetMediaUrl } from '../../../shared/asset-library';
+import { ConversationNameForm } from '../composer/ConversationTitle';
+import { mediaHash, mediaThreadSummary, navigateMedia, useMediaThreads } from '../composer/mediaThreads';
 import { workspaceSearchTargets } from './workspaceSearchTargets';
 import { SectionErrorBoundary } from '../components/SectionErrorBoundary';
 import { Button } from 'open-design-ui/button';
@@ -27,6 +30,7 @@ import { preloadWorkspacePage } from '../router/lazyPages';
 import { prefetchStudioTarget } from '../router/routePrefetch';
 import { useOptionalAgentTasks } from '../super-agent/AgentTasksContext';
 import {
+  ConversationActionMenu,
   ConversationRowContent,
   conversationTaskTooltip,
   ExternalTaskRowContent,
@@ -129,6 +133,10 @@ function saveStudiosExpanded(expanded: boolean) {
   } catch { /* Ignore unavailable storage. */ }
 }
 
+type ConversationEntry =
+  | { kind: 'chat'; chat: SuperAgentChatSummary }
+  | { kind: 'media'; chat: ReturnType<typeof mediaThreadSummary> };
+
 const SidebarTasksSection = memo(function SidebarTasksSection({
   conversations,
   externalTasks,
@@ -164,39 +172,35 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
   prefetchTask?: (id: string) => void;
   taskResultRead?: (item: SuperAgentChatSummary) => boolean;
 }) {
+  const media = useMediaThreads();
   const { t } = useI18n();
   const routeCtx = useV2RouteContext({ page: 'home' });
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftTitle, setDraftTitle] = useState('');
-  const cancelRenameRef = useRef(false);
 
-  const commitRename = async (id: string) => {
-    const next = draftTitle.trim();
-    setEditingId(null);
-    if (!next || !renameTask) return;
+  const commitRename = async ({ kind, chat }: ConversationEntry, next: string) => {
     try {
-      await renameTask(id, next);
+      if (kind === 'media') media.rename(chat.id, next);
+      else await renameTask?.(chat.id, next);
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : t('Could not rename conversation'), 'error');
     }
   };
 
-  const handleTogglePin = async (id: string, pinned: boolean) => {
-    if (!togglePinTask) return;
+  const handleTogglePin = async ({ kind, chat }: ConversationEntry) => {
     try {
-      await togglePinTask(id, pinned);
+      if (kind === 'media') media.togglePin(chat.id, !chat.pinned);
+      else await togglePinTask?.(chat.id, !chat.pinned);
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : t('Could not update conversation'), 'error');
     }
   };
 
-  const handleDeleteTask = async (id: string) => {
-    if (!removeTask) return;
+  const handleDeleteTask = async ({ kind, chat }: ConversationEntry, isActive: boolean) => {
     try {
-      await removeTask(id);
-      if (activeTaskId === id) {
-        onNewTask();
-      }
+      if (kind === 'media') media.remove(chat.id);
+      else if (removeTask) await removeTask(chat.id);
+      else return;
+      if (isActive) onNewTask();
       onNotify?.(t('Conversation deleted'), 'info');
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : t('Could not delete conversation'), 'error');
@@ -214,13 +218,17 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
   };
 
   const { pinned, recentEntries } = useMemo(() => {
-    const pinnedChats = conversations.filter(item => item.pinned);
-    const mergedRecent = [
-      ...conversations.filter(item => !item.pinned).map(chat => ({ kind: 'chat' as const, updatedAt: chat.updatedAt, chat })),
+    const entries: ConversationEntry[] = [
+      ...conversations.map(chat => ({ kind: 'chat' as const, chat })),
+      ...media.threads.map(thread => ({ kind: 'media' as const, chat: mediaThreadSummary(thread, media.jobs, t('Generations')) })),
+    ];
+    const pinned = entries.filter(entry => entry.chat.pinned).sort((a, b) => b.chat.updatedAt - a.chat.updatedAt);
+    const recentEntries = [
+      ...entries.filter(entry => !entry.chat.pinned).map(entry => ({ ...entry, updatedAt: entry.chat.updatedAt })),
       ...externalTasks.map(task => ({ kind: 'external' as const, updatedAt: task.updatedAt, task })),
     ].sort((a, b) => b.updatedAt - a.updatedAt);
-    return { pinned: pinnedChats, recentEntries: mergedRecent };
-  }, [conversations, externalTasks]);
+    return { pinned, recentEntries };
+  }, [conversations, externalTasks, media.threads, media.jobs, t]);
 
   const renderExternalRow = (item: SuperAgentExternalTaskSummary) => {
     const isActive = item.studio === 'game' && item.projectId === activeGameId;
@@ -287,118 +295,69 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
     );
   };
 
-  const renderTaskRow = (item: SuperAgentChatSummary) => {
-    const isActive = item.id === activeTaskId;
-    const isEditing = editingId === item.id;
-
-    if (isEditing) {
+  const renderTaskRow = (entry: ConversationEntry) => {
+    const { chat: item, kind } = entry;
+    const key = kind + ':' + item.id;
+    const isActive = kind === 'media' ? media.active?.id === item.id : item.id === activeTaskId;
+    if (editingId === key) {
       return (
-        <form
-          key={item.id}
-          className="om-sa-chat-rename"
-          onSubmit={event => {
-            event.preventDefault();
-            void commitRename(item.id);
-          }}
-        >
-          <input
-            autoFocus
-            maxLength={100}
-            value={draftTitle}
-            aria-label={t('Conversation name')}
-            onFocus={event => event.currentTarget.select()}
-            onChange={event => setDraftTitle(event.target.value)}
-            onBlur={() => {
-              if (cancelRenameRef.current) {
-                cancelRenameRef.current = false;
-                return;
-              }
-              if (editingId === item.id) void commitRename(item.id);
-            }}
-            onKeyDown={event => {
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                cancelRenameRef.current = true;
-                setEditingId(null);
-              }
-            }}
-          />
-        </form>
+        <ConversationNameForm
+          key={key}
+          title={item.title}
+          onClose={() => setEditingId(null)}
+          onRename={next => commitRename(entry, next)}
+        />
       );
     }
 
-    const tip = conversationTaskTooltip(item, t);
+    const tip = kind === 'media' ? { label: item.title } : conversationTaskTooltip(item, t);
+    const first = kind === 'media' ? item.firstJob : undefined;
+    const cover = first?.modality === 'image' && first.libraryAssets?.[0];
     return (
-      <div key={item.id} className="om-sa-chat-row" data-active={isActive || undefined}>
+      <div key={key} className="om-sa-chat-row" data-active={isActive || undefined}>
         <Tooltip label={tip.label} description={tip.description} side="right" delay={220}>
-          <Button
-            variant="plain"
-            type="button"
-            className="om-sa-chat-row-btn"
-            aria-current={isActive ? 'page' : undefined}
-            onPointerEnter={() => prefetchTask?.(item.id)}
-            onFocus={() => prefetchTask?.(item.id)}
-            onClick={() => {
-              trackV2ElementClicked(
-                {
-                  page: routeCtx.page,
-                  ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
-                  area: 'workspace_rail',
-                  element: 'select_task',
-                  option_value: 'chat',
-                },
-                { studio: 'super_agent' },
-              );
-              onSelectChat(item.id);
-            }}
-          >
-            <ConversationRowContent
-              item={item}
-              resultRead={taskResultRead ? taskResultRead(item) : true}
-            />
-          </Button>
-        </Tooltip>
-        <Menu
-          modal={false}
-          side="bottom"
-          align="end"
-          aria-label={t('Conversation actions')}
-          className="om-selection-panel om-menu-panel"
-          trigger={
-            <IconButton
+          {kind === 'media' ? (
+            <a className="om-sa-chat-row-btn" href={'/agent' + mediaHash(item.id)}
+              aria-current={isActive ? 'page' : undefined} style={{ textDecoration: 'none' }}>
+              {cover ? <img width="22" height="22" style={{ borderRadius: 5, objectFit: 'cover' }} alt="" src={assetMediaUrl(cover.assetId, cover.versionId)} />
+                : <RemixIcon name={first?.modality === 'audio' ? 'voiceprint-line' : first?.modality === 'video' ? 'film-line' : 'image-line'} size={16} />}
+              <span className="om-sa-chat-title">{item.title}</span>
+              {item.busy && <span className="om-sa-chat-status" data-state="running" aria-label={t('Generating')}>
+                <RemixIcon name="loader-4-line" size={14} />
+              </span>}
+            </a>
+          ) : (
+            <Button
               variant="plain"
-              size="sm"
-              className="om-sa-chat-more"
-              aria-label={t('Conversation actions')}
-              icon={<RemixIcon name="more-2-line" size={14} />}
-            />
-          }
-        >
-          <MenuItem onClick={() => void handleTogglePin(item.id, !item.pinned)}>
-            <span className="om-menu-label">
-              <RemixIcon name={item.pinned ? 'poker-diamonds-fill' : 'poker-diamonds-line'} size={15} />
-              {t(item.pinned ? 'Unpin conversation' : 'Pin conversation')}
-            </span>
-          </MenuItem>
-          <MenuItem
-            onClick={() => {
-              setDraftTitle(item.title);
-              setEditingId(item.id);
-            }}
-          >
-            <span className="om-menu-label">
-              <RemixIcon name="edit-line" size={15} />
-              {t('Rename')}
-            </span>
-          </MenuItem>
-          <MenuSeparator />
-          <MenuItem onClick={() => void handleDeleteTask(item.id)}>
-            <span className="om-menu-label om-sa-danger-label">
-              <RemixIcon name="delete-bin-line" size={15} />
-              {t('Delete conversation')}
-            </span>
-          </MenuItem>
-        </Menu>
+              type="button"
+              className="om-sa-chat-row-btn"
+              aria-current={isActive ? 'page' : undefined}
+              onPointerEnter={() => prefetchTask?.(item.id)}
+              onFocus={() => prefetchTask?.(item.id)}
+              onClick={() => {
+                trackV2ElementClicked(
+                  {
+                    page: routeCtx.page,
+                    ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
+                    area: 'workspace_rail',
+                    element: 'select_task',
+                    option_value: 'chat',
+                  },
+                  { studio: 'super_agent' },
+                );
+                onSelectChat(item.id);
+              }}
+            >
+              <ConversationRowContent item={item} resultRead={taskResultRead ? taskResultRead(item) : true} />
+            </Button>
+          )}
+        </Tooltip>
+        <ConversationActionMenu
+          pinned={item.pinned}
+          onTogglePin={() => void handleTogglePin(entry)}
+          onRename={() => setEditingId(key)}
+          onDelete={() => void handleDeleteTask(entry, isActive)}
+        />
       </div>
     );
   };
@@ -414,7 +373,7 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
 
       <section className="om-sa-chat-group" aria-label={t('Tasks')}>
         <h2 className="om-sa-chat-group-title om-app-sidebar-task-title">{t('Tasks')}</h2>
-        {loading && !conversations.length && !externalTasks.length ? (
+        {!media.threads.length && loading && !conversations.length && !externalTasks.length ? (
           <div className="om-sa-chat-skeletons" aria-hidden="true">
             {['76%', '62%', '84%', '54%', '70%', '66%'].map((width, index) => (
               <div key={index} className="om-sa-chat-skeleton-row">
@@ -423,12 +382,12 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
               </div>
             ))}
           </div>
-        ) : !conversations.length && !externalTasks.length ? (
+        ) : !media.threads.length && !conversations.length && !externalTasks.length ? (
           <p className="om-sa-chat-empty">
             {t('Your creative tasks will appear here.')}
           </p>
         ) : (
-          recentEntries.map(entry => (entry.kind === 'chat' ? renderTaskRow(entry.chat) : renderExternalRow(entry.task)))
+          recentEntries.map(entry => (entry.kind === 'external' ? renderExternalRow(entry.task) : renderTaskRow(entry)))
         )}
       </section>
     </div>
@@ -891,6 +850,7 @@ export function AppSidebar({
     </>
   );
   const openContextNewTask = () => {
+    navigateMedia();
     // Left-rail "Create" always opens neutral general Super Agent so users are never trapped
     // inside a vertical studio (e.g. Game Studio) after opening a studio-intent conversation.
     onNewTask();

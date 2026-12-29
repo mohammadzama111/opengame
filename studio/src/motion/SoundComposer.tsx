@@ -219,11 +219,13 @@ export function SoundComposer({
   const submit = async (autoRetry = false) => {
     if (!selected || accountNotIncluded || !promptReady || promptTooLong || !referencesReady || busy) return;
     setBusy(true);
+    // Keep sources for other audio tools without sending unsupported inputs.
+    const references = home && maxReferences === 0 ? [] : draft.references;
     const studioContext = { studio: studio.destination.studio.id, scene: effectiveTab, model: selected.id, ...(activeCapability ? { capabilityId: activeCapability.id } : {}) };
     try {
-      const parsed = requestParameters(parameters, selected, draft.references.length > 0);
+      const parsed = requestParameters(parameters, selected, references.length > 0);
       const effectiveVoice = selected.mode === 'text-to-speech' && !parsed.voice
-        ? resolveGenerationParameters(selected, parsed, draft.references.length > 0).voice
+        ? resolveGenerationParameters(selected, parsed, references.length > 0).voice
           ?? (selected.generationOptions ?? generationOptions(selected))?.fields.find(f => f.key === 'voice')?.default
         : undefined;
       const baseParams = typeof effectiveVoice === 'string' && effectiveVoice.trim()
@@ -235,7 +237,7 @@ export function SoundComposer({
       const submitParams = activeCapability
         ? buildCapabilityParameters(activeCapability, effectiveCapabilityOptions, baseParams)
         : baseParams;
-      validateGenerationOptions(selected, resolveGenerationParameters(selected, submitParams, draft.references.length > 0), draft.references.length > 0);
+      validateGenerationOptions(selected, resolveGenerationParameters(selected, submitParams, references.length > 0), references.length > 0);
       const submittedPrompt = activeCapability
         ? buildCapabilityPrompt(activeCapability.id, draft.prompt, effectiveCapabilityOptions, runtimeCapabilities) || activeCapability.title
         : draft.prompt;
@@ -249,15 +251,15 @@ export function SoundComposer({
         parameters: submitParams,
         ...(activeCapability ? { capabilityId: activeCapability.id } : {}),
         ...(Object.keys(effectiveCapabilityOptions).length ? { capabilityOptions: effectiveCapabilityOptions } : {}),
-        references: draft.references.map(item => item.reference),
+        references: references.map(item => item.reference),
       });
       if (mounted.current) {
         setDraft(current => current === draft ? { ...current, model: selected.id, parameters: submitParams } : current);
         onCreated(result.job);
       }
-      tracking.reportAssetGenerationSubmit('audio', 'success', draft.references.length, false, studioContext);
+      tracking.reportAssetGenerationSubmit('audio', 'success', references.length, false, studioContext);
     } catch (error) {
-      tracking.reportAssetGenerationSubmit('audio', 'failure', draft.references.length, false, studioContext);
+      tracking.reportAssetGenerationSubmit('audio', 'failure', references.length, false, studioContext);
       if (autoRetry) throw error;
       const gate = handleMonetizationGateError(
         error,

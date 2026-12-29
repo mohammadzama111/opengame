@@ -98,6 +98,53 @@ export function ConversationRowContent({ item, resultRead }: { item: SuperAgentC
   );
 }
 
+export function ConversationActionMenu({ pinned, onTogglePin, onRename, onDelete }: {
+  pinned?: boolean;
+  onTogglePin: () => void;
+  onRename: () => void;
+  onDelete: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <Menu
+      modal={false}
+      side="bottom"
+      align="end"
+      aria-label={t('Conversation actions')}
+      className="om-selection-panel om-menu-panel"
+      trigger={
+        <IconButton
+          variant="plain"
+          size="sm"
+          className="om-sa-chat-more"
+          aria-label={t('Conversation actions')}
+          icon={<RemixIcon name="more-2-line" size={14} />}
+        />
+      }
+    >
+      <MenuItem onClick={onTogglePin}>
+        <span className="om-menu-label">
+          <RemixIcon name={pinned ? 'poker-diamonds-fill' : 'poker-diamonds-line'} size={15} />
+          {t(pinned ? 'Unpin conversation' : 'Pin conversation')}
+        </span>
+      </MenuItem>
+      <MenuItem onClick={onRename}>
+        <span className="om-menu-label">
+          <RemixIcon name="edit-line" size={15} />
+          {t('Rename')}
+        </span>
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem onClick={onDelete}>
+        <span className="om-menu-label om-sa-danger-label">
+          <RemixIcon name="delete-bin-line" size={15} />
+          {t('Delete conversation')}
+        </span>
+      </MenuItem>
+    </Menu>
+  );
+}
+
 export function ExternalTaskRowContent({ item }: { item: SuperAgentExternalTaskSummary }) {
   const { t } = useI18n();
   const gameMeta = superAgentIntentMeta('game');
@@ -344,47 +391,12 @@ export function ConversationSidebar({
             <ConversationRowContent item={item} resultRead={taskResultRead(item)} />
           </Button>
         </Tooltip>
-        <Menu
-          modal={false}
-          side="bottom"
-          align="end"
-          aria-label={t('Conversation actions')}
-          className="om-selection-panel om-menu-panel"
-          trigger={
-            <IconButton
-              variant="plain"
-              size="sm"
-              className="om-sa-chat-more"
-              aria-label={t('Conversation actions')}
-              icon={<RemixIcon name="more-2-line" size={14} />}
-            />
-          }
-        >
-          <MenuItem onClick={() => onTogglePin(item.id, !item.pinned)}>
-            <span className="om-menu-label">
-              <RemixIcon name={item.pinned ? 'poker-diamonds-fill' : 'poker-diamonds-line'} size={15} />
-              {t(item.pinned ? 'Unpin conversation' : 'Pin conversation')}
-            </span>
-          </MenuItem>
-          <MenuItem
-            onClick={() => {
-              setDraftTitle(item.title);
-              setEditingId(item.id);
-            }}
-          >
-            <span className="om-menu-label">
-              <RemixIcon name="edit-line" size={15} />
-              {t('Rename')}
-            </span>
-          </MenuItem>
-          <MenuSeparator />
-          <MenuItem onClick={() => onDelete(item.id)}>
-            <span className="om-menu-label om-sa-danger-label">
-              <RemixIcon name="delete-bin-line" size={15} />
-              {t('Delete conversation')}
-            </span>
-          </MenuItem>
-        </Menu>
+        <ConversationActionMenu
+          pinned={item.pinned}
+          onTogglePin={() => onTogglePin(item.id, !item.pinned)}
+          onRename={() => { setDraftTitle(item.title); setEditingId(item.id); }}
+          onDelete={() => onDelete(item.id)}
+        />
       </div>
     );
   };

@@ -1,4 +1,4 @@
-import { Activity, Suspense, useEffect, type ReactNode, type RefObject } from 'react';
+import { Activity, Suspense, useEffect, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { Button } from 'open-design-ui/button';
 import type { SuperAgentDesignModuleId } from '../../../shared/super-agent';
 import { useI18n } from '../i18n/I18n';
@@ -60,7 +60,19 @@ const FEATURED_STARTERS: (Starter & { art: string; description: string })[] = [
   { key: 'prototype', id: 'design', designModule: 'prototype', art: prototypeArt, title: 'Interactive Prototype', description: 'Create clickable prototypes' },
 ];
 
-export function CreationHome({ active, composer, media, examples, templates, historyCount = 0, onHomePrompt, onEnterMode, onOpenModelHub }: {
+const MediaConversation = preloadableLazyWithChunkReload(async () => {
+  const [module] = await Promise.all([import('./MediaConversation'), ensureActiveLocaleNamespaces(['assets'])]);
+  return module;
+});
+
+export function CreationHome(props: ComponentProps<typeof CreationLanding> | { conversation: ComponentProps<typeof MediaConversation> }) {
+  if ('conversation' in props) {
+    return <Suspense fallback={null}><MediaConversation key={props.conversation.thread.id} {...props.conversation} /></Suspense>;
+  }
+  return <CreationLanding {...props} />;
+}
+
+function CreationLanding({ active, composer, media, examples, templates, historyCount = 0, onHomePrompt, onEnterMode, onOpenModelHub }: {
   active: boolean;
   composer: ReactNode;
   media?: {
@@ -69,6 +81,7 @@ export function CreationHome({ active, composer, media, examples, templates, his
     type: CreationType;
     scrollRef: RefObject<HTMLDivElement | null>;
     guest: boolean;
+    onJobs?: ComponentProps<typeof HomeMediaComposer>['onJobs'];
     onChange: (type: CreationType) => void;
   };
   examples: ReactNode;
@@ -125,7 +138,7 @@ export function CreationHome({ active, composer, media, examples, templates, his
         {media?.visited.map(kind => (
           <Activity key={`${media.owner}:${kind}`} mode={media.type === kind ? 'visible' : 'hidden'}>
             <HomeMediaComposer kind={kind} scrollRef={media.scrollRef} active={active && media.type === kind}
-              guest={media.guest} returnKey={approved} onChange={media.onChange} />
+              guest={media.guest} onJobs={media.onJobs} returnKey={approved} onChange={media.onChange} />
           </Activity>
         ))}
       </Suspense>
