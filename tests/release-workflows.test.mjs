@@ -449,7 +449,8 @@ sudo() {
   const env = { ...process.env, APT_CALLS: calls, HYPERFRAMES_BROWSER_PATH: '/usr/bin/true', RUNNER_TEMP: directory };
   for (const name of ['ci', 'motion-candidate']) {
     const workflow = await readFile(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
-    const step = workflow.split('      - name: Install rendering test tools\n')[1].split('\n      - name: ')[0];
+    const stepName = name === 'ci' ? 'Download regression media and install rendering test tools' : 'Install rendering test tools';
+    const step = workflow.split(`      - name: ${stepName}\n`)[1].split('\n      - name: ')[0];
     assert.match(workflow, /path: \$\{\{ runner.temp \}\}\/motion-rendering-apt/);
     const cacheStep = workflow.split('      - name: Restore rendering package downloads\n')[1].split('\n      - name: ')[0];
     const keyPrefix = 'rendering-apt-ubuntu24.04-${{ runner.arch }}-zip-unzip-ffmpeg-fonts-noto-core-';
@@ -471,7 +472,9 @@ sudo() {
     assert.match(await version('', '103'), /^version=\d{4}-W\d{2}\n$/);
     assert(cacheStep.includes(`restore-keys: |\n            ${keyPrefix}`), 'the newest saved entry must be restored by key prefix');
     const script = step.split('        run: |\n')[1].split('\n').map(line => line.replace(/^ {10}/, '')).join('\n');
-    const run = (missing, failure) => runFile('bash', ['-e', '-o', 'pipefail', '-c', mock + '\n' + script], {
+    // CI downloads media alongside the apt commands under test.
+    const media = name === 'ci' ? 'git() { [[ "$1 $2" == "lfs pull" ]]; }\nnpm() { [[ "$*" == "run media:pull" ]]; }\n' : '';
+    const run = (missing, failure) => runFile('bash', ['-e', '-o', 'pipefail', '-c', media + mock + '\n' + script], {
       env: { ...env, MISSING_FONT: missing, FAIL_APT: failure },
     });
     for (const [missing, failure, expected, rejects] of [

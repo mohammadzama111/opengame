@@ -588,6 +588,23 @@ jobs:
         if: github.event_name == 'pull_request' && matrix.suite == 'runtime-core'
         env: *studio-env
         run: npm run test:studio -- --maxWorkers=3 --shard=2/${{ needs.policy.outputs.studio_shards }}
+      - name: Run cloud unit and pilot regressions
+        # Keep the cloud PR scope and share runtime-core dependencies before the build.
+        if: github.event_name == 'pull_request' && matrix.suite == 'runtime-core' && (github.base_ref == 'main' || github.base_ref == 'cloud/main')
+        env:
+          APP_TELEMETRY: '0'
+        run: &cloud-unit-tests |
+          node --experimental-strip-types --test --test-concurrency=4 \
+            tests/original-remake.test.ts tests/game-template-catalog-search.test.ts \
+            tests/opendesign-kernel-unit.test.ts tests/opendesign-kernel-security.test.ts tests/kernel-v2-game-parity.test.ts \
+            tests/opengame-sdk.test.ts tests/opengame-sdk-multiplatform.test.ts tests/opengame-sdk-analytics.test.ts tests/minigame-export-bridge.test.ts tests/game-sdk-ads-adapters.test.ts tests/game-sdk-lint.test.ts tests/game-sdk-preview.test.ts tests/playgama-export.test.ts tests/openpaas-sdk.test.ts \
+            tests/design-catalog.test.ts tests/design-skill-cover.test.ts tests/design-system-verification.test.ts tests/scenario-content.test.ts tests/font-catalog.test.ts tests/font-import.test.ts tests/font-specimen.test.ts tests/studio-fonts.test.ts \
+            tests/tracking-device.test.ts tests/studio-tracking.test.ts tests/mcp-caller-surface.test.ts tests/codex-session-tracking.test.ts tests/host-session-tracking.test.ts tests/monetization-attribution.test.ts tests/kernel-v2-telemetry.test.ts tests/design-export-tracking.test.ts \
+            tests/cloud-remix-roundtrip.test.ts \
+            tests/prism-templates.test.ts tests/prism-game-templates.test.ts tests/game-cover-version.test.ts tests/cloud-bridge.test.ts tests/hosted-game-templates.test.ts tests/game-template-startup-preload.test.ts tests/fuzzy-search.test.ts \
+            tests/cloud-pilot-send.test.ts tests/cloud-pilot-send-e2e.test.ts tests/cloud-pilot-workflow-e2e.test.ts tests/cloud-pilot-sessions.test.ts tests/cloud-pilot-instructions.test.ts tests/cloud-pilot-project-mounts.test.ts tests/game-remix-persist.test.ts tests/game-remix-generated-assets.test.ts \
+            tests/cloud-game-shelf.test.ts tests/cloud-design-shelf.test.ts tests/cloud-pilot-progress.test.ts tests/pilot-live-media-progress.test.ts tests/cloud-pilot-control.test.ts tests/cloud-pilot-idle-watchdog.test.ts tests/cloud-pilot-failure-attribution.test.ts tests/cloud-pilot-metrics.test.ts tests/cloud-attachments.test.ts tests/cloud-eval-archive.test.ts \
+            tests/cloud-game-tools.test.ts tests/cloud-game-trailer.test.ts tests/external-game-projects.test.ts tests/cloud-game-analytics-relay.test.ts tests/upload-cloud-skills.test.ts tests/agent-turn-context.test.ts
       - name: Build regression inputs
         run: |
           npm run build:studio &
@@ -760,23 +777,6 @@ jobs:
         if: github.event_name == 'pull_request'
         env: *studio-env
         run: npm run test:studio -- --maxWorkers=3 --shard=3/${{ needs.policy.outputs.studio_shards }}
-      - name: Run cloud unit and pilot regressions
-        # Reuse the clean install before building or migrating the database.
-        if: github.event_name == 'pull_request'
-        env:
-          APP_TELEMETRY: '0'
-        run: &cloud-unit-tests |
-          node --experimental-strip-types --test --test-concurrency=4 \
-            tests/original-remake.test.ts tests/game-template-catalog-search.test.ts \
-            tests/opendesign-kernel-unit.test.ts tests/opendesign-kernel-security.test.ts tests/kernel-v2-game-parity.test.ts \
-            tests/opengame-sdk.test.ts tests/opengame-sdk-multiplatform.test.ts tests/opengame-sdk-analytics.test.ts tests/minigame-export-bridge.test.ts tests/game-sdk-ads-adapters.test.ts tests/game-sdk-lint.test.ts tests/game-sdk-preview.test.ts tests/playgama-export.test.ts tests/openpaas-sdk.test.ts \
-            tests/design-catalog.test.ts tests/design-skill-cover.test.ts tests/design-system-verification.test.ts tests/scenario-content.test.ts tests/font-catalog.test.ts tests/font-import.test.ts tests/font-specimen.test.ts tests/studio-fonts.test.ts \
-            tests/tracking-device.test.ts tests/studio-tracking.test.ts tests/mcp-caller-surface.test.ts tests/codex-session-tracking.test.ts tests/host-session-tracking.test.ts tests/monetization-attribution.test.ts tests/kernel-v2-telemetry.test.ts tests/design-export-tracking.test.ts \
-            tests/cloud-remix-roundtrip.test.ts \
-            tests/prism-templates.test.ts tests/prism-game-templates.test.ts tests/game-cover-version.test.ts tests/cloud-bridge.test.ts tests/hosted-game-templates.test.ts tests/game-template-startup-preload.test.ts tests/fuzzy-search.test.ts \
-            tests/cloud-pilot-send.test.ts tests/cloud-pilot-send-e2e.test.ts tests/cloud-pilot-workflow-e2e.test.ts tests/cloud-pilot-sessions.test.ts tests/cloud-pilot-instructions.test.ts tests/cloud-pilot-project-mounts.test.ts tests/game-remix-persist.test.ts tests/game-remix-generated-assets.test.ts \
-            tests/cloud-game-shelf.test.ts tests/cloud-design-shelf.test.ts tests/cloud-pilot-progress.test.ts tests/pilot-live-media-progress.test.ts tests/cloud-pilot-control.test.ts tests/cloud-pilot-idle-watchdog.test.ts tests/cloud-pilot-failure-attribution.test.ts tests/cloud-pilot-metrics.test.ts tests/cloud-attachments.test.ts tests/cloud-eval-archive.test.ts \
-            tests/cloud-game-tools.test.ts tests/cloud-game-trailer.test.ts tests/external-game-projects.test.ts tests/cloud-game-analytics-relay.test.ts tests/upload-cloud-skills.test.ts tests/agent-turn-context.test.ts
       - name: Cache apt archives for FFmpeg
         uses: actions/cache@v4
         with:

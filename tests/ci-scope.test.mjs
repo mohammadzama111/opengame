@@ -357,8 +357,13 @@ test('CI computes scope once without credentials and gates each full job before 
   const cloudUnit = jobBody(ci, 'cloud-unit');
   assert.match(cloudUnit, /^    needs: policy$/m);
   assert.match(cloudUnit, /^    if: needs.policy.outputs.full == 'true' && github.event_name == 'push' && /m);
-  const unitStep = stepBody(cloud, 'Run cloud unit and pilot regressions');
-  assert(unitStep.includes("if: github.event_name == 'pull_request'"));
+  const distribution = jobBody(ci, 'distribution');
+  const unitName = 'Run cloud unit and pilot regressions';
+  const unitStep = stepBody(distribution, unitName);
+  assert(!cloud.includes(unitName));
+  assert(unitStep.includes("if: github.event_name == 'pull_request' && matrix.suite == 'runtime-core' && (github.base_ref == 'main' || github.base_ref == 'cloud/main')\n"));
+  assert(distribution.indexOf('Install locked dependencies') < distribution.indexOf(unitName));
+  assert(distribution.indexOf(unitName) < distribution.indexOf('Build regression inputs'));
   assert(unitStep.includes('run: &cloud-unit-tests |'));
   assert(unitStep.includes('tests/cloud-pilot-send.test.ts'));
   assert(stepBody(cloudUnit, 'Run cloud unit and pilot regressions').includes('run: *cloud-unit-tests'));
