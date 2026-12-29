@@ -2538,7 +2538,7 @@ it('surfaces Game Studio on home through the top bar, the deduplicated game shel
 
   await waitForMount(() => gameShelf()?.querySelector('.om-gallery-cover'), 'restored game cards');
   expect([...gameShelf().querySelectorAll<HTMLButtonElement>('.om-filter-pill')].find(node => node.getAttribute('aria-label') === pickedGenreLabel)?.getAttribute('aria-pressed')).toBe('true');
-  const allGames = [...gameShelf().querySelectorAll<HTMLButtonElement>('header button')].find(node => node.textContent?.includes('All templates'))!;
+  const allGames = [...gameShelf().querySelectorAll<HTMLButtonElement>('header button')].find(node => node.textContent === 'View all')!;
   await act(async () => allGames.click());
   expect(page().gameId).toBeUndefined(); expect(page().gameTemplates).toBe(true);
   expect(page().specialty?.id).toBe('game');

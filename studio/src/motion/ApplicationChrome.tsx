@@ -413,8 +413,9 @@ export function ApplicationAccountMenu({
     }
     openSettings('account');
   };
-  const trackUserMenuCollabViewed = (isOpen: boolean) => {
+  const onAccountMenuOpenChange = (isOpen: boolean) => {
     if (!isOpen || !signedIn) return;
+    if (cloudWeb && showAccountBilling) void refresh(true, false);
     if (workspaces.length > 0) {
       trackV2ElementViewed(
         { ...v2RouteFields, area: 'user_menu', element: 'create_workspace' },
@@ -731,7 +732,7 @@ export function ApplicationAccountMenu({
         modal={false}
         side="top"
         align="start"
-        onOpenChange={trackUserMenuCollabViewed}
+        onOpenChange={onAccountMenuOpenChange}
         aria-label={t('Account menu')}
         className="om-account-menu om-selection-panel om-menu-panel"
         trigger={
@@ -765,7 +766,7 @@ export function ApplicationAccountMenu({
     : t('Account menu');
   return <>
     <StudioToastViewport {...toast} />
-    <Menu tooltip={headerTooltip} modal={false} side="bottom" align="end" onOpenChange={trackUserMenuCollabViewed} aria-label={t('Account menu')} className="om-account-menu om-selection-panel om-menu-panel" trigger={<Button variant="plain" type="button" className="om-nav-item om-account-trigger" data-low={balanceStatus?.low ? 'true' : undefined} aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined} aria-label={t('Account menu')} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')}><span className="om-avatar" aria-hidden="true" data-round={signedIn || silentSignInPending || undefined}>{avatarGlyph}</span></Button>}>
+    <Menu tooltip={headerTooltip} modal={false} side="bottom" align="end" onOpenChange={onAccountMenuOpenChange} aria-label={t('Account menu')} className="om-account-menu om-selection-panel om-menu-panel" trigger={<Button variant="plain" type="button" className="om-nav-item om-account-trigger" data-low={balanceStatus?.low ? 'true' : undefined} aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined} aria-label={t('Account menu')} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')}><span className="om-avatar" aria-hidden="true" data-round={signedIn || silentSignInPending || undefined}>{avatarGlyph}</span></Button>}>
       {menuBody}
     </Menu>
   </>;
