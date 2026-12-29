@@ -449,9 +449,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const hasEndFrame = Boolean(videoLastFrameItem);
   const referenceWarning = excessFrames || (studio?.homeMediaControls && attachableReferences > 0 && draft.references.length > attachableReferences)
     ? t('Reference limit reached.')
-    : framesUploadTarget && hasEndFrame
-    ? !videoSupportsEndFrame ? t('First frame only')
-      : !hasFirstFrame ? t('Please upload the first frame') : undefined
+    : framesUploadTarget && hasEndFrame && !videoSupportsEndFrame
+    ? t('First frame only')
+    : framesUploadTarget && !hasFirstFrame && (minimumReferences > 0 || hasEndFrame) && !uploadingReferences
+    ? t('Please upload the first frame')
     : undefined;
   const promptReady = Boolean(draft.prompt.trim() || promptOptional);
   const submitRef = useRef<(autoRetry?: boolean) => Promise<void>>(async () => {});

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import type { GenerationJob } from '../../../shared/gateway';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { useAccountSummary } from '../motion/AccountSettings';
@@ -172,5 +172,5 @@ export function useMediaThreads(enabled = true) {
   const waiting = state.threads.some(thread => thread.turns.some(turn => turn.ids.some(id =>
     pending(state.jobs.get(id)) || ((active === thread || !store.loaded()) && store.missing(id)))));
   useVisibilityPolling(store.refresh, { enabled: enabled && waiting, immediate: true, intervalMs: 2500, resetKey: key });
-  return { ...state, ...store, active };
+  return useMemo(() => ({ ...state, ...store, active }), [state, store, active]);
 }

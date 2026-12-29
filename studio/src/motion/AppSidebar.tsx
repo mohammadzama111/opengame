@@ -1,6 +1,6 @@
 import { assetMediaUrl } from '../../../shared/asset-library';
 import { ConversationNameForm } from '../composer/ConversationTitle';
-import { mediaHash, mediaThreadSummary, navigateMedia, useMediaThreads } from '../composer/mediaThreads';
+import { mediaHash, mediaThreadSummary, useMediaThreads } from '../composer/mediaThreads';
 import { workspaceSearchTargets } from './workspaceSearchTargets';
 import { SectionErrorBoundary } from '../components/SectionErrorBoundary';
 import { Button } from 'open-design-ui/button';
@@ -141,7 +141,8 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
   conversations,
   externalTasks,
   loading,
-  activeTaskId,
+  media,
+  activeTaskKey,
   activeGameId,
   onSelectChat,
   onSelectExternalGame,
@@ -158,7 +159,8 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
   conversations: SuperAgentChatSummary[];
   externalTasks: SuperAgentExternalTaskSummary[];
   loading: boolean;
-  activeTaskId: string | null;
+  media: ReturnType<typeof useMediaThreads>;
+  activeTaskKey: string | null;
   activeGameId: string | null;
   onSelectChat: (chatId: string) => void;
   onSelectExternalGame?: (gameId: string) => void;
@@ -172,7 +174,6 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
   prefetchTask?: (id: string) => void;
   taskResultRead?: (item: SuperAgentChatSummary) => boolean;
 }) {
-  const media = useMediaThreads();
   const { t } = useI18n();
   const routeCtx = useV2RouteContext({ page: 'home' });
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -298,7 +299,7 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
   const renderTaskRow = (entry: ConversationEntry) => {
     const { chat: item, kind } = entry;
     const key = kind + ':' + item.id;
-    const isActive = kind === 'media' ? media.active?.id === item.id : item.id === activeTaskId;
+    const isActive = key === activeTaskKey;
     if (editingId === key) {
       return (
         <ConversationNameForm
@@ -839,7 +840,11 @@ export function AppSidebar({
   const sidebarStudioLabel = (studio: CreativeStudio) =>
     t(SIDEBAR_STUDIO_LABELS[studio.id] ?? studio.title, undefined, 'sidebar');
 
-  const isNewTaskActive = currentPage === 'agent' && !activeChatId && !settings && !assetsOpen && !designActive && !motionActive && specialty?.id !== 'game' && specialty?.id !== 'ads' && !scenarioActive;
+  const media = useMediaThreads();
+  const isCreationHome = currentPage === 'agent' && !activeChatId && !settings && !assetsOpen && !designActive && !motionActive && specialty?.id !== 'game' && specialty?.id !== 'ads' && !scenarioActive;
+  const activeTaskKey = currentPage === 'agent' && activeChatId ? 'chat:' + activeChatId
+    : isCreationHome && media.active ? 'media:' + media.active.id : null;
+  const isNewTaskActive = isCreationHome && !activeTaskKey;
   const isExploreActive = currentPage === 'explore' && !settings && !assetsOpen;
   const createLabel = t('Create', undefined, 'sidebar');
   const createMenuLabel = `${createLabel} · ${t('Features')}`;
@@ -850,7 +855,6 @@ export function AppSidebar({
     </>
   );
   const openContextNewTask = () => {
-    navigateMedia();
     // Left-rail "Create" always opens neutral general Super Agent so users are never trapped
     // inside a vertical studio (e.g. Game Studio) after opening a studio-intent conversation.
     onNewTask();
@@ -1618,7 +1622,8 @@ export function AppSidebar({
             conversations={conversations}
             externalTasks={externalTasks}
             loading={tasksLoading}
-            activeTaskId={currentPage === 'agent' ? activeChatId : null}
+            media={media}
+            activeTaskKey={activeTaskKey}
             activeGameId={activeExternalMirrorId}
             onSelectChat={handleSelectTask}
             onSelectExternalGame={handleSelectExternalGame}

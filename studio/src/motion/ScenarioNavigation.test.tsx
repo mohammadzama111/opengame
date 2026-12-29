@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { scenarioDefinitions, type ScenarioId } from '../../../shared/scenarios';
 import { I18nProvider } from '../i18n/I18n';
+import * as mediaThreads from '../composer/mediaThreads';
 import { AppSidebar, type AppNavigationProps } from './AppSidebar';
 import { selectMegaMenuRecentRuns } from './ScenarioMegaMenu';
 import { WorkspaceChromeContext, type WorkspaceChrome } from './WorkspaceChromeContext';
@@ -128,6 +129,23 @@ function sidebarButton(label: string) {
     btn => btn.querySelector('.om-app-sidebar-item-label')?.textContent?.trim() === label,
   )!;
 }
+
+it('selects only the current destination even when an old media fragment remains', async () => {
+  const active: mediaThreads.MediaThread = {
+    id: 'image-1', title: 'Media task', turns: [{ kind: 'image', scene: 'text-to-image', ids: ['job-1'] }],
+  };
+  vi.spyOn(mediaThreads, 'useMediaThreads');
+  vi.mocked(mediaThreads.useMediaThreads, { partial: true }).mockReturnValue({ active, threads: [active], jobs: new Map() });
+  const mediaLink = () => container.querySelector<HTMLAnchorElement>('a[href="/agent#media-image-1"]')!;
+
+  await renderNav({ currentPage: 'agent' }, true);
+  expect(mediaLink().getAttribute('aria-current')).toBe('page');
+  expect(container.querySelector('.om-app-sidebar-new-task[aria-current="page"]')).toBeNull();
+  await renderNav({ currentPage: 'agent', activeChatId: 'chat-1' }, true);
+  expect(mediaLink().hasAttribute('aria-current')).toBe(false);
+  await renderNav({ currentPage: 'explore' }, true);
+  expect(mediaLink().hasAttribute('aria-current')).toBe(false);
+});
 
 it('selects only Film & Drama after leaving Motion Studio', async () => {
   const props = { currentPage: null, onOpenShortDrama: vi.fn() };

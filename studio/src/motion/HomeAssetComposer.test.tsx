@@ -85,9 +85,9 @@ it('prefers a frame-pair model on home without replacing explicit picks or forci
   const firstOnly = cloudVideo('doubao-seedance-2-5-260628');
   const both = { ...cloudVideo('doubao-seedance-2-6-261215'), maxInputImages: 2 };
   const placeholder = () => container.querySelector<HTMLTextAreaElement>('.om-media-prompt')!.placeholder;
-  const render = async (models: Model[], model: string | null = null, references: AssetDraft['references'] = []) => {
+  const render = async (models: Model[], model: string | null = null, references: AssetDraft['references'] = [], uploadingReferences = false) => {
     await act(async () => root.render(<AssetComposer {...props} composerLayout="dock"
-      draft={{ modality: 'video', prompt: '', references }} onUploadReference={vi.fn()}
+      draft={{ modality: 'video', prompt: '', references }} onUploadReference={vi.fn()} uploadingReferences={uploadingReferences}
       studio={{
         destination: mediaEditorDestination('image-to-video', model),
         catalog: { catalog: cloudState(models), failed: false, retry: vi.fn() },
@@ -99,8 +99,11 @@ it('prefers a frame-pair model on home without replacing explicit picks or forci
   const send = () => container.querySelector<HTMLButtonElement>('.om-dock-actions button')!;
   expect(await render([firstOnly, both])).toEqual(['First frame', 'End frame']);
   expect(send().disabled).toBe(true);
+  expect(send().getAttribute('aria-description')).toBe('Please upload the first frame');
   expect(placeholder()).toBe('Add a first frame and an optional end frame, then describe how the scene changes.');
   expect(container.querySelector<HTMLButtonElement>('[aria-label="Swap first and end frames"]')?.disabled).toBe(true);
+  await render([firstOnly, both], both.id, [], true);
+  expect(send().hasAttribute('aria-description')).toBe(false);
   const first = { name: 'Start', reference: { assetId: 'a', versionId: 'v1', role: 'first_frame' as const } };
   const end = { name: 'End', reference: { assetId: 'b', versionId: 'v1', role: 'last_frame' as const } };
   await render([firstOnly, both], both.id, [end]);
@@ -113,6 +116,7 @@ it('prefers a frame-pair model on home without replacing explicit picks or forci
   await render([firstOnly, both], both.id, [first, end]);
   expect(placeholder()).toBe('Describe the transition from the first frame to the end frame.');
   expect(await render([firstOnly, both], firstOnly.id)).toEqual(['First frame']);
+  expect(send().getAttribute('aria-description')).toBe('Please upload the first frame');
   expect(placeholder()).toBe('Choose a first frame and describe the motion.');
   expect(await render([firstOnly])).toEqual(['First frame']);
 });
