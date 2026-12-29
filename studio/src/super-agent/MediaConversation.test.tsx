@@ -52,6 +52,23 @@ it('fits landscape pairs and up to four square or portrait results', () => {
   expect(mediaColumns(1,4)).toBe(4);
 });
 
+it('previews the selected result in place and keeps the download action separate', async () => {
+  await act(async () => root.render(<View />));
+  await act(async () => media.append(undefined, [job('preview-a', 'completed'), job('preview-b', 'completed')], tool));
+  const url = window.location.href;
+  const image = host.querySelectorAll<HTMLImageElement>('.mc-result img')[1];
+  const trigger = image.closest('button')!;
+  expect(host.querySelector('.mc-result [target="_blank"]')).toBeNull();
+  expect(trigger.querySelector('a[download]')).toBeNull();
+  await act(async () => trigger.click());
+  const preview = document.querySelector('[role="dialog"]')!;
+  expect(preview.querySelector('img')?.src).toBe(image.src);
+  expect(preview.querySelector<HTMLAnchorElement>('a[download]')?.href).toBe(image.src);
+  await act(async () => preview.querySelector<HTMLButtonElement>('[aria-label="Close preview"]')!.click());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(window.location.href).toBe(url);
+});
+
 it('groups a batch, updates independent jobs, switches audio from queued to playable, and reopens the thread', async () => {
   await act(async () => root.render(<View />));
   await act(async () => media.append(undefined, [job('a', 'queued'), job('b')], tool));

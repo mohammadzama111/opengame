@@ -1,6 +1,9 @@
+import { Dialog } from '@base-ui/react/dialog';
+import { IconButton } from 'open-design-ui/icon-button';
+import { useStudioPortalContainer } from '../components/ui/PortalContainer';
 import { Button } from 'open-design-ui/button';
 import { Slider } from 'open-design-ui/slider';
-import { Activity, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Activity, useLayoutEffect, useRef, useState, type ReactEventHandler, type ReactNode } from 'react';
 import { assetMediaUrl } from '../../../shared/asset-library';
 import type { GenerationJob } from '../../../shared/gateway';
 import { useI18n } from '../i18n/I18n';
@@ -22,6 +25,33 @@ function Spinner() {
 
 function clock(seconds: number) {
   return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+}
+
+function ImageResult({ src, alt, downloadLabel, onLoad }: {
+  src: string; alt: string; downloadLabel: string; onLoad?: ReactEventHandler<HTMLImageElement>;
+}) {
+  const { t } = useI18n();
+  const container = useStudioPortalContainer();
+  return <Dialog.Root>
+    <Dialog.Trigger render={<Button type="button" variant="plain" className="mc-preview-trigger" aria-label={t('Preview image')} />}>
+      <img src={src} alt={alt} onLoad={onLoad} />
+    </Dialog.Trigger>
+    <Dialog.Portal container={container}>
+      <Dialog.Backdrop forceRender className="om-sa-lightbox-backdrop hf-overlay-backdrop mc-preview-backdrop" />
+      <Dialog.Popup className="mc-preview-popup" aria-label={t('Preview image')} data-feedback-modal>
+        <img src={src} alt={alt} onLoad={({ currentTarget: image }) => {
+          if (image.naturalHeight) image.style.setProperty('--mc-image-ratio', String(image.naturalWidth / image.naturalHeight));
+        }} />
+        <div className="mc-preview-actions">
+          <a href={src} download aria-label={downloadLabel} title={downloadLabel}>
+            <RemixIcon name="download-2-line" size={18} />
+          </a>
+          <Dialog.Close render={<IconButton variant="ghost" size="lg" aria-label={t('Close preview')} title={t('Close preview')}
+            icon={<RemixIcon name="close-line" size={20} />} />} />
+        </div>
+      </Dialog.Popup>
+    </Dialog.Portal>
+  </Dialog.Root>;
 }
 
 function SoundResult({ src, title, onDuration }: { src: string; title: string; onDuration?: (duration: number) => void }) {
@@ -185,10 +215,10 @@ function MediaTurnCard({ turn, media, busy, action, reset }: {
                 onLoadedMetadata={asset === sample ? ({ currentTarget: video }) => setMetadata({
                   width: video.videoWidth, height: video.videoHeight, duration: video.duration,
                 }) : undefined} />
-              : <a href={src} target="_blank" rel="noreferrer"><img src={src} alt={job.prompt}
+              : <ImageResult src={src} alt={job.prompt} downloadLabel={downloadLabel}
                 onLoad={asset === sample ? ({ currentTarget: image }) => setMetadata({
                   width: image.naturalWidth, height: image.naturalHeight,
-                }) : undefined} /></a>}
+                }) : undefined} />}
             <a className="mc-download" href={src} download aria-label={downloadLabel} title={downloadLabel}>
               <RemixIcon name="download-2-line" size={18} />
             </a>

@@ -89,6 +89,55 @@
 .mc-grid[data-cols="3"] { --cols: 3; }
 .mc-grid[data-cols="4"] { --cols: 4; }
 .mc-result { position: relative; min-width: 0; align-self: start; }
+.mc-thread .mc-feed .mc-result .mc-preview-trigger {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  border-radius: 14px;
+  background: transparent;
+  cursor: zoom-in;
+}
+.om-sa-lightbox-backdrop.mc-preview-backdrop { background: var(--motion-canvas); }
+.mc-preview-popup {
+  position: fixed;
+  inset: var(--om-desktop-safe-top, 0px) 0 0;
+  z-index: 901;
+  display: grid;
+  container-type: size;
+  place-items: center;
+  pointer-events: none;
+}
+.mc-preview-popup > img {
+  width: min(100cqw, calc(100cqh * var(--mc-image-ratio)));
+  max-width: 100cqw;
+  max-height: 100cqh;
+  object-fit: contain;
+  pointer-events: auto;
+}
+.mc-preview-actions {
+  pointer-events: auto;
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  color: var(--motion-text);
+  background: var(--motion-floating-surface);
+  border-radius: var(--motion-radius-xl);
+  box-shadow: var(--motion-shadow-lg);
+}
+.mc-preview-actions a {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: inherit;
+}
+.mc-preview-actions a:hover { background: var(--motion-hover); }
 .mc-feed .mc-result .mc-download {
   position: absolute;
   z-index: 1;
