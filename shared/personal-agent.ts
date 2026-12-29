@@ -353,6 +353,7 @@ export type ManagedSessionSummary = {
   artifactCount: number;
   pendingApprovalCount: number;
   latestArtifactTitle?: string;
+  projectKind?: ManagedSessionProjectKind;
   latestProjectKind?: ManagedSessionProjectKind;
   latestProjectId?: string;
   previewText?: string;

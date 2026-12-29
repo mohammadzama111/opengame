@@ -129,11 +129,11 @@ export function PersonalAgentChatStream({
                 onActivate={onAvatarActivate}
               />
               <div className="om-pa-identity-info">
+                <span className="om-pa-state-dot" data-state={statusDot} aria-hidden="true" />
                 <span className="om-subtitle om-pa-identity-title-row">
                   <span>{displayName}</span>
                 </span>
                 <span className="om-eyebrow om-pa-identity-meta" role="status" aria-live="polite">
-                  <span className="om-pa-state-dot" data-state={statusDot} aria-hidden="true" />
                   <span>{statusText}</span>
                 </span>
               </div>
