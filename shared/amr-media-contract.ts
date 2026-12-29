@@ -197,7 +197,8 @@ function amrRequiresFrameRoleForRatio(modelId: string): boolean {
 export type GenerationImageInput = boolean | readonly { role?: string; modality?: string; isVideo?: boolean }[];
 
 export function hasGenerationImage(input: GenerationImageInput): boolean {
-  return typeof input === 'boolean' ? input : input.some(ref => !ref.isVideo && ref.modality !== 'video');
+  // The gateway resolves parameters before the library validates each reference.
+  return typeof input === 'boolean' ? input : input.some(ref => isRecord(ref) && !ref.isVideo && ref.modality !== 'video');
 }
 
 /** Keep pinned roles separate from parameters.images, which contains provider asset IDs. */
