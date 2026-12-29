@@ -170,6 +170,29 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+/**
+ * Combine Odi's synthesized task brief with the user's verbatim latest message
+ * so background Work Agents receive BOTH:
+ * 1. Resolved multi-turn context (brainstorming decisions, numbered choices,
+ *    earlier constraints, or per-session scope for multi-part requests); AND
+ * 2. The user's exact latest words with explicit precedence on constraints and
+ *    creation method, preventing unrequested studio/technology overrides.
+ */
+export function composeDispatchedWorkerPrompt(params: {
+  userText: string;
+  taskBrief?: string;
+}): string {
+  const original = params.userText.trim();
+  const brief = (params.taskBrief ?? '').trim();
+  if (!brief || brief === original) return original;
+  if (!original) return brief;
+  return [
+    `Task for this session:\n${brief}`,
+    `User's latest message (verbatim):\n${original}`,
+    "Do only this session's task. The user's words win on constraints and method. Ignore any studio or technique in the task unless the user asked for it, now or in a quoted earlier message.",
+  ].join('\n\n');
+}
+
 export async function runOdiBrainTurn(params: {
   brain: PersonalAgentBrainPort;
   metaCtx: PersonalAgentMetaToolContext;
@@ -239,7 +262,6 @@ export async function runOdiBrainTurn(params: {
   let activeWorkerChatId: string | null | undefined = liveProfile.activeWorkerChatId;
   let workerResult: ChannelSuperAgentTurnResult | undefined;
   let dispatchedBackground = false;
-  let pendingAttachments = turnOptions.attachments;
   let execCount = 0;
   let hasCommittedSideEffect = false;
   let lastDispatch: {
@@ -428,24 +450,36 @@ export async function runOdiBrainTurn(params: {
 
       if (name === 'sessions_dispatch') {
         const mode = args.mode === 'continue' ? 'continue' : 'new';
-        const prompt = asString(args.prompt);
-        if (!prompt) {
+        const rawTaskBrief = asString(args.prompt);
+        if (!rawTaskBrief && !userText.trim()) {
           return { ok: false, output: { error: 'A non-empty prompt is required.' } };
         }
-        const title = asString(args.title);
+        const prompt = composeDispatchedWorkerPrompt({
+          userText,
+          taskBrief: rawTaskBrief,
+        });
+        const title = asString(args.title) ?? (rawTaskBrief || userText.trim()).slice(0, 48);
         let chatId: string | undefined;
         if (mode === 'continue') {
           const target = asString(args.target);
           const resolved = await resolveSessionTarget(metaCtx, target);
           if (resolved) chatId = resolved.chatId;
+          else if (target) {
+            return {
+              ok: false,
+              output: {
+                error: `No matching Work Agent session found for "${target}". Call sessions_list to inspect existing sessions or use mode="new" to start a new task.`,
+              },
+            };
+          }
         }
-        const dispatchAttachments = pendingAttachments;
-        pendingAttachments = undefined;
+        // Forward this turn's attachments to every dispatch in the turn (so parallel
+        // multi-task dispatches share uploaded refs and retries after failure keep them).
         const dispatched = await dispatchWorkerTask(
           owner,
           { mode: chatId ? 'continue' : 'new', prompt, title, chatId },
           source,
-          { ...turnOptions, attachments: dispatchAttachments },
+          { ...turnOptions, attachments: turnOptions.attachments },
         );
         hasCommittedSideEffect = true;
         lastDispatch = {

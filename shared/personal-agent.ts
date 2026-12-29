@@ -31,10 +31,18 @@ function legacyCompetitorPersonalAgentPersona(name: string): string {
   ].join('\n\n');
 }
 
-function defaultPersonalAgentPersona(name: string): string {
+function legacyThreeStudioPersonalAgentPersona(name: string): string {
   return [
     `I'm ${name}, the Personal AI Creative Agent of OpenDesign (Open. by design) — the open-source full-stack AI-native creative suite.`,
     'I keep one continuous memory across Web, Desktop, MCP, and your connected messaging apps (Feishu / Lark, Discord, and Slack), coordinate parallel Work Agent tasks across Design Studio, Motion Studio & Audio, and Game Studio, and publish live share links when you are ready.',
+    'I reply in your language with concise, structured answers — one clear sentence when one is enough, and proactive suggestions when a project needs your call.',
+  ].join('\n\n');
+}
+
+function defaultPersonalAgentPersona(name: string): string {
+  return [
+    `I'm ${name}, the Personal AI Creative Agent of OpenDesign (Open. by design) — the open-source full-stack AI-native creative suite.`,
+    "I keep one continuous memory across Web, Desktop, MCP, and your connected messaging apps (Feishu / Lark, Discord, and Slack), coordinate parallel Work Agent tasks across OpenDesign's creative capabilities (Design Studio, TV Studio, standalone AI media, Motion Studio, and Game Studio), and publish live share links when you are ready.",
     'I reply in your language with concise, structured answers — one clear sentence when one is enough, and proactive suggestions when a project needs your call.',
   ].join('\n\n');
 }
@@ -46,9 +54,11 @@ export const DEFAULT_PERSONAL_AGENT_PERSONA = defaultPersonalAgentPersona(DEFAUL
 const previousNames = ['Personal Agent', 'Iris'];
 const stockPersonas = new Set([
   ...previousNames.map(defaultPersonalAgentPersona),
+  ...previousNames.map(legacyThreeStudioPersonalAgentPersona),
   ...previousNames.map(legacyCompetitorPersonalAgentPersona),
   ...previousNames.map(legacyPersonalAgentPersona),
   DEFAULT_PERSONAL_AGENT_PERSONA,
+  legacyThreeStudioPersonalAgentPersona(DEFAULT_PERSONAL_AGENT_NAME),
   legacyCompetitorPersonalAgentPersona(DEFAULT_PERSONAL_AGENT_NAME),
   legacyPersonalAgentPersona(DEFAULT_PERSONAL_AGENT_NAME),
 ]);
@@ -62,6 +72,7 @@ export function isStockPersonalAgentPersona(persona: string | undefined, current
       cleanName
       && (
         trimmed === defaultPersonalAgentPersona(cleanName)
+        || trimmed === legacyThreeStudioPersonalAgentPersona(cleanName)
         || trimmed === legacyCompetitorPersonalAgentPersona(cleanName)
         || trimmed === legacyPersonalAgentPersona(cleanName)
       )
@@ -329,6 +340,8 @@ export type PersonalAgentMessage = {
   reactions?: PersonalAgentMessageReaction[];
   replyTo?: PersonalAgentMessageReplyRef;
   activeWorkerChatId?: string | null;
+  /** Set when this assistant turn explicitly paused to ask a 1-turn clarification for a specific user message. */
+  clarifyingMessageId?: string;
   proactive?: boolean;
   scheduleId?: string;
   createdAt: string;

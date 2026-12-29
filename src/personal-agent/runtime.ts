@@ -48,6 +48,7 @@ import {
   type RuntimeCommandDeps,
 } from './runtime-commands.ts';
 import {
+  BRAINSTORM_OR_HOLD_RE,
   buildFriendlyChatReply,
   detectIntent,
   hasChineseChars,
@@ -493,23 +494,47 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
           const recentPage = !isExplicitSlash
             ? (await deps.store.listMessagesPage(owner, { limit: 4 })).messages
             : [];
-          const recentAssistantAskedClarify = !isExplicitSlash && Boolean(
-            recentPage
-              .slice(0, -1)
-              .toReversed()
-              .find((m) => m.role === 'assistant')?.text.match(/确认两个关键方向|quickly lock two details/),
-          );
-          const rawIntent = recentAssistantAskedClarify
+          const recentAssistant = !isExplicitSlash
+            ? recentPage
+                .slice(0, -1)
+                .toReversed()
+                .find((m) => m.role === 'assistant')
+            : undefined;
+          const clarifyAssistant = !isExplicitSlash
+            ? (replyTarget?.role === 'assistant' && replyTarget.clarifyingMessageId?.trim()
+                ? replyTarget
+                : recentAssistant)
+            : undefined;
+          const explicitClarifyOriginId = clarifyAssistant?.clarifyingMessageId?.trim();
+          const isExplicitAbandonment =
+            /^(?:算了|不用了|不用做了|先别做|先不做|暂时不要?做|别做了|别做这个|不要做了|先不做了|取消(?:这个|刚才|任务)?$|never\s*mind|scratch that|forget that|cancel\s*(?:it|this|that)?$)/i.test(text)
+            || /^(?:改为|改做|换成)(?:做|画|建|写|生成|制作|设计)/.test(text);
+          const isHoldOrBrainstorm = BRAINSTORM_OR_HOLD_RE.test(text);
+          const recentAssistantAskedClarify =
+            Boolean(explicitClarifyOriginId) && !isExplicitAbandonment && !isHoldOrBrainstorm;
+          const clarifyOriginText = recentAssistantAskedClarify && explicitClarifyOriginId
+            ? (recentPage.find((m) => m.id === explicitClarifyOriginId && m.role === 'user')?.text
+              ?? (await deps.store.getMessageById(owner, explicitClarifyOriginId))?.text
+              ?? '')
+            : '';
+          const clarifyQuestionText = clarifyAssistant?.text?.trim() ?? '';
+          const hasClarificationContinuation = Boolean(recentAssistantAskedClarify && clarifyOriginText);
+          const rawIntent = hasClarificationContinuation
             ? {
                 kind: 'run_task' as const,
-                prompt: `${recentPage.filter((m) => m.role === 'user').slice(-2, -1)[0]?.text ?? ''}\n${text}`.trim(),
+                title: clarifyOriginText.trim().slice(0, 48),
+                prompt: [
+                  clarifyOriginText,
+                  clarifyQuestionText ? `Clarification options asked:\n${clarifyQuestionText}` : '',
+                  `User reply:\n${text}`,
+                ].filter(Boolean).join('\n\n'),
               }
             : detectIntent(text, channelOpts?.command, channelOpts?.commandArgs, {
                 hasActiveSession: Boolean(liveProfile.activeWorkerChatId),
                 hasAttachments: Boolean(channelOpts?.attachments && channelOpts.attachments.length > 0),
                 replyToWorker: Boolean(replyTarget?.source.workerChatId || replyTarget?.activeWorkerChatId),
               });
-          const intent: DetectedIntent = !recentAssistantAskedClarify && rawIntent.kind === 'run_task' && autoSaved.length > 0 && !looksLikeTaskRequest(text)
+          const intent: DetectedIntent = !hasClarificationContinuation && rawIntent.kind === 'run_task' && autoSaved.length > 0 && !looksLikeTaskRequest(text)
             ? { kind: 'casual_chat', text }
             : rawIntent;
 
@@ -529,7 +554,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
             outcome = await executeIntent(
               commandDeps,
               owner,
-              intent.kind === 'run_task' && replyTo
+              intent.kind === 'run_task' && replyTo && !hasClarificationContinuation
                 ? { ...intent, prompt: reasoningText }
                 : intent,
               source,
@@ -538,6 +563,8 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
           }
         }
       }
+      const resolvedClarifyingMessageId =
+        outcome.command === 'clarify' ? userMessage.id : undefined;
       const assistantMessage = await deps.store.appendMessage(owner, {
         role: 'assistant',
         title: outcome.title,
@@ -548,6 +575,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
         ...(outcome.artifacts && outcome.artifacts.length > 0 ? { artifacts: outcome.artifacts } : {}),
         actions: outcome.actions,
         activeWorkerChatId: outcome.activeWorkerChatId ?? null,
+        ...(resolvedClarifyingMessageId ? { clarifyingMessageId: resolvedClarifyingMessageId } : {}),
       });
       if (outcome.command !== 'compact') {
         archiveCtrl.scheduleAutoCompaction(owner, turnOptions.model);
