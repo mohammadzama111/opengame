@@ -193,7 +193,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
     [locale, t, toast],
   );
   useEffect(() => {
-    if (!formOpen || editorScrollSeq === 0) return;
+    if (view === 'personal-agent' || !formOpen || editorScrollSeq === 0) return;
     const scroll = () => editorContainerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
       const frame = window.requestAnimationFrame(scroll);
@@ -201,7 +201,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
     }
     scroll();
     return undefined;
-  }, [formOpen, editorScrollSeq]);
+  }, [view, formOpen, editorScrollSeq]);
   const handleSignIn = useCallback(() => {
     const entryId = signInEntryIdRef.current ?? generateRandomUuid();
     signInEntryIdRef.current = entryId;
