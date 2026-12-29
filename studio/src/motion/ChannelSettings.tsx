@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { recordPerformanceMetric } from '../../../packages/observability/browser';
 import type {
   ChannelCreateInput,
   ChannelCredentialsInput,
@@ -424,6 +425,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
       },
       { studio: trackingCtx.studio, workType: 'none' },
     );
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : 0;
     setTestingDraft(true);
     setTestResult(null);
     setTestErrorMeta(null);
@@ -439,6 +441,18 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         ...(form.editingId ? { channelId: form.editingId } : {}),
       }, { suppressAuthRecovery: true });
       if (!mountedRef.current) return;
+      recordPerformanceMetric(
+        'channels.test_connection_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        {
+          unit: 'millisecond',
+          attributes: {
+            platform: form.platform,
+            outcome: result.ok ? 'ok' : 'error',
+            mode: 'draft',
+          },
+        },
+      );
       setTestResult(result);
       if (result.ok) {
         toast.showToast(formatChannelTestSuccessMessage(result, t), 'info');
@@ -451,6 +465,18 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         handleAuthRequired();
         return;
       }
+      recordPerformanceMetric(
+        'channels.test_connection_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        {
+          unit: 'millisecond',
+          attributes: {
+            platform: form.platform,
+            outcome: 'error',
+            mode: 'draft',
+          },
+        },
+      );
       setTestErrorMeta(extractChannelErrorMeta(err));
       setTestResult({
         ok: false,
@@ -576,6 +602,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
       },
       { studio: trackingCtx.studio, workType: 'none' },
     );
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : 0;
     setBusyChannelId(channel.id);
     try {
       const result = await gatewayRequest<ChannelTestResult>(
@@ -585,6 +612,18 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         { suppressAuthRecovery: true },
       );
       if (!mountedRef.current) return;
+      recordPerformanceMetric(
+        'channels.test_connection_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        {
+          unit: 'millisecond',
+          attributes: {
+            platform: channel.platform,
+            outcome: result.ok ? 'ok' : 'error',
+            mode: 'saved',
+          },
+        },
+      );
       if (result.ok) {
         clearSavedTestError(channel.id);
         toast.showToast(formatChannelTestSuccessMessage(result, t), 'info');
@@ -603,6 +642,18 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         toast.showToast(t('Sign in to configure messaging channels.'), 'error');
         return;
       }
+      recordPerformanceMetric(
+        'channels.test_connection_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        {
+          unit: 'millisecond',
+          attributes: {
+            platform: channel.platform,
+            outcome: 'error',
+            mode: 'saved',
+          },
+        },
+      );
       reportSavedTestFailure(channel, err instanceof Error ? err.message : t('Connection test failed.'), extractChannelErrorMeta(err));
     } finally {
       if (mountedRef.current) setBusyChannelId(null);

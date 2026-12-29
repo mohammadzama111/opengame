@@ -21,6 +21,11 @@ import {
 import { PersonalAgentPanel } from './PersonalAgentPanel';
 import { clearPrivateSwrCache, dispatchPrivateAccountChanged, setPrivateSwrIdentity } from './swrCache';
 import { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } from './trackingV2';
+import {
+  initBrowserObservability,
+  resetBrowserObservabilityForTests,
+  type SentryBrowserSdkLike,
+} from '../../../packages/observability/browser';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1488,6 +1493,104 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     expect(container.textContent).not.toContain('Alpha workspace greeting from Odi.');
     expect(container.querySelector('.om-pa-drawer-tab')).toBeNull();
     setPrivateSwrIdentity(null);
+  });
+
+  it('records Odi UX performance distributions for first render and turn response without polling noise', async () => {
+    resetBrowserObservabilityForTests();
+    const distribution = vi.fn();
+    const sdk: SentryBrowserSdkLike = {
+      init: vi.fn() as unknown as SentryBrowserSdkLike['init'],
+      browserTracingIntegration: vi.fn(() => ({ name: 'BrowserTracing' })) as unknown as SentryBrowserSdkLike['browserTracingIntegration'],
+      captureException: vi.fn(() => 'evt-1'),
+      captureReactException: vi.fn(() => 'react-evt-1'),
+      reactErrorHandler: vi.fn(() => vi.fn()),
+      setUser: vi.fn(),
+      setTag: vi.fn(),
+      setContext: vi.fn(),
+      addBreadcrumb: vi.fn(),
+      flush: vi.fn(async () => true),
+      metrics: {
+        count: vi.fn(),
+        gauge: vi.fn(),
+        distribution,
+      },
+    };
+    initBrowserObservability({
+      sdk,
+      config: { dsn: 'https://publickey@sentry.example.invalid/42', environment: 'test', tracesSampleRate: 0 },
+    });
+
+    try {
+      const snapshot = makeSnapshot();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.includes(apiUrl('personal-agent/turns')) && method === 'POST') {
+            return jsonResponse({
+              userMessage: {
+                id: 'u_perf_1',
+                role: 'user',
+                text: 'Check status',
+                source: { kind: 'web' },
+                proactive: false,
+                createdAt: '2026-04-01T10:01:00.000Z',
+              },
+              assistantMessage: {
+                id: 'a_perf_1',
+                role: 'assistant',
+                text: 'All clear.',
+                source: { kind: 'web' },
+                proactive: false,
+                createdAt: '2026-04-01T10:01:01.000Z',
+              },
+              state: snapshot,
+            });
+          }
+          return jsonResponse(snapshot);
+        }),
+      );
+
+      await act(async () => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <PersonalAgentPanel />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+
+      const firstRenderCalls = distribution.mock.calls.filter(([name]) => name === 'odi.first_render_ms');
+      expect(firstRenderCalls).toHaveLength(1);
+      expect(firstRenderCalls[0]![1]).toBeGreaterThanOrEqual(0);
+      expect(firstRenderCalls[0]![2]).toEqual({
+        unit: 'millisecond',
+        attributes: { outcome: 'ok', is_guest: false },
+      });
+
+      const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+        setter.call(textarea, 'Check status');
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const sendBtn = container.querySelector<HTMLButtonElement>('button.om-pa-send-circle')!;
+      await act(async () => {
+        sendBtn.click();
+      });
+      await flushMicrotasks();
+
+      const turnCalls = distribution.mock.calls.filter(([name]) => name === 'odi.turn_response_ms');
+      expect(turnCalls).toHaveLength(1);
+      expect(turnCalls[0]![1]).toBeGreaterThanOrEqual(0);
+      expect(turnCalls[0]![2]).toEqual({
+        unit: 'millisecond',
+        attributes: { outcome: 'ok', dispatched_async: false },
+      });
+    } finally {
+      resetBrowserObservabilityForTests();
+    }
   });
 
 });

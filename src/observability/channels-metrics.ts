@@ -146,6 +146,69 @@ export const CHANNEL_TURNJOB_DURATION_BUCKETS_SECONDS = [
   1, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600,
 ] as const;
 
+export const ODI_TURN_DURATION_BUCKETS_SECONDS = [
+  0.5, 1, 2, 5, 10, 20, 30, 60, 120,
+] as const;
+
+export const ODI_BRAIN_LLM_DURATION_BUCKETS_SECONDS = [
+  0.25, 0.5, 1, 2, 5, 10, 20, 30, 60,
+] as const;
+
+export const ODI_TOOL_CALL_DURATION_BUCKETS_SECONDS = [
+  0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30,
+] as const;
+
+export const ODI_TURN_SURFACES = ['web', 'channel'] as const;
+export type OdiTurnSurface = (typeof ODI_TURN_SURFACES)[number];
+
+export const ODI_TURN_OUTCOMES = ['succeeded', 'failed', 'cancelled'] as const;
+export type OdiTurnOutcome = (typeof ODI_TURN_OUTCOMES)[number];
+
+export const ODI_BRAIN_LLM_OUTCOMES = ['ok', 'error', 'timeout'] as const;
+export type OdiBrainLlmOutcome = (typeof ODI_BRAIN_LLM_OUTCOMES)[number];
+
+export const ODI_TOOL_METRIC_NAMES = [
+  'sessions_list',
+  'sessions_inspect',
+  'sessions_search',
+  'sessions_dispatch',
+  'sessions_control',
+  'workspace_publish',
+  'memory_list',
+  'memory_remember',
+  'memory_forget',
+  'schedule_list',
+  'schedule_create',
+  'persona_update',
+  'recall_unified',
+  'history_search',
+  'history_read',
+  'history_timeline',
+  'context_compact',
+  'other',
+] as const;
+export type OdiToolMetricName = (typeof ODI_TOOL_METRIC_NAMES)[number];
+const KNOWN_ODI_TOOL_METRIC_NAMES = new Set<string>(ODI_TOOL_METRIC_NAMES);
+
+function normalizeOdiTurnSurface(value?: string | null): OdiTurnSurface {
+  return value === 'channel' ? 'channel' : 'web';
+}
+
+function normalizeOdiTurnOutcome(value?: string | null): OdiTurnOutcome {
+  if (value === 'failed' || value === 'cancelled') return value;
+  return 'succeeded';
+}
+
+function normalizeOdiBrainLlmOutcome(value?: string | null): OdiBrainLlmOutcome {
+  if (value === 'timeout' || value === 'error') return value;
+  return 'ok';
+}
+
+function normalizeOdiToolMetricName(value?: string | null): OdiToolMetricName {
+  const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return KNOWN_ODI_TOOL_METRIC_NAMES.has(normalized) ? (normalized as OdiToolMetricName) : 'other';
+}
+
 export interface ChannelsTurnJobMetricsSnapshot {
   readonly queueDepth: {
     readonly queued: number;
@@ -345,6 +408,30 @@ export function createChannelsMetricsSuite(registry: Registry, prefix: string) {
     help: 'End-to-end channel turn job duration in seconds (queue wait + Pilot execution + polling, not isolated LLM inference latency).',
     labelNames: ['platform', 'outcome'] as const,
     buckets: [...CHANNEL_TURNJOB_DURATION_BUCKETS_SECONDS],
+    registers: [registry],
+  });
+
+  const odiTurnDurationSeconds = new Histogram({
+    name: `${prefix}odi_turn_duration_seconds`,
+    help: 'End-to-end Odi Personal Agent turn response duration in seconds by surface, outcome, and async dispatch.',
+    labelNames: ['surface', 'outcome', 'dispatched_async'] as const,
+    buckets: [...ODI_TURN_DURATION_BUCKETS_SECONDS],
+    registers: [registry],
+  });
+
+  const odiBrainLlmDurationSeconds = new Histogram({
+    name: `${prefix}odi_brain_llm_duration_seconds`,
+    help: 'Isolated Odi Brain upstream LLM HTTP call duration in seconds by outcome.',
+    labelNames: ['outcome'] as const,
+    buckets: [...ODI_BRAIN_LLM_DURATION_BUCKETS_SECONDS],
+    registers: [registry],
+  });
+
+  const odiToolCallDurationSeconds = new Histogram({
+    name: `${prefix}odi_tool_call_duration_seconds`,
+    help: 'Odi Brain meta-tool execution duration in seconds by allowlisted tool name and outcome.',
+    labelNames: ['tool', 'outcome'] as const,
+    buckets: [...ODI_TOOL_CALL_DURATION_BUCKETS_SECONDS],
     registers: [registry],
   });
 
@@ -708,6 +795,54 @@ export function createChannelsMetricsSuite(registry: Registry, prefix: string) {
     });
   }
 
+  function recordOdiTurnDuration(params: {
+    surface?: OdiTurnSurface | string | null;
+    outcome: OdiTurnOutcome | string;
+    dispatchedAsync?: boolean;
+    durationSeconds: number;
+    isSynthetic?: boolean;
+  }): boolean {
+    if (params.isSynthetic) return false;
+    if (!Number.isFinite(params.durationSeconds)) return false;
+    odiTurnDurationSeconds.observe(
+      {
+        surface: normalizeOdiTurnSurface(params.surface),
+        outcome: normalizeOdiTurnOutcome(params.outcome),
+        dispatched_async: params.dispatchedAsync ? 'true' : 'false',
+      },
+      Math.max(0, params.durationSeconds),
+    );
+    return true;
+  }
+
+  function recordOdiBrainLlmDuration(params: {
+    outcome: OdiBrainLlmOutcome | string;
+    durationSeconds: number;
+  }): boolean {
+    if (!Number.isFinite(params.durationSeconds)) return false;
+    odiBrainLlmDurationSeconds.observe(
+      { outcome: normalizeOdiBrainLlmOutcome(params.outcome) },
+      Math.max(0, params.durationSeconds),
+    );
+    return true;
+  }
+
+  function recordOdiToolCallDuration(params: {
+    tool?: string | null;
+    outcome: 'ok' | 'error';
+    durationSeconds: number;
+  }): boolean {
+    if (!Number.isFinite(params.durationSeconds)) return false;
+    odiToolCallDurationSeconds.observe(
+      {
+        tool: normalizeOdiToolMetricName(params.tool),
+        outcome: params.outcome === 'error' ? 'error' : 'ok',
+      },
+      Math.max(0, params.durationSeconds),
+    );
+    return true;
+  }
+
   return {
     channelGatewayEventsTotal,
     channelInboundTotal,
@@ -717,6 +852,9 @@ export function createChannelsMetricsSuite(registry: Registry, prefix: string) {
     channelCallbackDeliveriesTotal,
     channelCryptoErrorsTotal,
     channelTurnJobDurationSeconds,
+    odiTurnDurationSeconds,
+    odiBrainLlmDurationSeconds,
+    odiToolCallDurationSeconds,
     channelGatewayConnected,
     channelTurnJobQueueDepth,
     channelTurnJobOldestQueuedSeconds,
@@ -733,5 +871,8 @@ export function createChannelsMetricsSuite(registry: Registry, prefix: string) {
     recordChannelTurnJobTerminal,
     recordChannelCallbackDelivery,
     recordChannelCryptoError,
+    recordOdiTurnDuration,
+    recordOdiBrainLlmDuration,
+    recordOdiToolCallDuration,
   };
 }

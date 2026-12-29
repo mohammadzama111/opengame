@@ -48,6 +48,9 @@ import {
   recordChannelInbound,
   recordChannelPairing,
   recordChannelTurnJobTerminal,
+  recordOdiBrainLlmDuration,
+  recordOdiToolCallDuration,
+  recordOdiTurnDuration,
   registerChannelsMetricsCollector,
   renderPrometheusMetrics,
   resetMetricsForTests,
@@ -1892,5 +1895,67 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
     });
     assert.deepEqual(gw.getConnectedCountsByPlatform(), { feishu: 0, discord: 0, slack: 0, other: 0 });
     await gw.close();
+  });
+
+  it('records Odi UX performance Histograms for turns, Brain LLM calls, and meta-tools with bounded labels', async () => {
+    resetMetricsForTests();
+
+    const owner: PersonalAgentOwner = { workspaceId: 'ws-odi-perf', ownerId: 'owner-odi-perf' };
+    const brain: PersonalAgentBrainPort = {
+      async runTurn(req) {
+        const res = await req.executeTool('sessions_list', {});
+        assert.equal(res.ok, true);
+        return { text: 'Checked your active sessions.' };
+      },
+    };
+    const runtime = createPersonalAgentRuntime({
+      store: createInMemoryPersonalAgentStore(),
+      sessions: createNoopSessionsPort(),
+      publicOrigin: 'https://cloud.opendesign.local',
+      brain,
+      cloudMode: true,
+      schedulerSupported: false,
+    });
+
+    await runtime.handleTurn(owner, { text: 'List my sessions' }, { kind: 'web' }, { requestId: 'odi-perf-1' });
+    // Synthetic traffic must never pollute user-experience turn latency histograms.
+    await runtime.handleTurn(
+      owner,
+      { text: 'Synthetic probe' },
+      { kind: 'web' },
+      { requestId: 'odi-perf-syn', isSynthetic: true },
+    );
+
+    recordOdiBrainLlmDuration({ outcome: 'ok', durationSeconds: 1.25 });
+    recordOdiBrainLlmDuration({ outcome: 'timeout', durationSeconds: 30 });
+    recordOdiToolCallDuration({ tool: 'unlisted_custom_tool', outcome: 'error', durationSeconds: 0.4 });
+    recordOdiTurnDuration({ surface: 'web', outcome: 'failed', dispatchedAsync: false, durationSeconds: 2.5 });
+
+    const rendered = await renderPrometheusMetrics();
+    assert.match(
+      rendered,
+      /opengame_odi_turn_duration_seconds_count\{surface="web",outcome="succeeded",dispatched_async="false"\} 1\b/,
+    );
+    assert.match(
+      rendered,
+      /opengame_odi_turn_duration_seconds_count\{surface="web",outcome="failed",dispatched_async="false"\} 1\b/,
+    );
+    assert.match(
+      rendered,
+      /opengame_odi_tool_call_duration_seconds_count\{tool="sessions_list",outcome="ok"\} 1\b/,
+    );
+    assert.match(
+      rendered,
+      /opengame_odi_tool_call_duration_seconds_count\{tool="other",outcome="error"\} 1\b/,
+    );
+    assert.match(
+      rendered,
+      /opengame_odi_brain_llm_duration_seconds_count\{outcome="ok"\} 1\b/,
+    );
+    assert.match(
+      rendered,
+      /opengame_odi_brain_llm_duration_seconds_count\{outcome="timeout"\} 1\b/,
+    );
+    assert.doesNotMatch(rendered, /unlisted_custom_tool/);
   });
 });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { recordPerformanceMetric } from '../../../packages/observability/browser';
 import type { ChannelPlatform, ChannelSummary } from '../../../shared/channels';
 import {
   DEFAULT_PERSONAL_AGENT_NAME,
@@ -139,6 +140,24 @@ export function PersonalAgentPanel({
   const authRequiredRef = useRef(authRequired);
   authRequiredRef.current = authRequired;
   const signInEntryIdRef = useRef<string | undefined>(undefined);
+  const mountStartedAtRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : 0);
+  const firstRenderReportedRef = useRef(false);
+  const reportFirstRenderOnce = useCallback((outcome: 'ok' | 'error', isGuest: boolean) => {
+    if (firstRenderReportedRef.current) return;
+    firstRenderReportedRef.current = true;
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    recordPerformanceMetric(
+      'odi.first_render_ms',
+      Math.max(0, Math.round(now - mountStartedAtRef.current)),
+      {
+        unit: 'millisecond',
+        attributes: {
+          outcome,
+          is_guest: isGuest,
+        },
+      },
+    );
+  }, []);
   const previousState = useRef<PersonalAgentStateSnapshot | null>(null);
   const skipNextAutoScrollRef = useRef(false);
 
@@ -244,13 +263,17 @@ export function PersonalAgentPanel({
       if (!attempt.isCurrent() || accountEpoch !== accountEpochRef.current) return;
       if (quiet && (sendingRef.current || requestEpoch !== sendEpochRef.current)) return;
       if (!data || !data.profile || !Array.isArray(data.messages)) {
-        if (!quiet) setError(tRef.current('Could not load Personal Agent.'));
+        if (!quiet) {
+          setError(tRef.current('Could not load Personal Agent.'));
+          reportFirstRenderOnce('error', false);
+        }
         return;
       }
       const normalized = applySnapshot(data);
       setNameDraft(normalized.profile.name);
       setAuthRequired(false);
       setError(null);
+      if (!quiet) reportFirstRenderOnce('ok', false);
     } catch (err) {
       if (!attempt.isCurrent() || accountEpoch !== accountEpochRef.current) return;
       const apiErr = err as CloudApiError;
@@ -259,9 +282,11 @@ export function PersonalAgentPanel({
           deferredForSilentAuthRef.current = true;
         } else {
           setAuthRequired(true);
+          if (!quiet) reportFirstRenderOnce('ok', true);
         }
       } else if (!quiet) {
         setError(apiErr.message || tRef.current('Could not load Personal Agent.'));
+        reportFirstRenderOnce('error', false);
       }
       if (opts?.throwOnError) throw err;
     } finally {
@@ -275,7 +300,7 @@ export function PersonalAgentPanel({
         setLoading(false);
       }
     }
-  }, [abortInflightLoad, applySnapshot, beginLoad, odiRequest]);
+  }, [abortInflightLoad, applySnapshot, beginLoad, odiRequest, reportFirstRenderOnce]);
 
   useEffect(() => {
     if (cloudAuthHydrating) {
@@ -294,10 +319,11 @@ export function PersonalAgentPanel({
       setAuthRequired(true);
       setError(null);
       setLoading(false);
+      reportFirstRenderOnce('ok', true);
       return;
     }
     void loadState(false);
-  }, [abortInflightLoad, cloudAuthHydrating, cloudGuestBlocked, loadState, reloadSeq, silentSignInPending]);
+  }, [abortInflightLoad, cloudAuthHydrating, cloudGuestBlocked, loadState, reloadSeq, reportFirstRenderOnce, silentSignInPending]);
 
   useEffect(() => {
     const handleAccountBoundary = () => {

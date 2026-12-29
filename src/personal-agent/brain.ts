@@ -20,6 +20,7 @@ import type {
 } from '../../shared/personal-agent.ts';
 import { deduplicateMotionExportArtifacts } from '../channels/motion-export-dedup.ts';
 import { isCloudError } from '../contracts/errors.ts';
+import { recordOdiToolCallDuration } from '../observability/metrics.ts';
 import {
   ODI_BRAIN_TOOLS,
   buildOdiContextBlock,
@@ -110,6 +111,7 @@ export type OdiBrainTurnOptions = {
   waitForResult?: boolean;
   signal?: AbortSignal;
   requestId?: string;
+  isSynthetic?: boolean;
   onProgress?: (event: PersonalAgentProgressEvent) => Promise<void> | void;
   onAsyncResult?: (result: PersonalAgentChannelTurnResult) => Promise<void> | void;
 };
@@ -350,7 +352,7 @@ export async function runOdiBrainTurn(params: {
     return null;
   };
 
-  const executeTool = async (
+  const executeToolInner = async (
     name: string,
     args: Record<string, unknown>,
   ): Promise<PersonalAgentBrainToolResult> => {
@@ -833,6 +835,22 @@ export async function runOdiBrainTurn(params: {
       toolCalls.push({ name, summary: message.slice(0, 60), ok: false });
       return { ok: false, output: { error: message } };
     }
+  };
+
+  const executeTool = async (
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<PersonalAgentBrainToolResult> => {
+    const startedAt = performance.now();
+    const res = await executeToolInner(name, args);
+    if (!turnOptions.isSynthetic) {
+      recordOdiToolCallDuration({
+        tool: name,
+        outcome: res.ok ? 'ok' : 'error',
+        durationSeconds: Math.max(0, (performance.now() - startedAt) / 1000),
+      });
+    }
+    return res;
   };
 
   let result: Awaited<ReturnType<PersonalAgentBrainPort['runTurn']>>;

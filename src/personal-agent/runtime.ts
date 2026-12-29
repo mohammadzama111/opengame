@@ -38,6 +38,7 @@ import {
   logChannelStructured,
 } from '../channels/observability.ts';
 import type { CloudTrackingHandle, V2ServerActorContext } from '../cloud-tracking.ts';
+import { recordOdiTurnDuration } from '../observability/metrics.ts';
 import { estimateTokens } from './archive-search.ts';
 import { isFatalBrainError, runOdiBrainTurn, type OdiBrainTurnOptions } from './brain.ts';
 import { generateProactiveBriefs } from './briefs.ts';
@@ -463,6 +464,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
         onAsyncResult: channelOpts?.onAsyncResult,
         signal: channelOpts?.signal,
         requestId: resolvedRequestId,
+        ...(channelOpts?.isSynthetic ? { isSynthetic: true } : {}),
       };
       const isExplicitSlash = Boolean(channelOpts?.command) || Boolean(parseSlash(text));
       let outcome: Awaited<ReturnType<typeof executeIntent>> | null = null;
@@ -653,6 +655,16 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
       };
       }));
 
+      const durationMs = Math.max(0, Date.now() - turnStartedMs);
+      const workerState = result.workerResult?.state;
+      recordOdiTurnDuration({
+        surface: source.kind === 'channel' ? 'channel' : 'web',
+        outcome: workerState === 'failed' ? 'failed' : workerState === 'cancelled' ? 'cancelled' : 'succeeded',
+        dispatchedAsync: Boolean(result.dispatchedBackground),
+        durationSeconds: durationMs / 1000,
+        isSynthetic: Boolean(channelOpts?.isSynthetic),
+      });
+
       // When a cloud channel turn dispatches an async turn job (`pa_start_async`),
       // `cloud-turn-job-bridge.ts` emits the terminal `turn_finished` once the job settles
       // so the same user message is never double-counted.
@@ -664,9 +676,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
         const toolSequence = toolCalls.length > 0
           ? toolCalls.slice(0, 20).map((tc) => normalizeToolName(tc.name))
           : undefined;
-        const workerState = result.workerResult?.state;
         const turnIndex = Math.max(1, Math.ceil(((result.state.contextStatus?.totalMessages ?? 1) || 1) / 2));
-        const durationMs = Math.max(0, Date.now() - turnStartedMs);
         if (workerState === 'failed') {
           const failure = classifyOdiOrChannelTurnFailure(result.workerResult?.error ?? 'Odi worker turn failed', {
             platform: source.platform,
@@ -730,6 +740,13 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
     } catch (error) {
       const durationMs = Math.max(0, Date.now() - turnStartedMs);
       const isCancelled = Boolean(channelOpts?.signal?.aborted);
+      recordOdiTurnDuration({
+        surface: source.kind === 'channel' ? 'channel' : 'web',
+        outcome: isCancelled ? 'cancelled' : 'failed',
+        dispatchedAsync: brainDispatchedWorker,
+        durationSeconds: durationMs / 1000,
+        isSynthetic: Boolean(channelOpts?.isSynthetic),
+      });
       const failure = classifyOdiOrChannelTurnFailure(error, { platform: source.platform });
       logChannelStructured('warn', {
         component: 'odi-runtime',

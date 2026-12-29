@@ -1573,6 +1573,9 @@ export const {
   channelCallbackDeliveriesTotal,
   channelCryptoErrorsTotal,
   channelTurnJobDurationSeconds,
+  odiTurnDurationSeconds,
+  odiBrainLlmDurationSeconds,
+  odiToolCallDurationSeconds,
   channelGatewayConnected,
   channelTurnJobQueueDepth,
   channelTurnJobOldestQueuedSeconds,
@@ -1588,6 +1591,9 @@ export const {
   recordChannelTurnJobTerminal,
   recordChannelCallbackDelivery,
   recordChannelCryptoError,
+  recordOdiTurnDuration,
+  recordOdiBrainLlmDuration,
+  recordOdiToolCallDuration,
 } = channelsMetricsSuite;
 
 export function resetMetricsForTests(): void {
