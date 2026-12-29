@@ -1,14 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import type { ChannelSimulateResult } from '../../shared/channels.ts';
 import { DEFAULT_PERSONAL_AGENT_NAME } from '../../shared/personal-agent.ts';
+import { sanitizeV2EntityId } from '../../tracking/v2/contract.ts';
+import type { V2AttachmentKind } from '../../tracking/v2/enums.ts';
+import type { V2ServerActorContext } from '../cloud-tracking.ts';
+import { recordChannelInbound } from '../observability/metrics.ts';
 import { getChannelAdapter } from './adapters/index.ts';
 import { downloadInboundAttachment } from './attachment-downloader.ts';
 import { OPENDESIGN_BRAND } from './brand.ts';
+import { runWithChannelTurnTracking } from './channel-turn-tracking.ts';
 import { runWithChannelInboundContext } from './cloud-turn-job-bridge.ts';
 import { buildChannelErrorOutbound, toChannelErrorSimulateReply } from './error-presenter.ts';
 import { channelMessages, formatChannelTemplate } from './i18n.ts';
 import { createChannelInteraction, isChinesePrompt } from './interaction.ts';
 import { handlePairingApprovalInteraction, isPairingApprovalAction } from './pairing-approval.ts';
+import {
+  classifyOdiOrChannelTurnFailure,
+  isExpectedPreTurnRejectionError,
+  logChannelStructured,
+} from './observability.ts';
 import {
   enforceChannelAccessPolicy,
   handleChannelSlashCommand,
@@ -244,6 +254,7 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
     if (!dryRun && event.eventId) {
       const claimed = await coordinator.claimEventDedup(channel.id, event.eventId, 300);
       if (!claimed) {
+        recordChannelInbound({ platform: channel.platform, outcome: 'deduped', reason: 'none' });
         return { handled: false, ignoredReason: 'duplicate_event', replies: [] };
       }
       void store.updateRuntimeState(channel.id, { lastEventAt: new Date().toISOString() }).catch(() => {
@@ -350,6 +361,22 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
     if (policyBlock) return policyBlock;
 
     if (event.contextMeta?.nonTextAttachment === true) {
+      if (!dryRun) {
+        recordChannelInbound({
+          platform: channel.platform,
+          outcome: 'rejected',
+          reason: 'attachment_unsupported',
+        });
+        logChannelStructured('warn', {
+          component: 'channels-router',
+          event: 'channel_inbound_attachment_unsupported',
+          platform: channel.platform,
+          channel_id: channel.id,
+          workspace_id: channel.workspaceId,
+          error_code: 'ATTACHMENT_UNSUPPORTED_IN_PHASE1',
+          reason: 'attachment_unsupported',
+        });
+      }
       const hasUserText = event.contextMeta?.syntheticAttachmentPlaceholder !== true && Boolean(event.text.trim());
       const isZhAttachment = hasUserText
         ? isChinesePrompt(event.text)
@@ -399,6 +426,22 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
       const requiredAction = resolveRequiredActorAction(cmd, cmdArgs, actionKind, shouldRoutePersonalAgent);
       const authz = await deps.authorizeActor(owner, event, requiredAction);
       if (!authz.allowed) {
+        if (!dryRun) {
+          recordChannelInbound({
+            platform: channel.platform,
+            outcome: 'unauthorized',
+            reason: 'access_denied',
+          });
+          logChannelStructured('warn', {
+            component: 'channels-router',
+            event: 'channel_inbound_actor_unauthorized',
+            platform: channel.platform,
+            channel_id: channel.id,
+            workspace_id: channel.workspaceId,
+            error_code: 'WORKSPACE_WRITE_FORBIDDEN',
+            reason: authz.reason ?? 'access_denied',
+          });
+        }
         const authCopy = channelMessages(isChinesePrompt(event.text));
         const replies = await emitChannelReplies(deps, fetchImpl, channel, event, [{
           chatId: event.chatId,
@@ -409,6 +452,10 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
         }], dryRun, adapter, existingSession?.superAgentChatId);
         return { handled: false, ignoredReason: 'forbidden', replies };
       }
+    }
+
+    if (!dryRun) {
+      recordChannelInbound({ platform: channel.platform, outcome: 'accepted', reason: 'none' });
     }
 
     const activeWorkerSessionId = typeof existingSession?.contextMeta?.activeWorkerChatId === 'string'
@@ -724,6 +771,37 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
     });
 
     const uploadedAttachments = await uploadInboundAttachments(owner, event, activeChatId);
+    const directTurnStartedMs = Date.now();
+    const directRequestId = `ch-${channel.id.slice(0, 8)}-${event.eventId ? event.eventId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) : randomUUID().slice(0, 16)}`;
+    const directTurnId = sanitizeV2EntityId(directRequestId) ?? randomUUID();
+    const directModelId = (() => {
+      const raw = (channel.config.defaultModel ?? '').trim().slice(0, 128);
+      return raw && !/https?:\/\/|@/i.test(raw) ? raw : 'odi-default';
+    })();
+    const directAttachmentKinds: V2AttachmentKind[] | undefined = uploadedAttachments.length > 0
+      ? [...new Set(uploadedAttachments.map((att): V2AttachmentKind => (att.assetId ? 'asset' : 'file')))].slice(0, 6)
+      : undefined;
+
+    const resolveDirectActor = async (): Promise<V2ServerActorContext> => {
+      const resolved = deps.resolveTrackingActor
+        ? await deps.resolveTrackingActor(owner).catch(() => {
+            // fail-open: tracking actor enrichment falls back to owner fields on lookup error.
+            return null;
+          })
+        : null;
+      return {
+        accountId: resolved?.accountId ?? owner.appUserId ?? owner.ownerId,
+        workspaceId: resolved?.workspaceId ?? owner.externalWorkspaceId ?? null,
+        workspaceType: resolved?.workspaceType ?? 'personal',
+        email: resolved?.email ?? null,
+        studio: 'odi',
+        workType: 'none',
+        surface: 'cloud_web',
+        traceId: directTurnId,
+        ...(resolved?.isInternal ? { isInternal: true } : {}),
+        ...(resolved?.isSynthetic ? { isSynthetic: true } : {}),
+      };
+    };
 
     try {
       const directInboundCtx = {
@@ -731,22 +809,24 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
         messageId: event.messageId, senderId: event.senderId, senderName: event.senderName,
         chatType: event.chatType, contextMeta: event.contextMeta,
       };
-      const result = await runWithChannelInboundContext(
-        { ...directInboundCtx, awaitInitialAck: () => directInteraction.awaitInitialAck(1500) },
-        () => runner.runTurn(owner, {
-          channelId: channel.id,
-          chatId: activeChatId,
-          title: `[${channel.name}] ${promptText.slice(0, 48)}`,
-          text: promptText,
-          hiddenInstructions: buildHiddenInstructions(channel),
-          requestId: `ch-${channel.id.slice(0, 8)}-${event.eventId ? event.eventId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) : randomUUID().slice(0, 16)}`,
-          model: channel.config.defaultModel,
-          paidGenerationPolicy: channel.config.paidGenerationPolicy,
-          ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
-          inboundContext: directInboundCtx,
-          onProgress: (label: string) => directInteraction.reportProgress(label),
-          signal: directAbort.signal,
-        }),
+      const result = await runWithChannelTurnTracking('channel_router', () =>
+        runWithChannelInboundContext(
+          { ...directInboundCtx, awaitInitialAck: () => directInteraction.awaitInitialAck(1500) },
+          () => runner.runTurn(owner, {
+            channelId: channel.id,
+            chatId: activeChatId,
+            title: `[${channel.name}] ${promptText.slice(0, 48)}`,
+            text: promptText,
+            hiddenInstructions: buildHiddenInstructions(channel),
+            requestId: directRequestId,
+            model: channel.config.defaultModel,
+            paidGenerationPolicy: channel.config.paidGenerationPolicy,
+            ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
+            inboundContext: directInboundCtx,
+            onProgress: (label: string) => directInteraction.reportProgress(label),
+            signal: directAbort.signal,
+          }),
+        ),
       );
       directTrackedChatId = result.chatId;
 
@@ -777,11 +857,104 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
         return { handled: true, superAgentChatId: result.chatId, replies: [] };
       }
 
+      // Synchronous direct turns run under the `channel_router` tracking scope, which suppresses
+      // nested Super Agent `turn_finished`; the router emits the single terminal event here.
+      if (deps.cloudTracking) {
+        const actor = await resolveDirectActor();
+        const durationMs = Math.max(0, Date.now() - directTurnStartedMs);
+        const trackedChatIdForV2 = sanitizeV2EntityId(result.chatId) ?? `ch:${channel.id}`;
+        if (result.state === 'failed') {
+          const failure = classifyOdiOrChannelTurnFailure(result.error ?? 'Direct channel turn failed', {
+            platform: channel.platform,
+          });
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: directTurnId,
+            chat_id: trackedChatIdForV2,
+            turn_index: 1,
+            outcome: 'failure',
+            failure_stage: failure.stage,
+            failure_code: failure.code,
+            failure_category: failure.category,
+            is_work_modified: false,
+            is_usable_after_turn: false,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: uploadedAttachments.length,
+            ...(directAttachmentKinds ? { attachment_kinds: directAttachmentKinds } : {}),
+            model_id: directModelId,
+          });
+        } else if (result.state === 'cancelled') {
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: directTurnId,
+            chat_id: trackedChatIdForV2,
+            turn_index: 1,
+            outcome: 'cancelled',
+            is_work_modified: false,
+            is_usable_after_turn: false,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: uploadedAttachments.length,
+            ...(directAttachmentKinds ? { attachment_kinds: directAttachmentKinds } : {}),
+            model_id: directModelId,
+          });
+        } else {
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: directTurnId,
+            chat_id: trackedChatIdForV2,
+            turn_index: 1,
+            outcome: 'success',
+            is_work_modified: result.artifacts.length > 0,
+            is_usable_after_turn: result.artifacts.length > 0,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: uploadedAttachments.length,
+            ...(directAttachmentKinds ? { attachment_kinds: directAttachmentKinds } : {}),
+            model_id: directModelId,
+          });
+        }
+      }
+
       const outbound = await formatDirectTurnResult(deps, owner, event, result, dryRun);
       const tone = result.state === 'failed' ? 'error' : result.state === 'waiting' ? 'approval' : 'done';
       await directInteraction.finish(outbound, { tone });
       return { handled: true, superAgentChatId: result.chatId, replies: [toSimulateReply(outbound)] };
     } catch (error) {
+      if (
+        deps.cloudTracking
+        && !isExpectedPreTurnRejectionError(error, { platform: channel.platform })
+      ) {
+        const actor = await resolveDirectActor();
+        const durationMs = Math.max(0, Date.now() - directTurnStartedMs);
+        const failure = classifyOdiOrChannelTurnFailure(error, { platform: channel.platform });
+        deps.cloudTracking.trackTurnFinished(actor, {
+          turn_id: directTurnId,
+          chat_id: sanitizeV2EntityId(directTrackedChatId ?? activeChatId ?? `ch:${channel.id}`) ?? 'ch-chat',
+          turn_index: 1,
+          outcome: directAbort.signal.aborted ? 'cancelled' : 'failure',
+          ...(directAbort.signal.aborted
+            ? {}
+            : {
+                failure_stage: failure.stage,
+                failure_code: failure.code,
+                failure_category: failure.category,
+              }),
+          is_work_modified: false,
+          is_usable_after_turn: false,
+          is_work_usable_before_turn: false,
+          duration_ms: durationMs,
+          tool_call_count: 0,
+          tool_failure_count: 0,
+          attachment_count: uploadedAttachments.length,
+          ...(directAttachmentKinds ? { attachment_kinds: directAttachmentKinds } : {}),
+          model_id: directModelId,
+        });
+      }
       return handleTurnError({
         channel, event, isZh: isZhPrompt, error, interaction: directInteraction, logLabel: 'Direct channel turn failed',
       });

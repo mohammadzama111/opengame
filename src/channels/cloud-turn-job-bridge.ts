@@ -2,7 +2,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isClientRequestId, uuidForRequest } from '../../gateway/request-uuid.ts';
 import type { ManagedSessionDetail, ManagedSessionSummary } from '../../shared/personal-agent.ts';
+import { sanitizeV2EntityId } from '../../tracking/v2/contract.ts';
+import type { V2AttachmentKind } from '../../tracking/v2/enums.ts';
+import type { CloudTrackingHandle, V2ServerActorContext } from '../cloud-tracking.ts';
 import { CloudError } from '../contracts/errors.ts';
+import {
+  normalizeChannelMetricPlatform,
+  recordChannelTurnJobTerminal,
+} from '../observability/metrics.ts';
 import type { PersonalAgentSessionsPort } from '../personal-agent/types.ts';
 import {
   ASYNC_JOB_POLL_INTERVAL_MS,
@@ -15,6 +22,7 @@ import {
   watchAsyncTurnJob,
   type TurnJobPayload,
 } from './cloud-turn-job-types.ts';
+import { runWithChannelTurnTracking } from './channel-turn-tracking.ts';
 import {
   decodeTurnJobBytes,
   encodeTurnJobBytes,
@@ -22,6 +30,12 @@ import {
 } from './codecs/turn-job-media.ts';
 import { buildChannelErrorOutbound, resolveChannelWorkspaceName } from './error-presenter.ts';
 import { isChinesePrompt } from './interaction.ts';
+import {
+  classifyChannelTurnJobFailure,
+  classifyOdiOrChannelTurnFailure,
+  isExpectedPreTurnRejectionError,
+  logChannelStructured,
+} from './observability.ts';
 import {
   formatDirectTurnResult,
   sanitizeSessionContextMeta,
@@ -68,6 +82,7 @@ function attachCallbackInteractionMeta(
     ...(inboundCtx.workingReactionHandle ? { workingReactionHandle: inboundCtx.workingReactionHandle } : {}),
     contextMeta: {
       ...outbound.contextMeta,
+      ...(inboundCtx.platform ? { channelPlatform: inboundCtx.platform } : {}),
       ...(inboundCtx.senderId ? { originSenderId: inboundCtx.senderId } : {}),
     },
   };
@@ -483,6 +498,8 @@ export type TurnJobConsumerDeps = {
     warn: (msg: string, meta?: Record<string, unknown>) => void;
     error: (msg: string, meta?: Record<string, unknown>) => void;
   };
+  cloudTracking?: Pick<CloudTrackingHandle, 'trackTurnFinished'>;
+  resolveTrackingActor?: (owner: ChannelOwner) => Promise<V2ServerActorContext | null | undefined>;
 };
 
 /**
@@ -607,6 +624,251 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
     const originSenderId = job.originSenderId ?? inboundCtx?.senderId;
     const promptText = isCallbackEligible ? payload.input.text : '';
     const event = syntheticEventForJob(job, inboundCtx, promptText);
+    const jobPlatform = normalizeChannelMetricPlatform(inboundCtx?.platform ?? job.platform);
+    const handlerStartedMs = Date.now();
+    const jobCreatedMs = job.createdAt ? Date.parse(job.createdAt) : Number.NaN;
+    const elapsedDurationSeconds = () => {
+      const originMs = Number.isFinite(jobCreatedMs) ? jobCreatedMs : handlerStartedMs;
+      return Math.max(0, (Date.now() - originMs) / 1000);
+    };
+    const jobModelId = (() => {
+      const raw = isCallbackEligible && typeof payload.input.model === 'string'
+        ? payload.input.model.trim().slice(0, 128)
+        : '';
+      return raw && !/https?:\/\/|@/i.test(raw) ? raw : 'odi-default';
+    })();
+    const jobAttachments = isCallbackEligible ? (payload.input.attachments ?? []) : [];
+    const jobAttachmentKinds: V2AttachmentKind[] | undefined = jobAttachments.length > 0
+      ? [...new Set(jobAttachments.map((att): V2AttachmentKind => (att.assetId ? 'asset' : 'file')))].slice(0, 6)
+      : undefined;
+
+    const recordTurnJobSettlement = async (settlement: {
+      result?: ChannelSuperAgentTurnResult;
+      error?: unknown;
+      isCancelled?: boolean;
+      skipTrackingV2?: boolean;
+    }) => {
+      if (!isCallbackEligible) return;
+      const durationSec = elapsedDurationSeconds();
+      const durationMs = Math.round(durationSec * 1000);
+      const turnId = sanitizeV2EntityId(`chjob:${job.id}`) ?? job.id;
+      const chatId = sanitizeV2EntityId(
+        settlement.result?.chatId
+        ?? payload.resumeChatId
+        ?? payload.input.chatId
+        ?? `ch:${job.channelId}`,
+      ) ?? 'ch-chat';
+
+      if (settlement.error !== undefined) {
+        const promFailure = classifyChannelTurnJobFailure(settlement.error, {
+          platform: jobPlatform,
+          isCancelled: settlement.isCancelled,
+        });
+        recordChannelTurnJobTerminal({
+          platform: jobPlatform,
+          outcome: promFailure.outcome,
+          failureCode: promFailure.failureCode,
+          durationSeconds: durationSec,
+        });
+        logChannelStructured('warn', {
+          component: 'channels-bridge',
+          event: 'channel_turnjob_terminal',
+          platform: jobPlatform,
+          channel_id: job.channelId,
+          workspace_id: job.workspaceId,
+          job_id: job.id,
+          outcome: promFailure.outcome,
+          failure_code: promFailure.failureCode,
+          error_code: promFailure.errorCode,
+          duration_ms: durationMs,
+        });
+        if (!settlement.skipTrackingV2 && deps.cloudTracking) {
+          const resolved = deps.resolveTrackingActor
+            ? await deps.resolveTrackingActor(payload.owner).catch(() => {
+                // fail-open: tracking actor enrichment falls back to payload owner on lookup error.
+                return null;
+              })
+            : null;
+          const actor: V2ServerActorContext = {
+            accountId: resolved?.accountId ?? payload.owner.appUserId ?? payload.owner.ownerId,
+            workspaceId: resolved?.workspaceId ?? payload.owner.externalWorkspaceId ?? null,
+            workspaceType: resolved?.workspaceType ?? 'personal',
+            email: resolved?.email ?? null,
+            studio: 'odi',
+            workType: 'none',
+            surface: 'cloud_web',
+            traceId: turnId,
+            ...(resolved?.isInternal ? { isInternal: true } : {}),
+            ...(resolved?.isSynthetic ? { isSynthetic: true } : {}),
+          };
+          if (settlement.isCancelled) {
+            deps.cloudTracking.trackTurnFinished(actor, {
+              turn_id: turnId,
+              chat_id: chatId,
+              turn_index: 1,
+              outcome: 'cancelled',
+              is_work_modified: false,
+              is_usable_after_turn: false,
+              is_work_usable_before_turn: false,
+              duration_ms: durationMs,
+              tool_call_count: 0,
+              tool_failure_count: 0,
+              attachment_count: jobAttachments.length,
+              ...(jobAttachmentKinds ? { attachment_kinds: jobAttachmentKinds } : {}),
+              model_id: jobModelId,
+            });
+          } else {
+            const v2Failure = classifyOdiOrChannelTurnFailure(settlement.error, { platform: jobPlatform });
+            deps.cloudTracking.trackTurnFinished(actor, {
+              turn_id: turnId,
+              chat_id: chatId,
+              turn_index: 1,
+              outcome: 'failure',
+              failure_stage: v2Failure.stage,
+              failure_code: v2Failure.code,
+              failure_category: v2Failure.category,
+              is_work_modified: false,
+              is_usable_after_turn: false,
+              is_work_usable_before_turn: false,
+              duration_ms: durationMs,
+              tool_call_count: 0,
+              tool_failure_count: 0,
+              attachment_count: jobAttachments.length,
+              ...(jobAttachmentKinds ? { attachment_kinds: jobAttachmentKinds } : {}),
+              model_id: jobModelId,
+            });
+          }
+        }
+        return;
+      }
+
+      const res = settlement.result;
+      if (!res) return;
+      if (res.state === 'failed') {
+        const promFailure = classifyChannelTurnJobFailure(res.error ?? 'Channel turn failed', {
+          platform: jobPlatform,
+        });
+        recordChannelTurnJobTerminal({
+          platform: jobPlatform,
+          outcome: promFailure.outcome,
+          failureCode: promFailure.failureCode,
+          durationSeconds: durationSec,
+        });
+        logChannelStructured('warn', {
+          component: 'channels-bridge',
+          event: 'channel_turnjob_terminal',
+          platform: jobPlatform,
+          channel_id: job.channelId,
+          workspace_id: job.workspaceId,
+          job_id: job.id,
+          outcome: promFailure.outcome,
+          failure_code: promFailure.failureCode,
+          error_code: promFailure.errorCode,
+          duration_ms: durationMs,
+        });
+      } else if (res.state === 'cancelled') {
+        recordChannelTurnJobTerminal({
+          platform: jobPlatform,
+          outcome: 'cancelled',
+          failureCode: 'user_cancelled',
+          durationSeconds: durationSec,
+        });
+        logChannelStructured('info', {
+          component: 'channels-bridge',
+          event: 'channel_turnjob_terminal',
+          platform: jobPlatform,
+          channel_id: job.channelId,
+          workspace_id: job.workspaceId,
+          job_id: job.id,
+          outcome: 'cancelled',
+          failure_code: 'user_cancelled',
+          duration_ms: durationMs,
+        });
+      } else {
+        recordChannelTurnJobTerminal({
+          platform: jobPlatform,
+          outcome: 'completed',
+          failureCode: 'none',
+          durationSeconds: durationSec,
+        });
+      }
+
+      if (!settlement.skipTrackingV2 && deps.cloudTracking) {
+        const resolved = deps.resolveTrackingActor
+          ? await deps.resolveTrackingActor(payload.owner).catch(() => {
+              // fail-open: tracking actor enrichment falls back to payload owner on lookup error.
+              return null;
+            })
+          : null;
+        const actor: V2ServerActorContext = {
+          accountId: resolved?.accountId ?? payload.owner.appUserId ?? payload.owner.ownerId,
+          workspaceId: resolved?.workspaceId ?? payload.owner.externalWorkspaceId ?? null,
+          workspaceType: resolved?.workspaceType ?? 'personal',
+          email: resolved?.email ?? null,
+          studio: 'odi',
+          workType: 'none',
+          surface: 'cloud_web',
+          traceId: turnId,
+          ...(resolved?.isInternal ? { isInternal: true } : {}),
+          ...(resolved?.isSynthetic ? { isSynthetic: true } : {}),
+        };
+        if (res.state === 'failed') {
+          const v2Failure = classifyOdiOrChannelTurnFailure(res.error ?? 'Channel turn failed', {
+            platform: jobPlatform,
+          });
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: turnId,
+            chat_id: chatId,
+            turn_index: 1,
+            outcome: 'failure',
+            failure_stage: v2Failure.stage,
+            failure_code: v2Failure.code,
+            failure_category: v2Failure.category,
+            is_work_modified: false,
+            is_usable_after_turn: false,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: jobAttachments.length,
+            ...(jobAttachmentKinds ? { attachment_kinds: jobAttachmentKinds } : {}),
+            model_id: jobModelId,
+          });
+        } else if (res.state === 'cancelled') {
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: turnId,
+            chat_id: chatId,
+            turn_index: 1,
+            outcome: 'cancelled',
+            is_work_modified: false,
+            is_usable_after_turn: false,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: jobAttachments.length,
+            ...(jobAttachmentKinds ? { attachment_kinds: jobAttachmentKinds } : {}),
+            model_id: jobModelId,
+          });
+        } else {
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: turnId,
+            chat_id: chatId,
+            turn_index: 1,
+            outcome: 'success',
+            is_work_modified: res.artifacts.length > 0,
+            is_usable_after_turn: res.artifacts.length > 0,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: jobAttachments.length,
+            ...(jobAttachmentKinds ? { attachment_kinds: jobAttachmentKinds } : {}),
+            model_id: jobModelId,
+          });
+        }
+      }
+    };
     const ensureOdiWorkspaceLink = (outbound: OutboundChannelMessage): OutboundChannelMessage =>
       payload.kind === 'pa_start_async'
         ? ensureOdiWorkspaceLinkForOrigin(routerDeps.publicOrigin, event.text, outbound)
@@ -614,6 +876,15 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
 
     const isStopCommand = payload.kind === 'abort_turn' || payload.kind === 'pa_stop_session';
     if (!isStopCommand && !(await validateLiveChannelAccess(job.channelId, originSenderId))) {
+      logChannelStructured('warn', {
+        component: 'channels-bridge',
+        event: 'channel_turnjob_access_revoked',
+        platform: jobPlatform,
+        channel_id: job.channelId,
+        workspace_id: job.workspaceId,
+        job_id: job.id,
+        reason: 'channel_access_revoked',
+      });
       logger?.warn('Turn job dropped because channel or sender access was revoked', {
         jobId: job.id,
         channelId: job.channelId,
@@ -627,6 +898,16 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
       const authz = await authorizeActor(payload.owner, event, requiredActionForJob(payload));
       if (!authz.allowed) {
         const reason = authz.reason ?? 'forbidden';
+        logChannelStructured('warn', {
+          component: 'channels-bridge',
+          event: 'channel_turnjob_access_denied',
+          platform: jobPlatform,
+          channel_id: job.channelId,
+          workspace_id: job.workspaceId,
+          job_id: job.id,
+          error_code: reason === 'owner_only' ? 'DEPLOY_OWNER_ONLY' : 'WORKSPACE_WRITE_FORBIDDEN',
+          reason,
+        });
         await turnJobs.failJob?.(job.id, reason);
         if (isCallbackEligible && inboundCtx) {
           const workspaceName = await resolveChannelWorkspaceName(routerDeps.store, job.channelId);
@@ -649,6 +930,7 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
             deliveryId: `cb-${job.id}`,
             jobId: job.id,
             channelId: job.channelId,
+            platform: inboundCtx.platform,
             ...(originSenderId ? { originSenderId } : {}),
             payload: forbiddenOutbound,
           });
@@ -660,49 +942,51 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
     try {
       switch (payload.kind) {
         case 'run_turn': {
-          const result = await withJobHeartbeat(job.id, async () => {
-            const initial: ChannelSuperAgentTurnResult = payload.resumeChatId
-              ? {
-                  chatId: payload.resumeChatId,
-                  state: 'running',
-                  assistantText: '',
-                  artifacts: [],
-                  approvals: [],
-                }
-              : await runner.runTurn(payload.owner, {
-                  channelId: payload.input.channelId,
-                  chatId: payload.input.chatId,
-                  title: payload.input.title,
-                  text: payload.input.text,
-                  hiddenInstructions: payload.input.hiddenInstructions,
-                  requestId: payload.input.requestId,
-                  model: payload.input.model,
-                  paidGenerationPolicy: payload.input.paidGenerationPolicy,
-                  ...(payload.input.attachments?.length ? { attachments: payload.input.attachments } : {}),
+          const result = await withJobHeartbeat(job.id, () =>
+            runWithChannelTurnTracking('channel_job', async () => {
+              const initial: ChannelSuperAgentTurnResult = payload.resumeChatId
+                ? {
+                    chatId: payload.resumeChatId,
+                    state: 'running',
+                    assistantText: '',
+                    artifacts: [],
+                    approvals: [],
+                  }
+                : await runner.runTurn(payload.owner, {
+                    channelId: payload.input.channelId,
+                    chatId: payload.input.chatId,
+                    title: payload.input.title,
+                    text: payload.input.text,
+                    hiddenInstructions: payload.input.hiddenInstructions,
+                    requestId: payload.input.requestId,
+                    model: payload.input.model,
+                    paidGenerationPolicy: payload.input.paidGenerationPolicy,
+                    ...(payload.input.attachments?.length ? { attachments: payload.input.attachments } : {}),
+                  });
+              if (inboundCtx && initial.chatId && initial.state === 'running') {
+                await routerDeps.store.upsertSession({
+                  channelId: job.channelId,
+                  externalThreadKey: inboundCtx.threadKey,
+                  externalChatId: inboundCtx.chatId,
+                  externalSenderId: inboundCtx.senderId,
+                  externalSenderName: inboundCtx.senderName ?? null,
+                  superAgentChatId: initial.chatId,
+                  contextMeta: sanitizeSessionContextMeta(inboundCtx.contextMeta),
+                }).catch(() => {
+                  // fail-open: session pointer persistence must not cancel the worker turn.
                 });
-            if (inboundCtx && initial.chatId && initial.state === 'running') {
-              await routerDeps.store.upsertSession({
-                channelId: job.channelId,
-                externalThreadKey: inboundCtx.threadKey,
-                externalChatId: inboundCtx.chatId,
-                externalSenderId: inboundCtx.senderId,
-                externalSenderName: inboundCtx.senderName ?? null,
-                superAgentChatId: initial.chatId,
-                contextMeta: sanitizeSessionContextMeta(inboundCtx.contextMeta),
-              }).catch(() => {
-                // fail-open: session pointer persistence must not cancel the worker turn.
-              });
-            }
-            return waitForTerminalTurn(
-              payload.owner,
-              initial,
-              job.channelId,
-              originSenderId,
-              async () => {
-                await turnJobs.heartbeat?.(job.id);
-              },
-            );
-          });
+              }
+              return waitForTerminalTurn(
+                payload.owner,
+                initial,
+                job.channelId,
+                originSenderId,
+                async () => {
+                  await turnJobs.heartbeat?.(job.id);
+                },
+              );
+            }),
+          );
           if (!(await validateLiveChannelAccess(job.channelId, originSenderId))) {
             await turnJobs.failJob?.(job.id, 'channel_access_revoked');
             return;
@@ -727,11 +1011,15 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
               deliveryId: `cb-${job.id}`,
               jobId: job.id,
               channelId: job.channelId,
+              platform: inboundCtx.platform,
               ...(originSenderId ? { originSenderId } : {}),
               payload: outbound,
             });
           }
           await turnJobs.completeJob?.(job.id, result);
+          // The durable channel job owns the single `turn_finished` for external-channel turns;
+          // nested Super Agent turn tracking is suppressed via the `channel_job` tracking scope.
+          await recordTurnJobSettlement({ result });
           return;
         }
         case 'upload_attachment': {
@@ -800,20 +1088,24 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
         }
         case 'pa_create_and_run': {
           const result = await withJobHeartbeat(job.id, () =>
-            sessions.createAndRunSession(payload.owner, payload.input),
+            runWithChannelTurnTracking('channel_job', () =>
+              sessions.createAndRunSession(payload.owner, payload.input),
+            ),
           );
           await turnJobs.completeJob?.(job.id, result);
           return;
         }
         case 'pa_send_to_session': {
           const result = await withJobHeartbeat(job.id, () =>
-            sessions.sendToSession(payload.owner, payload.input),
+            runWithChannelTurnTracking('channel_job', () =>
+              sessions.sendToSession(payload.owner, payload.input),
+            ),
           );
           await turnJobs.completeJob?.(job.id, result);
           return;
         }
         case 'pa_start_async': {
-          const result = await withJobHeartbeat(job.id, async () => {
+          const result = await withJobHeartbeat(job.id, () => runWithChannelTurnTracking('channel_job', async () => {
             if (inboundCtx && (payload.resumeChatId ?? payload.input.chatId)) {
               await routerDeps.store.upsertSession({
                 channelId: job.channelId,
@@ -865,7 +1157,7 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
               );
             }
             return current;
-          });
+          }));
 
           if (!(await validateLiveChannelAccess(job.channelId, originSenderId))) {
             await turnJobs.failJob?.(job.id, 'channel_access_revoked');
@@ -900,11 +1192,13 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
               deliveryId: `cb-${job.id}`,
               jobId: job.id,
               channelId: job.channelId,
+              platform: inboundCtx.platform,
               ...(originSenderId ? { originSenderId } : {}),
               payload: outbound,
             });
           }
           await turnJobs.completeJob?.(job.id, result);
+          await recordTurnJobSettlement({ result });
           return;
         }
         case 'pa_stop_session': {
@@ -933,6 +1227,15 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
     } catch (error) {
       const detailCode = extractErrorDetailCode(error);
       if (detailCode === 'CHANNEL_ACCESS_REVOKED') {
+        logChannelStructured('warn', {
+          component: 'channels-bridge',
+          event: 'channel_turnjob_access_revoked',
+          platform: jobPlatform,
+          channel_id: job.channelId,
+          workspace_id: job.workspaceId,
+          job_id: job.id,
+          reason: 'channel_access_revoked',
+        });
         await turnJobs.failJob?.(job.id, 'channel_access_revoked');
         return;
       }
@@ -951,6 +1254,14 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
       }
       const errMsg = error instanceof Error ? error.message : String(error);
       logger?.warn('Turn job execution failed', { jobId: job.id, kind: payload.kind, error: errMsg });
+      const effectiveError = detailCode === 'TURN_POLL_TIMEOUT' && isCallbackEligible
+        ? ensureTimeoutErrorWithChatId(
+            error,
+            payload.resumeChatId
+              ?? deriveDeterministicChatId(payload.input.chatId, payload.input.requestId)
+              ?? job.id,
+          )
+        : error;
       const canNotifyFailure = isCallbackEligible && inboundCtx
         ? await validateLiveChannelAccess(job.channelId, originSenderId).catch(() => {
             // fail-open: transient store lookup failure does not hide terminal turn errors from the user.
@@ -959,14 +1270,6 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
         : false;
       if (isCallbackEligible && inboundCtx && canNotifyFailure) {
         const workspaceName = await resolveChannelWorkspaceName(routerDeps.store, job.channelId);
-        const effectiveError = detailCode === 'TURN_POLL_TIMEOUT'
-          ? ensureTimeoutErrorWithChatId(
-              error,
-              payload.resumeChatId
-                ?? deriveDeterministicChatId(payload.input.chatId, payload.input.requestId)
-                ?? job.id,
-            )
-          : error;
         const failOutbound: OutboundChannelMessage = attachCallbackInteractionMeta(
           ensureOdiWorkspaceLink(buildChannelErrorOutbound({
             platform: inboundCtx.platform,
@@ -985,11 +1288,16 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
           deliveryId: `cb-${job.id}`,
           jobId: job.id,
           channelId: job.channelId,
+          platform: inboundCtx.platform,
           ...(originSenderId ? { originSenderId } : {}),
           payload: failOutbound,
         });
       }
       await turnJobs.failJob?.(job.id, errMsg);
+      await recordTurnJobSettlement({
+        error: effectiveError,
+        skipTrackingV2: isExpectedPreTurnRejectionError(effectiveError, { platform: jobPlatform }),
+      });
     }
   };
 }

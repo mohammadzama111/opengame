@@ -166,7 +166,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
     id: 'odi',
     keepAlive: false,
     standalone: true,
-    trackingPage: 'settings',
+    trackingPage: 'creative_studio',
     productDomain: 'agent',
     matches: page => Boolean(page.odi),
   },
@@ -833,12 +833,22 @@ export function resolveV2PageArrival(
       };
     case 'odi':
       return {
-        arrivalKey: 'settings:odi',
-        page: 'settings',
-        studio: 'none',
+        arrivalKey: 'chat:odi',
+        page: 'chat',
+        scene: 'odi',
+        studio: 'odi',
         workType: 'none',
       };
     case 'settings':
+      if (page.settings === 'channels') {
+        return {
+          arrivalKey: 'settings:channels',
+          page: 'settings',
+          scene: 'channels',
+          studio: 'none',
+          workType: 'none',
+        };
+      }
       if (page.settings === 'account' || page.settings === 'subscription') {
         return {
           arrivalKey: 'account',

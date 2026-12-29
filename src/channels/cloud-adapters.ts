@@ -12,6 +12,7 @@ import { resolveCloudPilotWriteAccess } from '../auth/cloud-pilot-session.ts';
 import type { AuthStore } from '../auth/store.ts';
 import { CloudError } from '../contracts/errors.ts';
 import type { AssetLibraryService } from '../services/asset-library-service.ts';
+import { getChannelTurnTrackingOwner } from './channel-turn-tracking.ts';
 import type { PersonalAgentProgressEvent, PersonalAgentSessionsPort } from './personal-agent-port.ts';
 import type {
   ChannelArtifactSummary,
@@ -294,6 +295,16 @@ export function createCloudChannelAdapters(deps: {
     userId: owner.ownerId,
   });
 
+  const resolveChannelTrackingActor = async (owner: ChannelOwner): Promise<CloudTrackingBridgeActor | undefined> => {
+    const base = await deps.resolveTrackingActor(owner).catch(() => /* fail-open: tracking actor is best-effort */ undefined);
+    if (!base) return undefined;
+    return {
+      ...base,
+      studio: 'odi',
+      ...(getChannelTurnTrackingOwner() ? { suppressTurnFinished: true } : {}),
+    };
+  };
+
   const channelRunner: ChannelSuperAgentRunner = {
     async runTurn(owner, input) {
       if (!deps.cloudBridgeEnabled) {
@@ -301,7 +312,7 @@ export function createCloudChannelAdapters(deps: {
       }
       const bridge = await deps.loadBridge();
       const session = deps.resolveChannelSession(owner, input.channelId);
-      const trackingActor = await deps.resolveTrackingActor(owner).catch(() => /* fail-open: tracking actor is best-effort */ undefined);
+      const trackingActor = await resolveChannelTrackingActor(owner);
       return bridge.runChannelSuperAgentTurn(toDataOwner(owner), session, input, trackingActor);
     },
     async stopTurn(owner, chatId) {
@@ -629,7 +640,7 @@ export function createCloudChannelAdapters(deps: {
       const bridge = await deps.loadBridge();
       const channelId = input.channelId ?? 'personal-agent';
       const session = deps.resolveChannelSession(owner, channelId);
-      const trackingActor = await deps.resolveTrackingActor(owner).catch(() => /* fail-open: tracking actor is best-effort */ undefined);
+      const trackingActor = await resolveChannelTrackingActor(owner);
       if (bridge.startChannelSuperAgentTurnAsync) {
         return bridge.startChannelSuperAgentTurnAsync(
           toDataOwner(owner),

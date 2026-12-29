@@ -63,7 +63,25 @@ export function SettingsCenter({ openFreeImages, section: requestedSection, onSe
   })).map(r => r.item);
   // One view per section shown; the section is remounted for each route.
   useEffect(() => { tracking.reportSettingsPageView(section === 'channels' ? 'general' : section, hasProject); }, [section]);
-  const onSection = (next: SettingsSection) => { if (next !== section) tracking.reportSettingsClick('settings_nav', 'section_select', { settings_section: next === 'channels' ? 'general' : next }); onSectionRaw(next); };
+  const onSection = (next: SettingsSection) => {
+    if (next !== section) {
+      if (next === 'channels') {
+        trackV2ElementClicked(
+          {
+            page: 'settings',
+            area: 'sidebar',
+            element: 'nav_channels',
+            nav_target: 'settings',
+            option_value: 'channels',
+          },
+          { studio: 'none', workType: 'none' },
+        );
+      } else {
+        tracking.reportSettingsClick('settings_nav', 'section_select', { settings_section: next });
+      }
+    }
+    onSectionRaw(next);
+  };
   return <div className="om-settings-center" onKeyDown={event => event.stopPropagation()}>
     <div className="om-settings-navigation-slot"><div className="om-settings-navigation-clip"><aside className="om-settings-navigation">
       <div className="om-settings-heading">

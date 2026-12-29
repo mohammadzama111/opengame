@@ -13,7 +13,7 @@ import { ChannelPlatformIcon } from '../ChannelPlatformIcon';
 import { Toggle } from '../settingsPrimitives';
 import { ChannelErrorAlert } from './ChannelErrorAlert';
 import { ChannelSetupGuide } from './ChannelSetupGuide';
-import { FeishuQuickConnectCard } from './FeishuQuickConnectCard';
+import { FeishuQuickConnectCard, type ChannelTrackingContext } from './FeishuQuickConnectCard';
 import {
   buildDiscordBotInviteUrl,
   buildSlackPrefilledAppUrl,
@@ -48,6 +48,7 @@ export type ChannelEditorFormProps = {
   onTestDraft: () => Promise<void>;
   onCopyText: (text: string, feedback: string) => Promise<void>;
   onFeishuQuickConnected: (channel: ChannelSummary, autoBoundOwner: boolean) => void;
+  trackingContext?: ChannelTrackingContext;
 };
 
 export function ChannelEditorForm({
@@ -73,6 +74,7 @@ export function ChannelEditorForm({
   onTestDraft,
   onCopyText,
   onFeishuQuickConnected,
+  trackingContext,
 }: ChannelEditorFormProps) {
   const { t } = useI18n();
   const isFeishuCreate = form.platform === 'feishu' && !form.editingId;
@@ -147,6 +149,7 @@ export function ChannelEditorForm({
           onSignIn={onSignIn}
           onAuthRequired={onAuthRequired}
           onConnected={onFeishuQuickConnected}
+          trackingContext={trackingContext}
         />
       )}
 

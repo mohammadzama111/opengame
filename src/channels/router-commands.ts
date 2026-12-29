@@ -1,5 +1,9 @@
 import type { ChannelSessionRecord, ChannelSimulateResult } from '../../shared/channels.ts';
 import {
+  recordChannelInbound,
+  recordChannelPairing,
+} from '../observability/metrics.ts';
+import {
   buildOpenDesignMinimalPortals,
   buildOpenDesignStudioPortals,
   OPENDESIGN_BRAND,
@@ -7,6 +11,7 @@ import {
 import { generatePairingCode } from './crypto.ts';
 import { channelMessages, formatChannelTemplate } from './i18n.ts';
 import { isChinesePrompt } from './interaction.ts';
+import { logChannelStructured } from './observability.ts';
 import { handlePairingRequiredPolicy } from './pairing-approval.ts';
 import {
   type ChannelActorAction,
@@ -79,6 +84,19 @@ export async function handleJoinOrClaimCommand(params: {
     if (pairing && pairing.status === 'pending' && (isExpired || isSupersededOwnerCode)) {
       await store.updatePairingStatus(channel.id, pairing.id, 'expired');
     }
+    if (!dryRun) {
+      recordChannelPairing({ platform: channel.platform, outcome: isExpired ? 'expired' : 'failed' });
+      recordChannelInbound({ platform: channel.platform, outcome: 'rejected', reason: 'pairing_required' });
+      logChannelStructured('warn', {
+        component: 'channels-router',
+        event: isExpired ? 'channel_pairing_expired' : 'channel_pairing_failed',
+        platform: channel.platform,
+        channel_id: channel.id,
+        workspace_id: channel.workspaceId,
+        error_code: isExpired ? 'PAIRING_EXPIRED' : 'PAIRING_INVALID',
+        reason: isExpired ? 'pairing_expired' : 'pairing_invalid',
+      });
+    }
     const replies = await emitChannelReplies(deps, fetchImpl, channel, event, [{
       chatId: event.chatId,
       threadId: event.threadId,
@@ -102,6 +120,17 @@ export async function handleJoinOrClaimCommand(params: {
     ? await store.claimPairing(channel.id, pairing.id, { platform: channel.platform, chatId: event.chatId })
     : await store.updatePairingStatus(channel.id, pairing.id, 'used');
   if (!claimed) {
+    recordChannelPairing({ platform: channel.platform, outcome: 'failed' });
+    recordChannelInbound({ platform: channel.platform, outcome: 'rejected', reason: 'pairing_required' });
+    logChannelStructured('warn', {
+      component: 'channels-router',
+      event: 'channel_pairing_already_claimed',
+      platform: channel.platform,
+      channel_id: channel.id,
+      workspace_id: channel.workspaceId,
+      error_code: 'PAIRING_EXPIRED',
+      reason: 'pairing_already_claimed',
+    });
     const replies = await emitChannelReplies(deps, fetchImpl, channel, event, [{
       chatId: event.chatId,
       threadId: event.threadId,
@@ -130,6 +159,8 @@ export async function handleJoinOrClaimCommand(params: {
       ...(nextCollaborators !== undefined ? { collaboratorSenders: nextCollaborators } : {}),
     },
   });
+  recordChannelPairing({ platform: channel.platform, outcome: 'confirmed' });
+  recordChannelInbound({ platform: channel.platform, outcome: 'accepted', reason: 'none' });
 
   const replies = await emitChannelReplies(deps, fetchImpl, channel, event, [{
     chatId: event.chatId,
@@ -162,6 +193,16 @@ export async function enforceChannelAccessPolicy(params: {
   if (allowed) return null;
 
   if (channel.config.accessPolicy === 'allowlist') {
+    recordChannelInbound({ platform: channel.platform, outcome: 'unauthorized', reason: 'access_denied' });
+    logChannelStructured('warn', {
+      component: 'channels-router',
+      event: 'channel_inbound_access_denied',
+      platform: channel.platform,
+      channel_id: channel.id,
+      workspace_id: channel.workspaceId,
+      error_code: 'WORKSPACE_WRITE_FORBIDDEN',
+      reason: 'access_denied',
+    });
     await store.recordMessage({
       channelId: channel.id,
       externalEventId: event.eventId,
@@ -441,6 +482,7 @@ export async function handleChannelSlashCommand(params: {
       role: 'collaborator',
       expiresAt: new Date(Date.now() + PAIRING_TTL_MS).toISOString(),
     });
+    recordChannelPairing({ platform: channel.platform, outcome: 'requested' });
     const wsInfo: { consoleUrl?: string; workspaceName?: string; workspaceSlug?: string; role?: string } = collaboration
       ? await collaboration.getWorkspaceInviteInfo(owner).catch(() => {
           /* fail-open: workspace metadata enrichment is optional */

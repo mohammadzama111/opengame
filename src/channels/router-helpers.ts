@@ -1,6 +1,7 @@
 import { assetMediaUrl } from '../../shared/asset-library.ts';
 import type { ChannelSessionRecord, ChannelSimulateResult } from '../../shared/channels.ts';
 import { DEFAULT_PERSONAL_AGENT_NAME } from '../../shared/personal-agent.ts';
+import type { CloudTrackingHandle, V2ServerActorContext } from '../cloud-tracking.ts';
 import type { SafeDownloadOptions } from './attachment-downloader.ts';
 import {
   buildOpenDesignCtaLinks,
@@ -68,6 +69,8 @@ export type ChannelRouterDeps = {
   previewOrigin?: string;
   logger?: ChannelLogger;
   fetchImpl?: typeof fetch;
+  cloudTracking?: Pick<CloudTrackingHandle, 'trackTurnFinished'>;
+  resolveTrackingActor?: (owner: ChannelOwner) => Promise<V2ServerActorContext | null | undefined>;
 };
 
 export type ParsedCommand = {

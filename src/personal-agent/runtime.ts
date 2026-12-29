@@ -27,6 +27,18 @@ import {
   type PersonalAgentTurnInput,
   type PersonalAgentTurnResponse,
 } from '../../shared/personal-agent.ts';
+import {
+  normalizeToolName,
+  sanitizeV2EntityId,
+} from '../../tracking/v2/contract.ts';
+import type { V2AttachmentKind } from '../../tracking/v2/enums.ts';
+import { runWithChannelTurnTracking } from '../channels/channel-turn-tracking.ts';
+import {
+  classifyOdiOrChannelTurnFailure,
+  logChannelStructured,
+} from '../channels/observability.ts';
+import type { CloudTrackingHandle, V2ServerActorContext } from '../cloud-tracking.ts';
+import { recordOdiTurnDuration } from '../observability/metrics.ts';
 import { estimateTokens } from './archive-search.ts';
 import { isFatalBrainError, runOdiBrainTurn, type OdiBrainTurnOptions } from './brain.ts';
 import { generateProactiveBriefs } from './briefs.ts';
@@ -107,7 +119,25 @@ export type PersonalAgentRuntimeDeps = {
   archivePurgeIntervalMs?: number;
   /** Starts the `.unref()` distributed archive TTL maintenance timer automatically in cloud mode (defaults to `cloudMode`). */
   autoStartArchiveMaintenance?: boolean;
+  /** Optional Tracking v2 handle for emitting `turn_finished` (`studio='odi'`, `surface='cloud_web'`). */
+  cloudTracking?: Pick<CloudTrackingHandle, 'trackTurnFinished'>;
+  /** Optional actor resolver enriching `accountId`, `workspaceId`, `workspaceType`, and `email` for Tracking v2. */
+  resolveTrackingActor?: (owner: PersonalAgentOwner) => Promise<V2ServerActorContext | null | undefined>;
 };
+
+function sanitizeOdiModelId(raw: string | undefined): string {
+  const cleaned = (raw ?? '').trim().slice(0, 128);
+  if (!cleaned || /https?:\/\/|@/i.test(cleaned)) return 'odi-default';
+  return cleaned;
+}
+
+function buildOdiAttachmentKinds(
+  attachments: readonly ChannelUploadedAttachment[] | undefined,
+): V2AttachmentKind[] | undefined {
+  if (!attachments || attachments.length === 0) return undefined;
+  const kinds = [...new Set(attachments.map((att): V2AttachmentKind => (att.assetId ? 'asset' : 'file')))];
+  return kinds.slice(0, 6);
+}
 
 function ownerKey(owner: PersonalAgentOwner): string {
   return `${owner.workspaceId}::${owner.ownerId}`;
@@ -312,6 +342,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
       onAsyncResult?: (result: PersonalAgentChannelTurnResult) => Promise<void> | void;
       signal?: AbortSignal;
       requestId?: string;
+      isSynthetic?: boolean;
     },
   ): Promise<PersonalAgentTurnResponse & { workerResult?: ChannelSuperAgentTurnResult; command?: string; dispatchedBackground?: boolean }> {
     const rawText = input.text.trim();
@@ -321,7 +352,39 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
     if (!text) {
       throw new Error('Message text is required.');
     }
-    return withOwnerTurnLock(owner, async () => {
+    const turnStartedMs = Date.now();
+    const resolvedRequestId = channelOpts?.requestId?.trim() || `pa-turn-${randomUUID().slice(0, 12)}`;
+    const turnId = sanitizeV2EntityId(resolvedRequestId) ?? randomUUID();
+    const odiChatId = sanitizeV2EntityId(`odi:${owner.workspaceId}:${owner.ownerId}`) ?? 'odi-chat';
+    const attachments = channelOpts?.attachments ?? [];
+    const attachmentKinds = buildOdiAttachmentKinds(attachments);
+    const modelId = sanitizeOdiModelId(input.model);
+    let brainDispatchedWorker = false;
+
+    const resolveActor = async (): Promise<V2ServerActorContext> => {
+      const resolved = deps.resolveTrackingActor
+        ? await deps.resolveTrackingActor(owner).catch(() => {
+            // fail-open: tracking actor enrichment falls back to owner fields on lookup error.
+            return null;
+          })
+        : null;
+      return {
+        accountId: resolved?.accountId ?? owner.appUserId ?? owner.ownerId,
+        workspaceId: resolved?.workspaceId ?? owner.externalWorkspaceId ?? null,
+        workspaceType: resolved?.workspaceType ?? owner.workspaceType ?? 'personal',
+        email: resolved?.email ?? owner.email ?? null,
+        studio: 'odi',
+        workType: 'none',
+        surface: 'cloud_web',
+        traceId: turnId,
+        ...(resolved?.isInternal ? { isInternal: true } : {}),
+        ...(channelOpts?.isSynthetic || resolved?.isSynthetic ? { isSynthetic: true } : {}),
+      };
+    };
+
+    try {
+      const result = await runWithChannelTurnTracking('odi_runtime', () =>
+        withOwnerTurnLock(owner, async () => {
       if (input.activeWorkerChatId !== undefined) {
         await deps.store.updateProfile(owner, { activeWorkerChatId: input.activeWorkerChatId });
       }
@@ -400,11 +463,11 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
         onProgress: channelOpts?.onProgress,
         onAsyncResult: channelOpts?.onAsyncResult,
         signal: channelOpts?.signal,
-        requestId: channelOpts?.requestId ?? `pa-turn-${randomUUID().slice(0, 12)}`,
+        requestId: resolvedRequestId,
+        ...(channelOpts?.isSynthetic ? { isSynthetic: true } : {}),
       };
       const isExplicitSlash = Boolean(channelOpts?.command) || Boolean(parseSlash(text));
       let outcome: Awaited<ReturnType<typeof executeIntent>> | null = null;
-      let brainDispatchedWorker = false;
 
       if (!isExplicitSlash && deps.brain) {
         try {
@@ -488,6 +551,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
             links: [],
             actions: [],
             activeWorkerChatId: liveProfile.activeWorkerChatId,
+            dispatchedBackground: true,
           };
         } else {
           const liveProfile = await deps.store.getProfile(owner);
@@ -589,7 +653,153 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
         command: outcome.command,
         ...(outcome.dispatchedBackground ? { dispatchedBackground: true } : {}),
       };
-    });
+      }));
+
+      const durationMs = Math.max(0, Date.now() - turnStartedMs);
+      const workerState = result.workerResult?.state;
+      recordOdiTurnDuration({
+        surface: source.kind === 'channel' ? 'channel' : 'web',
+        outcome: workerState === 'failed' ? 'failed' : workerState === 'cancelled' ? 'cancelled' : 'succeeded',
+        dispatchedAsync: Boolean(result.dispatchedBackground),
+        durationSeconds: durationMs / 1000,
+        isSynthetic: Boolean(channelOpts?.isSynthetic),
+      });
+
+      // When a cloud channel turn dispatches an async turn job (`pa_start_async`),
+      // `cloud-turn-job-bridge.ts` emits the terminal `turn_finished` once the job settles
+      // so the same user message is never double-counted.
+      const deferToDurableChannelJob = Boolean(cloudMode && source.kind === 'channel' && result.dispatchedBackground);
+      if (deps.cloudTracking && !deferToDurableChannelJob) {
+        const actor = await resolveActor();
+        const toolCalls = result.assistantMessage.toolCalls ?? [];
+        const toolFailureCount = toolCalls.filter((tc) => tc.ok === false).length;
+        const toolSequence = toolCalls.length > 0
+          ? toolCalls.slice(0, 20).map((tc) => normalizeToolName(tc.name))
+          : undefined;
+        const turnIndex = Math.max(1, Math.ceil(((result.state.contextStatus?.totalMessages ?? 1) || 1) / 2));
+        if (workerState === 'failed') {
+          const failure = classifyOdiOrChannelTurnFailure(result.workerResult?.error ?? 'Odi worker turn failed', {
+            platform: source.platform,
+          });
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: turnId,
+            chat_id: odiChatId,
+            turn_index: turnIndex,
+            outcome: 'failure',
+            failure_stage: failure.stage,
+            failure_code: failure.code,
+            failure_category: failure.category,
+            is_work_modified: false,
+            is_usable_after_turn: false,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: toolCalls.length,
+            tool_failure_count: toolFailureCount,
+            ...(toolSequence ? { tool_sequence: toolSequence } : {}),
+            attachment_count: attachments.length,
+            ...(attachmentKinds ? { attachment_kinds: attachmentKinds } : {}),
+            model_id: modelId,
+          });
+        } else if (workerState === 'cancelled') {
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: turnId,
+            chat_id: odiChatId,
+            turn_index: turnIndex,
+            outcome: 'cancelled',
+            is_work_modified: false,
+            is_usable_after_turn: false,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: toolCalls.length,
+            tool_failure_count: toolFailureCount,
+            ...(toolSequence ? { tool_sequence: toolSequence } : {}),
+            attachment_count: attachments.length,
+            ...(attachmentKinds ? { attachment_kinds: attachmentKinds } : {}),
+            model_id: modelId,
+          });
+        } else {
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: turnId,
+            chat_id: odiChatId,
+            turn_index: turnIndex,
+            outcome: 'success',
+            is_work_modified: Boolean(result.assistantMessage.artifacts && result.assistantMessage.artifacts.length > 0),
+            is_usable_after_turn: Boolean(result.assistantMessage.artifacts && result.assistantMessage.artifacts.length > 0),
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: toolCalls.length,
+            tool_failure_count: toolFailureCount,
+            ...(toolSequence ? { tool_sequence: toolSequence } : {}),
+            attachment_count: attachments.length,
+            ...(attachmentKinds ? { attachment_kinds: attachmentKinds } : {}),
+            model_id: modelId,
+          });
+        }
+      }
+      return result;
+    } catch (error) {
+      const durationMs = Math.max(0, Date.now() - turnStartedMs);
+      const isCancelled = Boolean(channelOpts?.signal?.aborted);
+      recordOdiTurnDuration({
+        surface: source.kind === 'channel' ? 'channel' : 'web',
+        outcome: isCancelled ? 'cancelled' : 'failed',
+        dispatchedAsync: brainDispatchedWorker,
+        durationSeconds: durationMs / 1000,
+        isSynthetic: Boolean(channelOpts?.isSynthetic),
+      });
+      const failure = classifyOdiOrChannelTurnFailure(error, { platform: source.platform });
+      logChannelStructured('warn', {
+        component: 'odi-runtime',
+        event: isCancelled ? 'odi_turn_cancelled' : 'odi_turn_failed',
+        ...(source.platform ? { platform: source.platform } : {}),
+        ...(source.channelId ? { channel_id: source.channelId } : {}),
+        workspace_id: owner.workspaceId,
+        error_code: failure.errorCode,
+        failure_code: isCancelled ? 'user_cancelled' : failure.code,
+        duration_ms: durationMs,
+      });
+      const deferToDurableChannelJob = Boolean(cloudMode && source.kind === 'channel' && brainDispatchedWorker);
+      if (deps.cloudTracking && !deferToDurableChannelJob) {
+        const actor = await resolveActor();
+        if (isCancelled) {
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: turnId,
+            chat_id: odiChatId,
+            turn_index: 1,
+            outcome: 'cancelled',
+            is_work_modified: false,
+            is_usable_after_turn: false,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: attachments.length,
+            ...(attachmentKinds ? { attachment_kinds: attachmentKinds } : {}),
+            model_id: modelId,
+          });
+        } else {
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: turnId,
+            chat_id: odiChatId,
+            turn_index: 1,
+            outcome: 'failure',
+            failure_stage: failure.stage,
+            failure_code: failure.code,
+            failure_category: failure.category,
+            is_work_modified: false,
+            is_usable_after_turn: false,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: attachments.length,
+            ...(attachmentKinds ? { attachment_kinds: attachmentKinds } : {}),
+            model_id: modelId,
+          });
+        }
+      }
+      throw error;
+    }
   }
 
   async function ingestWorkerEvent(

@@ -1,7 +1,12 @@
 import type { ChannelPairingRecord, ChannelSimulateResult } from '../../shared/channels.ts';
+import {
+  recordChannelInbound,
+  recordChannelPairing,
+} from '../observability/metrics.ts';
 import { generatePairingCode } from './crypto.ts';
 import { channelMessages, formatChannelTemplate } from './i18n.ts';
 import { isChinesePrompt } from './interaction.ts';
+import { logChannelStructured } from './observability.ts';
 import { type ChannelRouterDeps, emitChannelReplies, ownerOf } from './router-helpers.ts';
 import {
   hasBoundChannelOwner,
@@ -272,6 +277,21 @@ export async function handlePairingRequiredPolicy(params: {
       externalSenderName: event.senderName ?? null,
       role: hasExistingOwner ? 'collaborator' : 'owner',
       expiresAt: new Date(Date.now() + PAIRING_TTL_MS).toISOString(),
+    });
+    if (!dryRun) {
+      recordChannelPairing({ platform: channel.platform, outcome: 'requested' });
+    }
+  }
+  if (!dryRun) {
+    recordChannelInbound({ platform: channel.platform, outcome: 'rejected', reason: 'pairing_required' });
+    logChannelStructured('info', {
+      component: 'channels-router',
+      event: 'channel_inbound_pairing_required',
+      platform: channel.platform,
+      channel_id: channel.id,
+      workspace_id: channel.workspaceId,
+      error_code: 'PAIRING_REQUIRED',
+      reason: 'pairing_required',
     });
   }
 
@@ -544,6 +564,7 @@ export async function handlePairingApprovalInteraction(params: {
       const replies = await publishTerminalCard(latest ? outcomeForStatus(latest.status) : 'expired');
       return { handled: true, command: action.kind, replies };
     }
+    recordChannelPairing({ platform: latestChannel.platform, outcome: 'expired' });
     const replies = await publishTerminalCard('expired');
     return { handled: true, command: action.kind, replies };
   }
@@ -562,6 +583,7 @@ export async function handlePairingApprovalInteraction(params: {
     const replies = await publishTerminalCard(latest ? outcomeForStatus(latest.status) : (approved ? 'approved' : 'rejected'));
     return { handled: true, command: action.kind, replies };
   }
+  recordChannelPairing({ platform: latestChannel.platform, outcome: approved ? 'confirmed' : 'rejected' });
   if (approved && pairing.externalSenderId) {
     const refreshed = (await deps.store.getByIdPublic(latestChannel.id).catch(() => {
       // fail-open: fall back to latestChannel snapshot if reload fails before merge.

@@ -10,7 +10,7 @@ export type OdiRouteSurfaceProps = {
 
 export function OdiRouteSurface({ openSettings, navigatePage }: OdiRouteSurfaceProps) {
   return (
-    <SettingsSurfaceBoundary key="odi" surface="odi">
+    <SettingsSurfaceBoundary key="odi" surface="odi" domain="agent">
       <main className="om-channels-standalone-main" aria-label={DEFAULT_PERSONAL_AGENT_NAME}>
         <LazyChannelSettings
           view="personal-agent"
