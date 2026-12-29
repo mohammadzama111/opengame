@@ -162,7 +162,6 @@ export function buildGameShareShellHtml(params: GameShareShellRenderParams): str
       --motion-muted: #c0c4bd;
       --motion-action: #f7f7f7;
       --motion-on-action: #121212;
-      --motion-glass: rgba(39, 40, 42, 0.94);
       --motion-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
       --pill-bg: rgba(255, 255, 255, 0.06);
       --pill-hover: rgba(255, 255, 255, 0.11);
@@ -181,7 +180,6 @@ export function buildGameShareShellHtml(params: GameShareShellRenderParams): str
       --motion-muted: #5c5c5c;
       --motion-action: #121212;
       --motion-on-action: #ffffff;
-      --motion-glass: rgba(255, 255, 255, 0.96);
       --motion-shadow-sm: 0 2px 10px rgba(15, 20, 15, 0.08);
       --pill-bg: rgba(18, 18, 18, 0.05);
       --pill-hover: rgba(18, 18, 18, 0.09);
@@ -315,14 +313,13 @@ export function buildGameShareShellHtml(params: GameShareShellRenderParams): str
       gap: 6px;
       padding: 5px 11px;
       border-radius: 999px;
-      background: var(--motion-glass);
+      background: var(--motion-panel);
       border: 1px solid var(--motion-border);
       color: var(--motion-strong);
       font-family: var(--motion-font-sans);
       font-size: 11px;
       font-weight: 600;
       cursor: pointer;
-      backdrop-filter: blur(14px);
       box-shadow: var(--motion-shadow-sm);
     }
     .od-shell.is-fullscreen .fs-exit { display: inline-flex; }
@@ -481,7 +478,8 @@ export function buildGameShareShellHtml(params: GameShareShellRenderParams): str
     };
     var getVisitId=function(){
       var now=Date.now();
-      var day=new Date(now).toISOString().slice(0,10);
+      var dt=new Date(now);
+      var day=dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
       try{
         var id=sessionStorage.getItem('od_v2_visit_id')||'';
         var ts=Number(sessionStorage.getItem('od_v2_visit_ts')||'0');
@@ -511,13 +509,14 @@ export function buildGameShareShellHtml(params: GameShareShellRenderParams): str
       var v=qs.get(k);if(v)utm[k]=v.slice(0,128);
     });
     var dnt=Boolean(navigator&&(navigator.doNotTrack==='1'||navigator.globalPrivacyControl===true));
-    var devId=dnt?uuid():getDeviceId();
-    var visId=dnt?uuid():getVisitId();
+    var canTrack=!dnt&&Boolean(C.trackingEnabled);
+    var devId=canTrack?getDeviceId():uuid();
+    var visId=canTrack?getVisitId():uuid();
     var entryId=uuid();
     var loadId=uuid();
     var t0=Date.now();
     var settled=false;
-    if(!dnt&&C.active){
+    if(canTrack&&C.active){
       var nowIso=new Date().toISOString();
       var touchPayload=Object.assign({ref_share_id:C.slug,at:nowIso},C.workId?{ref_work_id:C.workId}:{},utm);
       if(!readCookie(C.cookieNames.firstTouch)){
@@ -572,7 +571,9 @@ export function buildGameShareShellHtml(params: GameShareShellRenderParams): str
       }catch(_){}
     };
     var baseShareProps=Object.assign({page:'share',share_id:C.slug,is_owner_view:C.isOwnerView},C.workId?{work_id:C.workId}:{});
-    send('page_viewed',Object.assign({},baseShareProps,{referrer_kind:refKind(),load_ms:typeof performance!=='undefined'?Math.max(0,Math.round(performance.now())):0},utm));
+    if(C.workId){
+      send('page_viewed',Object.assign({},baseShareProps,{referrer_kind:refKind(),load_ms:typeof performance!=='undefined'?Math.max(0,Math.round(performance.now())):0},utm));
+    }
     if(C.active){
       send('element_viewed',Object.assign({page:'share',area:'share_page',element:'make_one_like_this',share_id:C.slug,hook_id:'share_remix',entry_id:entryId},C.workId?{work_id:C.workId}:{}));
     }
@@ -589,7 +590,7 @@ export function buildGameShareShellHtml(params: GameShareShellRenderParams): str
     var frame=document.getElementById('od-game-frame');
     if(frame){
       frame.addEventListener('load',function(){finishLoad('success');},{once:true});
-      frame.addEventListener('error',function(){finishLoad('failure','load_failed','infra');},{once:true});
+      frame.addEventListener('error',function(){finishLoad('failure','network_error','infra');},{once:true});
       window.addEventListener('pagehide',function(){finishLoad('cancelled');},{once:true});
     }
     var toastTimer=null;

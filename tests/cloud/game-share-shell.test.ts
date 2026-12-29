@@ -167,6 +167,11 @@ describe('OPEND-9857: Cloud Game Public Share Minimal Shell & Read-Only Meta', (
     const csp = guestRes.headers.get('content-security-policy') ?? '';
     assert.match(csp, /frame-src https:\/\/preview\.open-design\.app/);
     assert.match(csp, /script-src 'nonce-/);
+    assert.doesNotMatch(guestHtml, /backdrop-filter/);
+    assert.doesNotMatch(guestHtml, /load_failed/);
+    assert.match(guestHtml, /'network_error'/);
+    assert.match(guestHtml, /var canTrack=!dnt&&Boolean\(C\.trackingEnabled\);/);
+    assert.match(guestHtml, /if\(C\.workId\)\{/);
 
     // 2. Owner visitor (English)
     currentAuth = makeAuth(OWNER_USER_ID);
