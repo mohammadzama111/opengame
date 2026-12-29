@@ -72,6 +72,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
   const channelsModalRef = useRef<HTMLDivElement | null>(null);
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const [editorScrollSeq, setEditorScrollSeq] = useState(0);
+  const [guideChannelId, setGuideChannelId] = useState<string | null>(null);
   const [channels, setChannels] = useState<ChannelSummary[]>([]);
   const [loading, setLoading] = useState(!initialGuest);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -153,6 +154,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
   const resetWorkspaceScopedState = useCallback(() => {
     pairingsSeqRef.current += 1;
     setChannels([]);
+    setGuideChannelId(null);
     setLoadError(null);
     setFormError(null);
     setFormErrorMeta(null);
@@ -804,6 +806,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
   };
   const handleFeishuQuickConnected = useCallback(
     (created: ChannelSummary, autoBoundOwner: boolean) => {
+      setGuideChannelId(autoBoundOwner ? created.id : null);
       setChannels((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
       setFormOpen(false);
       setFormError(null);
@@ -883,6 +886,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
     <ChannelSavedCard
       key={channel.id}
       channel={channel}
+      onDismissGuide={guideChannelId === channel.id ? () => setGuideChannelId(null) : undefined}
       workspaceName={channel.workspaceName || activeWorkspaceName}
       busy={busyChannelId === channel.id}
       savedTestError={savedTestErrors[channel.id] ?? null}

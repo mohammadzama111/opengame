@@ -788,7 +788,13 @@ describe('ChannelSettings pure-cloud channel management', () => {
     expect(rows[1]!.textContent).toContain('复制');
     expect(rows[1]!.textContent).not.toContain('批准');
   });
-  it('completes Feishu 1-click quick connect with inline QR, desktop open link, and automatic polling', async () => {
+  it.each([
+    { autoBoundOwner: true, name: 'Odi Feishu Bot', domain: 'feishu' },
+    { autoBoundOwner: true, name: null, domain: 'lark' },
+    { autoBoundOwner: false, name: 'Odi Feishu Bot', domain: 'feishu' },
+  ] as const)('completes Feishu QR registration and guides the correct owner ($domain, bound=$autoBoundOwner)', async ({ autoBoundOwner, name, domain }) => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     vi.useFakeTimers();
     try {
       const savedChannels: ChannelSummary[] = [];
@@ -819,8 +825,10 @@ describe('ChannelSettings pure-cloud channel management', () => {
             const created = makeChannel({
               id: 'ch_feishu_quick_1',
               name: 'Odi Quick Bot',
+              botIdentity: name ? { botName: name, botId: 'bot_1' } : null,
+              ownerClaimCode: autoBoundOwner ? null : { code: 'BIND123', expiresAt: '2030-01-01T00:00:00.000Z' },
               config: {
-                domain: 'feishu',
+                domain,
                 accessPolicy: 'pairing',
                 allowedSenders: ['ou_quick_owner'],
                 groupRequireMention: true,
@@ -833,7 +841,7 @@ describe('ChannelSettings pure-cloud channel management', () => {
             return jsonResponse({
               status: 'completed',
               channel: created,
-              autoBoundOwner: true,
+              autoBoundOwner,
             });
           }
           return jsonResponse({});
@@ -877,6 +885,21 @@ describe('ChannelSettings pure-cloud channel management', () => {
       await flushMicrotasks();
       expect(pollCount).toBe(2);
       expect(container.querySelector('.om-channel-editor')).toBeNull();
+      expect(container.textContent).toContain('Odi Quick Bot');
+      const guide = container.querySelector('.om-channel-start-guide');
+      if (!autoBoundOwner) {
+        expect(guide).toBeNull();
+        expect(container.textContent).toContain('BIND123');
+        return;
+      }
+      expect(guide?.textContent).toContain(name ? 'Search for “Odi Feishu Bot” in Feishu' : 'Open your new bot in Lark');
+      expect(guide?.textContent).not.toContain('Odi Quick Bot');
+      expect(writeText).not.toHaveBeenCalled();
+      await act(async () => guide!.querySelector<HTMLButtonElement>('button')!.click());
+      expect(writeText).toHaveBeenCalledWith('Storyboard and create a 15-second product promo video');
+      expect(guide?.querySelector('p')?.textContent).toBe(writeText.mock.calls[0]?.at(0));
+      await act(async () => guide!.querySelector<HTMLButtonElement>('[aria-label="Dismiss card"]')!.click());
+      expect(container.querySelector('.om-channel-start-guide')).toBeNull();
       expect(container.textContent).toContain('Odi Quick Bot');
     } finally {
       vi.useRealTimers();
