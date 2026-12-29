@@ -261,6 +261,6 @@
   height: 28px;
   border-radius: 50%;
   color: white;
-  background: rgb(0 0 0 / 55%);
+  background: color-mix(in srgb, var(--motion-neutral-n11) 55%, transparent);
   pointer-events: none;
 }
