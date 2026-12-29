@@ -4,7 +4,6 @@ import type { SuperAgentTurnFeedbackSubmit } from './ExecutionTimeline';
 import type { SuperAgentMotionHandoffOptions } from '../../../shared/capability-hub';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { useReportKeepAliveState } from '../hooks/useReportKeepAliveState';
-import { ComposerSubmenu, SkillIcon } from './ComposerSubmenu';
 import { CreationTypeMenu, type CreationType } from './CreationTypeMenu';
 import { SuspenseMountSignal } from './SuspenseMountSignal';
 import { applyFullDraftSeed, applyPreservedDraftSeed, buildSocialTemplateHiddenDirective, findSocialTemplateAttachment, getSocialUploadChipLabel, pickerAuthSuccessHandler, removeSocialTemplatesFromRef, SocialTemplateUploadChip, stageGuestFilesForSignIn, usePendingGuestUploads } from './socialTemplateComposer';
@@ -567,7 +566,6 @@ export function ConversationStream({
     effectiveScopeKeyRef.current = effectiveScopeKey;
   }, [active, activeUploadChatId, effectiveScopeKey]);
   const [renaming, setRenaming] = useState(false);
-  const [skillsOpen, setSkillsOpen] = useState(false);
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
   const [mentionMenuSource, setMentionMenuSource] = useState<ComposerMentionMenuSource>('plus');
   const [mentionQuery, setMentionQuery] = useState('');
@@ -3057,7 +3055,6 @@ export function ConversationStream({
     />
   );
   const changeCreationType = (next: CreationType) => startTransition(() => {
-    setSkillsOpen(false);
     setMentionMenuOpen(false);
     if (next !== 'agent') {
       setVisitedMedia(current => current.includes(next) ? current : [...current, next]);
@@ -4478,7 +4475,7 @@ export function ConversationStream({
 
           <div className="om-sa-composer-bar">
             <div className="om-sa-composer-tools">
-              {!showUploadTile && (
+              {!showMotionMedia && (
                 <Button
                   variant="plain"
                   className="om-sa-composer-icon-btn"
@@ -4504,31 +4501,9 @@ export function ConversationStream({
                   {uploading ? <RiLoader4Line size={18} /> : <RiAddLine size={18} />}
                 </Button>
               )}
-
               {isHomeComposer && <CreationTypeMenu value={creationType} onChange={changeCreationType} />}
-              {isHomeComposer && (
-                <ComposerSubmenu
-                  kind="skills"
-                  label={t('Skills & Workflows')}
-                  trigger={(
-                    <Button type="button" variant="plain" className="om-creation-mode-trigger" disabled={uploading || loading || hasPendingApproval}>
-                      <SkillIcon />
-                      <span>Skill</span>
-                    </Button>
-                  )}
-                  open={skillsOpen}
-                  onOpenChange={next => {
-                    if (next) {
-                      setMentionMenuOpen(false);
-                      setMentionMenuSource('plus');
-                    }
-                    setSkillsOpen(next);
-                  }}
-                  selectedKeys={new Set(attachments.map(resourceKey))}
-                  onSelect={handleSelectMentionItem}
-                />
-              )}
-              {(isHomeComposer || !integratedComposer) && randomInspiration}
+
+              {!integratedComposer && randomInspiration}
 
               {active && activeMode && !isGameStudioRoute && !gameConversation
                 && activeMode.id !== 'game' && activeMode.id !== 'design' && activeMode.id !== 'motion' && (

@@ -961,7 +961,7 @@ it.each([
   });
 });
 
-it('offers file and library uploads on the empty home and adds a project via @', async () => {
+it('keeps the home upload tile separate from the workspace resources menu', async () => {
   await act(async () => {
     root.render(
       <I18nProvider initialLocale="en">
@@ -1009,11 +1009,36 @@ it('offers file and library uploads on the empty home and adds a project via @',
   const upload = container.querySelector<HTMLButtonElement>('.om-sa-motion-media-add[aria-label="Upload media"]')!;
   await act(async () => upload.click());
   await flush();
-  const actions = [...document.querySelectorAll('[role="menuitem"]')];
-  expect(actions.map(action => action.textContent)).toEqual(['Upload files', 'Add from asset library']);
+  const uploadActions = [...document.querySelectorAll('[role="menuitem"]')];
+  expect(uploadActions.map(action => action.textContent)).toEqual(['Upload files', 'Add from asset library']);
   await act(async () => upload.click());
   await flush();
-  await chooseComposerMention('Neon Arcade');
+
+  // The creation home uses the compact menu and its project submenu.
+  const plusBtn = [...document.querySelectorAll('button')].find(
+    b => b.getAttribute('aria-label') === 'Attach workspace resources',
+  ) as HTMLButtonElement;
+  expect(plusBtn).toBeTruthy();
+  await act(async () => plusBtn.click());
+  await flush();
+
+  const menu = document.querySelector<HTMLElement>('.om-sa-mention-menu[data-source="design-attachments"]')!;
+  expect(menu.querySelector('input')).toBeNull();
+  const actions = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+  expect(actions.map(action => action.textContent)).toEqual([
+    'Local upload', 'From asset library', 'Brand Kit', 'Reference other projects', 'Skills & Workflows', 'Templates',
+  ]);
+  await act(async () => actions[3].click());
+  const projects = document.querySelector<HTMLElement>('[data-composer-submenu][data-source="projects"]')!;
+  await vi.waitFor(async () => {
+    await flush();
+    expect(projects.querySelector('[role="option"]')?.textContent).toContain('Neon Arcade');
+  }, { timeout: 3000 });
+  await act(async () => projects.querySelector<HTMLButtonElement>('[role="option"]')!.click());
+  const confirm = [...projects.querySelectorAll('button')].find(button => button.textContent === 'Reference project')!;
+  await act(async () => confirm.click());
+  await flush();
+
   expect(document.querySelector('.om-sa-composer .om-sa-inline-mention')?.textContent).toContain('Neon Arcade');
 
   // An inline mention stays in the user's paragraph while examples change below it.
