@@ -7,6 +7,12 @@ import { I18nProvider } from '../../i18n/I18n';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../../utils/cloudRuntime';
 import { clearPrivateSwrCache, dispatchPrivateAccountChanged, setPrivateSwrIdentity } from '../swrCache';
 import {
+  configureTrackingV2,
+  flushTrackingV2,
+  resetTrackingV2ForTests,
+  syncV2ActivePageContext,
+} from '../trackingV2';
+import {
   publishPersonalAgentAuthRequired,
   publishPersonalAgentPresence,
   resetPersonalAgentPresenceForTests,
@@ -85,6 +91,7 @@ afterEach(() => {
   container.remove();
   clearPrivateSwrCache();
   resetPersonalAgentPresenceForTests();
+  resetTrackingV2ForTests();
   setCachedCloudDisklessMode(false);
   setCloudAuthHint('unknown');
   vi.restoreAllMocks();
@@ -188,5 +195,94 @@ describe('SidebarOdiNav signed-out indicator (OPEND-8930)', () => {
     const btn = container.querySelector<HTMLButtonElement>('.om-app-sidebar-odi');
     expect(btn?.getAttribute('data-odi-status')).toBe('ready');
     expect(container.querySelector('.om-app-sidebar-odi-dot')).not.toBeNull();
+  });
+
+  it('tracks nav_odi and nav_channels sidebar clicks in Tracking v2', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { events?: Array<Record<string, unknown>> };
+        sent.push(...(parsed.events ?? []));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }),
+    );
+    configureTrackingV2({
+      protocol: 'v2',
+      enabled: true,
+      env: 'test',
+      appVersion: '1.0.0',
+      appCommit: 'abcdef1',
+    });
+    syncV2ActivePageContext({ page: 'explore', scene: 'gallery', studio: 'none', workType: 'none' });
+
+    const onOpenOdi = vi.fn();
+    const openSettings = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <SidebarOdiNav
+            odiActive={false}
+            conversations={[]}
+            onOpenOdi={onOpenOdi}
+            openSettings={openSettings}
+            navigateAndClose={(fn) => fn()}
+            scheduleCloseFlyout={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.om-app-sidebar-odi')!.click();
+    });
+    expect(onOpenOdi).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <SidebarOdiNav
+            odiActive={false}
+            conversations={[]}
+            openSettings={openSettings}
+            navigateAndClose={(fn) => fn()}
+            scheduleCloseFlyout={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.om-app-sidebar-odi')!.click();
+    });
+    expect(openSettings).toHaveBeenCalledWith('channels');
+
+    await flushTrackingV2();
+    const clicks = sent.filter((e) => e.event_name === 'element_clicked');
+    expect(clicks).toHaveLength(2);
+    expect(clicks[0]).toMatchObject({
+      event_name: 'element_clicked',
+      studio: 'none',
+      work_type: 'none',
+      properties: {
+        page: 'explore',
+        scene: 'gallery',
+        area: 'sidebar',
+        element: 'nav_odi',
+        nav_target: 'chat',
+        option_value: 'odi',
+      },
+    });
+    expect(clicks[1]).toMatchObject({
+      event_name: 'element_clicked',
+      studio: 'none',
+      work_type: 'none',
+      properties: {
+        page: 'explore',
+        scene: 'gallery',
+        area: 'sidebar',
+        element: 'nav_channels',
+        nav_target: 'settings',
+        option_value: 'channels',
+      },
+    });
   });
 });

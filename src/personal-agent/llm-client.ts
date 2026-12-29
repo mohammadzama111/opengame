@@ -15,6 +15,7 @@ import { resolveNodeProductId, type ProductId } from '../../shared/product-ident
 import { RuntimeEnv, runtimeEnv, type EnvSource } from '../../shared/runtime-env.ts';
 import type { AmrWorkspaceRole } from '../contracts/auth.ts';
 import { CloudError } from '../contracts/errors.ts';
+import { recordOdiBrainLlmDuration } from '../observability/metrics.ts';
 import { buildAmrUpstreamHeaders } from '../services/amr-upstream-headers.ts';
 import type {
   PersonalAgentBrainHistoryTurn,
@@ -238,7 +239,9 @@ async function postJson(
   parentSignal?: AbortSignal,
   timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<any> {
+  const startedAt = performance.now();
   const { signal, cleanup } = buildCombinedSignal(parentSignal, timeoutMs);
+  let llmOutcome: 'ok' | 'error' | 'timeout' = 'error';
   try {
     const res = await fetcher(url, {
       method: 'POST',
@@ -341,8 +344,21 @@ async function postJson(
         },
       });
     }
+    llmOutcome = 'ok';
     return parsed;
+  } catch (err) {
+    if (
+      (signal.aborted && !parentSignal?.aborted)
+      || (err instanceof Error && err.name === 'TimeoutError')
+    ) {
+      llmOutcome = 'timeout';
+    }
+    throw err;
   } finally {
+    recordOdiBrainLlmDuration({
+      outcome: llmOutcome,
+      durationSeconds: Math.max(0, (performance.now() - startedAt) / 1000),
+    });
     cleanup();
   }
 }

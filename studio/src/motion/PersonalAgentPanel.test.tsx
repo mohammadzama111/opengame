@@ -20,6 +20,12 @@ import {
 } from './AccountSettings';
 import { PersonalAgentPanel } from './PersonalAgentPanel';
 import { clearPrivateSwrCache, dispatchPrivateAccountChanged, setPrivateSwrIdentity } from './swrCache';
+import { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } from './trackingV2';
+import {
+  initBrowserObservability,
+  resetBrowserObservabilityForTests,
+  type SentryBrowserSdkLike,
+} from '../../../packages/observability/browser';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -168,6 +174,7 @@ afterEach(() => {
   setCloudAuthHint(null);
   resetAccountSummaryCacheForTest();
   clearPrivateSwrCache();
+  resetTrackingV2ForTests();
   vi.restoreAllMocks();
 });
 
@@ -1260,6 +1267,170 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     expect(requestCount).toBe(1);
   });
 
+  it('tracks Tracking v2 odi_signin guest gate view and paired click', async () => {
+    const trackedEvents: Array<Record<string, unknown>> = [];
+    configureTrackingV2({
+      protocol: 'v2',
+      enabled: true,
+      env: 'test',
+      appVersion: '1.0.0',
+      appCommit: 'abcdef1',
+    });
+
+    const onSignIn = vi.fn();
+    setCachedCloudDisklessMode(true);
+    setCloudAuthHint('guest');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith(apiUrl('tracking')) && method === 'POST') {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as { events?: Array<Record<string, unknown>> };
+          trackedEvents.push(...(parsed.events ?? []));
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <PersonalAgentPanel channels={[]} onSignIn={onSignIn} />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const signInBtn = container.querySelector<HTMLButtonElement>('.om-pa-error-bar button')!;
+    await act(async () => { signInBtn.click(); });
+    expect(await flushTrackingV2()).toBe('accepted');
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+
+    const gateViewed = trackedEvents.filter(
+      (e) => e.event_name === 'element_viewed' && (e.properties as Record<string, unknown>)?.hook_id === 'odi_signin',
+    );
+    const gateClicked = trackedEvents.filter(
+      (e) => e.event_name === 'element_clicked' && (e.properties as Record<string, unknown>)?.hook_id === 'odi_signin',
+    );
+    expect(gateViewed).toHaveLength(1);
+    expect(gateClicked).toHaveLength(1);
+    expect(gateViewed[0]).toMatchObject({
+      studio: 'odi',
+      work_type: 'none',
+      properties: {
+        page: 'chat',
+        scene: 'odi',
+        area: 'odi_chat',
+        element: 'sign_in',
+        hook_id: 'odi_signin',
+      },
+    });
+    expect(gateClicked[0]).toMatchObject({
+      studio: 'odi',
+      work_type: 'none',
+      properties: {
+        page: 'chat',
+        scene: 'odi',
+        area: 'odi_chat',
+        element: 'sign_in',
+        hook_id: 'odi_signin',
+        entry_id: (gateViewed[0]!.properties as Record<string, unknown>).entry_id,
+      },
+    });
+  });
+
+  it('tracks Tracking v2 Odi channel, approval, and artifact download actions', async () => {
+    const trackedEvents: Array<Record<string, unknown>> = [];
+    configureTrackingV2({
+      protocol: 'v2',
+      enabled: true,
+      env: 'test',
+      appVersion: '1.0.0',
+      appCommit: 'abcdef1',
+    });
+
+    const snapshot = makeSnapshot();
+    snapshot.messages = [
+      {
+        id: 'msg_rich',
+        role: 'assistant',
+        text: 'Generated launch poster and awaiting approval.',
+        source: { kind: 'web' },
+        proactive: false,
+        createdAt: '2026-04-01T10:00:00.000Z',
+        artifacts: [
+          {
+            id: 'art_1',
+            kind: 'asset-image',
+            title: 'poster.png',
+            previewUrl: apiUrl('assets/asset_1/versions/ver_1/file'),
+            downloadUrl: `${apiUrl('assets/asset_1/versions/ver_1/file')}?download=1`,
+            url: apiUrl('assets/asset_1/versions/ver_1/file'),
+          },
+        ],
+        actions: [
+          { id: 'act_approve', kind: 'approve', label: 'Approve', chatId: 'chat_active_1', targetId: 'appr_1' },
+          { id: 'act_reject', kind: 'reject', label: 'Reject', chatId: 'chat_active_1', targetId: 'appr_2' },
+        ],
+      },
+    ];
+    const onOpenChannels = vi.fn();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith(apiUrl('tracking')) && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { events?: Array<Record<string, unknown>> };
+        trackedEvents.push(...(parsed.events ?? []));
+        return jsonResponse({ ok: true });
+      }
+      if (url.includes(apiUrl('personal-agent'))) {
+        return jsonResponse(snapshot);
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <PersonalAgentPanel channels={[]} onOpenChannels={onOpenChannels} />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const connectChannelsBtn = container.querySelector<HTMLButtonElement>('.om-pa-top-ch-btn')!;
+    await act(async () => { connectChannelsBtn.click(); });
+    expect(onOpenChannels).toHaveBeenCalledTimes(1);
+
+    const actionButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('.om-pa-action-row button'));
+    const approveBtn = actionButtons.find((b) => b.textContent?.includes('Approve'))!;
+    const rejectBtn = actionButtons.find((b) => b.textContent?.includes('Reject'))!;
+    await act(async () => { approveBtn.click(); });
+    await flushMicrotasks();
+    await act(async () => { rejectBtn.click(); });
+    await flushMicrotasks();
+
+    const downloadLink = container.querySelector<HTMLAnchorElement>('.om-pa-artifacts a[download]')!;
+    await act(async () => {
+      downloadLink.addEventListener('click', (e) => e.preventDefault(), { once: true });
+      downloadLink.click();
+    });
+
+    expect(await flushTrackingV2()).toBe('accepted');
+    const clicks = trackedEvents
+      .filter((e) => e.event_name === 'element_clicked')
+      .map((e) => ({ studio: e.studio, ...(e.properties as Record<string, unknown>) }));
+    expect(clicks).toEqual([
+      { studio: 'odi', page: 'chat', scene: 'odi', area: 'odi_chat', element: 'odi_open_channels', option_value: 'channels' },
+      { studio: 'odi', page: 'chat', scene: 'odi', area: 'odi_chat', element: 'odi_approval_confirm' },
+      { studio: 'odi', page: 'chat', scene: 'odi', area: 'odi_chat', element: 'odi_approval_reject' },
+      { studio: 'odi', page: 'chat', scene: 'odi', area: 'odi_chat', element: 'odi_artifact_download' },
+    ]);
+  });
+
   it('clears stale Odi state and reloads fresh workspace data immediately on workspace switch (OPEND-9153)', async () => {
     let activeWorkspaceId = 'ws_alpha';
     const snapAlpha = makeSnapshot();
@@ -1269,7 +1440,8 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
         id: 'm_alpha_1',
         role: 'assistant',
         text: 'Alpha workspace greeting from Odi.',
-        source: 'web',
+        source: { kind: 'web' },
+        proactive: false,
         createdAt: '2026-04-01T10:00:00.000Z',
       },
     ];
@@ -1280,7 +1452,8 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
         id: 'm_beta_1',
         role: 'assistant',
         text: 'Beta workspace clean slate.',
-        source: 'web',
+        source: { kind: 'web' },
+        proactive: false,
         createdAt: '2026-04-01T10:05:00.000Z',
       },
     ];
@@ -1320,6 +1493,104 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     expect(container.textContent).not.toContain('Alpha workspace greeting from Odi.');
     expect(container.querySelector('.om-pa-drawer-tab')).toBeNull();
     setPrivateSwrIdentity(null);
+  });
+
+  it('records Odi UX performance distributions for first render and turn response without polling noise', async () => {
+    resetBrowserObservabilityForTests();
+    const distribution = vi.fn();
+    const sdk: SentryBrowserSdkLike = {
+      init: vi.fn() as unknown as SentryBrowserSdkLike['init'],
+      browserTracingIntegration: vi.fn(() => ({ name: 'BrowserTracing' })) as unknown as SentryBrowserSdkLike['browserTracingIntegration'],
+      captureException: vi.fn(() => 'evt-1'),
+      captureReactException: vi.fn(() => 'react-evt-1'),
+      reactErrorHandler: vi.fn(() => vi.fn()),
+      setUser: vi.fn(),
+      setTag: vi.fn(),
+      setContext: vi.fn(),
+      addBreadcrumb: vi.fn(),
+      flush: vi.fn(async () => true),
+      metrics: {
+        count: vi.fn(),
+        gauge: vi.fn(),
+        distribution,
+      },
+    };
+    initBrowserObservability({
+      sdk,
+      config: { dsn: 'https://publickey@sentry.example.invalid/42', environment: 'test', tracesSampleRate: 0 },
+    });
+
+    try {
+      const snapshot = makeSnapshot();
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.includes(apiUrl('personal-agent/turns')) && method === 'POST') {
+            return jsonResponse({
+              userMessage: {
+                id: 'u_perf_1',
+                role: 'user',
+                text: 'Check status',
+                source: { kind: 'web' },
+                proactive: false,
+                createdAt: '2026-04-01T10:01:00.000Z',
+              },
+              assistantMessage: {
+                id: 'a_perf_1',
+                role: 'assistant',
+                text: 'All clear.',
+                source: { kind: 'web' },
+                proactive: false,
+                createdAt: '2026-04-01T10:01:01.000Z',
+              },
+              state: snapshot,
+            });
+          }
+          return jsonResponse(snapshot);
+        }),
+      );
+
+      await act(async () => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <PersonalAgentPanel />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+
+      const firstRenderCalls = distribution.mock.calls.filter(([name]) => name === 'odi.first_render_ms');
+      expect(firstRenderCalls).toHaveLength(1);
+      expect(firstRenderCalls[0]![1]).toBeGreaterThanOrEqual(0);
+      expect(firstRenderCalls[0]![2]).toEqual({
+        unit: 'millisecond',
+        attributes: { outcome: 'ok', is_guest: false },
+      });
+
+      const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!;
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+        setter.call(textarea, 'Check status');
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const sendBtn = container.querySelector<HTMLButtonElement>('button.om-pa-send-circle')!;
+      await act(async () => {
+        sendBtn.click();
+      });
+      await flushMicrotasks();
+
+      const turnCalls = distribution.mock.calls.filter(([name]) => name === 'odi.turn_response_ms');
+      expect(turnCalls).toHaveLength(1);
+      expect(turnCalls[0]![1]).toBeGreaterThanOrEqual(0);
+      expect(turnCalls[0]![2]).toEqual({
+        unit: 'millisecond',
+        attributes: { outcome: 'ok', dispatched_async: false },
+      });
+    } finally {
+      resetBrowserObservabilityForTests();
+    }
   });
 
 });

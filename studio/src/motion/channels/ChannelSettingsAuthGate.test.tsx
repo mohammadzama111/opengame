@@ -6,6 +6,7 @@ import { apiUrl } from '../../../../shared/api-paths';
 import type { ChannelSummary } from '../../../../shared/channels';
 import { I18nProvider } from '../../i18n/I18n';
 import { ChannelSettings } from '../ChannelSettings';
+import { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } from '../trackingV2';
 import { resetChannelSetupGuideCacheForTests } from './ChannelSetupGuide';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -71,6 +72,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  resetTrackingV2ForTests();
   vi.restoreAllMocks();
 });
 
@@ -303,5 +305,81 @@ describe('ChannelSettings signed-out auth gate and Feishu QR recovery (OPEND-895
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('tracks channels_signin element_viewed and paired element_clicked for guest auth gate', async () => {
+    const trackedEvents: Array<Record<string, unknown>> = [];
+    const onSignIn = vi.fn();
+    configureTrackingV2({
+      protocol: 'v2',
+      enabled: true,
+      env: 'test',
+      appVersion: '1.0.0',
+      appCommit: 'abcdef1',
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith(apiUrl('tracking')) && method === 'POST') {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as { events?: Array<Record<string, unknown>> };
+          trackedEvents.push(...(parsed.events ?? []));
+          return jsonResponse({ ok: true });
+        }
+        if (url.endsWith(apiUrl('channels')) && method === 'GET') {
+          return jsonResponse({ code: 'UNAUTHORIZED', errorCode: 'auth_required', error: 'Authentication required' }, 401);
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <ChannelSettings onSignIn={onSignIn} />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const signInButton = container.querySelector<HTMLButtonElement>('.om-channel-auth-card button');
+    expect(signInButton).not.toBeNull();
+    await act(async () => {
+      signInButton!.click();
+    });
+    await flushTrackingV2();
+
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    const viewed = trackedEvents.filter(
+      (e) => e.event_name === 'element_viewed' && (e.properties as Record<string, unknown>)?.hook_id === 'channels_signin',
+    );
+    const clicked = trackedEvents.filter(
+      (e) => e.event_name === 'element_clicked' && (e.properties as Record<string, unknown>)?.hook_id === 'channels_signin',
+    );
+    expect(viewed).toHaveLength(1);
+    expect(clicked).toHaveLength(1);
+    const viewedProps = viewed[0]!.properties as Record<string, unknown>;
+    const clickedProps = clicked[0]!.properties as Record<string, unknown>;
+    expect(viewed[0]).toMatchObject({
+      studio: 'none',
+      work_type: 'none',
+      properties: {
+        page: 'settings',
+        scene: 'channels',
+        area: 'channels_setup',
+        element: 'sign_in',
+        hook_id: 'channels_signin',
+      },
+    });
+    expect(typeof viewedProps.entry_id).toBe('string');
+    expect(clickedProps).toMatchObject({
+      page: 'settings',
+      scene: 'channels',
+      area: 'channels_setup',
+      element: 'sign_in',
+      hook_id: 'channels_signin',
+      entry_id: viewedProps.entry_id,
+    });
   });
 });

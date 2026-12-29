@@ -61,6 +61,8 @@ function requireWrite(c: Context<AuthEnv>) {
     authUserId: auth.authUserId,
     appUserId: auth.appUserId,
     externalWorkspaceId: auth.externalWorkspaceId,
+    workspaceType: auth.workspaceType ?? null,
+    email: auth.email ?? null,
     amrWorkspaceMemberId: auth.amrWorkspaceMemberId,
     amrWorkspaceRole: auth.amrWorkspaceRole,
     amrWorkspaceLifecycleState: auth.amrWorkspaceLifecycleState,
@@ -116,6 +118,8 @@ export type PersonalAgentRoutesDeps = {
    * Defaults to `runtimeEnv.source.PAT_AUTH_ENABLED === 'true'`.
    */
   patAuthEnabled?: boolean;
+  /** Optional synthetic traffic classifier so patrol traffic is excluded from business metrics. */
+  isSynthetic?: (c: Context<AuthEnv>) => boolean;
 };
 
 export function createPersonalAgentRoutes(deps: PersonalAgentRoutesDeps): Hono<AuthEnv> {
@@ -351,7 +355,10 @@ export function createPersonalAgentRoutes(deps: PersonalAgentRoutesDeps): Hono<A
       model: typeof body.model === 'string' ? body.model : undefined,
       paidGenerationPolicy: policy,
       locale,
-    }, { kind: 'web' }, { requestId });
+    }, { kind: 'web' }, {
+      requestId,
+      ...(deps.isSynthetic?.(c) ? { isSynthetic: true } : {}),
+    });
     return c.json({
       userMessage: result.userMessage,
       assistantMessage: result.assistantMessage,

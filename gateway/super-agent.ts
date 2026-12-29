@@ -6693,34 +6693,36 @@ export class SuperAgentConversations {
       const startBridge = getCloudTrackingBridge(this.store.directory);
       if (startBridge) {
         active.v2Actor = startBridge.actor;
-        const latestWorkArtifact = [...chat.artifacts].reverse().find(a => a.kind === 'game-project' || a.kind === 'motion-project' || a.kind === 'design-project');
-        const startWorkId = latestWorkArtifact?.projectId;
-        let startDesignScenario = latestWorkArtifact?.kind === 'design-project' ? latestWorkArtifact.scenario : undefined;
-        if (latestWorkArtifact?.kind === 'design-project' && !startDesignScenario && startWorkId) {
-          startDesignScenario = (await designProjectsFor(this.store.directory).get(startWorkId).catch(() => null))?.scenario;
+        if (!startBridge.actor.suppressTurnFinished) {
+          const latestWorkArtifact = [...chat.artifacts].reverse().find(a => a.kind === 'game-project' || a.kind === 'motion-project' || a.kind === 'design-project');
+          const startWorkId = latestWorkArtifact?.projectId;
+          let startDesignScenario = latestWorkArtifact?.kind === 'design-project' ? latestWorkArtifact.scenario : undefined;
+          if (latestWorkArtifact?.kind === 'design-project' && !startDesignScenario && startWorkId) {
+            startDesignScenario = (await designProjectsFor(this.store.directory).get(startWorkId).catch(() => null))?.scenario;
+          }
+          const { workType: startWorkType, studio: resolvedStartStudio } = resolveSuperAgentWorkContext({
+            latestArtifact: latestWorkArtifact,
+            designScenario: startDesignScenario,
+            intent: chat.intent,
+          });
+          const beforeResult = await startBridge.hooks
+            .onTurnStarted(startBridge.actor, {
+              isPilot: active.runtimeId === PILOT_RUNTIME_ID,
+              turnId: canonicalTurnId,
+              chatId: chat.id,
+              ...(startWorkId ? { workId: startWorkId } : {}),
+              workType: startWorkType,
+              studio: startBridge.actor.studio ?? resolvedStartStudio,
+              turnIndex: Math.max(1, active.turnIndex),
+              attachmentCount: active.v2AttachmentCount,
+              attachmentKinds: active.v2AttachmentKinds,
+              traceId: active.v2TraceId,
+            })
+            .catch(() => ({ isWorkUsableBeforeTurn: false }));
+          active.v2IsWorkUsableBeforeTurn =
+            beforeResult.isWorkUsableBeforeTurn ||
+            Boolean(latestWorkArtifact && latestWorkArtifact.buildPhase === 'ready');
         }
-        const { workType: startWorkType, studio: startStudio } = resolveSuperAgentWorkContext({
-          latestArtifact: latestWorkArtifact,
-          designScenario: startDesignScenario,
-          intent: chat.intent,
-        });
-        const beforeResult = await startBridge.hooks
-          .onTurnStarted(startBridge.actor, {
-            isPilot: active.runtimeId === PILOT_RUNTIME_ID,
-            turnId: canonicalTurnId,
-            chatId: chat.id,
-            ...(startWorkId ? { workId: startWorkId } : {}),
-            workType: startWorkType,
-            studio: startStudio,
-            turnIndex: Math.max(1, active.turnIndex),
-            attachmentCount: active.v2AttachmentCount,
-            attachmentKinds: active.v2AttachmentKinds,
-            traceId: active.v2TraceId,
-          })
-          .catch(() => ({ isWorkUsableBeforeTurn: false }));
-        active.v2IsWorkUsableBeforeTurn =
-          beforeResult.isWorkUsableBeforeTurn ||
-          Boolean(latestWorkArtifact && latestWorkArtifact.buildPhase === 'ready');
       }
       active.touchedDesignIds = new Set();
       active.deliveredDesignIds = new Set();
@@ -13820,7 +13822,8 @@ export class SuperAgentConversations {
       if (!finishDesignScenario && targetDesignId) {
         finishDesignScenario = (await designProjectsFor(this.store.directory).get(targetDesignId).catch(() => null))?.scenario;
       }
-      const { workType, studio } = resolveSuperAgentWorkContext({
+      const finishActor = active.v2Actor ?? finishBridge.actor;
+      const { workType, studio: resolvedStudio } = resolveSuperAgentWorkContext({
         latestGameId,
         latestMotionId,
         latestDesignId,
@@ -13828,6 +13831,7 @@ export class SuperAgentConversations {
         designScenario: finishDesignScenario,
         intent: rawIntent ?? safeIntent,
       });
+      const studio = finishActor.studio ?? resolvedStudio;
 
       const toolMessages = capturedTurnMessages.filter(m => m.role === 'tool' && m.toolEvent);
       const toolSequence: V2CanonicalToolName[] = toolMessages
@@ -13989,8 +13993,11 @@ export class SuperAgentConversations {
       }
     } finally {
       if (finishBridge && finishEvent) {
-        const event = savedDelivery ? { ...finishEvent, savedDelivery } : finishEvent;
-        void Promise.resolve().then(() => finishBridge.hooks.onTurnFinished(active.v2Actor ?? finishBridge.actor, event)).catch(() => {});
+        const finishActor = active.v2Actor ?? finishBridge.actor;
+        if (!finishActor.suppressTurnFinished) {
+          const event = savedDelivery ? { ...finishEvent, savedDelivery } : finishEvent;
+          void Promise.resolve().then(() => finishBridge.hooks.onTurnFinished(finishActor, event)).catch(() => {});
+        }
       }
       await Promise.all([rpcClosePromise, revocation]);
       if (active.rpc && active.rpc !== initialRpc) {

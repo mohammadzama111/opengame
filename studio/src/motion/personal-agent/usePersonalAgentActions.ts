@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
+import { recordPerformanceMetric } from '../../../../packages/observability/browser';
 import type {
   PersonalAgentActionButton,
   PersonalAgentBriefFeedback,
@@ -18,6 +19,7 @@ import type {
   PersonalAgentTurnResponse,
 } from '../../../../shared/personal-agent';
 import { isUpstreamServiceAuthError } from '../authRecoveryStore';
+import { trackV2ElementClicked } from '../trackingV2';
 import type { DrawerTab } from './PersonalAgentDrawer';
 import {
   copyTextToClipboard,
@@ -236,6 +238,7 @@ export function usePersonalAgentActions({
       setPaletteDismissed(false);
       setReplyTarget(null);
     }
+    const turnStartedAt = typeof performance !== 'undefined' ? performance.now() : 0;
     try {
       const res = await odiRequest<PersonalAgentTurnResponse>('personal-agent/turns', 'POST', {
         text,
@@ -243,6 +246,21 @@ export function usePersonalAgentActions({
         ...(activeReply ? { replyToMessageId: activeReply.messageId } : {}),
       });
       if (sendEpochRef.current !== activeSendEpoch) return;
+      const dispatchedAsync = Boolean(
+        (res as PersonalAgentTurnResponse & { dispatchedBackground?: boolean }).dispatchedBackground
+        || res.assistantMessage?.toolCalls?.some((call) => call.name === 'sessions_dispatch'),
+      );
+      recordPerformanceMetric(
+        'odi.turn_response_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - turnStartedAt)),
+        {
+          unit: 'millisecond',
+          attributes: {
+            outcome: 'ok',
+            dispatched_async: dispatchedAsync,
+          },
+        },
+      );
       applySnapshot(res.state, {
         forceRefresh: true,
         touchedChatId: res.assistantMessage?.activeWorkerChatId ?? attachedTarget?.chatId ?? undefined,
@@ -255,6 +273,17 @@ export function usePersonalAgentActions({
       setReaction({ mood: hasFailedTool ? 'concerned' : 'happy' });
     } catch (err) {
       if (sendEpochRef.current !== activeSendEpoch) return;
+      recordPerformanceMetric(
+        'odi.turn_response_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - turnStartedAt)),
+        {
+          unit: 'millisecond',
+          attributes: {
+            outcome: 'error',
+            dispatched_async: false,
+          },
+        },
+      );
       if (previousDraft !== null) {
         setComposerText(previousDraft);
         setCursorPos(previousDraft.length);
@@ -283,7 +312,19 @@ export function usePersonalAgentActions({
     chatId: string,
     action: PersonalAgentSessionAction,
     approvalId?: string,
+    sourceArea: 'odi_chat' | 'odi_drawer' = 'odi_chat',
   ) => {
+    if (action === 'approve' || action === 'reject') {
+      trackV2ElementClicked(
+        {
+          page: 'chat',
+          scene: 'odi',
+          area: sourceArea,
+          element: action === 'approve' ? 'odi_approval_confirm' : 'odi_approval_reject',
+        },
+        { studio: 'odi', workType: 'none' },
+      );
+    }
     setBusySessionId(chatId);
     try {
       const next = await odiRequest<PersonalAgentStateSnapshot>(
@@ -414,12 +455,18 @@ export function usePersonalAgentActions({
       highlightMessageWhenReady(messageId);
       return;
     }
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : 0;
     try {
       const around = await odiRequest<PersonalAgentMessagesAroundResult>(
         `personal-agent/messages/around/${encodeURIComponent(messageId)}?radius=6`,
         'GET',
       );
       if (requestEpoch !== sendEpochRef.current) return;
+      recordPerformanceMetric(
+        'odi.history_action_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        { unit: 'millisecond', attributes: { action: 'jump', outcome: 'ok' } },
+      );
       if (around?.targetFound && Array.isArray(around.messages) && around.messages.length > 0) {
         skipNextAutoScrollRef.current = true;
         mergeArchivedMessages(around.messages);
@@ -428,6 +475,11 @@ export function usePersonalAgentActions({
       }
     } catch (err) {
       if (requestEpoch !== sendEpochRef.current) return;
+      recordPerformanceMetric(
+        'odi.history_action_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        { unit: 'millisecond', attributes: { action: 'jump', outcome: 'error' } },
+      );
       showToast(err instanceof Error ? err.message : t('Could not load earlier messages.'), 'error');
     }
   };
@@ -441,6 +493,7 @@ export function usePersonalAgentActions({
     const el = streamRef.current;
     const prevScrollHeight = el?.scrollHeight ?? 0;
     const prevScrollTop = el?.scrollTop ?? 0;
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : 0;
     setLoadingOlder(true);
     try {
       const page = await odiRequest<PersonalAgentMessagesPage>(
@@ -448,6 +501,11 @@ export function usePersonalAgentActions({
         'GET',
       );
       if (requestEpoch !== sendEpochRef.current) return;
+      recordPerformanceMetric(
+        'odi.history_action_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        { unit: 'millisecond', attributes: { action: 'load_older', outcome: 'ok' } },
+      );
       if (page?.messages?.length > 0) {
         skipNextAutoScrollRef.current = true;
         mergeArchivedMessages(page.messages);
@@ -462,6 +520,11 @@ export function usePersonalAgentActions({
       setArchivedHasMore(Boolean(page?.hasMore));
     } catch (err) {
       if (requestEpoch !== sendEpochRef.current) return;
+      recordPerformanceMetric(
+        'odi.history_action_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        { unit: 'millisecond', attributes: { action: 'load_older', outcome: 'error' } },
+      );
       showToast(err instanceof Error ? err.message : t('Could not load earlier messages.'), 'error');
     } finally {
       setLoadingOlder(false);
@@ -471,6 +534,7 @@ export function usePersonalAgentActions({
   const handleCompactContext = async (focus?: string) => {
     if (compacting) return;
     const requestEpoch = sendEpochRef.current;
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : 0;
     setCompacting(true);
     try {
       const res = await odiRequest<PersonalAgentCompactResult>(
@@ -479,6 +543,11 @@ export function usePersonalAgentActions({
         focus?.trim() ? { focus: focus.trim() } : {},
       );
       if (requestEpoch !== sendEpochRef.current) return;
+      recordPerformanceMetric(
+        'odi.history_action_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        { unit: 'millisecond', attributes: { action: 'compact', outcome: 'ok' } },
+      );
       if (res?.state) applySnapshot(res.state);
       if (res?.compacted) {
         showToast(t('Compacted {count} earlier messages', { count: res.coveredCount }), 'info');
@@ -487,6 +556,11 @@ export function usePersonalAgentActions({
       }
     } catch (err) {
       if (requestEpoch !== sendEpochRef.current) return;
+      recordPerformanceMetric(
+        'odi.history_action_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        { unit: 'millisecond', attributes: { action: 'compact', outcome: 'error' } },
+      );
       showToast(err instanceof Error ? err.message : t('Could not compact context.'), 'error');
     } finally {
       setCompacting(false);
@@ -501,11 +575,26 @@ export function usePersonalAgentActions({
     if (q) params.set('q', q);
     if (plat && plat !== 'all') params.set('platform', plat);
     params.set('limit', '10');
-    const res = await odiRequest<{ query: string; hits: PersonalAgentHistoryHit[] }>(
-      `personal-agent/messages/search?${params.toString()}`,
-      'GET',
-    );
-    return Array.isArray(res?.hits) ? res.hits : [];
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : 0;
+    try {
+      const res = await odiRequest<{ query: string; hits: PersonalAgentHistoryHit[] }>(
+        `personal-agent/messages/search?${params.toString()}`,
+        'GET',
+      );
+      recordPerformanceMetric(
+        'odi.history_action_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        { unit: 'millisecond', attributes: { action: 'search', outcome: 'ok' } },
+      );
+      return Array.isArray(res?.hits) ? res.hits : [];
+    } catch (err) {
+      recordPerformanceMetric(
+        'odi.history_action_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        { unit: 'millisecond', attributes: { action: 'search', outcome: 'error' } },
+      );
+      throw err;
+    }
   };
 
   const handleExportArchive = async () => {

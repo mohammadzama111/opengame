@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { recordPerformanceMetric } from '../../../packages/observability/browser';
 import type {
   ChannelCreateInput,
   ChannelCredentialsInput,
@@ -8,9 +9,11 @@ import type {
   ChannelTestResult,
   ChannelUpdateInput,
 } from '../../../shared/channels';
+import { generateRandomUuid } from '../../../tracking/v2/contract.ts';
 import { gatewayRequest, type CloudApiError } from './gatewayClient';
 import { isOdSilentSignInPending } from './odSilentSignIn';
 import { useAccountSummary } from './AccountSettings';
+import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './trackingV2';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useI18n } from '../i18n/I18n';
 import { useDialogBehavior } from '../components/ui/useDialogBehavior';
@@ -96,6 +99,39 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
   const { mountedRef, abortInflightLoad, beginLoad } = useSequencedLoadAbort();
   const editingIdRef = useRef<string | null>(form.editingId);
   editingIdRef.current = form.editingId;
+  const signInEntryIdRef = useRef<string | undefined>(undefined);
+  const trackingCtx = useMemo(
+    () =>
+      view === 'personal-agent'
+        ? {
+            page: 'chat' as const,
+            scene: 'odi' as const,
+            studio: 'odi' as const,
+            hookId: 'odi_signin' as const,
+          }
+        : {
+            page: 'settings' as const,
+            scene: 'channels' as const,
+            studio: 'none' as const,
+            hookId: 'channels_signin' as const,
+          },
+    [view],
+  );
+  const authGateVisible = authRequired && !(loading && channels.length === 0) && (view === 'channels' || channelsModalOpen);
+  useEffect(() => {
+    if (!authGateVisible) return;
+    const { entryId } = trackV2ElementViewedWithEntryId(
+      {
+        page: trackingCtx.page,
+        scene: trackingCtx.scene,
+        area: 'channels_setup',
+        element: 'sign_in',
+        hook_id: trackingCtx.hookId,
+      },
+      { studio: trackingCtx.studio, workType: 'none', viewKey: `${trackingCtx.hookId}_${view}` },
+    );
+    if (entryId) signInEntryIdRef.current = entryId;
+  }, [authGateVisible, trackingCtx, view]);
   const pairingsSeqRef = useRef(0);
   const resetFormState = useCallback(() => {
     setFormOpen(false);
@@ -165,8 +201,25 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
     return undefined;
   }, [formOpen, editorScrollSeq]);
   const handleSignIn = useCallback(() => {
-    startChannelSignIn(onSignIn);
-  }, [onSignIn]);
+    const entryId = signInEntryIdRef.current ?? generateRandomUuid();
+    signInEntryIdRef.current = entryId;
+    trackV2ElementClicked(
+      {
+        page: trackingCtx.page,
+        scene: trackingCtx.scene,
+        area: 'channels_setup',
+        element: 'sign_in',
+        hook_id: trackingCtx.hookId,
+        entry_id: entryId,
+      },
+      { studio: trackingCtx.studio, workType: 'none' },
+    );
+    startChannelSignIn(onSignIn, {
+      hookId: trackingCtx.hookId,
+      entryId,
+      studio: trackingCtx.studio,
+    });
+  }, [onSignIn, trackingCtx]);
   const handleAuthRequired = useCallback(() => {
     setAuthRequired(true);
     resetWorkspaceScopedState();
@@ -291,11 +344,23 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
       if (mountedRef.current && reqSeq === pairingsSeqRef.current) setPairingsLoading(false);
     }
   }, [handleAuthRequired, mountedRef, t]);
-  const openCreateForm = useCallback((platform: ChannelPlatform): boolean => {
+  const openCreateForm = useCallback((platform: ChannelPlatform, options?: { trackConnectCta?: boolean }): boolean => {
     if (silentSignInPending) return false;
     if (authRequired) {
       handleSignIn();
       return false;
+    }
+    if (options?.trackConnectCta) {
+      trackV2ElementClicked(
+        {
+          page: trackingCtx.page,
+          scene: trackingCtx.scene,
+          area: 'channels_setup',
+          element: 'channel_connect_cta',
+          option_value: platform,
+        },
+        { studio: trackingCtx.studio, workType: 'none' },
+      );
     }
     setSelectedPlatform(platform);
     setForm(createEmptyForm(platform));
@@ -307,7 +372,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
     setFormOpen(true);
     setEditorScrollSeq((prev) => prev + 1);
     return true;
-  }, [authRequired, handleSignIn, silentSignInPending]);
+  }, [authRequired, handleSignIn, silentSignInPending, trackingCtx]);
   const openEditForm = useCallback((channel: ChannelSummary) => {
     setSelectedPlatform(channel.platform);
     setForm(formFromChannel(channel));
@@ -350,6 +415,17 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
       handleSignIn();
       return;
     }
+    trackV2ElementClicked(
+      {
+        page: trackingCtx.page,
+        scene: trackingCtx.scene,
+        area: 'channels_setup',
+        element: 'channel_bot_test',
+        option_value: form.platform,
+      },
+      { studio: trackingCtx.studio, workType: 'none' },
+    );
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : 0;
     setTestingDraft(true);
     setTestResult(null);
     setTestErrorMeta(null);
@@ -365,6 +441,18 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         ...(form.editingId ? { channelId: form.editingId } : {}),
       }, { suppressAuthRecovery: true });
       if (!mountedRef.current) return;
+      recordPerformanceMetric(
+        'channels.test_connection_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        {
+          unit: 'millisecond',
+          attributes: {
+            platform: form.platform,
+            outcome: result.ok ? 'ok' : 'error',
+            mode: 'draft',
+          },
+        },
+      );
       setTestResult(result);
       if (result.ok) {
         toast.showToast(formatChannelTestSuccessMessage(result, t), 'info');
@@ -377,6 +465,18 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         handleAuthRequired();
         return;
       }
+      recordPerformanceMetric(
+        'channels.test_connection_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        {
+          unit: 'millisecond',
+          attributes: {
+            platform: form.platform,
+            outcome: 'error',
+            mode: 'draft',
+          },
+        },
+      );
       setTestErrorMeta(extractChannelErrorMeta(err));
       setTestResult({
         ok: false,
@@ -392,6 +492,16 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
       handleSignIn();
       return;
     }
+    trackV2ElementClicked(
+      {
+        page: trackingCtx.page,
+        scene: trackingCtx.scene,
+        area: 'channels_setup',
+        element: 'channel_bot_save',
+        option_value: form.platform,
+      },
+      { studio: trackingCtx.studio, workType: 'none' },
+    );
     setSaving(true);
     setFormError(null);
     setFormErrorMeta(null);
@@ -482,6 +592,17 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
     }
   };
   const handleTestSaved = async (channel: ChannelSummary) => {
+    trackV2ElementClicked(
+      {
+        page: trackingCtx.page,
+        scene: trackingCtx.scene,
+        area: 'channels_list',
+        element: 'channel_bot_test',
+        option_value: channel.platform,
+      },
+      { studio: trackingCtx.studio, workType: 'none' },
+    );
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : 0;
     setBusyChannelId(channel.id);
     try {
       const result = await gatewayRequest<ChannelTestResult>(
@@ -491,6 +612,18 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         { suppressAuthRecovery: true },
       );
       if (!mountedRef.current) return;
+      recordPerformanceMetric(
+        'channels.test_connection_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        {
+          unit: 'millisecond',
+          attributes: {
+            platform: channel.platform,
+            outcome: result.ok ? 'ok' : 'error',
+            mode: 'saved',
+          },
+        },
+      );
       if (result.ok) {
         clearSavedTestError(channel.id);
         toast.showToast(formatChannelTestSuccessMessage(result, t), 'info');
@@ -509,12 +642,34 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         toast.showToast(t('Sign in to configure messaging channels.'), 'error');
         return;
       }
+      recordPerformanceMetric(
+        'channels.test_connection_ms',
+        Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - startedAt)),
+        {
+          unit: 'millisecond',
+          attributes: {
+            platform: channel.platform,
+            outcome: 'error',
+            mode: 'saved',
+          },
+        },
+      );
       reportSavedTestFailure(channel, err instanceof Error ? err.message : t('Connection test failed.'), extractChannelErrorMeta(err));
     } finally {
       if (mountedRef.current) setBusyChannelId(null);
     }
   };
   const handleConfirmDelete = async (channel: ChannelSummary) => {
+    trackV2ElementClicked(
+      {
+        page: trackingCtx.page,
+        scene: trackingCtx.scene,
+        area: 'channels_list',
+        element: 'channel_unbind',
+        option_value: channel.platform,
+      },
+      { studio: trackingCtx.studio, workType: 'none' },
+    );
     setBusyChannelId(channel.id);
     try {
       await gatewayRequest(`channels/${encodeURIComponent(channel.id)}`, 'DELETE', undefined, {
@@ -609,6 +764,19 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
     }
   };
   const handleDecidePairing = async (channelId: string, pairingId: string, approved: boolean) => {
+    if (approved) {
+      const targetChannel = channels.find((item) => item.id === channelId);
+      trackV2ElementClicked(
+        {
+          page: trackingCtx.page,
+          scene: trackingCtx.scene,
+          area: 'channels_list',
+          element: 'channel_pair_confirm',
+          ...(targetChannel ? { option_value: targetChannel.platform } : {}),
+        },
+        { studio: trackingCtx.studio, workType: 'none' },
+      );
+    }
     setDecidingPairingId(pairingId);
     try {
       await gatewayRequest<ChannelPairingRecord>(
@@ -671,12 +839,12 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
     onClose: closeChannelsModal,
     containerRef: channelsModalRef,
   });
-  const selectModalPlatform = (platform: ChannelPlatform) => {
+  const selectModalPlatform = (platform: ChannelPlatform, options?: { trackConnectCta?: boolean }) => {
     setSelectedPlatform(platform);
     if (channels.some((item) => item.platform === platform)) {
       closeForm();
     } else {
-      openCreateForm(platform);
+      openCreateForm(platform, options);
     }
   };
   const openChannelsModal = (platform?: ChannelPlatform) => {
@@ -704,7 +872,11 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
       editingId={form.editingId}
       formPlatform={form.platform}
       disabled={initialAuthPending}
-      onSelectPlatform={(platform) => (mode === 'modal' ? selectModalPlatform(platform) : openCreateForm(platform))}
+      onSelectPlatform={(platform) =>
+        mode === 'modal'
+          ? selectModalPlatform(platform, { trackConnectCta: true })
+          : openCreateForm(platform, { trackConnectCta: true })
+      }
     />
   );
   const renderSavedCard = (channel: ChannelSummary) => (
@@ -760,6 +932,7 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
         onTestDraft={handleTestDraft}
         onCopyText={handleCopyText}
         onFeishuQuickConnected={handleFeishuQuickConnected}
+        trackingContext={trackingCtx}
       />
     </div>
   );
@@ -793,6 +966,6 @@ export function ChannelSettings({ view = 'channels', onSignIn }: ChannelSettings
     closeChannelsModal={closeChannelsModal}
     loadChannels={() => void loadChannels()}
     handleSignIn={handleSignIn}
-    openCreateForm={openCreateForm}
+    openCreateForm={(platform) => openCreateForm(platform, { trackConnectCta: true })}
   />;
 }

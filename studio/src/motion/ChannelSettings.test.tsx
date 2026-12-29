@@ -7,6 +7,7 @@ import type { ChannelPairingRecord, ChannelSummary } from '../../../shared/chann
 import { I18nProvider } from '../i18n/I18n';
 import { ChannelSettings } from './ChannelSettings';
 import { resetChannelSetupGuideCacheForTests } from './channels/ChannelSetupGuide';
+import { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } from './trackingV2';
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const FEISHU_OPEN_ORIGIN = ['https://open', 'feishu', 'cn'].join('.');
 const LARK_OPEN_ORIGIN = ['https://open', 'larksuite', 'com'].join('.');
@@ -92,6 +93,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  resetTrackingV2ForTests();
   vi.restoreAllMocks();
 });
 async function flushMicrotasks() {
@@ -1486,5 +1488,122 @@ describe('ChannelSettings pure-cloud channel management', () => {
     expect(container.querySelector('.om-channel-guide-callout a.om-channel-external-link')?.getAttribute('href')).toBe(
       `${LARK_OPEN_ORIGIN}/app`,
     );
+  });
+
+  it('tracks v2 setup and management funnel events for channels', async () => {
+    const trackedEvents: Array<Record<string, unknown>> = [];
+    const savedFeishu = makeChannel({ id: 'ch_feishu_1', platform: 'feishu' });
+    const pendingPairing = makePairing({ id: 'pair_1', channelId: 'ch_feishu_1', status: 'pending' });
+    configureTrackingV2({
+      protocol: 'v2',
+      enabled: true,
+      env: 'test',
+      appVersion: '1.0.0',
+      appCommit: 'abcdef1',
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith(apiUrl('tracking')) && method === 'POST') {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as { events?: Array<Record<string, unknown>> };
+          trackedEvents.push(...(parsed.events ?? []));
+          return jsonResponse({ ok: true });
+        }
+        if (url.endsWith(apiUrl('channels')) && method === 'GET') {
+          return jsonResponse({ channels: [savedFeishu] });
+        }
+        if (url.endsWith(apiUrl('channels/test')) && method === 'POST') {
+          return jsonResponse({ ok: true, botIdentity: { botName: 'Discord Bot' } });
+        }
+        if (url.endsWith(apiUrl('channels')) && method === 'POST') {
+          return jsonResponse({ channel: makeChannel({ id: 'ch_discord_1', platform: 'discord', name: 'Discord' }) }, 201);
+        }
+        if (url.endsWith(apiUrl('channels/ch_feishu_1/test')) && method === 'POST') {
+          return jsonResponse({ ok: true });
+        }
+        if (url.endsWith(apiUrl('channels/ch_feishu_1/pairings')) && method === 'GET') {
+          return jsonResponse({ pairings: [pendingPairing] });
+        }
+        if (url.endsWith(apiUrl('channels/ch_feishu_1/pairings/pair_1/decide')) && method === 'POST') {
+          return jsonResponse({ ...pendingPairing, status: 'approved' });
+        }
+        if (url.endsWith(apiUrl('channels/ch_feishu_1')) && method === 'DELETE') {
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <ChannelSettings />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    // 1. Connect Discord -> Test draft -> Save & connect
+    const discordTile = container.querySelector<HTMLButtonElement>('.om-channel-catalog-card[data-platform="discord"] button')!;
+    await act(async () => { discordTile.click(); });
+    await flushMicrotasks();
+
+    const tokenInput = container.querySelector<HTMLInputElement>('input[name="botToken"]')!;
+    await act(async () => { setNativeInputValue(tokenInput, 'discord-token-123456'); });
+
+    const draftTestBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.om-channel-editor button')).find(
+      (b) => b.textContent?.includes('Test connection'),
+    )!;
+    await act(async () => { draftTestBtn.click(); });
+    await flushMicrotasks();
+
+    const saveBtn = container.querySelector<HTMLButtonElement>('.om-channel-editor button[type="submit"]')!;
+    await act(async () => { saveBtn.click(); });
+    await flushMicrotasks();
+
+    // 2. Saved Feishu card -> Test -> Approve pairing -> Confirm remove
+    const savedCard = container.querySelector('.om-channel-saved-card[data-platform="feishu"]')!;
+    const savedTestBtn = Array.from(savedCard.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('Test connection'),
+    )!;
+    await act(async () => { savedTestBtn.click(); });
+    await flushMicrotasks();
+
+    const pairingsBtn = Array.from(savedCard.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('Pairings & invites'),
+    )!;
+    await act(async () => { pairingsBtn.click(); });
+    await flushMicrotasks();
+
+    const approveBtn = Array.from(savedCard.querySelectorAll<HTMLButtonElement>('.om-channel-pairing-actions button')).find(
+      (b) => b.textContent?.trim() === 'Approve',
+    )!;
+    await act(async () => { approveBtn.click(); });
+    await flushMicrotasks();
+
+    const removeBtn = Array.from(savedCard.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === 'Remove',
+    )!;
+    await act(async () => { removeBtn.click(); });
+    const confirmRemoveBtn = Array.from(savedCard.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === 'Confirm remove',
+    )!;
+    await act(async () => { confirmRemoveBtn.click(); });
+    await flushMicrotasks();
+
+    await flushTrackingV2();
+    const clicks = trackedEvents
+      .filter((e) => e.event_name === 'element_clicked')
+      .map((e) => ({ studio: e.studio, ...(e.properties as Record<string, unknown>) }));
+    expect(clicks).toEqual([
+      { studio: 'none', page: 'settings', scene: 'channels', area: 'channels_setup', element: 'channel_connect_cta', option_value: 'discord' },
+      { studio: 'none', page: 'settings', scene: 'channels', area: 'channels_setup', element: 'channel_bot_test', option_value: 'discord' },
+      { studio: 'none', page: 'settings', scene: 'channels', area: 'channels_setup', element: 'channel_bot_save', option_value: 'discord' },
+      { studio: 'none', page: 'settings', scene: 'channels', area: 'channels_list', element: 'channel_bot_test', option_value: 'feishu' },
+      { studio: 'none', page: 'settings', scene: 'channels', area: 'channels_list', element: 'channel_pair_confirm', option_value: 'feishu' },
+      { studio: 'none', page: 'settings', scene: 'channels', area: 'channels_list', element: 'channel_unbind', option_value: 'feishu' },
+    ]);
   });
 });
