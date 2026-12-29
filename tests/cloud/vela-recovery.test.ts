@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { it } from 'node:test';
 import type { GatewaySubmitInput } from '../../src/services/model-gateway.ts';
 import { OpenDesignModelGateway } from '../../src/services/opendesign-adapter.ts';
@@ -15,6 +16,52 @@ const video: GatewaySubmitInput = {
   ...image, modelId: 'clip', modality: 'video', mode: 'text-to-video', requireSignupGrant: false,
 };
 const receipt = { taskId: 'accepted-task', status: 'queued' };
+
+function hasPrivateSdk() {
+  try {
+    createRequire(import.meta.url).resolve('@powerformer-internal/vela-sdk');
+    return true;
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'MODULE_NOT_FOUND') return false;
+    throw error;
+  }
+}
+
+for (const code of ['request_in_progress', 'request_state_unknown']) {
+  it(`recovers the original video after HTTP 429 ${code} without resubmitting`, {
+    skip: !hasPrivateSdk() && 'private SDK is optional in public source installs',
+  }, async () => {
+    const calls: string[] = [];
+    let fingerprint: string | undefined;
+    const gateway = new OpenDesignModelGateway({
+      apiUrl: 'https://api.example.test', linkUrl: 'https://link.example.test', internalToken: 'fixture',
+      fetcher: async (url, init) => {
+        const { pathname, searchParams } = new URL(String(url));
+        calls.push(`${init?.method} ${pathname}`);
+        if (pathname === '/api/v1/media/prepare') {
+          return Response.json({ ...JSON.parse(String(init?.body)), rule_version: 'v1' });
+        }
+        assert.equal(new Headers(init?.headers).get('idempotency-key'), ctx.idempotencyKey);
+        if (init?.method === 'POST') return Response.json({ error: code }, { status: 429 });
+        assert.ok(fingerprint);
+        assert.equal(searchParams.get('fingerprint'), fingerprint);
+        return Response.json({ task_id: receipt.taskId, status: receipt.status });
+      },
+    });
+    const result = await gateway.submitTask({
+      ...ctx, externalWorkspaceId: 'team', amrWorkspaceMemberId: 'member', amrWorkspaceRole: 'owner',
+    }, video, async sent => {
+      assert.equal(sent.idempotencyKey, ctx.idempotencyKey);
+      fingerprint = sent.fingerprint;
+    });
+    assert.equal(result.remoteTaskId, receipt.taskId);
+    assert.deepEqual(calls, [
+      'POST /api/v1/media/prepare',
+      'POST /api/v1/media/videos/tasks',
+      'GET /api/v1/media/videos/tasks',
+    ]);
+  });
+}
 
 function gatewayFor(client: VelaPrepareClient) {
   return new OpenDesignModelGateway({
