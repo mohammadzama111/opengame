@@ -58,8 +58,9 @@
 }
 
 :root[data-motion-ui][data-motion-studio] .om-pa-empty-identity .om-pa-dot-orb {
-  width: 64px;
-  height: 60px;
+  --om-pa-greeting-size: clamp(80px, 16svh, 128px);
+  width: var(--om-pa-greeting-size);
+  height: var(--om-pa-greeting-size);
 }
 
 .om-pa-identity-stack,
