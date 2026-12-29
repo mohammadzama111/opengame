@@ -2,7 +2,8 @@
 // @vitest-environment-options {"url":"https://apps.open-design.ai/agent"}
 import { afterEach, expect, it, vi } from 'vitest';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
-import { captureV2AttributionFromLocation, resetTrackingV2ForTests } from './trackingV2';
+import { parseTrackingRuntimeConfigResponse } from '../../../shared/tracking-runtime-config';
+import { captureV2AttributionFromLocation, configureTrackingV2, resetTrackingV2ForTests } from './trackingV2';
 import { collectOneTapAttribution, persistOneTapLandingAttribution } from './googleOneTap';
 import { buildLoginUrl } from './accountLogin';
 import { beginStudioLogin } from './hostedPopupLogin';
@@ -95,6 +96,18 @@ it('keeps FedCM invitations tab-local and expires them with the visit', () => {
   expect(safeLocalStorage()?.getItem('om_onetap_attribution_v1') ?? '').not.toContain(campaign.ref);
   safeSessionStorage()?.setItem('od_v2_visit_ts', '1');
   expect(collectOneTapAttribution().referralCode).toBeUndefined();
+});
+
+it('skips One Tap storage and login handoff when the runtime disables tracking', () => {
+  configureTrackingV2(parseTrackingRuntimeConfigResponse({ protocol: 'v2', enabled: false })!);
+  history.replaceState(null, '', '/agent?' + new URLSearchParams(campaign));
+  persistOneTapLandingAttribution();
+  expect(safeSessionStorage()?.getItem('od_v2_visit_utm')).toBeNull();
+  expect(safeLocalStorage()?.getItem('om_onetap_attribution_v1')).toBeNull();
+  expect(collectOneTapAttribution().referralCode).toBeUndefined();
+  const params = new URL(buildLoginUrl('/agent'), location.origin).searchParams;
+  expect(params.get('tracking')).toBe('off');
+  expect(params.has('ref')).toBe(false);
 });
 
 it('suppresses FedCM campaign fields when the browser opts out', () => {

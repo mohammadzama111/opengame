@@ -626,7 +626,7 @@ export function captureV2AttributionFromLocation(
 }
 
 export function isV2AttributionSuppressed(): boolean {
-  return isBrowserDnt() || userOptedOut;
+  return isBrowserDnt() || userOptedOut || runtimeConfigState?.enabled === false;
 }
 
 /**
