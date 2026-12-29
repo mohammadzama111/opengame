@@ -499,7 +499,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(github.event_name == 'pull_request' && '["runtime","runtime-core"]' || '["runtime","rendering","transcript","export"]') }}
+        suite: ${{ fromJSON(github.event_name == 'pull_request' && '["runtime","runtime-core","transcript"]' || '["runtime","rendering","transcript","export"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || 40 }}
     defaults:
@@ -690,7 +690,11 @@ jobs:
         run: node --experimental-strip-types --test --test-concurrency=1 tests/inline-video-runtime.test.ts
       - name: Transcript workflow browser regression
         if: matrix.suite == 'transcript'
-        run: node tests/transcript-browser.mjs "$RUNNER_TEMP/transcript-workflow"
+        run: |
+          for attempt in 1 2 3 4; do
+            echo "Transcript attempt $attempt"
+            node tests/transcript-browser.mjs "$RUNNER_TEMP/transcript-workflow-$attempt"
+          done
       - name: Brand Kit capture, package and showcase regression
         if: matrix.suite == 'transcript'
         run: |
