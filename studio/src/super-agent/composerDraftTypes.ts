@@ -1,5 +1,5 @@
 import type {
-  SuperAgentArtifact, SuperAgentChoiceCardResponse, SuperAgentContextTag, SuperAgentEngine,
+  SuperAgentArtifact, SuperAgentChoiceCardResponse, SuperAgentContextTag, SuperAgentDesignModuleId, SuperAgentEngine,
   SuperAgentFollowUpMode, SuperAgentInteractionTrack, SuperAgentPromptSegment, SuperAgentResourceAttachment,
 } from '../../../shared/super-agent';
 import type { ComposerSnapshot } from './ConversationPromptEditor';
@@ -27,6 +27,18 @@ export type AgentSelection = {
   model: string;
   reasoning: string;
 };
+
+export type HomeStarter = {
+  mode: SuperAgentCreationModeId;
+  designModule?: SuperAgentDesignModuleId | null;
+  options?: Partial<ModeComposerOptions>;
+};
+
+// A generated brief can come entirely from default options. Only count composer content.
+export function hasUnsentDraft(draft: ComposerDraft): boolean {
+  return Boolean(draft.text.trim() || draft.mentions.length || draft.attachments.length
+    || draft.starter || draft.modeOptions.gameTemplate || draft.modeOptions.webReferenceUrl.trim());
+}
 
 export type ComposerSendMeta = {
   segments?: SuperAgentPromptSegment[];

@@ -8,7 +8,7 @@ import { canAccessGuestDraft, useGuestSendPermission } from '../gameHostBoundary
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import { currentReturnToPath, matchesAuthReturnPath } from '../motion/authRecoveryStore';
 import { trackV2ElementViewed } from '../motion/trackingV2';
-import type { ModeComposerOptions } from './ModeComposerControls';
+import { DEFAULT_MODE_COMPOSER_OPTIONS, type ModeComposerOptions } from './ModeComposerControls';
 import type { MotionGallerySelection, SuperAgentCreationModeId } from './ModeResourceShowcase';
 import type { MotionSelection } from './motionComposerTracking';
 
@@ -21,6 +21,7 @@ export type GuestSendDraft = {
   text: string;
   example: boolean;
   gameTemplate: GameCard | null;
+  attachments?: SuperAgentResourceAttachment[];
   templateAttachment?: SuperAgentResourceAttachment;
   instantHandoffRestore?: boolean;
   hiddenInstructions?: string;
@@ -42,6 +43,7 @@ export interface GuestSendDraftBuildInput {
   example?: boolean;
   exampleText?: string;
   gameTemplate: GameCard | null;
+  attachments?: readonly SuperAgentResourceAttachment[];
   templateAttachment?: SuperAgentResourceAttachment;
   instantHandoffRestore?: boolean;
   hiddenInstructions?: string;
@@ -57,12 +59,34 @@ export interface GuestSendDraftBuildInput {
   idempotencyKey?: string;
 }
 
+function publicAttachments(items?: readonly SuperAgentResourceAttachment[]) {
+  const result: SuperAgentResourceAttachment[] = [];
+  if (!Array.isArray(items)) return result;
+  for (const item of items) {
+    if (typeof item?.id !== 'string' || !item.id || typeof item.title !== 'string') continue;
+    const { id, kind, title, scenario } = item;
+    const catalogKit = kind === 'brand-kit' && /^catalog:.+/.test(id);
+    if (!catalogKit && !['skill', 'design-skill', 'design-template', 'motion-template'].includes(kind)) continue;
+    const design = kind === 'design-template' || kind === 'design-skill';
+    result.push({ id, kind, title, ...(design && typeof scenario === 'string' ? { scenario } : {}) });
+  }
+  return result;
+}
+
 export function buildGuestSendDraftSnapshot(input: GuestSendDraftBuildInput) {
+  const attachments = publicAttachments(input.attachments);
+  const templateAttachment = input.templateAttachment && publicAttachments([input.templateAttachment])[0];
+  const modeOptions = { ...input.modeOptions, codingWorkdir: '' };
+  const hasOptions = modeOptions.explicitOptionKeys?.some(key => {
+    const field = key.split('.')[0] as keyof ModeComposerOptions;
+    return JSON.stringify(modeOptions[field]) !== JSON.stringify(DEFAULT_MODE_COMPOSER_OPTIONS[field]);
+  });
   const draft: GuestSendDraft = {
     text: input.text,
     example: input.example ?? (Boolean(input.text.trim()) && input.exampleText === input.text),
     gameTemplate: input.gameTemplate,
-    ...(input.templateAttachment ? { templateAttachment: input.templateAttachment } : {}),
+    ...(attachments.length ? { attachments } : {}),
+    ...(templateAttachment ? { templateAttachment } : {}),
     ...(input.instantHandoffRestore ? { instantHandoffRestore: true } : {}),
     ...(input.hiddenInstructions ? { hiddenInstructions: input.hiddenInstructions } : {}),
     ...(input.supportsChoiceCard ? { supportsChoiceCard: true } : {}),
@@ -70,7 +94,7 @@ export function buildGuestSendDraftSnapshot(input: GuestSendDraftBuildInput) {
     motionGallery: input.motionGallery ?? undefined,
     ...(input.motionSelection ? { motionSelection: input.motionSelection } : {}),
     modeId: input.modeId,
-    ...(input.modeId || input.gameTemplate || input.instantHandoffRestore ? { modeOptions: input.modeOptions } : {}),
+    ...(input.modeId || input.gameTemplate || input.instantHandoffRestore || hasOptions ? { modeOptions } : {}),
     ...(input.appliedMoneyDefaultPortrait ? { appliedMoneyDefaultPortrait: true } : {}),
     returnTo: currentReturnToPath(),
     savedAt: Date.now(),
@@ -78,7 +102,7 @@ export function buildGuestSendDraftSnapshot(input: GuestSendDraftBuildInput) {
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
   };
   const hasSavedDraft = Boolean(
-    draft.text.trim() || draft.gameTemplate || draft.templateAttachment || draft.projectStarterId || input.cloneUrl,
+    draft.text.trim() || draft.gameTemplate || draft.templateAttachment || draft.projectStarterId || input.cloneUrl || attachments.length || hasOptions,
   );
   return { draft, hasSavedDraft, serializedDraft: JSON.stringify(draft) };
 }
@@ -110,7 +134,10 @@ export function consumeGuestSendDraft(): GuestSendDraft | null {
     const saved = JSON.parse(raw) as GuestSendDraft | null;
     if (!saved || (saved.returnTo && !matchesAuthReturnPath(saved.returnTo))) return null;
     writeStorage('session', GUEST_SEND_DRAFT_KEY, null);
-    return typeof saved.text === 'string' ? saved : null;
+    if (typeof saved.text !== 'string') return null;
+    saved.attachments = publicAttachments(saved.attachments);
+    if (saved.templateAttachment) saved.templateAttachment = publicAttachments([saved.templateAttachment])[0];
+    return saved;
   } catch (error) {
     console.warn('[useGuestSendDraft] Could not restore the session draft', error instanceof Error ? error.name : 'UnknownError');
     return null;
@@ -261,5 +288,5 @@ export function useGuestSendDraftLifecycle(params: {
     }, { viewKey: `guest_draft_resumed:${restoredEntryId ?? restoredWorkId ?? saved.modeId ?? 'default'}`, studio: picked ? 'game' : routeCtx.studio });
   }
 
-  return { startAutoSend, clearPendingAutoSend, onGuestDraftRestored };
+  return { startAutoSend, clearPendingAutoSend, onGuestDraftRestored, verifyingLogin: permission?.verifying };
 }

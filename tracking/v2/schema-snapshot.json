@@ -731,11 +731,6 @@
           "required": false,
           "nullable": false,
           "enumValues": [
-            "explain",
-            "launch",
-            "social",
-            "logo",
-            "type",
             "none",
             "local_upload",
             "asset_library",
