@@ -32,6 +32,7 @@ import {
   sanitizeV2EntityId,
 } from '../../tracking/v2/contract.ts';
 import type { V2AttachmentKind } from '../../tracking/v2/enums.ts';
+import { runWithChannelTurnTracking } from '../channels/channel-turn-tracking.ts';
 import {
   classifyOdiOrChannelTurnFailure,
   logChannelStructured,
@@ -380,7 +381,8 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
     };
 
     try {
-      const result = await withOwnerTurnLock(owner, async () => {
+      const result = await runWithChannelTurnTracking('odi_runtime', () =>
+        withOwnerTurnLock(owner, async () => {
       if (input.activeWorkerChatId !== undefined) {
         await deps.store.updateProfile(owner, { activeWorkerChatId: input.activeWorkerChatId });
       }
@@ -621,7 +623,7 @@ export function createPersonalAgentRuntime(deps: PersonalAgentRuntimeDeps) {
         command: outcome.command,
         ...(outcome.dispatchedBackground ? { dispatchedBackground: true } : {}),
       };
-      });
+      }));
 
       // When a cloud channel turn dispatches an async turn job (`pa_start_async`),
       // `cloud-turn-job-bridge.ts` emits the terminal `turn_finished` once the job settles

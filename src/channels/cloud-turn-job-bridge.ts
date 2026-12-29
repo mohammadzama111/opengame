@@ -22,6 +22,7 @@ import {
   watchAsyncTurnJob,
   type TurnJobPayload,
 } from './cloud-turn-job-types.ts';
+import { runWithChannelTurnTracking } from './channel-turn-tracking.ts';
 import {
   decodeTurnJobBytes,
   encodeTurnJobBytes,
@@ -939,49 +940,51 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
     try {
       switch (payload.kind) {
         case 'run_turn': {
-          const result = await withJobHeartbeat(job.id, async () => {
-            const initial: ChannelSuperAgentTurnResult = payload.resumeChatId
-              ? {
-                  chatId: payload.resumeChatId,
-                  state: 'running',
-                  assistantText: '',
-                  artifacts: [],
-                  approvals: [],
-                }
-              : await runner.runTurn(payload.owner, {
-                  channelId: payload.input.channelId,
-                  chatId: payload.input.chatId,
-                  title: payload.input.title,
-                  text: payload.input.text,
-                  hiddenInstructions: payload.input.hiddenInstructions,
-                  requestId: payload.input.requestId,
-                  model: payload.input.model,
-                  paidGenerationPolicy: payload.input.paidGenerationPolicy,
-                  ...(payload.input.attachments?.length ? { attachments: payload.input.attachments } : {}),
+          const result = await withJobHeartbeat(job.id, () =>
+            runWithChannelTurnTracking('channel_job', async () => {
+              const initial: ChannelSuperAgentTurnResult = payload.resumeChatId
+                ? {
+                    chatId: payload.resumeChatId,
+                    state: 'running',
+                    assistantText: '',
+                    artifacts: [],
+                    approvals: [],
+                  }
+                : await runner.runTurn(payload.owner, {
+                    channelId: payload.input.channelId,
+                    chatId: payload.input.chatId,
+                    title: payload.input.title,
+                    text: payload.input.text,
+                    hiddenInstructions: payload.input.hiddenInstructions,
+                    requestId: payload.input.requestId,
+                    model: payload.input.model,
+                    paidGenerationPolicy: payload.input.paidGenerationPolicy,
+                    ...(payload.input.attachments?.length ? { attachments: payload.input.attachments } : {}),
+                  });
+              if (inboundCtx && initial.chatId && initial.state === 'running') {
+                await routerDeps.store.upsertSession({
+                  channelId: job.channelId,
+                  externalThreadKey: inboundCtx.threadKey,
+                  externalChatId: inboundCtx.chatId,
+                  externalSenderId: inboundCtx.senderId,
+                  externalSenderName: inboundCtx.senderName ?? null,
+                  superAgentChatId: initial.chatId,
+                  contextMeta: sanitizeSessionContextMeta(inboundCtx.contextMeta),
+                }).catch(() => {
+                  // fail-open: session pointer persistence must not cancel the worker turn.
                 });
-            if (inboundCtx && initial.chatId && initial.state === 'running') {
-              await routerDeps.store.upsertSession({
-                channelId: job.channelId,
-                externalThreadKey: inboundCtx.threadKey,
-                externalChatId: inboundCtx.chatId,
-                externalSenderId: inboundCtx.senderId,
-                externalSenderName: inboundCtx.senderName ?? null,
-                superAgentChatId: initial.chatId,
-                contextMeta: sanitizeSessionContextMeta(inboundCtx.contextMeta),
-              }).catch(() => {
-                // fail-open: session pointer persistence must not cancel the worker turn.
-              });
-            }
-            return waitForTerminalTurn(
-              payload.owner,
-              initial,
-              job.channelId,
-              originSenderId,
-              async () => {
-                await turnJobs.heartbeat?.(job.id);
-              },
-            );
-          });
+              }
+              return waitForTerminalTurn(
+                payload.owner,
+                initial,
+                job.channelId,
+                originSenderId,
+                async () => {
+                  await turnJobs.heartbeat?.(job.id);
+                },
+              );
+            }),
+          );
           if (!(await validateLiveChannelAccess(job.channelId, originSenderId))) {
             await turnJobs.failJob?.(job.id, 'channel_access_revoked');
             return;
@@ -1012,10 +1015,9 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
             });
           }
           await turnJobs.completeJob?.(job.id, result);
-          // Super Agent (`api.ts` `onTurnFinished`) already emits `turn_finished` for settled
-          // `run_turn` executions inside `runWithTrackingActor`; only record Prometheus turn-job
-          // metrics here so direct channel turns are never double-counted.
-          await recordTurnJobSettlement({ result, skipTrackingV2: true });
+          // The durable channel job owns the single `turn_finished` for external-channel turns;
+          // nested Super Agent turn tracking is suppressed via the `channel_job` tracking scope.
+          await recordTurnJobSettlement({ result });
           return;
         }
         case 'upload_attachment': {
@@ -1084,20 +1086,24 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
         }
         case 'pa_create_and_run': {
           const result = await withJobHeartbeat(job.id, () =>
-            sessions.createAndRunSession(payload.owner, payload.input),
+            runWithChannelTurnTracking('channel_job', () =>
+              sessions.createAndRunSession(payload.owner, payload.input),
+            ),
           );
           await turnJobs.completeJob?.(job.id, result);
           return;
         }
         case 'pa_send_to_session': {
           const result = await withJobHeartbeat(job.id, () =>
-            sessions.sendToSession(payload.owner, payload.input),
+            runWithChannelTurnTracking('channel_job', () =>
+              sessions.sendToSession(payload.owner, payload.input),
+            ),
           );
           await turnJobs.completeJob?.(job.id, result);
           return;
         }
         case 'pa_start_async': {
-          const result = await withJobHeartbeat(job.id, async () => {
+          const result = await withJobHeartbeat(job.id, () => runWithChannelTurnTracking('channel_job', async () => {
             if (inboundCtx && (payload.resumeChatId ?? payload.input.chatId)) {
               await routerDeps.store.upsertSession({
                 channelId: job.channelId,
@@ -1150,7 +1156,7 @@ export function createTurnJobConsumerHandler(deps: TurnJobConsumerDeps): (job: C
               );
             }
             return current;
-          });
+          }));
 
           if (!(await validateLiveChannelAccess(job.channelId, originSenderId))) {
             await turnJobs.failJob?.(job.id, 'channel_access_revoked');

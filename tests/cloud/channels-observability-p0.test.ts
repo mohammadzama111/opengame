@@ -3,8 +3,12 @@ import http from 'node:http';
 import { beforeEach, describe, it } from 'node:test';
 import type { Redis } from 'ioredis';
 import { normalizeChannelConfig, type ChannelPlatform } from '../../shared/channels.ts';
+import type { CloudTrackingBridgeActor, CloudTrackingBridgeHooks } from '../../shared/cloud-tracking-bridge.ts';
 import { VERSION } from '../../shared/version.ts';
+import { clearCloudTrackingActorCacheForTests, getCloudTrackingBridge, installCloudTrackingBridgeHooks, runWithCloudTrackingActor } from '../../gateway/cloud-tracking-context.ts';
 import { createCloudTracking } from '../../src/cloud-tracking.ts';
+import { createCloudChannelAdapters } from '../../src/channels/cloud-adapters.ts';
+import { createCloudChannelBridgeMethods } from '../../src/channels/cloud-bridge-turn.ts';
 import { createTurnJobConsumerHandler } from '../../src/channels/cloud-turn-job-bridge.ts';
 import { ChannelCredentialCipher } from '../../src/channels/crypto.ts';
 import { createChannelGatewayManager } from '../../src/channels/gateway-manager.ts';
@@ -448,18 +452,18 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
     assert.ok(before.includes('opengame_channel_crypto_errors_total{operation="keyring_init",reason="kek_unavailable"} 0\n'));
 
     // Feed adversarial high-cardinality strings into every recorder and verify strict clamping.
-    const secretUserId = 'user-secret-99999';
-    const secretChannelId = 'channel-uuid-deadbeef';
-    const secretTraceId = 'trace-id-leaky-12345';
+    const adversarialUserId = 'plain-test-user-id';
+    const adversarialChannelId = 'plain-test-channel-id';
+    const adversarialTraceId = 'plain-test-trace-id';
 
-    recordChannelGatewayEvent({ platform: secretChannelId, event: secretTraceId });
-    recordChannelInbound({ platform: secretChannelId, outcome: secretUserId, reason: secretTraceId });
-    recordChannelBotTest({ platform: secretChannelId, outcome: secretUserId, reason: secretTraceId });
-    recordChannelPairing({ platform: secretChannelId, outcome: secretTraceId });
+    recordChannelGatewayEvent({ platform: adversarialChannelId, event: adversarialTraceId });
+    recordChannelInbound({ platform: adversarialChannelId, outcome: adversarialUserId, reason: adversarialTraceId });
+    recordChannelBotTest({ platform: adversarialChannelId, outcome: adversarialUserId, reason: adversarialTraceId });
+    recordChannelPairing({ platform: adversarialChannelId, outcome: adversarialTraceId });
     recordChannelTurnJobTerminal({
-      platform: secretChannelId,
-      outcome: secretUserId,
-      failureCode: secretTraceId,
+      platform: adversarialChannelId,
+      outcome: adversarialUserId,
+      failureCode: adversarialTraceId,
       durationSeconds: 12.5,
     });
     // Synthetic traffic must be ignored.
@@ -471,13 +475,13 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
       isSynthetic: true,
     });
     assert.equal(syntheticRecorded, false);
-    recordChannelCallbackDelivery({ platform: secretChannelId, outcome: secretUserId, reason: secretTraceId });
-    recordChannelCryptoError({ operation: secretUserId, reason: secretTraceId });
+    recordChannelCallbackDelivery({ platform: adversarialChannelId, outcome: adversarialUserId, reason: adversarialTraceId });
+    recordChannelCryptoError({ operation: adversarialUserId, reason: adversarialTraceId });
 
     const after = await renderPrometheusMetrics();
-    assert.ok(!after.includes(secretUserId), 'Prometheus output must never leak user_id');
-    assert.ok(!after.includes(secretChannelId), 'Prometheus output must never leak channel_id');
-    assert.ok(!after.includes(secretTraceId), 'Prometheus output must never leak trace_id');
+    assert.ok(!after.includes(adversarialUserId), 'Prometheus output must never leak user_id');
+    assert.ok(!after.includes(adversarialChannelId), 'Prometheus output must never leak channel_id');
+    assert.ok(!after.includes(adversarialTraceId), 'Prometheus output must never leak trace_id');
 
     assert.equal(await getMetricValue('opengame_channel_gateway_events_total', { platform: 'other', event: 'error' }), 1);
     assert.equal(await getMetricValue('opengame_channel_inbound_total', { platform: 'other', outcome: 'error', reason: 'other' }), 1);
@@ -914,8 +918,8 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
     await router.handleInbound(channel, baseEvt({ senderId: 'sender-allowed' }), { adapter: fakeAdapter });
 
     // 5. External channel turn-job completion + timeout via TurnJobConsumerHandler.
-    // - `pa_start_async` owns the single Odi `turn_finished` deferred by `runtime.ts`.
-    // - `run_turn` skips duplicate `turn_finished` on Super Agent settlement (keeps Prometheus metrics).
+    // - `pa_start_async` and `run_turn` each emit a single Odi `turn_finished`.
+    // - Nested Super Agent turn tracking is suppressed under the channel_job scope.
     // - `TURN_POLL_TIMEOUT` emits `turn_finished(outcome='failure', failure_code='timeout')`.
     const turnJobs = createInMemoryCloudTurnJobPort();
     const completedDirectJob = await turnJobs.submit({
@@ -1024,8 +1028,8 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
     const events = batches.flatMap((b) => b.batch).map((item) => item.properties as Record<string, unknown>);
     assert.equal(
       events.length,
-      5,
-      'expected exactly 5 turn_finished events (3 Odi Web + 1 pa_start_async + 1 timeout; 0 duplicate run_turn; 0 pre-turn rejections)',
+      6,
+      'expected exactly 6 turn_finished events (3 Odi Web + 1 run_turn + 1 pa_start_async + 1 timeout; 0 pre-turn rejections)',
     );
     for (const ev of events) {
       assert.equal(ev.event_name, 'turn_finished');
@@ -1036,7 +1040,7 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
     // Verify Prometheus mirrors match emitted v2 turns.
     assert.equal(
       await getMetricValue('opengame_turn_finished_total', { surface: 'cloud_web', studio: 'odi', outcome: 'success', failure_code: 'none' }),
-      2,
+      3,
     );
     assert.equal(
       await getMetricValue('opengame_turn_finished_total', { surface: 'cloud_web', studio: 'odi', outcome: 'failure', failure_code: 'insufficient_balance' }),
@@ -1101,7 +1105,7 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
       sendMessage: async () => ({ messageId: 'm-sync' }),
     };
 
-    // 1. Synchronous direct channel turn settled by runner -> 0 duplicate turn_finished from router.
+    // 1. Synchronous direct channel turn settled by runner -> exactly 1 router-owned turn_finished.
     await router.handleInbound(
       channel,
       {
@@ -1171,8 +1175,299 @@ describe('OPEND-9855 Odi & Channels Observability (P0-2 Tracking v2 + P0-3 Prome
 
     await tracking.shutdown({ timeoutMs: 2000 });
     assert.equal(dropped.length, 0);
-    const events = batches.flatMap((b) => b.batch);
-    assert.equal(events.length, 0, 'none of sync direct turn or post-dispatch channel throws should emit duplicate turn_finished');
+    const events = batches.flatMap((b) => b.batch).map((item) => item.properties as Record<string, unknown>);
+    assert.equal(
+      events.length,
+      1,
+      'sync direct turn emits exactly one turn_finished; post-dispatch channel throws emit none while the durable job owns settlement',
+    );
+    assert.equal(events[0]?.event_name, 'turn_finished');
+    assert.equal(events[0]?.studio, 'odi');
+    assert.equal(events[0]?.outcome, 'success');
+  });
+
+  it('emits exactly one studio="odi" turn_finished for CloudBridge-backed channel turns across success, post-start error, and TURN_POLL_TIMEOUT', async () => {
+    const { tracking, batches, dropped } = createTestCloudTracking();
+    const channel = makeChannel({
+      id: '77777777-7777-4777-8777-777777777777',
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      ownerId: '22222222-2222-4222-8222-222222222222',
+      platform: 'feishu',
+      config: normalizeChannelConfig('feishu', { accessPolicy: 'open' }),
+    });
+    const chStore = createMinimalChannelStore([channel]);
+    const owner = {
+      workspaceId: channel.workspaceId,
+      ownerId: channel.ownerId,
+      appUserId: 'amr-bridge-owner-1',
+    };
+    const baseActor: CloudTrackingBridgeActor = {
+      accountId: 'amr-bridge-owner-1',
+      externalWorkspaceId: 'amr-ws-bridge-1',
+      workspaceType: 'personal',
+      email: 'bridge-owner@example.test',
+      caller: 'user',
+    };
+    const directory = '/tmp/opengame-odi-channel-turn-tracking';
+    const hooks: CloudTrackingBridgeHooks = {
+      onWorkCreated() {},
+      onWorkUsableReached() {},
+      onTurnStarted() {
+        return Promise.resolve({ isWorkUsableBeforeTurn: false });
+      },
+      onTurnFinished(actor, event) {
+        const studio = actor.studio ?? event.studio;
+        tracking.trackTurnFinished(
+          {
+            accountId: actor.accountId,
+            workspaceId: actor.externalWorkspaceId,
+            workspaceType: actor.workspaceType,
+            email: actor.email ?? null,
+            studio,
+            workType: event.workType,
+            surface: 'cloud_web',
+            traceId: event.traceId ?? actor.traceId ?? event.turnId,
+          },
+          {
+            turn_id: event.turnId,
+            chat_id: event.chatId,
+            turn_index: event.turnIndex,
+            outcome: event.outcome,
+            ...(event.failureStage ? { failure_stage: event.failureStage } : {}),
+            ...(event.failureCode ? { failure_code: event.failureCode } : {}),
+            ...(event.failureCategory ? { failure_category: event.failureCategory } : {}),
+            is_work_modified: event.isWorkModified,
+            is_usable_after_turn: event.isUsableAfterTurn,
+            is_work_usable_before_turn: event.isWorkUsableBeforeTurn,
+            duration_ms: event.durationMs,
+            tool_call_count: event.toolCallCount,
+            tool_failure_count: event.toolFailureCount,
+            attachment_count: event.attachmentCount,
+            ...(event.modelId ? { model_id: event.modelId } : {}),
+          },
+          event.occurredAt ? { occurredAt: event.occurredAt } : undefined,
+        );
+      },
+      onFeedbackSubmitted() {},
+    };
+    installCloudTrackingBridgeHooks(hooks);
+
+    type Scenario = {
+      name: string;
+      kind: 'run_turn' | 'pa_start_async';
+      behavior: 'success' | 'post_start_error' | 'timeout';
+    };
+    const scenarios: Scenario[] = [
+      { name: 'run-turn-success', kind: 'run_turn', behavior: 'success' },
+      { name: 'pa-start-success', kind: 'pa_start_async', behavior: 'success' },
+      { name: 'run-turn-post-start-error', kind: 'run_turn', behavior: 'post_start_error' },
+      { name: 'pa-start-timeout', kind: 'pa_start_async', behavior: 'timeout' },
+    ];
+    let activeBehavior: Scenario['behavior'] = 'success';
+    let capturedSuperAgentActor: CloudTrackingBridgeActor | undefined;
+    const readCapturedSuperAgentActor = () => capturedSuperAgentActor;
+
+    const manager = {
+      start: async () => { throw new Error('unexpected start'); },
+      createAndStart: async (meta: { title: string; requestId?: string }) => {
+        capturedSuperAgentActor = getCloudTrackingBridge(directory)?.actor;
+        return {
+          id: `chat-${activeBehavior}-${meta.requestId ?? 'req'}`,
+          title: meta.title,
+          state: 'running' as const,
+          messages: [],
+          artifacts: [],
+          approvals: [],
+          updatedAt: new Date().toISOString(),
+        };
+      },
+      get: async (chatId: string) => {
+        if (activeBehavior === 'post_start_error') throw new Error('poll backend unavailable');
+        if (activeBehavior === 'timeout') {
+          return {
+            id: chatId,
+            title: 'Slow',
+            state: 'running' as const,
+            messages: [],
+            artifacts: [],
+            approvals: [],
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return {
+          id: chatId,
+          title: 'Done',
+          state: 'idle' as const,
+          messages: [{ role: 'assistant' as const, text: 'Done' }],
+          artifacts: [],
+          approvals: [],
+          updatedAt: new Date().toISOString(),
+        };
+      },
+      list: async () => [],
+      saveUploadedFile: async () => ({ id: 'upload-1' }),
+      stop: async () => {},
+      answer: async () => ({}),
+      update: async () => ({}),
+    };
+
+    const bridge = createCloudChannelBridgeMethods({
+      isClosing: () => false,
+      resolveOwnerSessionContext: async () => ({
+        directory,
+        manager: manager as never,
+        createRuntime: () => ({}),
+      }),
+      ensureOwnerTrackingActor: async () => baseActor,
+      runWithTrackingActor: (actor, dir, fn) => runWithCloudTrackingActor(actor, dir, fn),
+      digestChat: () => 'digest',
+      pollTimeoutMs: 35,
+      pollIntervalMs: 10,
+    });
+    const adapters = createCloudChannelAdapters({
+      cloudBridgeEnabled: true,
+      loadBridge: async () => bridge,
+      resolveChannelSession: () => undefined,
+      resolveTrackingActor: async () => baseActor,
+      authStore: {
+        findMembership: async () => ({ role: 'owner' } as never),
+      },
+      authMode: 'oidc',
+      assets: { openAssetVersionFile: async () => { throw new Error('unused'); } },
+      publishApprovals: { require: async () => null },
+      appOrigin: 'https://cloud.example.test',
+    });
+    const turnJobs = createInMemoryCloudTurnJobPort();
+    const consumer = createTurnJobConsumerHandler({
+      turnJobs,
+      routerDeps: {
+        store: chStore,
+        coordinator: createLocalChannelCoordinator(),
+        runner: adapters.channelRunner,
+        publicOrigin: 'https://cloud.example.test',
+      },
+      runner: adapters.channelRunner,
+      sessions: adapters.personalAgentSessions,
+      cloudTracking: tracking,
+      resolveTrackingActor: async () => ({
+        accountId: baseActor.accountId,
+        workspaceId: baseActor.externalWorkspaceId,
+        workspaceType: baseActor.workspaceType,
+        email: baseActor.email ?? null,
+      }),
+    });
+
+    let superAgentFinishes = 0;
+    try {
+      for (const scenario of scenarios) {
+        activeBehavior = scenario.behavior;
+        capturedSuperAgentActor = undefined;
+        const inboundContext = {
+          platform: 'feishu' as const,
+          chatId: `ext-${scenario.name}`,
+          threadKey: `thread-${scenario.name}`,
+          senderId: 'sender-open',
+          chatType: 'dm' as const,
+        };
+        const job = await turnJobs.submit({
+          idempotencyKey: `bridge-own-${scenario.name}`,
+          workspaceId: channel.workspaceId,
+          channelId: channel.id,
+          originSenderId: 'sender-open',
+          payload: scenario.kind === 'run_turn'
+            ? {
+                kind: 'run_turn',
+                owner,
+                input: {
+                  channelId: channel.id,
+                  title: `Run ${scenario.name}`,
+                  text: 'build a landing page',
+                  requestId: `req-${scenario.name}`,
+                  inboundContext,
+                },
+              }
+            : {
+                kind: 'pa_start_async',
+                owner,
+                input: {
+                  channelId: channel.id,
+                  title: `Async ${scenario.name}`,
+                  text: 'build a landing page',
+                  requestId: `req-${scenario.name}`,
+                  inboundContext,
+                },
+              },
+        });
+        await consumer((await turnJobs.claimNextJob!()) ?? job);
+
+        const superAgentActor = readCapturedSuperAgentActor();
+        assert.ok(superAgentActor, `expected Super Agent to start for ${scenario.name}`);
+        assert.equal(superAgentActor.studio, 'odi');
+        assert.equal(
+          superAgentActor.suppressTurnFinished,
+          true,
+          `expected nested Super Agent turn_finished suppression for ${scenario.name}`,
+        );
+
+        // The nested Super Agent finish may arrive after bridge settlement (e.g. after TURN_POLL_TIMEOUT).
+        // gateway/super-agent.ts skips onTurnFinished when suppressTurnFinished is set.
+        if (!superAgentActor.suppressTurnFinished) {
+          superAgentFinishes += 1;
+          await hooks.onTurnFinished(superAgentActor, {
+            turnId: `sa-${scenario.name}`,
+            chatId: `sa-chat-${scenario.name}`,
+            workType: 'none',
+            studio: superAgentActor.studio ?? 'super_agent',
+            turnIndex: 1,
+            outcome: scenario.behavior === 'success' ? 'success' : 'failure',
+            isWorkModified: false,
+            isUsableAfterTurn: false,
+            isWorkUsableBeforeTurn: false,
+            durationMs: 5,
+            toolCallCount: 0,
+            toolFailureCount: 0,
+            toolSequence: [],
+            attachmentCount: 0,
+            attachmentKinds: [],
+            occurredAt: new Date(),
+          });
+        }
+      }
+      assert.equal(superAgentFinishes, 0);
+      assert.equal(
+        getCloudTrackingBridge(directory),
+        null,
+        'channel turn tracking overrides must not leak into the directory actor cache',
+      );
+    } finally {
+      installCloudTrackingBridgeHooks(null);
+      clearCloudTrackingActorCacheForTests();
+      await tracking.shutdown({ timeoutMs: 2000 });
+    }
+
+    assert.equal(dropped.length, 0, `unexpected dropped tracking v2 events: ${JSON.stringify(dropped)}`);
+    const events = batches.flatMap((b) => b.batch).map((item) => item.properties as Record<string, unknown>);
+    assert.equal(events.length, 4, 'expected exactly one turn_finished per CloudBridge-backed channel turn');
+    for (const event of events) {
+      assert.equal(event.event_name, 'turn_finished');
+      assert.equal(event.studio, 'odi');
+      assert.equal(event.surface, 'cloud_web');
+    }
+    assert.equal(events.filter((event) => event.outcome === 'success').length, 2);
+    assert.equal(events.filter((event) => event.outcome === 'failure' && event.failure_code === 'internal_error').length, 1);
+    assert.equal(events.filter((event) => event.outcome === 'failure' && event.failure_code === 'timeout').length, 1);
+    assert.equal(
+      await getMetricValue('opengame_channel_turnjob_terminal_total', { platform: 'feishu', outcome: 'completed', failure_code: 'none' }),
+      2,
+    );
+    assert.equal(
+      await getMetricValue('opengame_channel_turnjob_terminal_total', { platform: 'feishu', outcome: 'failed', failure_code: 'internal_error' }),
+      1,
+    );
+    assert.equal(
+      await getMetricValue('opengame_channel_turnjob_terminal_total', { platform: 'feishu', outcome: 'timeout', failure_code: 'timeout' }),
+      1,
+    );
   });
 
   it('classifies 409 CHAT_BUSY and 403 authz errors as policy/user rejections without polluting NS-1 or ch-turnjob-fail-rate (P1-2)', async () => {

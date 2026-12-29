@@ -8,6 +8,7 @@ import { recordChannelInbound } from '../observability/metrics.ts';
 import { getChannelAdapter } from './adapters/index.ts';
 import { downloadInboundAttachment } from './attachment-downloader.ts';
 import { OPENDESIGN_BRAND } from './brand.ts';
+import { runWithChannelTurnTracking } from './channel-turn-tracking.ts';
 import { runWithChannelInboundContext } from './cloud-turn-job-bridge.ts';
 import { buildChannelErrorOutbound, toChannelErrorSimulateReply } from './error-presenter.ts';
 import { channelMessages, formatChannelTemplate } from './i18n.ts';
@@ -799,22 +800,24 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
         messageId: event.messageId, senderId: event.senderId, senderName: event.senderName,
         chatType: event.chatType, contextMeta: event.contextMeta,
       };
-      const result = await runWithChannelInboundContext(
-        { ...directInboundCtx, awaitInitialAck: () => directInteraction.awaitInitialAck(1500) },
-        () => runner.runTurn(owner, {
-          channelId: channel.id,
-          chatId: activeChatId,
-          title: `[${channel.name}] ${promptText.slice(0, 48)}`,
-          text: promptText,
-          hiddenInstructions: buildHiddenInstructions(channel),
-          requestId: directRequestId,
-          model: channel.config.defaultModel,
-          paidGenerationPolicy: channel.config.paidGenerationPolicy,
-          ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
-          inboundContext: directInboundCtx,
-          onProgress: (label: string) => directInteraction.reportProgress(label),
-          signal: directAbort.signal,
-        }),
+      const result = await runWithChannelTurnTracking('channel_router', () =>
+        runWithChannelInboundContext(
+          { ...directInboundCtx, awaitInitialAck: () => directInteraction.awaitInitialAck(1500) },
+          () => runner.runTurn(owner, {
+            channelId: channel.id,
+            chatId: activeChatId,
+            title: `[${channel.name}] ${promptText.slice(0, 48)}`,
+            text: promptText,
+            hiddenInstructions: buildHiddenInstructions(channel),
+            requestId: directRequestId,
+            model: channel.config.defaultModel,
+            paidGenerationPolicy: channel.config.paidGenerationPolicy,
+            ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
+            inboundContext: directInboundCtx,
+            onProgress: (label: string) => directInteraction.reportProgress(label),
+            signal: directAbort.signal,
+          }),
+        ),
       );
       directTrackedChatId = result.chatId;
 
@@ -845,8 +848,69 @@ export function createChannelRouter(deps: ChannelRouterDeps) {
         return { handled: true, superAgentChatId: result.chatId, replies: [] };
       }
 
-      // Synchronous direct turns execute through Super Agent, which already emits `turn_finished`
-      // via `api.ts` `onTurnFinished`; avoid emitting a duplicate `turn_finished` here on settlement.
+      // Synchronous direct turns run under the `channel_router` tracking scope, which suppresses
+      // nested Super Agent `turn_finished`; the router emits the single terminal event here.
+      if (deps.cloudTracking) {
+        const actor = await resolveDirectActor();
+        const durationMs = Math.max(0, Date.now() - directTurnStartedMs);
+        const trackedChatIdForV2 = sanitizeV2EntityId(result.chatId) ?? `ch:${channel.id}`;
+        if (result.state === 'failed') {
+          const failure = classifyOdiOrChannelTurnFailure(result.error ?? 'Direct channel turn failed', {
+            platform: channel.platform,
+          });
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: directTurnId,
+            chat_id: trackedChatIdForV2,
+            turn_index: 1,
+            outcome: 'failure',
+            failure_stage: failure.stage,
+            failure_code: failure.code,
+            failure_category: failure.category,
+            is_work_modified: false,
+            is_usable_after_turn: false,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: uploadedAttachments.length,
+            ...(directAttachmentKinds ? { attachment_kinds: directAttachmentKinds } : {}),
+            model_id: directModelId,
+          });
+        } else if (result.state === 'cancelled') {
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: directTurnId,
+            chat_id: trackedChatIdForV2,
+            turn_index: 1,
+            outcome: 'cancelled',
+            is_work_modified: false,
+            is_usable_after_turn: false,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: uploadedAttachments.length,
+            ...(directAttachmentKinds ? { attachment_kinds: directAttachmentKinds } : {}),
+            model_id: directModelId,
+          });
+        } else {
+          deps.cloudTracking.trackTurnFinished(actor, {
+            turn_id: directTurnId,
+            chat_id: trackedChatIdForV2,
+            turn_index: 1,
+            outcome: 'success',
+            is_work_modified: result.artifacts.length > 0,
+            is_usable_after_turn: result.artifacts.length > 0,
+            is_work_usable_before_turn: false,
+            duration_ms: durationMs,
+            tool_call_count: 0,
+            tool_failure_count: 0,
+            attachment_count: uploadedAttachments.length,
+            ...(directAttachmentKinds ? { attachment_kinds: directAttachmentKinds } : {}),
+            model_id: directModelId,
+          });
+        }
+      }
+
       const outbound = await formatDirectTurnResult(deps, owner, event, result, dryRun);
       const tone = result.state === 'failed' ? 'error' : result.state === 'waiting' ? 'approval' : 'done';
       await directInteraction.finish(outbound, { tone });
