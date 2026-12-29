@@ -88,7 +88,7 @@ async function setup(t: TestContext, paid = false, enabled: boolean | null | str
 
 for (const [product, restricted] of [['openmotion', false], ['opengame', true]] as const) for (const flag of [true, false, null, '', 'invalid']) {
 test(product + ' HTML discovery, workflow and calls follow the feature flag ' + JSON.stringify(flag), async t => {
-  const enabled = flag === true || flag === null;
+  const enabled = flag === true;
   const h = await setup(t, false, flag, product);
   const rpc = async (method: string, params: object, session?: string) => {
     const response = await h.app.request(origin + '/mcp', { method: 'POST', headers: {

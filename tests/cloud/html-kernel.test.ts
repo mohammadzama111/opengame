@@ -43,7 +43,7 @@ test('standard tool descriptions and schemas stay unchanged without community ac
       assert.equal(hash('sha256', JSON.stringify({ description, inputSchema })), expected[scope], scope + ' ' + name);
     }
   }
-  for (const value of ['false', '', 'invalid']) {
+  for (const value of [undefined, 'false', '', 'invalid']) {
     assert.deepEqual(await load(value), standard);
   }
 });
@@ -51,7 +51,6 @@ test('standard tool descriptions and schemas stay unchanged without community ac
 test('enabled community tools retain the original guidance and add HTML options', async () => {
   const standard = await load('false');
   const full = await load('true');
-  assert.deepEqual(await load(), full);
   for (const [base, enabled] of [
     [standard, full],
     [pilotTurnTools(), pilotTurnTools([], true)],

@@ -4,8 +4,8 @@ import type { createApiFixture } from './api-integration.test.ts';
 
 export async function assertStudioFeatureMeta(spaHtml: string, fixture: typeof createApiFixture) {
   assert.doesNotMatch(spaHtml, /cloud-features|data-game-shell/);
-  assert.doesNotMatch(spaHtml, /data-html-community-(enabled|disabled)/);
-  await assertEnabled(fixture({ config: {} }));
+  assert.match(spaHtml, /data-html-community-disabled="1"/);
+  await assertHidden(fixture({ config: {} }));
   for (const value of ['', 'invalid', 'false']) {
     await assertHidden(fixture({ config: { HTML_COMMUNITY_ENABLED: value } }));
   }

@@ -5,7 +5,7 @@ import { readWorkspacePage, workspacePageHref } from '../motion/workspacePageRou
 import { createAppRouteObjects } from './createAppRouter';
 
 it.each([
-  [true, true], [false, false], [undefined, true],
+  [true, true], [false, false], [undefined, false],
 ] as const)('matches direct community destinations when enabled is %s', (setting, enabled) => {
   const runtime = document.createElement('meta');
   runtime.content = 'cloud-diskless';
@@ -37,7 +37,7 @@ it.each([
 });
 
 it.each([
-  [undefined, true], ['', false], ['invalid', false], ['false', false], ['true', true], [' ON ', true],
+  [undefined, false], ['', false], ['invalid', false], ['false', false], ['true', true], [' ON ', true],
 ] as const)('uses the standalone build flag %s only without a runtime setting', (value, enabled) => {
   vi.stubEnv('HTML_COMMUNITY_ENABLED', value);
   try {
