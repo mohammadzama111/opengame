@@ -239,7 +239,13 @@ test('Chinese featured image picks keep the original IDs and hand off the locali
     const poster = card.querySelector('img')!.getAttribute('src');
     const { id } = nanoCatalog.aestheticTemplates.find(item => item.imageUrl === poster)!;
     const prompt = prompts[id as keyof typeof prompts];
-    await act(async () => card.click());
+    const callsBeforeClick = onNavigate.mock.calls.length;
+    await act(async () => {
+      card.click();
+      // The first selection loads the localized catalog asynchronously in useNanoPrompts.
+      await vi.dynamicImportSettled();
+    });
+    expect(onNavigate).toHaveBeenCalledTimes(callsBeforeClick + 1);
     expect(onNavigate.mock.lastCall?.[1]).toMatchObject({
       prompt, guideExample: { prompt, poster }, source: { templateId: id, initialPrompt: prompt, promptEdited: false },
     });

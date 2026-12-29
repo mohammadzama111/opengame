@@ -47,7 +47,7 @@ export function PricingEntry({
   const showCampaignOffer = campaign && !isUltra;
   const label = t(showCampaignOffer && signedIn ? 'Upgrade' : 'Pricing');
   const floatingOffer = layout === 'header' && showCampaignOffer && !inlineOffer;
-  const shortOffer = floatingOffer && locale === 'zh-CN' ? t('Up to 60% off') : null;
+  const shortOffer = floatingOffer ? t('Up to 60% off') : null;
   const aria = showCampaignOffer
     ? (shortOffer || isMax
       ? `${isMax ? t('Upgrade to Ultra') : label} · ${shortOffer ?? t('Up to 60% Off')}`

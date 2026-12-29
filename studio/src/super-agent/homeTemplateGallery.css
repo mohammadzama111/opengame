@@ -24,12 +24,6 @@
   width: clamp(min(128px, 50%), 46%, 240px);
   container: template-search / inline-size;
 }
-.om-home-template-search-box > button {
-  position: absolute;
-  inset-inline-end: var(--motion-space-4);
-  top: 50%;
-  transform: translateY(-50%);
-}
 .om-home-template-search-box .om-home-template-search {
   width: 100%;
   padding-inline-end: var(--motion-control);

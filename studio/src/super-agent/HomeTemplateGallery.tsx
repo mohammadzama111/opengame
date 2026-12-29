@@ -672,7 +672,10 @@ export function HomeTemplateGallery(props: GalleryProps) {
                   setLimit(batch);
                   if (tabs.current?.querySelector('[data-stage-pinned]')) tabs.current.scrollIntoView({ block: 'start' });
                 }} />
-              <Button type="button" size="xs" variant="ghost" aria-label={t('Close')} icon={<RiCloseLine size={14} />} onClick={closeSearch} />
+              <Tooltip label={t('Close')} side="bottom">
+                <Button type="button" size="xs" variant="ghost" className="om-stage-search-close" aria-label={t('Close')}
+                  icon={<RiCloseLine size={14} />} onClick={closeSearch} />
+              </Tooltip>
             </div>
           ) : (
             <Tooltip label={t('Search templates')} side="bottom">

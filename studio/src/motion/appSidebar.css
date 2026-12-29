@@ -974,7 +974,7 @@ button.om-app-brand {
   min-width: 0;
   padding-inline-end: var(--motion-control);
 }
-.om-stage-search-field > button {
+.om-stage-search-close {
   position: absolute;
   inset-inline-end: var(--motion-space-4);
   top: 50%;

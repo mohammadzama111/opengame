@@ -48,8 +48,10 @@ export function StageFilterSearch({ pinned, label, value, onClear, children }: {
       }}>
       {children}
       {pinned && (
-        <Button type="button" size="xs" variant="ghost" aria-label={t('Close')}
-          icon={<RiCloseLine size={14} />} onClick={close} />
+        <Tooltip label={t('Close')} side="bottom">
+          <Button type="button" size="xs" variant="ghost" className="om-stage-search-close" aria-label={t('Close')}
+            icon={<RiCloseLine size={14} />} onClick={close} />
+        </Tooltip>
       )}
     </div>
   );

@@ -148,6 +148,12 @@ test('Create pins the template filters and expandable search beside the header a
   assert.equal(await input.inputValue(), 'game');
   await page.keyboard.press('Escape');
   await trigger.waitFor();
+  await trigger.click();
+  const close = toolbar.getByRole('button', { name: 'Close', exact: true });
+  await close.hover();
+  await page.getByRole('tooltip').filter({ hasText: 'Close' }).waitFor();
+  await close.click();
+  await trigger.waitFor();
   await toolbar.getByRole('tab').nth(1).click();
   assert.equal(await checkRow(trigger), 16);
 });

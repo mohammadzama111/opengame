@@ -310,14 +310,12 @@ it('localizes the banner and the Pricing label in every supported language', () 
     // Signed out (the account request fails here): the entry is the localized Pricing label.
     const pricing = [...container.querySelectorAll('a[href*="pricing"]')].at(-1)!;
     expect(pricing.textContent).toContain(messages.Pricing);
-    expect(pricing.textContent).toContain(messages['60% off']);
-    expect(pricing.getAttribute('aria-label')).toBe(locale === 'zh-CN'
-      ? '定价 · 低至 4 折'
-      : messages['{label} · Year-End up to 60% off'].replace('{label}', messages.Pricing));
+    expect(pricing.textContent).toContain(messages['Up to 60% off']);
+    expect(pricing.getAttribute('aria-label')).toBe(`${messages.Pricing} · ${messages['Up to 60% off']}`);
   }
   act(() => root.render(<I18nProvider key="en" initialLocale="en"><PricingEntry trackingPage="studio" /></I18nProvider>));
   expect(container.textContent).toContain('Pricing');
-  expect(container.textContent).toContain('60% off');
+  expect(container.textContent).toContain('Up to 60% off');
 });
 
 it('drops the Pricing badge and campaign fields when the campaign ends while the page stays open', async () => {
