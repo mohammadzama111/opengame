@@ -132,7 +132,7 @@ export type CreateChannelsAndOdiWiringInput = {
   defaultFetch: typeof fetch;
   cloudBridgeEnabled: boolean;
   loadBridge: () => Promise<CloudChannelBridgePort>;
-  authStore: Pick<AuthStore, 'findMembership'> & Partial<Pick<AuthStore, 'findActivePatById'>>;
+  authStore: Pick<AuthStore, 'findMembership'> & Partial<Pick<AuthStore, 'findActivePatById' | 'findWorkspaceById'>>;
   assets: Pick<AssetLibraryService, 'openAssetVersionFile'>
     & Partial<Pick<AssetLibraryService, 'getAssetVersionMetadata' | 'openAssetThumbnail'>>;
   publishApprovals: CloudPublishApprovalPort;
@@ -375,6 +375,11 @@ export function createChannelsAndOdiWiring(input: CreateChannelsAndOdiWiringInpu
     assertEncryptionReady: () => {
       channelCipher.getActiveKeyVersion();
     },
+    resolveWorkspaceName: input.authStore.findWorkspaceById
+      ? async (workspaceId) => (await input.authStore.findWorkspaceById!(workspaceId))?.name ?? null
+      : undefined,
+    hasWorkspaceMembership: async (workspaceId, userId) =>
+      Boolean(await input.authStore.findMembership(workspaceId, userId)),
   });
 
   return {

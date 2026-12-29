@@ -283,10 +283,19 @@ export const discordAdapter: ChannelAdapter = {
             if (!data.custom_id || data.component_type !== 2) return;
             const parts = data.custom_id.split(':');
             const kind = parts.shift();
-            if (kind !== 'approve' && kind !== 'reject' && kind !== 'deploy') return;
+            if (
+              kind !== 'approve'
+              && kind !== 'reject'
+              && kind !== 'deploy'
+              && kind !== 'pairing_approve'
+              && kind !== 'pairing_reject'
+            ) return;
             const parsedSessionId = parts.length >= 2 ? parts.shift() : undefined;
             const targetId = parts.join(':');
             if (!targetId) return;
+            const sourceMessageId = typeof (interaction.message as { id?: unknown } | undefined)?.id === 'string'
+              ? String((interaction.message as { id: string }).id)
+              : undefined;
             void fetchImpl(`${DISCORD_API}/interactions/${encodeURIComponent(interactionId)}/${encodeURIComponent(token)}/callback`, {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ type: 6 }),
@@ -297,7 +306,10 @@ export const discordAdapter: ChannelAdapter = {
               channelId: channel.id, platform: 'discord', eventId: interactionId,
               chatId, threadKey: chatId, messageId: interactionId,
               senderId: user.id ?? 'unknown', senderName: user.username,
-              chatType: interaction.guild_id ? 'group' : 'dm', isMentioned: true, text: `/${kind}`,
+              chatType: interaction.guild_id ? 'group' : 'dm',
+              isMentioned: true,
+              text: kind === 'pairing_approve' || kind === 'pairing_reject' ? '' : `/${kind}`,
+              ...(sourceMessageId ? { contextMeta: { sourceMessageId } } : {}),
               interactionAction: {
                 kind,
                 targetId,
