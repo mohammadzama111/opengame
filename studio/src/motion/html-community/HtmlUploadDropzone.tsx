@@ -178,6 +178,7 @@ export function HtmlUploadDropzone({
 }) {
   const { t } = useI18n();
   const showFilePicker = sourceTab !== 'paste' && sourceTab !== 'mcp';
+  const errorId = useId();
   const fileInputId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -309,6 +310,8 @@ export function HtmlUploadDropzone({
             <textarea
               className="om-html-warm-textarea om-html-paste-editor"
               rows={4}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? errorId : undefined}
               value={htmlCode}
               onChange={e => onHtmlCodeChange(e.target.value)}
               placeholder={t('Paste a full HTML document, fragment, or <svg>…')}
@@ -323,7 +326,7 @@ export function HtmlUploadDropzone({
                 )}
               </div>
               <div className="om-html-paste-preview-stage">
-                {pastedAnalysis.kind === 'empty' ? (
+                {!pastedAnalysis.html ? (
                   <span className="text-xs text-text-muted">{t('Preview appears live as you paste or edit HTML')}</span>
                 ) : pastedAnalysis.kind === 'jsx_warning' ? (
                   <span className="text-xs text-text-muted">{t('Static HTML / SVG preview only')}</span>
@@ -383,7 +386,7 @@ export function HtmlUploadDropzone({
       {sourceTab === 'mcp' && <HtmlUploadMcpPanel />}
 
       {error && (
-        <div className="om-html-warm-alert" role="alert">
+        <div id={errorId} className="om-html-warm-alert" role="alert">
           <span>{error}</span>
         </div>
       )}
