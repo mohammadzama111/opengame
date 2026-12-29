@@ -42,7 +42,6 @@ import { BetaBadge } from './BetaBadge';
 import { SidebarOdiNav } from './personal-agent/SidebarOdiNav';
 import {
   mediaLabels,
-  mediaNavDestination,
   sceneDestination,
   scenesForStudio,
   studioIconTone,
@@ -70,7 +69,6 @@ import {
   SIDEBAR_MODALITY_ICONS,
   SIDEBAR_STUDIO_LABELS,
   SIDEBAR_STUDIO_ORDER,
-  WORKSPACE_SIDEBAR_MEDIA_ORDER,
   WORKSPACE_STUDIO_ICONS,
 } from './sidebarCatalogOrder';
 import { FlyoutErrorBoundary, FlyoutReadyFocus } from './sidebarFlyoutGuards';
@@ -580,6 +578,7 @@ export function AppSidebar({
   inDrawer = false,
   showHelp = false,
   workspaceOnly = false,
+  showMediaShortcuts = true,
   showFooterAccount = false,
   visible = true,
 }: AppNavigationProps & {
@@ -590,6 +589,7 @@ export function AppSidebar({
   inDrawer?: boolean;
   showHelp?: boolean;
   workspaceOnly?: boolean;
+  showMediaShortcuts?: boolean;
   showFooterAccount?: boolean;
   /** False while the docked sidebar is collapsed: it stays mounted (inert, zero width) but nothing in it is shown. */
   visible?: boolean;
@@ -854,10 +854,6 @@ export function AppSidebar({
     navigateAndClose(() => {
       if (kind === 'audio') {
         onChooseStudio(studio, kind);
-        return;
-      }
-      if (workspaceOnly) {
-        onNavigate({ ...mediaNavDestination(kind, destination), workspaceRail: true });
         return;
       }
       const scenes = scenesForStudio(studio);
@@ -1418,48 +1414,7 @@ export function AppSidebar({
             </div>
           )}
 
-          {workspaceOnly && (
-            <div className="om-app-sidebar-section" role="group" aria-label={t('Generate', undefined, 'sidebar')}>
-              <h2 className="om-app-sidebar-section-title">{t('Generate', undefined, 'sidebar')}</h2>
-              {WORKSPACE_SIDEBAR_MEDIA_ORDER.map((kind, index) => {
-                const active = isModalityActive(kind);
-                const product = kind === 'audio' ? undefined : EXTERNAL_PRODUCT_LINKS.find(link => link.id === (kind === 'image' ? 'nano3' : 'happywan'));
-                return (
-                  <Button
-                    key={kind}
-                    variant="plain"
-                    type="button"
-                    className="om-app-sidebar-item"
-                    ref={navView('nav_media', index + 1)}
-                    data-modality={kind}
-                    data-active={active || undefined}
-                    aria-current={active ? 'page' : undefined}
-                    onPointerEnter={() => {
-                      scheduleCloseFlyout(70);
-                      prefetchStudioTarget(kind);
-                    }}
-                    onFocus={() => prefetchStudioTarget(kind)}
-                    onClick={() => activateModality(kind, index + 1)}
-                  >
-                    <SidebarHoverIcon name={modalityIcons[kind]} filled={active} />
-                    <span className="om-app-sidebar-item-label">{t(mediaLabels[kind])}</span>
-                    {product && (
-                      <span className="om-app-sidebar-model-slot" aria-hidden="true">
-                        <span className="om-badge om-app-sidebar-model">
-                          {product.id === 'nano3' ? <NanoBananaMark monochrome /> : <HappyWanMark monochrome />}
-                          {product.label}
-                        </span>
-                      </span>
-                    )}
-                  </Button>
-                );
-              })}
-            </div>
-          )}
-
-          {!workspaceOnly && (
-            <>
-              <div className="om-app-sidebar-section" role="group" aria-label={t('Assets')}>
+          {!workspaceOnly && showMediaShortcuts && <div className="om-app-sidebar-section" role="group" aria-label={t('Assets')}>
             <h2 className="om-app-sidebar-section-title">{t('Assets')}</h2>
             {(['image', 'video', 'audio'] as const).map((kind, index) => {
               const active = isModalityActive(kind);
@@ -1507,8 +1462,10 @@ export function AppSidebar({
                 </div>
               );
             })}
-          </div>
+          </div>}
 
+          {!workspaceOnly && (
+            <>
           <div className="om-app-sidebar-section" role="group" aria-label={t('Workspace')}>
             <h2 className="om-app-sidebar-section-title">{t('Workspace')}</h2>
             {studiosExpanded || inDrawer ? (

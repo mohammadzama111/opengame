@@ -294,10 +294,10 @@ it('lists the active cloud studios in order: Marketing & Ads, Film & Drama, Moti
   expect(sidebarButton('3D')).toBeUndefined();
 });
 
-it('localizes the workspace sidebar studios and Generate media order in zh-CN and en', async () => {
-  for (const [locale, expectedStudios, expectedMediaSection, expectedMedia] of [
-    ['en', ['Marketing & Ads', 'Film & Drama', 'Motion Studio', 'Design Studio', 'Game Studio'], 'Generate', ['Video', 'Image', 'Audio']],
-    ['zh-CN', ['营销广告', '影视漫剧', '视频工作室', '设计工作室', '游戏工作室'], '快速生成', ['视频', '图片', '音频']],
+it('localizes workspace studios without duplicate media shortcuts in the sidebar', async () => {
+  for (const [locale, expectedStudios] of [
+    ['en', ['Marketing & Ads', 'Film & Drama', 'Motion Studio', 'Design Studio', 'Game Studio']],
+    ['zh-CN', ['营销广告', '影视漫剧', '视频工作室', '设计工作室', '游戏工作室']],
   ] as const) {
     await act(async () => {
       root!.render(
@@ -310,12 +310,11 @@ it('localizes the workspace sidebar studios and Generate media order in zh-CN an
       await Promise.resolve();
     });
     const sections = [...container.querySelectorAll<HTMLElement>('.om-app-sidebar-section[role="group"]')];
+    expect(sections, locale).toHaveLength(1);
     const studiosLabels = [...sections[0].querySelectorAll<HTMLElement>('.om-app-sidebar-item-label')].map(el => el.textContent?.trim());
-    const mediaHeading = sections[1].querySelector<HTMLElement>('.om-app-sidebar-section-title')?.textContent?.trim();
-    const mediaLabelsRendered = [...sections[1].querySelectorAll<HTMLElement>('.om-app-sidebar-item-label')].map(el => el.textContent?.trim());
     expect(studiosLabels, locale).toEqual([...expectedStudios]);
-    expect(mediaHeading, locale).toBe(expectedMediaSection);
-    expect(mediaLabelsRendered, locale).toEqual([...expectedMedia]);
+    expect(container.querySelector('.om-app-sidebar-nav [data-modality]'), locale).toBeNull();
+    expect(container.querySelector('.om-app-sidebar-nav + .om-app-sidebar-tasks'), locale).not.toBeNull();
     expect(
       [...sections[0].querySelectorAll('[data-badge]')].map(node => [node.getAttribute('data-studio'), node.getAttribute('data-badge')]),
       locale,
