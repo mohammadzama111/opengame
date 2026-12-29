@@ -124,3 +124,41 @@ for (const scenario of ['grant', 'grant rejected', 'paid'] as const) {
     ]);
   });
 }
+
+for (const code of ['request_in_progress', 'request_state_unknown']) {
+  test(`private SDK recovers the original video once after HTTP 429 ${code} without resubmitting`, {
+    skip: !hasSdk && 'private cloud SDK is optional in public source installs',
+  }, async () => {
+    const calls: string[] = [];
+    const idempotencyKey = 'video-attempt-1';
+    let fingerprint: string | undefined;
+    const gateway = new OpenDesignModelGateway({
+      apiUrl: 'https://api.example.invalid', linkUrl: 'https://link.example.invalid',
+      internalToken: 'fixture-only',
+      fetcher: async (url, init) => {
+        const { pathname, searchParams } = new URL(String(url));
+        calls.push(`${init?.method} ${pathname}`);
+        if (pathname === OPEN_DESIGN_MEDIA_PATH + '/prepare') {
+          return Response.json({ ...JSON.parse(String(init?.body)), rule_version: 'v1' });
+        }
+        assert.equal(new Headers(init?.headers).get('idempotency-key'), idempotencyKey);
+        if (init?.method === 'POST') return Response.json({ error: code }, { status: 429 });
+        assert.equal(searchParams.get('fingerprint'), fingerprint);
+        return Response.json({ task_id: 'original-video', status: 'queued' });
+      },
+    });
+    const result = await gateway.submitTask({ ...ctx, mediaSdkEnabled: true, idempotencyKey }, {
+      jobId: 'video-job', modelId: 'clip', modality: 'video', mode: 'text-to-video',
+      prompt: 'A mountain lake', inputs: [], parameters: {},
+    }, async key => {
+      assert.equal(key.idempotencyKey, idempotencyKey);
+      fingerprint = key.fingerprint;
+    });
+    assert.equal(result.remoteTaskId, 'original-video');
+    assert.deepEqual(calls, [
+      `POST ${OPEN_DESIGN_MEDIA_PATH}/prepare`,
+      `POST ${OPEN_DESIGN_MEDIA_PATH}/videos/tasks`,
+      `GET ${OPEN_DESIGN_MEDIA_PATH}/videos/tasks`,
+    ]);
+  });
+}
