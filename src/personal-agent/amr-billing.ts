@@ -215,7 +215,8 @@ export async function preflightWorkspaceBilling(
       : undefined;
 
     let status = response.status;
-    let allowed = response.ok && (typeof payload.allowed === 'boolean' ? payload.allowed : true);
+    // Only an explicit `allowed: true` admits the turn; the internal summary recomputes this below.
+    let allowed = response.ok && payload.allowed === true;
     let plan: string | undefined = typeof payload.plan === 'string' ? payload.plan : undefined;
 
     if (response.ok && useInternalSummary) {
@@ -251,11 +252,16 @@ export async function preflightWorkspaceBilling(
         status = 402;
         code = code ?? 'insufficient_balance';
         message = message ?? 'Workspace balance is insufficient for this request.';
-      } else if (payload.allowed === false) {
-        allowed = false;
+      } else if (!allowed) {
         if (code === 'usage_limit_exceeded') status = 422;
         else if (code === 'insufficient_balance') status = 402;
-        else status = 403;
+        else if (payload.allowed === false) status = 403;
+        else {
+          // Empty, non-JSON or unrecognized 2xx body: the balance is unknown, so fail closed.
+          status = 502;
+          code = 'billing_upstream_error';
+          message = 'AMR billing preflight returned an unrecognized response.';
+        }
       }
     }
 
