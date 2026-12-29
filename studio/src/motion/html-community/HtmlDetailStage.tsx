@@ -56,6 +56,8 @@ function resolveIframeSandbox(item: HtmlCommunityItem): string {
 function resolveStageEmbedSrc(item: HtmlCommunityItem | null): string {
   const raw = item?.previewUrl || '';
   if (item?.sourceKind === 'open-source' && raw && !raw.startsWith('/')) {
+    // Excalidraw's root app runs a broken iframe-only analytics callback. Keep the original link.
+    if (/^https:\/\/excalidraw\.com(?:\/|$)/i.test(raw)) return '';
     if (!HTML_DEMO_FRAME_ORIGINS.some(origin => raw === origin || raw.startsWith(origin + '/'))) return '';
   }
   if (!raw || !item || !isUntrustedUserPreview(item) || !/(?:^|\/)share\/html(?:\/|$)/i.test(raw)) {
@@ -344,10 +346,10 @@ export function HtmlDetailStage(props: HtmlDetailStageProps) {
                 )
               ) : activeItem ? (
                 <div className="om-html-detail-external">
-                  {coverSrc && <img src={coverSrc} alt={localizedTitle} className="om-html-detail-external-cover" />}
+                  {coverSrc && brokenCoverSrc !== coverSrc && <img src={coverSrc} alt={localizedTitle} className="om-html-detail-external-cover" onError={() => setBrokenCoverSrc(coverSrc)} />}
                   <RemixIcon name="external-link-line" size={24} />
                   <span>{t('This external creation opens in a separate tab.')}</span>
-                  {openTabHref && <a href={openTabHref} target="_blank" rel="noopener noreferrer" className="om-html-primary-btn">{t('Open external link')}</a>}
+                  {openTabHref && <a href={openTabHref} target="_blank" rel="noopener noreferrer" className="om-html-primary-btn">{t('Open in new window')}</a>}
                 </div>
               ) : fetchError ? (
                 <div className="om-html-detail-external" role="alert">
