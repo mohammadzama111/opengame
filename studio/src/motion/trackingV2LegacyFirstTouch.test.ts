@@ -178,6 +178,48 @@ describe('Tracking v2 legacy root-cookie first-touch recovery (od_attr / od_regi
     });
   });
 
+  it('strips internal od_landing UTMs from fresh od_first_touch and AMR handoff when no legacy cookie exists, while keeping them visit-scoped', () => {
+    const result = captureV2AttributionFromLocation(
+      '?utm_source=od_landing&utm_medium=home_composer&utm_campaign=signed_in&utm_content=motion',
+      'https://open-design.ai/',
+      new Date('2026-12-29T06:20:00.000Z'),
+    );
+
+    // Visit-scoped page_viewed keeps the internal entry hop parameters.
+    expect(result.utmSource).toBe('od_landing');
+    expect(result.utmMedium).toBe('home_composer');
+    expect(result.utmCampaign).toBe('signed_in');
+
+    // Persisted od_first_touch must NOT store internal od_landing UTMs.
+    const firstTouch = readV2FirstTouch();
+    expect(firstTouch).toMatchObject({
+      referrer_kind: 'internal',
+      at: '2026-12-29T06:20:00.000Z',
+    });
+    expect(firstTouch?.utm_source).toBeUndefined();
+    expect(firstTouch?.utm_medium).toBeUndefined();
+    expect(firstTouch?.utm_campaign).toBeUndefined();
+    expect(firstTouch?.utm_content).toBeUndefined();
+
+    // Even if an older polluted internal od_first_touch cookie exists without legacy cookies,
+    // AMR auth handoff must not forward internal od_landing UTMs.
+    document.cookie = `od_first_touch=${encodeURIComponent(
+      JSON.stringify({
+        utm_source: 'od_landing',
+        utm_medium: 'home_composer',
+        utm_campaign: 'signed_in',
+        referrer_kind: 'internal',
+        at: '2026-12-28T15:00:00.000Z',
+      }),
+    )}; Path=/`;
+
+    const params = new URLSearchParams();
+    appendV2AuthHandoffParams(params, { hookId: 'header_signin', studio: 'motion' });
+    expect(params.get('utm_source')).toBeNull();
+    expect(params.get('utm_medium')).toBeNull();
+    expect(params.get('utm_campaign')).toBeNull();
+  });
+
   it('never writes od_first_touch when DNT=1 even if legacy root cookies exist', () => {
     Object.defineProperty(navigator, 'doNotTrack', { value: '1', configurable: true });
     document.cookie = `od_registration_utm=${encodeURIComponent(

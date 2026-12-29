@@ -203,12 +203,13 @@ export function resolveFirstTouchForCapture(input: ResolveFirstTouchInput): {
   if (existing && !(shouldHealExisting && hasExplicitExternalSignal)) {
     return { firstTouch: existing, legacyFirstTouch, shouldPersist: false };
   }
+  const includeCandidateUtm = !isInternalLandingUtmSource(input.utmSource);
   const candidate: V2FirstTouch = {
-    ...(input.utmSource ? { utm_source: input.utmSource } : {}),
-    ...(input.utmMedium ? { utm_medium: input.utmMedium } : {}),
-    ...(input.utmCampaign ? { utm_campaign: input.utmCampaign } : {}),
-    ...(input.utmContent ? { utm_content: input.utmContent } : {}),
-    ...(input.utmTerm ? { utm_term: input.utmTerm } : {}),
+    ...(includeCandidateUtm && input.utmSource ? { utm_source: input.utmSource } : {}),
+    ...(includeCandidateUtm && input.utmMedium ? { utm_medium: input.utmMedium } : {}),
+    ...(includeCandidateUtm && input.utmCampaign ? { utm_campaign: input.utmCampaign } : {}),
+    ...(includeCandidateUtm && input.utmContent ? { utm_content: input.utmContent } : {}),
+    ...(includeCandidateUtm && input.utmTerm ? { utm_term: input.utmTerm } : {}),
     ...(input.refShareId ? { ref_share_id: input.refShareId } : {}),
     ...(input.refWorkId ? { ref_work_id: input.refWorkId } : {}),
     ...(input.referralCode ? { referral_code: input.referralCode } : {}),
@@ -229,5 +230,11 @@ export function resolveAuthHandoffFirstTouch(
   if (rawFirstTouch && !isInternalOnlyFirstTouch(rawFirstTouch)) {
     return rawFirstTouch;
   }
-  return readLegacyRootFirstTouch(buildInternalHosts(currentHost), new Date().toISOString()) ?? rawFirstTouch;
+  const recovered = readLegacyRootFirstTouch(buildInternalHosts(currentHost), new Date().toISOString());
+  if (recovered) return recovered;
+  if (!rawFirstTouch) return undefined;
+  return {
+    referrer_kind: rawFirstTouch.referrer_kind,
+    at: rawFirstTouch.at,
+  };
 }
