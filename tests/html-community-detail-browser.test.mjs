@@ -22,7 +22,7 @@ async function openDetail(browser, item, viewport, theme, preview) {
     if (href === url) return route.fulfill({
       contentType: 'text/html', body: html.replace('<head>', '<head>' + DEFAULT_CLOUD_SHELL_TAGS.join('')),
     });
-    if (href === item.previewUrl) return route.fulfill({ contentType: 'text/html', body: preview });
+    if (href === new URL(item.previewUrl, app).href) return route.fulfill({ contentType: 'text/html', body: preview });
     if (origin !== app) return route.abort();
     if (pathname.startsWith('/editor-assets/')) {
       return route.fulfill({ path: new URL(pathname.slice(1), build).pathname });
@@ -68,4 +68,27 @@ test('pin review has an opaque banner and a separate keyboard-accessible cancel 
     assert.equal(await page.locator('.om-html-detail-aside').count(), 0);
     await page.close();
   }
+});
+
+test('a narrow direct link gives canvas code the full stage width on first paint', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const items = await createCloudHtmlCatalog().loadCuratedItems();
+  const gauges = items.find(item => item.slug === 'canvas-gauges-dashboard');
+  const narrow = { width: 492, height: 861 };
+  // Record the width synchronously, before any resize listener could correct a bad first frame.
+  const probe = `<!doctype html><body style="margin:0"><canvas></canvas><script>
+    const canvas = document.querySelector('canvas');
+    canvas.width = innerWidth;
+    canvas.getContext('2d').fillRect(0, 0, canvas.width, canvas.height);
+  </script>`;
+  const page = await openDetail(browser, gauges, narrow, 'dark', probe);
+  const frame = page.locator('.om-html-detail-iframe');
+  assert.equal((await frame.boundingBox()).width, narrow.width);
+  const canvas = frame.contentFrame().locator('canvas');
+  assert.equal(await canvas.evaluate(el => el.width), narrow.width);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  assert.ok((await frame.boundingBox()).width > narrow.width);
+  await page.setViewportSize(narrow);
+  assert.equal((await frame.boundingBox()).width, narrow.width);
 });
