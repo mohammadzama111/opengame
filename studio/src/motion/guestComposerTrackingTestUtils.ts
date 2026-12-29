@@ -1,5 +1,5 @@
 import { onTestFinished, vi } from 'vitest';
-import { buildBrowserTrackingRuntimeConfig } from '../../../shared/tracking-runtime-config';
+import { buildBrowserTrackingRuntimeConfig, CREATOR_TRACERT_SPM_A } from '../../../shared/tracking-runtime-config';
 import { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests, type V2ClientPacket } from './trackingV2';
 
 /** Capture the serialized guest events after client validation, normalization and deduplication. */
@@ -18,7 +18,8 @@ export function captureGuestComposerEvents() {
   });
   configureTrackingV2(buildBrowserTrackingRuntimeConfig({
     protocol: 'v2', env: 'test', surface: 'cloud_web', appVersion: '2.0.0', appCommit: '1234567',
-    posthogEnabled: true, allowlistEnabled: true,
+    posthogEnabled: false, allowlistEnabled: true,
+    tracert: { spmA: CREATOR_TRACERT_SPM_A, environment: 'test' },
   }), { endpoint });
   return async () => {
     await flushTrackingV2();

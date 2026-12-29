@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
+import { completeRedirect } from '../../tests/guestLoginTestHarness';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { buildLoginUrl } from './accountLogin';
+import { beginGuestAction, claimGuestAction, revokeGuestAction } from './guestAction';
+import { clearPrivateSwrCache } from './swrCache';
 import {
   appendV2AuthHandoffParams,
   captureV2AttributionFromLocation,
@@ -26,6 +29,8 @@ afterEach(() => {
   history.replaceState(null, '', '/');
   document.querySelector('meta[name="od-public-base"]')?.remove();
   resetPublicBaseCache();
+  revokeGuestAction();
+  clearPrivateSwrCache();
   safeSessionStorage()?.clear();
   safeLocalStorage()?.clear();
   for (const cookie of document.cookie.split(';')) {
@@ -57,6 +62,26 @@ it.each(['/agent', '/studio/agent'])('keeps a returning guest invitation through
     ...campaign, returnTo: '/agent', hook_id: 'onboarding_signin', entry_id: 'test_entry',
   });
   expect(readV2FirstTouch()).toEqual(first);
+});
+
+it.each([true, false])('keeps creator attribution separate from guest send permission (matching receipt: %s)', async matching => {
+  history.replaceState(null, '', '/agent');
+  const first = captureV2AttributionFromLocation().firstTouch;
+  safeSessionStorage()?.clear();
+  resetTrackingV2ForTests();
+  history.replaceState(null, '', '/agent' + query);
+  captureV2AttributionFromLocation();
+  history.replaceState(null, '', '/agent');
+
+  beginGuestAction('draft', 'test_entry');
+  const url = login();
+  expect(Object.fromEntries(url.searchParams)).toMatchObject({ ...campaign, entry_id: 'test_entry', returnTo: '/agent' });
+  expect(readV2FirstTouch()).toEqual(first);
+  expect(url.hash).toBe('#' + readStorage('session', 'om:studio-login-start'));
+  expect(claimGuestAction('draft')).toBe(false);
+  await completeRedirect({ wrongId: !matching });
+  expect(claimGuestAction('draft')).toBe(matching);
+  expect(claimGuestAction('draft')).toBe(false);
 });
 
 it('keeps a new guest first touch but never combines fields from different invitations', () => {
