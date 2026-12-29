@@ -1168,6 +1168,15 @@ describe('SoundStudioWorkspace', () => {
     }
   });
 
+  it('translates male voice details in each locale', () => {
+    const details = ['Kian · Chinese male', 'Tim · English male']
+      .map(label => parseVoiceChoice({ value: label, label }).detail);
+    expect(details.map(detail => translate('zh-CN', detail))).toEqual(['中文男声', '英文男声']);
+    for (const [locale, entries] of Object.entries(soundStudioUi)) {
+      for (const detail of details) expect(entries, `${locale}: ${detail}`).toHaveProperty([detail]);
+    }
+  });
+
   it('keeps Sound Studio translations complete across all supported locales without invalid terminology', () => {
     const baseKeys = Object.keys(soundStudioUi['zh-CN']).sort();
     for (const { locale } of languages) {
