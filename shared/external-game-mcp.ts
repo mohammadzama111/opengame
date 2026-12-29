@@ -35,7 +35,7 @@ export const hostedDesignImport = {
   tools: ['openmotion_assets_use', 'opendesign_project_read', 'opendesign_file_read', 'opendesign_file_write'],
   title: 'Use a saved image in a design',
   prompt: 'Import my selected image version from Assets into my Design project. Use the returned path in the page HTML, save against the new version, and open the private preview.',
-  help: 'Design imports need assets:read and projects:write in the same workspace. Choose a saved version up to 25 MiB. If the page changed, read it again before saving with a new requestId.',
+  help: 'Design imports need assets:read and projects:write in the same workspace. Choose a saved version up to 16 MiB. If the page changed, read it again before saving with a new requestId.',
 };
 
 export const externalGameTools = [
@@ -136,7 +136,7 @@ export const externalGameTools = [
   },
   {
     name: 'opendesign_file_write', title: 'OpenDesign · Write Files',
-    description: `Write UTF-8 game or design files atomically (default action). For design only, import_asset copies a workspace assetId and versionId to an optional path. Use the returned path in HTML and the new project versionId as expectedVersionId for the next write. Reuse requestId only for identical retries. ${studioPreview}`,
+    description: `Write UTF-8 game or design files atomically (default action). For design only, import_asset copies a workspace asset up to 16 MiB by assetId and versionId to an optional path. Use the returned path in HTML and the new project versionId as expectedVersionId for the next write. Reuse requestId only for identical retries. ${studioPreview}`,
     inputSchema: {
       ...object({ studio, action: { enum: ['write', 'import_asset'] }, ...fileWriteFields, files, ...assetRef, path },
         ['studio', ...Object.keys(fileWriteFields)]),

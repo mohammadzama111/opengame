@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   InternalDesignCommitResponse,
   InternalDesignCreateResponse,
@@ -13,7 +14,7 @@ import type { ExternalDesignClientPort } from '../../src/services/external-desig
 export function makeFakeDesignClient() {
   const projects = new Map<string, InternalDesignProjectDto>();
   const revisions = new Map<string, Map<string, Map<string, Buffer>>>();
-  const versions = new Map<string, Array<{ id: string; revision: string; files: Array<{ path: string; sha256: string; size: number }> }>>();
+  const versions = new Map<string, Array<{ id: string; revision: string; summary?: string; files: Array<{ path: string; sha256: string; size: number }> }>>();
   const commitKeys = new Map<string, { revision: string; files: Array<{ path: string; size: number }> }>();
   const receipts = new Map<string, DesignReceipt>();
 
@@ -21,7 +22,7 @@ export function makeFakeDesignClient() {
     async listExternalProjects() {
       return [...projects.values()];
     },
-    async getExternalProjectDetail(_owner, projectId): Promise<InternalDesignGetResponse> {
+    async getExternalProjectDetail(_owner, projectId, commitRequestKeys): Promise<InternalDesignGetResponse> {
       const project = projects.get(projectId) ?? null;
       if (!project) {
         return { project: null, currentVersionId: null, versions: [], comments: [] };
@@ -30,13 +31,17 @@ export function makeFakeDesignClient() {
       return {
         project,
         currentVersionId: project.currentVersionId ?? null,
+        commitVersionIds: commitRequestKeys && Object.fromEntries(commitRequestKeys.map(key => {
+          const match = commitKeys.get(`${projectId}:${key}`);
+          return [key, match ? `ver-${match.revision}` : null];
+        })),
         versions: verList.map((v, idx) => ({
           id: v.id,
           number: idx + 1,
           label: `v${idx + 1}`,
           source: 'agent',
           createdAt: project.createdAt,
-          summary: null,
+          summary: v.summary ?? null,
           prompt: null,
           restoredFrom: null,
           entry: project.entry,
@@ -60,7 +65,7 @@ export function makeFakeDesignClient() {
       for (const f of input.files) {
         const buf = Buffer.from(f.contentBase64, 'base64');
         fileMap.set(f.path, buf);
-        manifest.push({ path: f.path, sha256: 'sha-' + f.path, size: buf.byteLength });
+        manifest.push({ path: f.path, sha256: createHash('sha256').update(buf).digest('hex'), size: buf.byteLength });
       }
       const stored: InternalDesignProjectDto = {
         ...input.project,
@@ -80,7 +85,7 @@ export function makeFakeDesignClient() {
       const files = revisions.get(projectId)?.get(rev) ?? new Map<string, Buffer>();
       return {
         revision: rev,
-        files: [...files.entries()].map(([p, buf]) => ({ path: p, sha256: 'sha-' + p, size: buf.byteLength, mime: 'text/plain' })),
+        files: [...files.entries()].map(([p, buf]) => ({ path: p, sha256: createHash('sha256').update(buf).digest('hex'), size: buf.byteLength, mime: 'text/plain' })),
       };
     },
     async readExternalProjectFile(_owner, projectId, filePath, revision): Promise<InternalDesignReadFileResponse> {
@@ -116,8 +121,8 @@ export function makeFakeDesignClient() {
         nextMap.set(put.path, Buffer.from(put.contentBase64, 'base64'));
       }
       revisions.get(input.projectId)!.set(nextRev, nextMap);
-      const manifest = [...nextMap.entries()].map(([p, buf]) => ({ path: p, sha256: 'sha-' + p, size: buf.byteLength, mime: 'text/plain' }));
-      versions.get(input.projectId)!.push({ id: `ver-${nextRev}`, revision: nextRev, files: manifest.map(({ path, sha256, size }) => ({ path, sha256, size })) });
+      const manifest = [...nextMap.entries()].map(([p, buf]) => ({ path: p, sha256: createHash('sha256').update(buf).digest('hex'), size: buf.byteLength, mime: 'text/plain' }));
+      versions.get(input.projectId)!.push({ id: `ver-${nextRev}`, revision: nextRev, summary: input.summary, files: manifest.map(({ path, sha256, size }) => ({ path, sha256, size })) });
       projects.set(input.projectId, {
         ...project,
         headRevision: nextRev,
@@ -134,7 +139,7 @@ export function makeFakeDesignClient() {
       return receipts.get(key) ?? null;
     },
     async writeExternalReceipt(_owner, key, receipt) {
-      receipts.set(key, receipt);
+      if (!receipts.has(key)) receipts.set(key, receipt);
     },
   };
 

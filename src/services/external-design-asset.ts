@@ -1,5 +1,7 @@
 import path from 'node:path';
-import { BINARY_IMPORT_EXTS, IGNORED_DIRS, MAX_IMPORT_FILE_BYTES, slugifyAssetName } from '../../shared/design-asset-import.ts';
+import { BINARY_IMPORT_EXTS, IGNORED_DIRS, slugifyAssetName } from '../../shared/design-asset-import.ts';
+import { designMimeFor } from '../../shared/design-catalog-http.ts';
+import { detectRasterImageMime } from '../../shared/raster-image-mime.ts';
 import { isUuid } from '../../shared/project-validation.ts';
 import type { AuthContext } from '../contracts/auth.ts';
 import { CloudError } from '../contracts/errors.ts';
@@ -7,10 +9,18 @@ import type { AssetLibraryService } from './asset-library-service.ts';
 
 export type DesignAssetLibrary = Pick<AssetLibraryService, 'readAssetVersionBytes' | 'getAsset'>;
 
+// Base64 and the JSON envelope must fit the Design service's 24 MiB request limit.
+const MAX_HOSTED_IMPORT_BYTES = 16 * 1024 * 1024;
+
+export function assetTooLarge(): CloudError {
+  return new CloudError('ASSET_TOO_LARGE', 'Design asset imports are limited to 16 MiB.', { status: 413, applied: false });
+}
+
 async function readPinnedAsset(assets: DesignAssetLibrary, auth: AuthContext, assetId: string, versionId: string) {
   try {
-    return await assets.readAssetVersionBytes(auth, { assetId, versionId }, { maxBytes: MAX_IMPORT_FILE_BYTES });
+    return await assets.readAssetVersionBytes(auth, { assetId, versionId }, { maxBytes: MAX_HOSTED_IMPORT_BYTES });
   } catch (error) {
+    if (error instanceof CloudError && error.code === 'ASSET_TOO_LARGE') throw assetTooLarge();
     if (!(error instanceof CloudError) || error.code !== 'ASSET_VERSION_UNAVAILABLE') throw error;
     // Only distinguish a missing version if the caller can see the parent asset.
     await assets.getAsset(auth, assetId);
@@ -32,6 +42,12 @@ export async function prepareDesignAsset(
   const ext = path.extname(asset.filename).toLowerCase();
   if (!BINARY_IMPORT_EXTS.has(ext.slice(1)) || !asset.bytes.length) {
     throw new CloudError('INVALID_ARGUMENT', 'Select a nonempty supported Design asset.');
+  }
+  const mime = asset.mimeType.split(';', 1)[0].trim().toLowerCase();
+  const expected = ext === '.ogg' ? 'audio/ogg' : designMimeFor(asset.filename);
+  const detected = detectRasterImageMime(asset.bytes);
+  if (mime !== expected || (detected && detected !== expected)) {
+    throw new CloudError('INVALID_ARGUMENT', 'The asset MIME type must match its filename extension.', { applied: false });
   }
   const target = args.path ?? `assets/${slugifyAssetName(asset.filename)}-${versionId.slice(0, 8)}${ext}`;
   if (typeof target !== 'string' || target.split('/').some(part => IGNORED_DIRS.has(part))

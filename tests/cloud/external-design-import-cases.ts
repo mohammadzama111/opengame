@@ -26,7 +26,7 @@ export async function exerciseDesignImport(t: TestContext, createFixture: typeof
   const pat = await createPat(authStore, auth, { name: 'Design import', scopes: auth.scopes });
   const call = await connectMcp(app, { Authorization: `Bearer ${pat.token}` });
   const image = await sharp({ create: { width: 48, height: 24, channels: 3, background: '#357acc' } }).png().toBuffer();
-  function seed(workspaceId: string) {
+  function seed(workspaceId: string, sizeBytes = image.length) {
     const assetId = randomUUID();
     const versionId = randomUUID();
     const now = new Date().toISOString();
@@ -38,7 +38,7 @@ export async function exerciseDesignImport(t: TestContext, createFixture: typeof
     pgClient.seed('asset_versions', {
       id: versionId, workspace_id: workspaceId, asset_id: assetId, source: 'upload',
       filename: 'Hero Image.png', mime_type: 'image/png', sha256: createHash('sha256').update(image).digest('hex'),
-      size_bytes: image.length, created_at: now,
+      size_bytes: sizeBytes, created_at: now,
       shelf_project_id: file.projectId, shelf_path: file.path, shelf_revision: file.revision, shelf_etag: file.etag,
     });
     return { assetId, versionId };
@@ -61,6 +61,12 @@ export async function exerciseDesignImport(t: TestContext, createFixture: typeof
   assert.deepEqual(foreign.structuredContent.error, missing.structuredContent.error);
   const unavailable = await write({ ...input, versionId: other.versionId });
   assert.equal(unavailable.structuredContent.error.code, 'ASSET_VERSION_UNAVAILABLE');
+  const reads = library.trace.length;
+  const oversized = await write({ ...input, ...seed(auth.workspaceId, 16 * 1024 * 1024 + 1), requestId: 'oversized' });
+  assert.equal(library.trace.length, reads, 'Reject oversized metadata before opening the file');
+  assert.equal(oversized.structuredContent.error.code, 'ASSET_TOO_LARGE');
+  assert.equal(oversized.structuredContent.error.status, 413);
+  assert.match(oversized.structuredContent.error.message, /16 MiB/);
   const imported = (await write(input)).structuredContent;
   assert.equal(imported.versionId, '2', JSON.stringify(imported));
   assert.equal(imported.path, `assets/hero-image-${own.versionId.slice(0, 8)}.png`);

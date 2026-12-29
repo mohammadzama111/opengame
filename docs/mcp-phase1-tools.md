@@ -59,7 +59,7 @@ Open **MCP · Connect Agent** in Studio to connect an external client to the hos
 | `opendesign_project_read` | `list` the game, design, or TV projects (`studio="game"`, `"design"`, or `"tv"`) you can access in this workspace or `get` one by `projectId` and read its current version/revision |
 | `opendesign_project_write` | `create` an owned game, design, or TV project (`studio="game"`, `"design"`, or `"tv"`) with a title and a stable `requestId` (design accepts optional `scenario`, `templateId`, `designSystemId`; TV accepts optional `aspectRatio`, `templateId`, `prompt`, plus `update_meta`) |
 | `opendesign_file_read` | `list` game or design files or `read` a UTF-8 file by relative `path`. Supply `versionId` to pin the read. |
-| `opendesign_file_write` | `write` (default) up to 100 UTF-8 source files together as one version, up to 8 MiB per batch. For Design only, `import_asset` copies one pinned workspace asset up to 25 MiB. Supply `expectedVersionId` and a stable `requestId`. |
+| `opendesign_file_write` | `write` (default) up to 100 UTF-8 source files together as one version, up to 8 MiB per batch. For Design only, `import_asset` copies one pinned workspace asset up to 16 MiB. Supply `expectedVersionId` and a stable `requestId`. |
 | `opendesign_studio_action` | Run cloud TV Studio actions (`studio="tv"`): `canvas_author` (zero-spend node/edge authoring), `stage_produce` (`dryRun=true` quote preview or human-confirmed `quoteId`), `adapt_drama`, and `interactive_story` when enabled. |
 | `opendesign_verify` | Run read-only TV Studio audits (`studio="tv"`, `verifier="canvas_audit"` or `"interactive_audit"`) before paid production. |
 | `opendesign_present` | Use `studio="game"` or `"design"`, `target="share"`, and `projectId` to manage a public link. Supply `versionId` only for `action="publish"`. The other actions are `status`, `stop`, and `resume`. |
@@ -105,9 +105,9 @@ For example, import a PNG into a project with a root-level `index.html`. Replace
 {"studio":"design","action":"import_asset","projectId":"<projectId>","expectedVersionId":"<projectVersionId>","requestId":"hero-import-1","assetId":"<assetId>","versionId":"<assetVersionId>","path":"assets/hero.png"}
 ```
 
-Send this to `opendesign_file_write`. Omit `path` for an automatic filename or use a project-relative path with the original extension. Local paths and URLs are unsupported. The result contains `path` and the new project `versionId`. Insert `<img src="assets/hero.png" alt="Hero">` using that path relative to the HTML file. Save the edited HTML with `action="write"`, the returned project version as `expectedVersionId` and a fresh `requestId`. Open `studioUrl` to preview.
+Send this to `opendesign_file_write`. Omit `path` for an automatic filename or use a project-relative path with the original extension. The saved MIME type must match the extension. Imports over 16 MiB return `ASSET_TOO_LARGE`. Local paths and URLs are unsupported. The result contains `path` and the new project `versionId`. Insert `<img src="assets/hero.png" alt="Hero">` using that path relative to the HTML file. Save the edited HTML with `action="write"`, the returned project version as `expectedVersionId` and a fresh `requestId`. Open `studioUrl` to preview.
 
-Retry an uncertain write with identical arguments. On `REQUEST_ID_CONFLICT`, use a fresh ID for the changed request. On `VERSION_CONFLICT`, reread and merge before retrying. For an unavailable asset or version, verify the workspace and select an accessible saved version.
+Retry an uncertain write with identical arguments. A committed import returns its original path and revision even if the source was removed, provided you still have the required permissions. On `REQUEST_ID_CONFLICT`, use a fresh ID for the changed request. On `VERSION_CONFLICT`, reread and merge before retrying. For an unavailable asset or version, verify the workspace and select an accessible saved version.
 
 Media downloads from Assets require the authorized bearer token. Pilot uses its own turn-scoped game contract on this endpoint.
 

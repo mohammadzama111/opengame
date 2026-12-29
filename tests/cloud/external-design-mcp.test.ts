@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { requestDigest } from '../../gateway/request-uuid.ts';
 import { Hono } from 'hono';
 import { makeFakeDesignClient } from './external-design.fixture.ts';
 import { externalGameTools } from '../../shared/external-game-mcp.ts';
@@ -536,6 +537,93 @@ describe('Hosted Design asset imports', () => {
     }
   });
 
+  async function setupImport() {
+    const { client, projects, revisions } = makeFakeDesignClient();
+    const auth = makeAuth();
+    await client.createExternalProject(auth, {
+      project: { id: 'page', title: 'Page', entry: 'index.html', scenario: 'prototype', createdAt: 1, updatedAt: 1 },
+      files: [{ path: 'existing.txt', contentBase64: Buffer.from('old').toString('base64') }],
+    });
+    const source = { reads: 0, removed: false, mimeType: 'image/png' };
+    const design = createExternalDesignTool({ client, appOrigin: 'https://design.example.test', assets: {
+      async getAsset() { throw new Error('Unexpected metadata fallback'); },
+      async readAssetVersionBytes() {
+        source.reads++;
+        if (source.removed) throw new CloudError('ASSET_NOT_FOUND', 'Removed', { applied: false });
+        return { assetId, versionId, filename: 'Banner.png', mimeType: source.mimeType,
+          bytes: Buffer.from('image'), sizeBytes: 5, sha256: 'hash' };
+      },
+    } });
+    const write = (args: Record<string, unknown>) => design.call(auth, name, args);
+    return { client, projects, revisions, auth, source, write };
+  }
+
+  it('replays a lost import response after source removal only while the project remains writable', async () => {
+    const { client, projects, revisions, source, write } = await setupImport();
+    const commit = client.commitExternalProjectFiles;
+    client.commitExternalProjectFiles = async (...args) => {
+      await commit(...args);
+      throw new CloudError('SERVICE_UNAVAILABLE', 'Lost response', { status: 503 });
+    };
+    const request = { ...input, path: undefined };
+    await assert.rejects(write(request), { applied: 'unknown' });
+    source.removed = true;
+    const project = projects.get('page')!;
+    projects.set('page', { ...project, writable: false });
+    await assert.rejects(write(request), { code: 'FORBIDDEN' });
+    projects.set('page', project);
+    const replay = await write(request);
+    assert.equal(replay.path, 'assets/banner-b1234567.png');
+    assert.equal(replay.versionId, '2');
+    await assert.rejects(write(input), { code: 'REQUEST_ID_CONFLICT' });
+    assert.equal(source.reads, 1);
+    assert.equal(revisions.get('page')!.size, 2);
+  });
+
+  it('reports an unknown outcome if the Design service cannot confirm a commit', async () => {
+    const { client, write, source } = await setupImport();
+    await write(input);
+    const detail = client.getExternalProjectDetail;
+    client.getExternalProjectDetail = (owner, projectId) => detail(owner, projectId);
+    source.removed = true;
+    await assert.rejects(write(input), { code: 'SERVICE_UNAVAILABLE', applied: 'unknown' });
+    assert.equal(source.reads, 1);
+  });
+
+  it('reports an internal import 413 as an asset error', async () => {
+    const { client, write } = await setupImport();
+    client.commitExternalProjectFiles = async () => { throw Object.assign(new Error('Too large'), { status: 413 }); };
+    await assert.rejects(write(input), { code: 'ASSET_TOO_LARGE', status: 413, message: /16 MiB/ });
+  });
+
+  it('checks pre-upgrade text commits before binding changed arguments to an old requestId', async () => {
+    const { client, auth, revisions, write } = await setupImport();
+    const request = { studio: 'design', projectId: 'page', requestId: 'edit1', expectedVersionId: '1',
+      files: [{ path: 'index.html', content: 'first' }] };
+    await client.commitExternalProjectFiles(auth, {
+      projectId: 'page', basis: '1', requestKey: 'od-mcp:' + requestDigest(['page', 'edit1']),
+      puts: [{ path: 'index.html', contentBase64: Buffer.from('first').toString('base64') }],
+      summary: 'External MCP write (1 file)',
+    });
+    for (const change of [
+      { files: [{ path: 'index.html', content: 'other' }] },
+      { files: [{ path: 'existing.txt', content: 'old' }] },
+      { expectedVersionId: '2' },
+      { ...input, requestId: 'edit1' },
+    ]) {
+      await assert.rejects(write({ ...request, ...change }), { code: 'REQUEST_ID_CONFLICT' });
+    }
+    assert.equal((await write(request)).versionId, '2');
+    assert.equal(revisions.get('page')!.size, 2);
+  });
+
+  it('rejects a mismatched asset MIME type and extension before committing', async () => {
+    const { source, write, revisions } = await setupImport();
+    source.mimeType = 'image/jpeg';
+    await assert.rejects(write(input), { code: 'INVALID_ARGUMENT', message: /MIME.*extension/i });
+    assert.equal(revisions.get('page')!.size, 1);
+  });
+
   it('checks both scopes, the workspace role, project access and safe paths before committing', async () => {
     const { client, projects, revisions } = makeFakeDesignClient();
     const auth = makeAuth();
@@ -548,7 +636,7 @@ describe('Hosted Design asset imports', () => {
       async getAsset() { throw new Error('Unexpected metadata fallback'); },
       async readAssetVersionBytes(actor, ref, limits) {
         assert.equal(actor.workspaceId, auth.workspaceId);
-        assert.equal(limits?.maxBytes, 25 * 1024 * 1024);
+        assert.equal(limits?.maxBytes, 16 * 1024 * 1024);
         return { assetId: ref.assetId, versionId: ref.versionId!, filename: 'banner.png',
           mimeType: 'image/png', bytes: Buffer.from('image'), sizeBytes: 5, sha256: 'hash' };
       },

@@ -79,6 +79,7 @@ test('hosted Design import guidance matches tool discovery and all handbook loca
   const docs = readFileSync(new URL('../../docs/mcp-phase1-tools.md', import.meta.url), 'utf8');
   const example = JSON.parse(docs.split('#### Use a saved image in a design')[1].split('```json')[1].split('```')[0]);
   const tool = externalGameTools.find(t => t.name === 'opendesign_file_write')!;
+  for (const copy of [docs, hostedDesignImport.help, tool.description]) assert.match(copy, /16 MiB/);
   validateInput(tool.inputSchema, { ...example, assetId: 'aaaaaaaa-1111-4222-8333-123456789abc', versionId: 'bbbbbbbb-1111-4222-8333-123456789abc' });
   assert.equal(example.action, 'import_asset');
   assert.equal(example.path, 'assets/hero.png');
