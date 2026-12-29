@@ -12,16 +12,22 @@ import './motionMediaPicker.css';
 type MediaItem = Attachment & { localIndex?: number };
 const noLocalFiles: File[] = [];
 
-function ImageArtwork({ item }: { item: Attachment }) {
+function MediaArtwork({ item, preview }: { item: Attachment; preview?: boolean }) {
   const [failedUrl, setFailedUrl] = useState<string>();
   const src = item.previewUrl;
+  if (src && item.kind === 'asset' && item.modality === 'video') {
+    return <>
+      {src !== failedUrl && <video src={src} muted playsInline preload="metadata" autoPlay={preview} loop={preview} onError={() => setFailedUrl(src)} />}
+      {!preview && <span className="om-sa-motion-video-play" aria-hidden="true"><RemixIcon name="play-fill" size={17} /></span>}
+    </>;
+  }
   return src && src !== failedUrl
     ? <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailedUrl(src)} />
     : <RemixIcon name="image-line" size={20} />;
 }
 
 // Image generation and Agent use different upload pipelines but share one thumbnail tray.
-export function MotionMediaTray({ children, artwork: Artwork = ImageArtwork, scene, slotLabel, items, localFiles = noLocalFiles, onRemoveLocal, disabled, uploading,
+export function MotionMediaTray({ children, artwork: Artwork = MediaArtwork, scene, slotLabel, items, localFiles = noLocalFiles, onRemoveLocal, disabled, uploading,
   libraryOpen = false, canAdd = true, onUpload, onLibrary, onPreview, onRemove }: {
   artwork?: ComponentType<{ item: Attachment; preview?: boolean }>;
   scene?: MotionScene;

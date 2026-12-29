@@ -155,3 +155,16 @@ it('applies the home multi-shot selection to the generated video request', async
     capabilityId: 'multi-shot', prompt: expect.stringContaining('4-shot'), parameters: expect.objectContaining({ duration: 10 }),
   }));
 });
+
+it('submits a reference clip without converting it into a first frame or sending UI metadata', async () => {
+  const send = await renderHomeVideo('text-to-video', [
+    { reference: { assetId: 'clip', versionId: 'v1' }, name: 'ref.mp4', isVideo: true },
+  ]);
+  expect(container.querySelector('video')).not.toBeNull();
+  expect(container.querySelector('.om-sa-motion-video-play')).not.toBeNull();
+  await act(async () => send.click());
+  expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    modality: 'video', references: [{ assetId: 'clip', versionId: 'v1', role: 'reference' }],
+  }));
+  expect(generate.mock.calls[0][0]).not.toHaveProperty('capabilityId');
+});

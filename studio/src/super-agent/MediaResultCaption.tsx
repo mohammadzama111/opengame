@@ -1,3 +1,6 @@
+import { Tooltip } from '@base-ui/react/tooltip';
+import { useStudioPortalContainer } from '../components/ui/PortalContainer';
+import { POPUP_LAYER } from '../components/ui/floatingSurface';
 import { Button } from 'open-design-ui/button';
 import { assetMediaUrl } from '../../../shared/asset-library';
 import type { GenerationJob } from '../../../shared/gateway';
@@ -34,6 +37,38 @@ function resolutionLabel(params: GenerationJob['parameters']) {
   return value?.trim().replace(/k$/i, 'K');
 }
 
+function ReferenceImages({ images }: { images: NonNullable<GenerationJob['imageReferences']> }) {
+  const { t } = useI18n();
+  const portal = useStudioPortalContainer();
+  return (
+    <div className="mc-refs" data-stack={Math.min(images.length, 3)}>
+      <div className="mc-ref-strip">
+        {images.map(({ assetId, versionId, role, isVideo }, index) => {
+          const src = assetMediaUrl(assetId, versionId);
+          const label = role === 'first_frame' ? t('First frame') : role === 'last_frame' ? t('End frame')
+            : isVideo ? t('Video') + ' ' + (index + 1) : t('Reference image') + ' ' + (index + 1);
+          return (
+            <Tooltip.Root key={index + ':' + src} disableHoverablePopup>
+              <Tooltip.Trigger className="mc-ref" delay={90} closeDelay={0} aria-label={label}>
+                {isVideo ? <video src={src} muted playsInline preload="metadata" /> : <img src={src} alt="" />}
+              </Tooltip.Trigger>
+              <Tooltip.Portal container={portal}>
+                <Tooltip.Positioner side="top" sideOffset={12} collisionPadding={8} className={POPUP_LAYER}>
+                  <Tooltip.Popup className="mc-ref-preview">
+                    {isVideo ? <video src={src} muted playsInline autoPlay loop aria-label={label} /> : <img src={src} alt={label} />}
+                    <Tooltip.Arrow className="mc-ref-arrow" />
+                  </Tooltip.Popup>
+                </Tooltip.Positioner>
+              </Tooltip.Portal>
+            </Tooltip.Root>
+          );
+        })}
+      </div>
+      {images.length > 1 && <span className="mc-ref-count" aria-hidden="true">{images.length}</span>}
+    </div>
+  );
+}
+
 export function MediaResultCaption({ job, aspect, audioLabel, metadata }: {
   job: GenerationJob;
   aspect: string;
@@ -44,7 +79,7 @@ export function MediaResultCaption({ job, aspect, audioLabel, metadata }: {
   const { model, parameters: params = {} } = job;
   const image = job.modality === 'image';
   const sound = job.modality === 'audio';
-  const ref = job.library?.references?.[0];
+  const images = (job.imageReferences ?? job.library?.references ?? []).filter(ref => ref.assetId && ref.versionId);
   const resolution = !sound && resolutionLabel(params);
   const specs = [
     model.modelId ? modelFamilyLabel(model) : model.label || model.id,
@@ -84,7 +119,7 @@ export function MediaResultCaption({ job, aspect, audioLabel, metadata }: {
 
   return (
     <div className="mc-caption">
-      {ref?.versionId && !sound && <img alt="" src={assetMediaUrl(ref.assetId, ref.versionId)} />}
+      {!sound && images.length > 0 && <ReferenceImages images={images} />}
       <span className="mc-prompt">{job.prompt}</span>
       <div className="mc-specs">
         {specs.map((value, i) => <span className="mc-spec" key={i}>{value}</span>)}

@@ -239,3 +239,15 @@ it('opens a workspace media destination with skeletons until the history arrives
   await act(async () => writeWorkspaceHistory('/agent/chat-1'));
   expect(media.active).toBeUndefined();
 });
+
+it('stacks ordered frame thumbnails in the same strip as other references', async () => {
+  await act(async () => root.render(<View />));
+  const clip: GenerationJob = { ...job('frames'), modality: 'video', imageReferences: [
+    { assetId: 'first', versionId: '1', role: 'first_frame' },
+    { assetId: 'last', versionId: '2', role: 'last_frame' },
+  ] };
+  await act(async () => media.append(undefined, [clip], { kind: 'video', scene: 'image-to-video' }));
+  expect(host.querySelector('.mc-refs')?.getAttribute('data-stack')).toBe('2');
+  expect(Array.from(host.querySelectorAll('.mc-ref'), el => el.getAttribute('aria-label'))).toEqual(['First frame', 'End frame']);
+  expect(host.querySelectorAll('.mc-ref img')).toHaveLength(2);
+});

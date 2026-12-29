@@ -1,3 +1,4 @@
+import { videoReferenceLimits } from '../../../shared/video-reference';
 import { asFramePair } from './homeMediaDraft';
 import { DockableModeComposer } from '../composer/DockableModeComposer';
 import { HomePromptInput, HomeSendButton } from '../composer/HomePromptInput';
@@ -87,7 +88,7 @@ import { RiAddLine, RiArrowDownSLine, RiArrowRightLine, RiChat1Line, RiCheckLine
 
 export interface AssetGuideExample { title: string; prompt: string; poster: string; clip?: string; posterAspect?: number }
 export interface AssetDraftSource { remixSource?: RemixSource; hubId?: string; templateId?: string; promptEdited?: boolean; initialPrompt?: string }
-export interface AssetDraft { submittedContentKey?: number; chosenModel?: string; chosenParameterKeys?: string[]; source?: AssetDraftSource; modality: Modality; prompt: string; capabilityOptions?: Record<string, string>; relight?: RelightChoices; videoChoices?: Record<string, string>; shotPreferences?: { aspect?: string; duration?: number }; preferredModel?: string; model?: string; parameters?: Record<string, unknown>; batchCount?: number; target?: { asset: LibraryAsset; versionId: string }; guideExample?: AssetGuideExample; references: { reference: AssetReference; name: string }[] }
+export interface AssetDraft { submittedContentKey?: number; chosenModel?: string; chosenParameterKeys?: string[]; source?: AssetDraftSource; modality: Modality; prompt: string; capabilityOptions?: Record<string, string>; relight?: RelightChoices; videoChoices?: Record<string, string>; shotPreferences?: { aspect?: string; duration?: number }; preferredModel?: string; model?: string; parameters?: Record<string, unknown>; batchCount?: number; target?: { asset: LibraryAsset; versionId: string }; guideExample?: AssetGuideExample; references: { reference: AssetReference; name: string; isVideo?: boolean }[] }
 export function AssetComposer({ active, studio, composerLayout, dockHeader, dockCardRef, dockCollapsed = false, canCollapseDock = false, onDockCollapsedChange, draft, setDraft, promptAppliedToken = 0, agentReferences, setAgentReferences, jobs, showCurrentJob = true, mode, onMode, taskIds, history, selectingTask, onNew, onChatChanged, onChatStarted, onCancel, onView, onRetrySave, onResume, onRetryJob, onReference, onUploadReference, onUploadFiles, uploadingReferences = false, onCreated, onError, onInfo, onClose }: {
   active: boolean; studio?: StudioCreation; composerLayout?: 'sidebar' | 'dock'; dockHeader?: ReactNode; dockCardRef?: RefObject<HTMLDivElement | null>; dockCollapsed?: boolean; canCollapseDock?: boolean; onDockCollapsedChange?: (collapsed: boolean) => void; promptAppliedToken?: number; draft: AssetDraft; setDraft: Dispatch<SetStateAction<AssetDraft>>; jobs: GenerationJob[]; showCurrentJob?: boolean;
   agentReferences: AssetDraft['references']; setAgentReferences: (references: AssetDraft['references']) => void;
@@ -344,7 +345,10 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const dropBlocked = uploadingReferences || (framesUploadTarget
     ? Boolean(videoFirstFrameItem) && (!videoSupportsEndFrame || Boolean(videoLastFrameItem))
     : draft.references.length >= attachableReferences);
-  const uploads = useComposerUploads({ active, mode, sceneId: scene?.id, onUploadFiles, framesUploadTarget, showReferenceSection });
+  const clipLimits = videoReferenceLimits(studio?.homeMediaControls && scene?.id === 'text-to-video' ? selected ?? preferred : undefined);
+  const clipCount = draft.references.filter(item => item.isVideo).length;
+  const invalidClips = clipCount > clipLimits.count || draft.references.length > clipLimits.total;
+  const uploads = useComposerUploads({ active, mode, allowVideo: clipLimits.count > 0, sceneId: scene?.id, onUploadFiles, framesUploadTarget, showReferenceSection });
   const {
     draggingFiles, hasFileTransfer, handleReferenceDragEnter, handleReferenceDragOver, handleReferenceDragLeave,
     handleReferenceDrop, handleComposerDragOver, handleComposerDrop,
@@ -375,8 +379,8 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
     featureRule?.minReferences ?? (scene && needsImage(scene) ? 1 : 0),
   );
   const missingFirstFrameForEnd = Boolean(videoWorkspace && videoMediaMode === 'frames' && videoLastFrameItem && !videoFirstFrameItem);
-  const excessFrames = Boolean(framesUploadTarget && studio?.homeMediaControls && draft.references.length > 2);
-  const invalidReferences = excessFrames || draft.references.length < minimumReferences
+  const excessFrames = Boolean(framesUploadTarget && studio?.homeMediaControls && (draft.references.length > 2 || clipCount));
+  const invalidReferences = invalidClips || excessFrames || draft.references.length < minimumReferences
     || draft.references.length > maximumReferences
     || missingFirstFrameForEnd
     || Boolean(videoLastFrameItem && !videoSupportsEndFrame);
@@ -419,7 +423,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         : draft.references.map(r => ({
             assetId: r.reference.assetId,
             versionId: r.reference.versionId,
-            ...(referenceLimit > 1 ? { role: 'reference' as const } : {}),
+            ...(clipCount || referenceLimit > 1 ? { role: 'reference' as const } : {}),
           })))
     : draft.references.map(r => r.reference);
   const inputImageRatio = parameterModel && parameterInputImageRatio(parameterModel, parameters, submittedReferences);
@@ -448,7 +452,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   const promptOptional = Boolean(featureRule?.promptOptional || (activeCapability && !activeCapability.input.promptRequired));
   const hasFirstFrame = Boolean(videoFirstFrameItem);
   const hasEndFrame = Boolean(videoLastFrameItem);
-  const referenceWarning = excessFrames || (studio?.homeMediaControls && attachableReferences > 0 && draft.references.length > attachableReferences)
+  const referenceWarning = invalidClips || excessFrames || (studio?.homeMediaControls && attachableReferences > 0 && draft.references.length > attachableReferences)
     ? t('Reference limit reached.')
     : framesUploadTarget && hasEndFrame && !videoSupportsEndFrame
     ? t('First frame only')
@@ -496,7 +500,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       const submittedParameters = activeCapability
         ? buildCapabilityParameters(activeCapability, effectiveCapabilityOptions, { ...parsed, ...featureRule?.parameters })
         : { ...parsed, ...featureRule?.parameters };
-      const submittedCapabilityId = activeCapability?.id === 'text-to-video' && draft.references.length > 0
+      const submittedCapabilityId = clipCount ? undefined : activeCapability?.id === 'text-to-video' && draft.references.length > 0
         ? 'image-to-video'
         : activeCapability?.id;
       if (submittedReferences.some(ref => !ref.assetId?.trim() || !ref.versionId?.trim())) {
@@ -1181,9 +1185,9 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
       const limit = role ? 1 : Math.max(1, attachableReferences);
       return <MotionMediaTray key={role ?? scene?.id}
         slotLabel={role && t(role === 'first_frame' ? 'First frame' : 'End frame')}
-        items={items.map(({ reference, name }) => ({
+        items={items.map(({ reference, name, isVideo }) => ({
           kind: 'asset', id: reference.assetId, versionId: reference.versionId, title: name,
-          modality: 'image', previewUrl: assetMediaUrl(reference.assetId, reference.versionId),
+          modality: isVideo ? 'video' : 'image', previewUrl: assetMediaUrl(reference.assetId, reference.versionId),
         }))}
         canAdd={!excessFrames && items.length < limit}
         disabled={uploadingReferences || (!hostedGuest && attachableReferences === 0)} uploading={uploadingReferences}

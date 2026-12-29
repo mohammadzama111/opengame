@@ -1,3 +1,4 @@
+import { videoReferenceLimits } from '../../../shared/video-reference';
 import { AssetGenerationCard } from './AssetCreationVisuals';
 import { useHubModelMatch } from './useHubModelMatch';
 import { notifyGenerationCompletions } from './generationBalance';
@@ -753,10 +754,13 @@ export function AssetsPage({ active, onKeepAliveStateChange, hasProject = false,
     studioForm?.catalog.catalog, draft, studioForm, account, cloudWeb, hostedGuest,
   );
   const studioModels = studioForm ? resolvedModels : undefined;
+  const clips = videoReferenceLimits(studioForm?.homeMediaControls && studioForm.destination.scene.id === 'text-to-video'
+    ? studioModels?.selected ?? studioModels?.preferred : undefined);
+  const referenceAccept = ['image/*', ...(clips.count ? clips.types : [])].join(',');
   const studioAttachableReferences = soundWorkbench
     ? (soundCapability?.input.maxReferences ?? 0)
     : studioForm && studioModels
-      ? attachableReferenceLimit(studioModels, studioForm.destination.scene, studioForm.catalog.catalog?.capabilities)
+      ? Math.min(clips.total, attachableReferenceLimit(studioModels, studioForm.destination.scene, studioForm.catalog.catalog?.capabilities))
       : Infinity;
   const enforceOpenDesignLimits = Boolean(
     studioForm && !soundWorkbench && (
@@ -799,7 +803,16 @@ export function AssetsPage({ active, onKeepAliveStateChange, hasProject = false,
     if (hostedGuest) { openEntitlementModal({ mode: 'guest', hookId: 'studio_generate' }); return; }
     if (!picked.length || !studioForm) return;
     if (uploadingRef.current) { onInfo(t('Uploading…')); return; }
-    const imageFiles = picked.filter(file => !file.type || file.type.startsWith('image/'));
+    const videos = picked.filter(file => file.type.startsWith('video/'));
+    for (const file of videos) {
+      if (!clips.count || targetRole === 'first_frame' || targetRole === 'last_frame' || framesTarget) { onError(t('Choose an image file.')); return; }
+      if (!clips.types.includes(file.type)) { onError(t('Upload failed.') + ' ' + clips.types.join(', ')); return; }
+      if (file.size > clips.maxBytes) { onError(t('Upload failed.') + ' · ' + file.name + ' > ' + Number((clips.maxBytes / 1024 ** 2).toFixed(2)) + ' MiB'); return; }
+    }
+    if (videos.length && videos.length + draft.references.filter(item => item.isVideo).length > clips.count) {
+      onError(t('Reference limit reached.')); return;
+    }
+    const imageFiles = picked.filter(file => !file.type || file.type.startsWith('image/') || file.type.startsWith('video/'));
     if (!imageFiles.length) { onError(t('Choose an image file.')); return; }
     const isFrameReplace = targetRole === 'first_frame' || targetRole === 'last_frame';
     const filesToUpload = isFrameReplace ? imageFiles.slice(0, 1) : imageFiles;
@@ -853,7 +866,8 @@ export function AssetsPage({ active, onKeepAliveStateChange, hasProject = false,
         }
         let ready: File;
         try {
-          ({ file: ready } = await prepareReferenceImage(file, { maxBytes, preserveAlpha }));
+          if (file.type.startsWith('video/')) ready = file;
+          else ({ file: ready } = await prepareReferenceImage(file, { maxBytes, preserveAlpha }));
         } catch (error) {
           if (error instanceof ReferenceImageError && error.code === 'too-large') tooLargeCount++;
           else unsupportedCount++;
@@ -868,12 +882,12 @@ export function AssetsPage({ active, onKeepAliveStateChange, hasProject = false,
         }
         attempted++;
         try {
-          const asset = await uploadLibraryAsset(ready);
+          const asset = ready.type.startsWith('video/') ? await uploadLibraryAsset(ready, { modality: 'video' }) : await uploadLibraryAsset(ready);
           summary.uploaded++;
           if (!mountedRef.current || request !== selectionRequest.current || !shouldContinue()) continue;
-          if (asset.modality !== 'image') { onError(t('Choose an image file.')); continue; }
+          if (asset.modality !== (file.type.startsWith('video/') ? 'video' : 'image')) { onError(t('Upload failed.')); continue; }
           const afterUpload = currentEffectiveCount();
-          const item = { reference: { assetId: asset.id, versionId: asset.currentVersionId }, name: asset.name };
+          const item = { reference: { assetId: asset.id, versionId: asset.currentVersionId }, name: asset.name, ...(asset.modality === 'video' ? { isVideo: true } : {}) };
           const itemKey = `${asset.id}/${asset.currentVersionId}`;
           const alreadyPresent = afterUpload.liveKeys.has(itemKey) || attachedInBatch.has(itemKey);
           const resolvedRole = openFrameRoles ? openFrameRoles[nextFrameRoleIndex++] : targetRole;
@@ -1515,7 +1529,7 @@ export function AssetsPage({ active, onKeepAliveStateChange, hasProject = false,
     </div>
     </>}
     <input ref={upload} type="file" multiple accept={studio ? studio.destination.scene.modality + '/*' : 'image/*,video/*,audio/*'} hidden onChange={e => { void importFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
-    <input ref={referenceUpload} data-reference-upload="true" type="file" multiple={studioAttachableReferences > 1} accept="image/*" hidden onChange={event => {
+    <input ref={referenceUpload} data-reference-upload="true" type="file" multiple={studioAttachableReferences > 1} accept={referenceAccept} hidden onChange={event => {
       const picked = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = '';
       void uploadReferenceFiles(picked, 'library_button', referenceUploadRole.current);
       referenceUploadRole.current = undefined;

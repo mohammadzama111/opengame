@@ -85,7 +85,10 @@ function SoundResult({ src, title, onDuration }: { src: string; title: string; o
 
 function draftFor(job: GenerationJob, edit: boolean): AssetDraft {
   return { modality: job.modality, model: job.model.id, parameters: job.parameters,
-    prompt: edit ? job.prompt : '', references: edit ? (job.library?.references ?? []).map(reference => ({ reference, name: reference.assetId })) : [] };
+    prompt: edit ? job.prompt : '', references: edit ? (job.imageReferences ?? job.library?.references ?? []).map(ref => ({
+      reference: { assetId: ref.assetId, versionId: ref.versionId, role: ref.role }, name: ref.assetId,
+      ...('isVideo' in ref && ref.isVideo ? { isVideo: true } : {}),
+    })) : [] };
 }
 
 export function mediaColumns(ratio: number, count: number) {

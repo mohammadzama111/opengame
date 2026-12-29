@@ -250,3 +250,17 @@
     }
   }
 }
+
+.om-sa-motion-video-play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: white;
+  background: rgb(0 0 0 / 55%);
+  pointer-events: none;
+}

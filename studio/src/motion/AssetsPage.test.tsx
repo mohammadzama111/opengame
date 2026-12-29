@@ -3051,3 +3051,32 @@ it('offers a secondary Explore inspiration CTA in the cloud Library guest empty 
     setCachedCloudDisklessMode(null);
   }
 });
+
+it('uploads a reference clip unchanged in home video creation and enforces the clip limit', async () => {
+  const { mediaEditorDestination } = await import('./creativeStudios');
+  const model = {
+    id: 'opendesign:doubao-seedance-2-0-260128', provider: 'opendesign', modelId: 'doubao-seedance-2-0-260128', label: 'Seedance 2.0',
+    modality: 'video' as const, mode: 'text-to-video', source: 'live' as const, maxInputImages: 2,
+  };
+  const catalog = { models: [model], status: { routes: {}, providers: [{ id: 'opendesign', label: 'OpenDesign Cloud', available: true }] } };
+  const remember = vi.fn();
+  await act(async () => root.render(<AssetsPage active studio={{
+    destination: mediaEditorDestination('text-to-video', model.id),
+    catalog: { catalog, failed: false, retry: vi.fn() }, remember, chooseModel: vi.fn(),
+    homeMediaControls: { mode: 'Video generation', feature: 'All-in-one', scrollRef: { current: null } },
+  }} />));
+  await flush();
+  expect(lastComposerLayout).toBe('dock');
+  const input = container.querySelector<HTMLInputElement>('input[data-reference-upload="true"]')!;
+  expect(input.accept).toContain('video/mp4');
+  const file = new File(['clip'], 'ref.mp4', { type: 'video/mp4' });
+  vi.mocked(uploadLibraryAsset).mockResolvedValueOnce({ ...fixture('clip'), modality: 'video' });
+  Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+  await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+  await flush();
+  expect(vi.mocked(uploadLibraryAsset).mock.lastCall?.[0]).toBe(file);
+  expect(remember.mock.lastCall?.[0].references).toMatchObject([{ reference: { assetId: 'clip' }, isVideo: true }]);
+  vi.mocked(uploadLibraryAsset).mockClear();
+  await act(async () => { lastComposerOnUploadFiles!([file], 'drop'); });
+  expect(uploadLibraryAsset).not.toHaveBeenCalled();
+});
