@@ -522,7 +522,7 @@ export function HtmlCommunityUploadDialog({
             )}
           </div>
 
-          {!submitting && ((step === 3 && Boolean(result)) || step === 2 || (step === 1 && sourceTab === 'paste')) && (
+          {!submitting && ((step === 3 && Boolean(result)) || step === 2 || (step === 1 && (sourceTab === 'paste' || sourceTab === 'mcp'))) && (
             <div className="om-html-upload-footer">
               {step === 3 && result ? (
                 <>
@@ -550,12 +550,14 @@ export function HtmlCommunityUploadDialog({
                 </>
               ) : (
                 <>
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setSourceTab('files')}>
+                  <Button type="button" size="sm" variant="ghost" onClick={() => { setError(null); setSourceTab('files'); }}>
                     <RemixIcon name="arrow-left-line" size={14} /><span>{t('Back')}</span>
                   </Button>
-                  <Button type="button" variant="plain" className="om-html-warm-cta" onClick={handleProceedFromPaste}>
-                    <span>{t('Continue to Publish')}</span><RemixIcon name="arrow-right-line" size={14} />
-                  </Button>
+                  {sourceTab === 'paste' && (
+                    <Button type="button" variant="plain" className="om-html-warm-cta" onClick={handleProceedFromPaste}>
+                      <span>{t('Continue to Publish')}</span><RemixIcon name="arrow-right-line" size={14} />
+                    </Button>
+                  )}
                 </>
               )}
             </div>

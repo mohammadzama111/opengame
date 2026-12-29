@@ -92,6 +92,32 @@ describe('HtmlCommunityUploadDialog ceremony and launch choreography', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['Paste HTML', 'Agent MCP & CLI'])('replaces the file picker with %s and restores it on Back', async source => {
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<I18nProvider locale="en">
+        <HtmlCommunityUploadDialog open onClose={() => {}} onUploaded={() => {}} onOpenProfile={() => {}} />
+      </I18nProvider>);
+    });
+    const button = (label: string) => Array.from(document.querySelectorAll('button')).find(b => b.textContent === label);
+    await act(async () => button(source)!.click());
+    expect(document.querySelector('.om-html-drop-card')).toBeNull();
+    expect(document.querySelector('.om-html-alt-divider')).toBeNull();
+    if (source === 'Agent MCP & CLI') {
+      const code = document.querySelector('pre')!;
+      expect(code.classList.contains('om-html-mcp-code-wrap')).toBe(true);
+      expect(button('Continue to Publish')).toBeUndefined();
+      await act(async () => button('Copy')!.click());
+      expect(clipboardWrite).toHaveBeenCalledWith(code.textContent);
+    } else {
+      expect(document.querySelector('.om-html-paste-preview-stage')).not.toBeNull();
+      expect(button('Continue to Publish')).toBeDefined();
+    }
+    await act(async () => button('Back')!.click());
+    expect(document.querySelector('.om-html-drop-card')).not.toBeNull();
+    expect(document.querySelector('.om-html-alt-panel')).toBeNull();
+  });
+
   it.each([false, true])('refreshes the file title unless manually edited (%s)', async edited => {
     await act(async () => {
       root = createRoot(container);
