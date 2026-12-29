@@ -31,6 +31,8 @@ class AuthRequestPattern extends RegExp {
       // Keep malformed diagnostic URLs out of auth capture without inspecting their query.
       path = input.split(/[?#]/, 1)[0];
     }
+    // Hosted registration establishes a signed invitation before the credential request.
+    if (/^\/api\/v1\/public\/referral-visits\/?$/.test(path)) return true;
     const auth = path.search(this);
     if (auth < 0) return false;
     // Public gateway prefixes can vary. Within a known API namespace, only the

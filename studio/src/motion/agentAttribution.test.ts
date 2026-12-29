@@ -66,7 +66,8 @@ it('writes AMR-compatible root cookies once, without ref, navigation fields or f
   vi.setSystemTime(start.getTime() + day);
   history.replaceState(null, '', '/agent');
   captureV2AttributionFromLocation();
-  expect(Object.fromEntries(login())).toMatchObject({ ...campaign, ref: 'invite_1', returnTo: '/agent' });
+  expect(Object.fromEntries(login())).toMatchObject({ ...campaign, returnTo: '/agent' });
+  expect(login().has('ref')).toBe(false);
   expect(marketingWrites()).toHaveLength(3);
 });
 
@@ -82,21 +83,22 @@ it('backfills an old v2 touch with its original timestamp and only whole seconds
   seed('od_first_touch', { ...campaign, at: start.toISOString(), referral_code: 'invite_1' });
   vi.setSystemTime(start.getTime() + 29 * day + 123);
   captureV2AttributionFromLocation();
-  expect(marketingWrites()).toHaveLength(3);
+  expect(marketingWrites()).toHaveLength(2);
   for (const line of marketingWrites()) expect(line).toContain('Max-Age=86399;');
-  expect(read('od_creator_attr').creatorTouchedAt).toBe(start.toISOString());
+  expect(read('od_creator_attr')).toBeNull();
   expect(read('od_first_attribution').capturedAt).toBe(start.toISOString());
   expect(read('od_registration_utm')).toEqual(promotion);
 });
 
 it('uses a dated v1 snapshot on a direct return without resetting its clock or inventing an invitation', () => {
   history.replaceState(null, '', '/agent');
-  seed('od_first_attribution', { v: 1, ...promotion, capturedAt: start.toISOString() });
+  seed('od_first_attribution', { v: 1, ...promotion, landingHost: 'go.open-design.ai', landingPath: '/offer', capturedAt: start.toISOString() });
   vi.setSystemTime(start.getTime() + 9 * day);
   captureV2AttributionFromLocation();
   expect(marketingWrites()).toHaveLength(2);
   for (const line of marketingWrites()) expect(line).toContain('Max-Age=1814400;');
   expect(read('od_creator_attr').creatorTouchedAt).toBe(start.toISOString());
+  expect(read('od_creator_attr').creatorLink).toBe('https://go.open-design.ai/offer?' + query);
   expect(Object.fromEntries(login())).toMatchObject(campaign);
   expect(login().has('ref')).toBe(false);
 });
@@ -133,6 +135,7 @@ it('starts creator acquisition separately from an earlier organic promotion', ()
   expect(read('od_registration_utm')).toEqual({ utmSource: 'organic' });
   expect(read('od_first_attribution').capturedAt).toBe(at);
   expect(read('od_creator_attr').creatorTouchedAt).toBe(start.toISOString());
+  expect(read('od_creator_attr').creatorLink).toBe(origin + '/agent?' + query);
 });
 
 it('drops unsafe and duplicate fields from cookies, the login handoff and the return path', () => {
@@ -162,6 +165,8 @@ it.each(['doNotTrack', 'globalPrivacyControl', 'optOut'])('honors %s on landing 
   captureV2AttributionFromLocation();
   const params = login();
   expect(params.get('tracking')).toBe('off');
+  expect(params.get('returnTo')).toBe('/agent?mode=design#compose');
+  expect(login('/agent?mode=design&gclid=click#compose?ref=old').get('returnTo')).toBe('/agent?mode=design');
   expect(params.has('ref')).toBe(false);
   expect(params.has('utm_source')).toBe(false);
   expect(marketingWrites()).toEqual([]);
@@ -186,7 +191,8 @@ it.each([
 });
 
 it.each(['http://localhost:5173/agent', 'https://apps.open-design.cn/agent', 'https://preview.open-design.ai/agent',
-  'https://apps.open-design.ai.example.test/agent', 'http://apps.open-design.ai/agent', origin + '/explore'])(
+  'https://apps.open-design.ai.example.test/agent', 'http://apps.open-design.ai/agent', origin + '/explore',
+  origin + '/studio/agent', 'https://open-design.ai/agent', 'https://open-design.ai/studio/agent/chat', 'https://open-design.ai/studio/explore'])(
   'leaves non-production or unrelated landings alone (%s)', url => {
     vi.stubGlobal('window', { location: new URL(url + '?' + query) });
     captureV2AttributionFromLocation();
@@ -206,13 +212,15 @@ it('does not use an undated website promotion or a referrer hostname as evidence
   expect(marketingWrites()).toEqual([]);
 });
 
-it('uses the oldest dated campaign when first-touch records coexist and never rounds expiry up', () => {
+it('skips a touch with less than one second remaining without rounding expiry up', () => {
   history.replaceState(null, '', '/agent');
   seed('od_first_touch', { ...campaign, at: start.toISOString() });
   seed('od_first_attribution', { v: 1, utmSource: 'creator_later', capturedAt: new Date(start.getTime() + day).toISOString() });
   vi.setSystemTime(start.getTime() + 30 * day - 500);
   captureV2AttributionFromLocation();
-  expect(marketingWrites()).toEqual([]);
+  expect(read('od_registration_utm')).toEqual({ utmSource: 'creator_later' });
+  expect(marketingWrites()).toHaveLength(1);
+  expect(marketingWrites()[0]).toContain('Max-Age=86400;');
 });
 
 it('recovers from a malformed creator cookie and preserves the full AMR source length across days', () => {
@@ -223,7 +231,8 @@ it('recovers from a malformed creator cookie and preserves the full AMR source l
   expect(read('od_creator_attr').creatorSource).toBe(source);
   history.replaceState(null, '', '/agent');
   vi.setSystemTime(start.getTime() + day);
-  expect(Object.fromEntries(login())).toMatchObject({ utm_source: source, ref: 'invite_2' });
+  expect(login().get('utm_source')).toBe(source);
+  expect(login().has('ref')).toBe(false);
 });
 
 it('does not mix an old creator campaign into a new bare invitation', () => {
@@ -239,4 +248,67 @@ it('keeps sign-in usable if cookies are blocked', () => {
   vi.spyOn(document, 'cookie', 'get').mockImplementation(() => { throw new DOMException('blocked'); });
   vi.spyOn(document, 'cookie', 'set').mockImplementation(() => { throw new DOMException('blocked'); });
   expect(Object.fromEntries(login())).toMatchObject({ ...campaign, ref: 'invite_1', returnTo: landing });
+});
+
+it('uses one first-touch record even when different sources share a timestamp', () => {
+  history.replaceState(null, '', '/agent');
+  seed('od_first_touch', { utm_source: 'early', utm_content: 'old', at: start.toISOString(), referral_code: 'old' });
+  seed('od_first_attribution', { v: 1, utmSource: 'web', capturedAt: start.toISOString() });
+  const result = login();
+  expect(result.get('utm_source')).toBe('web');
+  expect(result.has('utm_content')).toBe(false);
+  expect(result.has('ref')).toBe(false);
+});
+
+it('replaces the visit before the page effect and never restores the old invitation after cleanup', () => {
+  captureV2AttributionFromLocation();
+  history.replaceState(null, '', '/agent?utm_source=next');
+  expect(login().has('ref')).toBe(false);
+  history.replaceState(null, '', '/agent');
+  expect(login().get('utm_source')).toBe('next');
+  expect(login().has('ref')).toBe(false);
+});
+
+it('captures the exact merged Agent entry and preserves long UTM values without creator cookies', () => {
+  const source = 'a'.repeat(150);
+  vi.stubGlobal('window', { location: new URL('https://open-design.ai/studio/agent?utm_source=' + source) });
+  captureV2AttributionFromLocation();
+  expect(read('od_first_attribution')).toMatchObject({ landingHost: 'open-design.ai', landingPath: '/studio/agent', utmSource: source });
+  expect(read('od_first_touch').utm_source).toBe(source);
+  vi.stubGlobal('window', { location: new URL('https://open-design.ai/studio/agent/?utm_source=creator_demo&ref=abc') });
+  expect(login('/agent').get('ref')).toBe('abc');
+  expect(read('od_creator_attr').creatorLink).toBe('https://open-design.ai/studio/agent/?utm_source=creator_demo');
+});
+
+it('keeps a 150-character content-only touch across visits', () => {
+  const content = 'b'.repeat(150);
+  history.replaceState(null, '', '/agent?utm_content=' + content);
+  captureV2AttributionFromLocation();
+  history.replaceState(null, '', '/agent');
+  vi.setSystemTime(start.getTime() + day);
+  expect(login().get('utm_content')).toBe(content);
+});
+
+it('does not invent a landing for a historical touch', () => {
+  history.replaceState(null, '', '/agent');
+  seed('od_first_touch', { ...campaign, at: start.toISOString() });
+  captureV2AttributionFromLocation();
+  expect(read('od_first_attribution')).not.toHaveProperty('landingHost');
+  expect(read('od_first_attribution')).not.toHaveProperty('landingPath');
+  expect(read('od_creator_attr')).toBeNull();
+});
+
+it('keeps referral metadata only with its original invitation', () => {
+  history.replaceState(null, '', '/agent?ref=_old&shareId=.first-1&channel=qr');
+  captureV2AttributionFromLocation();
+  history.replaceState(null, '', '/agent');
+  expect(Object.fromEntries(login())).toMatchObject({ ref: '_old', shareId: '.first-1', channel: 'qr' });
+  history.replaceState(null, '', '/agent?ref=next&shareId=bad%2Fid&channel=other');
+  captureV2AttributionFromLocation();
+  expect(login().get('returnTo')).toBe('/agent?ref=next');
+  history.replaceState(null, '', '/agent');
+  const next = login();
+  expect(next.get('ref')).toBe('next');
+  expect(next.has('shareId')).toBe(false);
+  expect(next.has('channel')).toBe(false);
 });

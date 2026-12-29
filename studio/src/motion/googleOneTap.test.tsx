@@ -88,7 +88,7 @@ beforeEach(() => {
   delete window.google;
   delete window.__OPENMOTION_HOST__;
   setViewportWidth(1280);
-  history.replaceState(null, '', '/templates?ref=INVITE1&utm_source=twitter&utm_campaign=opengame');
+  history.replaceState(null, '', '/templates?ref=INVITE1&shareId=clip.1&channel=qr&utm_source=twitter&utm_campaign=opengame');
 });
 
 afterEach(() => {
@@ -169,7 +169,7 @@ it('prefetches the challenge and fixed GIS URL at once, prompts 2000ms after pag
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       expect(body.challengeId).toBe('otc_web_1');
       expect(body.idToken).toBe('jwt_google_token');
-      expect(body.referralCode).toBe('INVITE1');
+      expect(body).toMatchObject({ referralCode: 'INVITE1', shareId: 'clip.1', channel: 'qr' });
       expect(body.attribution).toMatchObject({
         utmSource: 'twitter',
         utmCampaign: 'opengame',

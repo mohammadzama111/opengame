@@ -386,7 +386,7 @@ export function collectOneTapAttribution() {
         utm_campaign: fromOdAttrCookie.utmCampaign, utm_content: fromOdAttrCookie.utmContent, utm_term: fromOdAttrCookie.utmTerm,
       }) : undefined;
   const { utm_source: utmSource, utm_medium: utmMedium, utm_campaign: utmCampaign,
-    utm_content: utmContent, utm_term: utmTerm, referral_code: referralCode } = campaign ?? fallback ?? {};
+    utm_content: utmContent, utm_term: utmTerm, referral_code: referralCode, shareId, channel } = campaign ?? fallback ?? {};
   const landingPath =
     fromUrl.landingPath ??
     fromStorage.landingPath ??
@@ -431,7 +431,7 @@ export function collectOneTapAttribution() {
     ...(odEntry ? { odEntry } : {}),
   };
 
-  return { attribution, referralCode, utmSource, utmMedium, utmCampaign, utmContent, utmTerm };
+  return { attribution, referralCode, shareId, channel, utmSource, utmMedium, utmCampaign, utmContent, utmTerm };
 }
 
 export interface UseMotionGoogleOneTapOptions {
@@ -925,7 +925,7 @@ export function useMotionGoogleOneTap({
           });
 
           void (async () => {
-            const { attribution, referralCode, utmSource, utmMedium, utmCampaign, utmContent, utmTerm } =
+            const { attribution, referralCode, shareId, channel, utmSource, utmMedium, utmCampaign, utmContent, utmTerm } =
               collectOneTapAttribution();
 
             let exchangeOk: boolean;
@@ -962,7 +962,7 @@ export function useMotionGoogleOneTap({
                   challengeId: challenge.challengeId,
                   idToken,
                   attribution,
-                  ...(referralCode ? { referralCode } : {}),
+                  ...(referralCode ? { referralCode, shareId, channel } : {}),
                   ...(v2Active
                     ? {
                         ...(v2DeviceId ? { deviceId: v2DeviceId } : {}),

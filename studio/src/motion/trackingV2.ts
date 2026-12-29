@@ -525,7 +525,7 @@ export function captureV2AttributionFromLocation(
   const suppressed = isBrowserDnt() || userOptedOut;
   let firstTouch = readV2FirstTouch();
   if (!suppressed) {
-    captureAgentAttribution(firstTouch, attributionCookies, runtimeConfigState, { params, now });
+    captureAgentAttribution(firstTouch, attributionCookies, runtimeConfigState, landing, now);
   }
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : undefined;
   const internalHosts = [
@@ -567,11 +567,11 @@ export function captureV2AttributionFromLocation(
   const isoNow = now.toISOString();
   if (!firstTouch) {
     const candidate: V2FirstTouch = {
-      ...(utmSource ? { utm_source: utmSource } : {}),
-      ...(utmMedium ? { utm_medium: utmMedium } : {}),
-      ...(utmCampaign ? { utm_campaign: utmCampaign } : {}),
-      ...(utmContent ? { utm_content: utmContent } : {}),
-      ...(utmTerm ? { utm_term: utmTerm } : {}),
+      ...(landing?.utm_source ? { utm_source: landing.utm_source } : {}),
+      ...(landing?.utm_medium ? { utm_medium: landing.utm_medium } : {}),
+      ...(landing?.utm_campaign ? { utm_campaign: landing.utm_campaign } : {}),
+      ...(landing?.utm_content ? { utm_content: landing.utm_content } : {}),
+      ...(landing?.utm_term ? { utm_term: landing.utm_term } : {}),
       ...(refShareId ? { ref_share_id: refShareId } : {}),
       ...(refWorkId ? { ref_work_id: refWorkId } : {}),
       ...(referralCode ? { referral_code: referralCode } : {}),
@@ -674,13 +674,13 @@ export function appendV2AuthHandoffParams(
 
 export function readV2LoginAttribution() {
   const lastTouch = readV2LastTouch();
-  const firstTouch = captureAgentAttribution(readV2FirstTouch(), attributionCookies, runtimeConfigState);
+  const firstTouch = readV2FirstTouch();
   const refShare = lastTouch?.ref_share_id ?? firstTouch?.ref_share_id;
   const refWork = lastTouch?.ref_work_id ?? firstTouch?.ref_work_id;
   const current = typeof window !== 'undefined' ? readLoginCampaign(new URLSearchParams(window.location.search)) : undefined;
-  // First-touch marketing can outlive a visit, but the invitation cannot.
-  const firstCampaign = readLoginCampaign(firstTouch);
-  if (firstCampaign) delete firstCampaign.referral_code;
+  // A click can precede page-view capture. Replace the whole visit before URL cleanup.
+  if (current) captureVisitCampaign(current);
+  const firstCampaign = captureAgentAttribution(firstTouch, attributionCookies, runtimeConfigState, current);
   const campaign = current ?? readVisitScopedUtm()?.landing ?? firstCampaign;
   return { refShare, refWork, campaign };
 }

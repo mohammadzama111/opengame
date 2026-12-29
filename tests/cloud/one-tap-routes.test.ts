@@ -188,7 +188,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
           assert.equal(req.browserBindingHash, savedBindingHash);
           assert.equal(req.referralCode, 'REF42');
           assert.deepEqual(req.attribution, {
-            utmSource: 'twitter',
+            utmSource: 'twitter', shareId: 'clip.1', channel: 'qr',
             utmCampaign: 'opengame_launch',
             landingPath: '/templates',
             odEntry: {
@@ -322,7 +322,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
       body: JSON.stringify({
         challengeId: 'otc_motion_123',
         idToken: 'google.id.token.jwt',
-        referralCode: 'REF42',
+        referralCode: 'REF42', shareId: 'clip.1', channel: 'qr',
         attribution: {
           utmSource: 'twitter',
           utmCampaign: 'opengame_launch',

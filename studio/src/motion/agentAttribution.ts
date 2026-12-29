@@ -1,5 +1,5 @@
 import { LANDING_UTM_KEYS } from '../../../tracking/landing-attribution.ts';
-import { sanitizeV2EntityId, sanitizeV2ShortText } from '../../../tracking/v2/contract.ts';
+import { readLoginCampaign, type LoginCampaign } from './loginReferral';
 import type { V2ReferrerKind } from '../../../tracking/v2/enums.ts';
 import {
   readTrackingRuntimeConfigFromDocument,
@@ -22,7 +22,6 @@ export interface V2FirstTouch {
 const FIRST = 'od_first_attribution';
 const PROMOTION = 'od_registration_utm';
 const CREATOR = 'od_creator_attr';
-const AGENT_ORIGIN = 'https://apps.open-design.ai';
 const MARKETING_HOSTS = ['open-design.ai', 'www.open-design.ai', 'go.open-design.ai', 'router.open-design.ai', 'apps.open-design.ai'];
 const fields = {
   utm_source: 'utmSource', utm_medium: 'utmMedium', utm_campaign: 'utmCampaign',
@@ -32,38 +31,25 @@ type Campaign = Partial<Record<typeof fields[keyof typeof fields], string>>;
 type Cookie = Record<string, unknown>;
 
 export function isAgentLanding(): boolean {
-  return typeof window !== 'undefined' && window.location?.origin === AGENT_ORIGIN &&
-    /^\/agent\/?$/.test(window.location.pathname);
+  if (typeof window === 'undefined' || !window.location) return false;
+  const { origin, pathname } = window.location;
+  return (origin === 'https://apps.open-design.ai' && /^\/agent\/?$/.test(pathname)) ||
+    (origin === 'https://open-design.ai' && /^\/studio\/agent\/?$/.test(pathname));
 }
 
-function cleanUtm(value: unknown): string | undefined {
-  if (typeof value !== 'string' || /[\x00-\x1f\x7f?#]|\b(?:access[_-]token|id[_-]token|api[_-]key|password|secret)\s*=/i.test(value)) return;
-  return sanitizeV2ShortText(value, 150);
-}
-
-function cleanRef(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value)) return;
-  return sanitizeV2EntityId(value);
-}
-
-// Only copy public campaign fields. Never include navigation, OAuth or arbitrary query parameters.
-export function copyAgentCampaign(target: URLSearchParams, source: URLSearchParams): void {
-  for (const key of [...LANDING_UTM_KEYS, 'ref'] as const) {
-    const values = source.getAll(key);
-    const value = values.length === 1 && (key === 'ref' ? cleanRef(values[0]) : cleanUtm(values[0]));
-    if (value) {
-      if (target.get(key) !== value) target.set(key, value);
-    } else if (target.has(key)) target.delete(key);
-  }
-}
-
-function campaign(input: Cookie | URLSearchParams): Campaign {
+function marketingFields(input?: LoginCampaign): Campaign {
   const result: Campaign = {};
   for (const key of LANDING_UTM_KEYS) {
-    const value = cleanUtm(input instanceof URLSearchParams ? input.get(key) : input[fields[key]] ?? input[key]);
+    const value = input?.[key];
     if (value) result[fields[key]] = value;
   }
   return result;
+}
+
+function marketingTouch(input?: Cookie): LoginCampaign {
+  const raw: Cookie = {};
+  for (const key of LANDING_UTM_KEYS) raw[key] = input?.[fields[key]] ?? input?.[key];
+  return readLoginCampaign(raw) ?? {};
 }
 
 function isCreator({ utmSource, utmMedium }: Campaign): boolean {
@@ -80,7 +66,7 @@ function creatorCampaign(cookie: Cookie | undefined): Campaign | undefined {
     for (const [key, value] of url.searchParams) {
       if (!Object.hasOwn(fields, key) || value.length > 150) return;
     }
-    const utm = campaign(url.searchParams);
+    const utm = marketingFields(readLoginCampaign(url.searchParams));
     if (isCreator(utm)) return utm;
   } catch {
     // fail-open: A damaged marketing cookie must not prevent sign-in or a fresh acquisition.
@@ -105,19 +91,17 @@ export function captureAgentAttribution(
   first: V2FirstTouch | undefined,
   cookies: Cookies,
   runtime: BrowserTrackingRuntimeConfig | null,
-  landing?: { params: URLSearchParams; now: Date },
-): V2FirstTouch | undefined {
-  if (!isAgentLanding()) return first;
+  landing: LoginCampaign | undefined,
+  now = new Date(),
+): LoginCampaign | undefined {
+  const original = first && marketingTouch({ ...first });
+  if (!isAgentLanding()) return original;
   const config = runtime ?? readTrackingRuntimeConfigFromDocument();
-  if (config?.enabled === false || (config?.env && config.env !== 'production')) return first;
+  if (config?.enabled === false || (config?.env && config.env !== 'production')) return original;
 
-  // The first sign-in click can precede the route's page-view effect.
-  const params = landing?.params ?? new URLSearchParams(window.location.search);
-  const now = landing?.now ?? new Date();
   const nowMs = now.getTime();
-  copyAgentCampaign(params, params);
   const remainingMs = (time: number) => time + cookies.ttl * 1000 - nowMs;
-  const valid = (time: number) => time <= nowMs && remainingMs(time) > 0;
+  const valid = (time: number) => time <= nowMs && remainingMs(time) >= 1000;
   const write = (name: string, value: Cookie, time: number) => {
     const seconds = Math.floor(remainingMs(time) / 1000);
     if (seconds > 0) cookies.write(name, JSON.stringify(value), seconds);
@@ -126,35 +110,37 @@ export function captureAgentAttribution(
   const savedCreator = cookies.read(CREATOR);
   const creatorTime = capturedTime(savedCreator?.creatorTouchedAt);
   const creator = creatorCampaign(savedCreator);
-  const incoming = campaign(params);
-  const ref = cleanRef(params.get('ref'));
+  const incoming = marketingFields(landing);
   const previousTime = capturedTime(first?.at);
-  const previous = valid(previousTime) && first ? campaign({ ...first }) : {};
+  const previous = marketingFields(original);
   const snapshotTime = capturedTime(snapshot?.capturedAt);
-  const hasSnapshot = snapshot?.v === 1 && (!Number.isFinite(snapshotTime) || remainingMs(snapshotTime) > 0);
-  const saved = hasSnapshot && valid(snapshotTime) ? campaign(snapshot) : {};
+  const hasSnapshot = snapshot?.v === 1 && (!Number.isFinite(snapshotTime) || remainingMs(snapshotTime) >= 1000);
+  const saved = hasSnapshot && valid(snapshotTime) ? marketingFields(marketingTouch(snapshot)) : {};
   const touches = [
-    { utm: saved, time: snapshotTime },
-    { utm: previous, time: previousTime },
-    { utm: incoming, time: nowMs },
+    { utm: saved, time: snapshotTime, link: historicalLanding(snapshot) },
+    { utm: previous, time: previousTime, link: undefined },
+    { utm: incoming, time: nowMs, link: new URL(window.location.pathname, window.location.origin) },
   ].filter(touch => valid(touch.time)).sort((a, b) => a.time - b.time);
   const promotion = touches.find(({ utm }) => utm.utmSource || utm.utmCampaign);
   // The pending promotion has no timestamp. Preserve it, but never use it to seed another cookie.
   if (promotion && !cookies.read(PROMOTION)) {
     write(PROMOTION, promotion.utm, promotion.time);
   }
-  if (!hasSnapshot && promotion && (!first || valid(previousTime))) {
-    const time = first ? previousTime : nowMs;
+  if (!hasSnapshot && promotion) {
+    const historical = valid(previousTime);
+    const time = historical ? previousTime : nowMs;
     write(FIRST, {
-      v: 1, surface: 'cloud_web', landingHost: window.location.hostname, landingPath: window.location.pathname,
-      ...(first ? previous : incoming), capturedAt: new Date(time).toISOString(),
+      v: 1, ...(historical ? previous : {
+        surface: 'cloud_web', landingHost: window.location.hostname, landingPath: window.location.pathname, ...incoming,
+      }), capturedAt: new Date(time).toISOString(),
     }, time);
   }
 
-  const acquisition = touches.find(({ utm }) => isCreator(utm));
-  if (acquisition && !(creator && creatorTime <= nowMs + 60_000 && remainingMs(creatorTime) > 0)) {
-    const { utm, time } = acquisition;
-    const link = new URL(window.location.pathname, AGENT_ORIGIN);
+  // A v2 touch has no landing URL. Only build a creator link from a known landing.
+  const acquisition = touches.find(({ utm, link }) => link && isCreator(utm));
+  const hasCreator = creator && creatorTime <= nowMs + 60_000 && remainingMs(creatorTime) >= 1000;
+  if (acquisition?.link && !hasCreator) {
+    const { utm, time, link } = acquisition;
     for (const key of LANDING_UTM_KEYS) {
       const value = utm[fields[key]];
       if (value) link.searchParams.set(key, value);
@@ -166,24 +152,14 @@ export function captureAgentAttribution(
     }
   }
 
-  // Current invitations own their whole campaign. Never borrow a referral from another touch.
-  let utm: Campaign | undefined = incoming;
-  let referral = ref;
-  if (!ref && !Object.keys(incoming).length) {
-    if (valid(previousTime)) referral = cleanRef(first?.referral_code);
-    if (referral) {
-      // The v2 event has a shorter field limit than AMR's copy of the same touch.
-      utm = snapshotTime === previousTime && saved.utmSource ? saved : previous;
-    } else {
-      utm = (valid(creatorTime) && creator) || promotion?.utm;
-    }
-  }
-  const handoff: V2FirstTouch = {
-    ref_share_id: first?.ref_share_id, ref_work_id: first?.ref_work_id, referral_code: referral,
-  };
-  for (const key of LANDING_UTM_KEYS) {
-    const value = utm?.[fields[key]];
-    if (value) handoff[key] = value;
-  }
-  return handoff;
+  const fallback = (valid(creatorTime) && creator) || promotion?.utm || touches.find(({ utm }) => Object.keys(utm).length)?.utm;
+  return fallback && marketingTouch(fallback);
+}
+
+function historicalLanding(snapshot?: Cookie) {
+  const host = snapshot?.landingHost;
+  const path = snapshot?.landingPath;
+  if (typeof host !== 'string' || !MARKETING_HOSTS.includes(host) ||
+      typeof path !== 'string' || !/^\/(?!\/)[A-Za-z0-9_./-]*$/.test(path)) return;
+  return new URL('https://' + host + path);
 }

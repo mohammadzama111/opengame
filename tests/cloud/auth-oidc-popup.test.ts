@@ -570,7 +570,7 @@ describe('Hosted OIDC attribution and client diagnostics', () => {
       utm_campaign: 'launch',
       utm_content: 'clip',
       utm_term: 'demo',
-      ref: 'invite_1',
+      ref: 'invite_1', shareId: 'clip.1', channel: 'social',
     });
     const returnTo = `/agent?${campaign}#compose`;
     const { state, txCookie, authorize } = await startLogin(
@@ -592,18 +592,17 @@ describe('Hosted OIDC attribution and client diagnostics', () => {
   it('omits unknown, orphaned and privacy-suppressed entry pairs at the authorization boundary', async () => {
     const { app } = await createOidcHarness();
     for (const [query, headers] of [
-      ['hook_id=unknown&entry_id=orphan', {}],
-      ['hook_id=constructor&entry_id=orphan', {}],
-      ['hook_id=settings_signin&entry_id=clicked', { DNT: '1' }],
-      ['hook_id=header_signin', { 'Sec-GPC': '1' }],
-      ['hook_id=header_signin&tracking=off', { Cookie: 'od_device_id=11111111-1111-4111-8111-111111111111' }],
+      ['hook_id=unknown&entry_id=orphan&shareId=orphan&channel=qr', {}],
+      ['hook_id=constructor&entry_id=orphan&ref=one&ref=two&shareId=post&channel=copy', {}],
+      ['hook_id=settings_signin&entry_id=clicked&ref=one&shareId=post&channel=copy', { DNT: '1' }],
+      ['hook_id=header_signin&ref=one&shareId=post&channel=copy', { 'Sec-GPC': '1' }],
+      ['hook_id=header_signin&tracking=off&ref=one&shareId=post&channel=copy', { Cookie: 'od_device_id=11111111-1111-4111-8111-111111111111' }],
     ] as const) {
       const res = await app.request('/auth/login?' + query, { headers });
       const params = new URL(res.headers.get('location')!).searchParams;
-      assert.equal(params.has('hook_id'), false);
-      assert.equal(params.has('entry_id'), false);
-      assert.equal(params.has('device_id'), false);
-      assert.equal(params.has('attempt_id'), false);
+      for (const key of ['hook_id', 'entry_id', 'device_id', 'attempt_id', 'ref', 'shareId', 'channel']) {
+        assert.equal(params.has(key), false, key);
+      }
     }
   });
 

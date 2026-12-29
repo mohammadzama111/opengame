@@ -46,6 +46,8 @@ export interface AmrOneTapAttribution {
   readonly utmCampaign?: string;
   readonly utmContent?: string;
   readonly utmTerm?: string;
+  readonly shareId?: string;
+  readonly channel?: string;
   readonly landingPath?: string;
   readonly odEntry?: Record<string, unknown>;
   readonly surface?: string;

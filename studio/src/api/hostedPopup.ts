@@ -1,8 +1,8 @@
+import { readLoginInvitation } from '../../../tracking/landing-attribution.ts';
 import { appendLoginCampaign } from '../motion/loginReferral';
 import { isRequestTimeoutError, runWithRequestTimeout } from '../motion/requestTimeout';
 import { hostedPopupApi } from '../utils/hostedPopup';
 import { publicUrl } from '../utils/publicBase';
-import { copyAgentCampaign, isAgentLanding } from '../motion/agentAttribution';
 
 const providerOrigins = {
   google: 'https://accounts.google.com',
@@ -17,7 +17,6 @@ export function signInAttribution(params: URLSearchParams, attemptId?: string) {
   // Match the hosted login route even when the browser opts out of attribution.
   const query = new URLSearchParams({ surface: 'cloud_web' });
   if (params.get('tracking') === 'off') return query;
-  if (isAgentLanding()) copyAgentCampaign(query, params);
   const hook = params.get('hook_id');
   const entry = params.get('entry_id');
   if (hook && entry) {
@@ -35,8 +34,13 @@ export function signInAttribution(params: URLSearchParams, attemptId?: string) {
 
 export class ProviderNetworkError extends Error {}
 
-export function hostedPopupClient(signal: AbortSignal, fetcher: typeof fetch = fetch) {
-  async function request(path: 'v1/auth/providers' | 'auth/account/resolve' | 'auth/sign-in/social', body?: object, query?: URLSearchParams) {
+// A dialog can retry a provider or switch to email. Share one capture across all its requests.
+const invitations = new WeakMap<AbortSignal, { body: string; pending: Promise<void> }>();
+
+export function hostedPopupClient(signal: AbortSignal, fetcher: typeof fetch = fetch, dialogSignal = signal) {
+  type Endpoint = 'v1/auth/providers' | 'auth/account/resolve' | 'auth/sign-in/social' | 'v1/public/referral-visits';
+  async function request(path: Endpoint, body?: object, query?: URLSearchParams) {
+    const capture = path === 'v1/public/referral-visits';
     if (!hostedPopupApi || signal.aborted) throw new Error('Login unavailable');
     const suffix = query?.size ? '?' + query.toString() : '';
     return runWithRequestTimeout(async requestSignal => {
@@ -46,10 +50,24 @@ export function hostedPopupClient(signal: AbortSignal, fetcher: typeof fetch = f
         ...(body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
       });
       if (!response.ok || requestSignal.aborted) throw new Error('Login unavailable');
-      return response.json();
-    }, 12_000, signal);
+      if (!capture) return response.json();
+    }, capture ? 2500 : 12_000, capture ? dialogSignal : signal);
+  }
+  function captureInvitation(query: URLSearchParams) {
+    const invitation = readLoginInvitation(query);
+    if (!invitation || dialogSignal.aborted) return;
+    const body = JSON.stringify(invitation);
+    const previous = invitations.get(dialogSignal);
+    if (previous?.body === body) return previous.pending;
+    // The signed capture cookie is host-only. Use the same issuer and credentials as registration.
+    const pending = request('v1/public/referral-visits', invitation).catch(() => {
+      // fail-open: An unavailable referral service must not block sign-in.
+    });
+    invitations.set(dialogSignal, { body, pending });
+    return pending;
   }
   return {
+    captureInvitation,
     async providers() {
       try {
         return await request('v1/auth/providers');
@@ -70,9 +88,11 @@ export function hostedPopupClient(signal: AbortSignal, fetcher: typeof fetch = f
     },
     async authorization(provider: Provider, callback: URL, attemptId: string) {
       const errorCallbackURL = new URL(publicUrl('/auth/popup-error/' + attemptId), location.origin).href;
+      const query = signInAttribution(callback.searchParams);
+      if (query.has('ref')) await captureInvitation(query);
       const result = await request('auth/sign-in/social', {
         provider, callbackURL: callback.href, errorCallbackURL,
-      }, signInAttribution(callback.searchParams));
+      }, query);
       const url = new URL(result.url);
       if (url.origin !== providerOrigins[provider] || url.username || url.password) throw new Error('Invalid provider');
       return url.href;

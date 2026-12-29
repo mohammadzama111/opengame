@@ -228,3 +228,16 @@ it('uses the current invitation and retains it in memory when browser storage is
   history.replaceState(null, '', '/agent');
   expect(Object.fromEntries(login().searchParams)).toMatchObject(campaign);
 });
+
+it.each(['copy', 'social', 'qr', 'unknown'])('validates the complete invitation with channel %s', channel => {
+  const shareId = '_'.repeat(128);
+  history.replaceState(null, '', '/agent?ref=-alice&shareId=' + shareId + '&channel=' + channel);
+  const params = login().searchParams;
+  expect(Object.fromEntries(params)).toMatchObject({ ref: '-alice', shareId, channel });
+  history.replaceState(null, '', '/agent?ref=bob&shareId=' + shareId + 'a&channel=qr&channel=social');
+  expect(login().searchParams.get('ref')).toBe('bob');
+  expect(login().searchParams.has('shareId')).toBe(false);
+  expect(login().searchParams.has('channel')).toBe(false);
+  history.replaceState(null, '', '/agent?ref=bad%2Fvalue&shareId=valid&channel=qr');
+  for (const key of ['ref', 'shareId', 'channel']) expect(login().searchParams.has(key)).toBe(false);
+});

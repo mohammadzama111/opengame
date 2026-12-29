@@ -14,10 +14,22 @@ import { hasEntitlementModalListeners, openEntitlementModal } from './entitlemen
 import { guestLoginFragment } from './guestAction';
 import { publicUrl } from '../utils/publicBase';
 import { mergedHostReturnTo } from '../utils/draftCarry';
-import { copyAgentCampaign, isAgentLanding } from './agentAttribution';
+import { isAgentLanding } from './agentAttribution';
+import { hasCampaign, readLoginCampaign, replaceLoginCampaign } from './loginReferral';
+
+function stripLoginAttribution(target: URL) {
+  const attribution = /^(?:utm_|od_|(?:ref|shareId|channel|creator_?link|tracking_context|device_id|entry_id|hook_id|gclid|gbraid|wbraid|fbclid|msclkid|ttclid|twclid|returnTo|callbackURL)$)/i;
+  for (const key of new Set(target.searchParams.keys())) {
+    if (attribution.test(key)) target.searchParams.delete(key);
+  }
+  const fragment = new URLSearchParams(target.hash.slice(1).replace(/^.*?\?/, ''));
+  for (const key of fragment.keys()) {
+    if (attribution.test(key)) target.hash = '';
+  }
+}
 
 export function buildLoginUrl(
-  returnTo = currentReturnToPath(),
+  returnTo?: string,
   attribution?: {
     hookId?: string;
     entryId?: string;
@@ -29,13 +41,7 @@ export function buildLoginUrl(
     popupAttemptId?: string;
   },
 ): string {
-  const agent = isAgentLanding();
-  if (agent) {
-    const target = new URL(mergedHostReturnTo(returnTo, null), window.location.origin);
-    copyAgentCampaign(target.searchParams, target.searchParams);
-    returnTo = mergedHostReturnTo(target.pathname + target.search + target.hash, null);
-  }
-  const params = new URLSearchParams({ returnTo: returnTo || '/' });
+  const params = new URLSearchParams({ returnTo: '/' });
   // Hosted sign-out deliberately preserves the OpenDesign session. Require fresh
   // authentication on the next explicit sign-in instead of silently adopting it.
   if (isOdSilentSignInOptedOut() && !isDesktopApp()) params.set('prompt', 'login');
@@ -52,11 +58,20 @@ export function buildLoginUrl(
     studio: attribution?.studio ?? attribution?.studioId,
     workType: attribution?.workType,
   });
-  if (agent && params.get('tracking') !== 'off') {
-    // Validate the original invitation before a handoff can collapse duplicate query fields.
-    const current = new URLSearchParams(window.location.search);
-    copyAgentCampaign(params, current.has('ref') ? current : params);
+  const privateLogin = params.get('tracking') === 'off';
+  returnTo ??= currentReturnToPath();
+  if (isAgentLanding() || privateLogin) {
+    const target = new URL(mergedHostReturnTo(returnTo, null), window.location.origin);
+    const query = target.searchParams;
+    if (privateLogin) {
+      stripLoginAttribution(target);
+    } else {
+      // A saved return path can predate the current invitation. Never replay its campaign.
+      replaceLoginCampaign(query, hasCampaign(query) ? readLoginCampaign(params) : undefined);
+    }
+    returnTo = mergedHostReturnTo(target.pathname + target.search + target.hash, null);
   }
+  params.set('returnTo', returnTo || '/');
   // Under the merged-site prefix the sign-in route lives below the auth prefix; returnTo stays an internal path.
   const url = publicUrl(`/auth/login?${params.toString()}`);
   if (attribution?.popup) return url;

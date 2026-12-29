@@ -1,10 +1,9 @@
-import { LANDING_UTM_KEYS } from '../../../tracking/landing-attribution.ts';
-import { sanitizeV2EntityId, sanitizeV2ShortText } from '../../../tracking/v2/contract.ts';
-import type { V2FirstTouch } from './trackingV2';
+import { LANDING_UTM_KEYS, readLoginInvitation } from '../../../tracking/landing-attribution.ts';
+import { sanitizeV2ShortText } from '../../../tracking/v2/contract.ts';
 
-export type LoginCampaign = Pick<V2FirstTouch, typeof LANDING_UTM_KEYS[number] | 'referral_code'>;
+export type LoginCampaign = Partial<Record<typeof LANDING_UTM_KEYS[number] | 'referral_code' | 'shareId' | 'channel', string>>;
 
-function hasCampaign(params: URLSearchParams) {
+export function hasCampaign(params: URLSearchParams) {
   return params.has('ref') || LANDING_UTM_KEYS.some(key => params.has(key));
 }
 
@@ -12,18 +11,21 @@ function hasCampaign(params: URLSearchParams) {
 export function readLoginCampaign(source: unknown): LoginCampaign | undefined {
   if (!source || typeof source !== 'object' || Array.isArray(source)) return;
   if (source instanceof URLSearchParams && !hasCampaign(source)) return;
-  const field = (key: keyof LoginCampaign) => {
+  const field = (key: typeof LANDING_UTM_KEYS[number]) => {
     if (source instanceof URLSearchParams) {
-      const values = source.getAll(key === 'referral_code' ? 'ref' : key);
+      const values = source.getAll(key);
       return values.length === 1 ? values[0] : undefined;
     }
     const value = (source as Record<string, unknown>)[key];
     return typeof value === 'string' ? value : undefined;
   };
   const clean: LoginCampaign = {};
-  const raw = field('referral_code');
-  const ref = raw && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(raw) && sanitizeV2EntityId(raw);
-  if (ref) clean.referral_code = ref;
+  const invitation = readLoginInvitation(source as Record<string, unknown>);
+  if (invitation) {
+    clean.referral_code = invitation.ref;
+    if (invitation.shareId) clean.shareId = invitation.shareId;
+    if (invitation.channel) clean.channel = invitation.channel;
+  }
   for (const key of LANDING_UTM_KEYS) {
     const value = field(key);
     if (!value || /[\x00-\x1f\x7f?#]|\b(?:access[_-]token|id[_-]token|api[_-]key|password|secret)\s*=/i.test(value)) continue;
@@ -36,12 +38,14 @@ export function readLoginCampaign(source: unknown): LoginCampaign | undefined {
 export function appendLoginCampaign(params: URLSearchParams, campaign?: LoginCampaign | URLSearchParams) {
   // An explicit handoff owns the entire group, including its missing fields.
   const source = readLoginCampaign(params) ?? readLoginCampaign(campaign);
-  if (!source) return;
-  if (source.referral_code) params.set('ref', source.referral_code);
-  else params.delete('ref');
-  for (const key of LANDING_UTM_KEYS) {
-    const value = source[key];
-    if (value) params.set(key, value);
-    else params.delete(key);
+  replaceLoginCampaign(params, source);
+}
+
+export function replaceLoginCampaign(params: URLSearchParams, source?: LoginCampaign) {
+  for (const key of [...LANDING_UTM_KEYS, 'ref', 'shareId', 'channel'] as const) {
+    const value = source?.[key === 'ref' ? 'referral_code' : key];
+    if (value) {
+      if (params.get(key) !== value || params.getAll(key).length !== 1) params.set(key, value);
+    } else if (params.has(key)) params.delete(key);
   }
 }
