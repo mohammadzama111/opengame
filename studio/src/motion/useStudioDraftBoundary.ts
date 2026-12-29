@@ -3,7 +3,7 @@ import type { AssetDraft } from './AssetComposer';
 import { getPrivateSwrIdentity } from './swrCache';
 import { clearGuestStudioAutoSubmit, retireUnclaimedStudioIntent } from './authRecoveryStore';
 import { deferGuestLoginReturn, guestActionStore, verifyGuestLoginReturn } from './guestAction';
-import type { useAccountSummary } from './AccountSettings';
+import { useAccountSummary } from './AccountSettings';
 import { subscribeStudioDraftReset } from './studioDraftSession';
 
 export function useGuestAction() {
@@ -14,8 +14,9 @@ export function useGuestLoginStatus() {
   return useSyncExternalStore(guestActionStore.subscribe, guestActionStore.status, () => null);
 }
 
-export function useGuestLoginReturn(status: ReturnType<typeof useGuestLoginStatus>, summary: ReturnType<typeof useAccountSummary>) {
-  const { account, error, refresh } = summary;
+export function useGuestLoginReturn() {
+  const status = useGuestLoginStatus();
+  const { account, error, refresh } = useAccountSummary({ eager: Boolean(status) });
   useEffect(() => {
     if (status !== 'checking') return;
     const timeout = window.setTimeout(deferGuestLoginReturn, 10_000);
@@ -28,7 +29,7 @@ export function useGuestLoginReturn(status: ReturnType<typeof useGuestLoginStatu
     const retry = window.setTimeout(() => { void refresh(false, true); }, 1000);
     return () => window.clearTimeout(retry);
   }, [status, account, error, refresh]);
-  return status === 'checking';
+  return { checkingLogin: status === 'checking', hostedAccount: account, refreshHostedAccount: refresh };
 }
 
 /** A guest navigation into login must keep the one-shot intent until the account is known. */

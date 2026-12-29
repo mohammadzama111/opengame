@@ -1,7 +1,7 @@
 import { WorkspaceSidebar } from './WorkspaceSidebar';
 import { RouteLoadingFallback } from '../router/RouteViewportSettings';
 import { beginGuestAction } from './guestAction';
-import { useGuestLoginReturn, useGuestLoginStatus, useStudioDraftBoundary } from './useStudioDraftBoundary';
+import { useGuestLoginReturn, useStudioDraftBoundary } from './useStudioDraftBoundary';
 import { preloadWorkspaceSurface } from './workspacePreload';
 import { motionLaneEnabled } from '../utils/motionLane';
 import { useNb3GiftJobRefresh } from './nb3GiftRefresh';
@@ -11,7 +11,7 @@ import { AuthRecoveryNotice } from './authRecovery';
 import { hostedPopupApi } from '../utils/hostedPopup';
 import { getPrivateStorageEpoch, isCurrentPrivateStorageEpoch, subscribePrivateStorageInvalidation } from './swrCache';
 import { clearAuthPendingDraft, currentReturnToPath, hasPreservedUnsavedDraft, isHomeBriefDraftAction, matchesAuthReturnPath, readAuthPendingDraft, saveAuthPendingDraft, type AuthPendingDraft } from './authRecoveryStore';
-import { buildLoginUrl, useAccountSummary } from './AccountSettings';
+import { buildLoginUrl } from './AccountSettings';
 import { ArtifactViewActive } from './ArtifactViewState';
 import { isCloudFeatureEnabled, useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { useCloudDisklessMode } from '../utils/cloudRuntime';
@@ -487,10 +487,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   }, []);
   const [sourceUpdateAnchor, setSourceUpdateAnchor] = useState<HTMLElement | null>(null);
   const [accountRetryVisible, setAccountRetryVisible] = useState(false);
-  const loginStatus = useGuestLoginStatus();
-  const summary = useAccountSummary({ eager: Boolean(loginStatus) });
-  const { account: hostedAccount, refresh: refreshHostedAccount } = summary;
-  const checkingLogin = useGuestLoginReturn(loginStatus, summary);
+  const { checkingLogin, hostedAccount, refreshHostedAccount } = useGuestLoginReturn();
   useNb3GiftJobRefresh(cloudWeb && hostedAccount?.state === 'signed-in', refreshHostedAccount);
   const guestMode = cloudWeb && Boolean(workspace.authRequired);
   useEffect(() => {
