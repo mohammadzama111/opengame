@@ -1010,4 +1010,102 @@ test('Review regressions: resumeChatId single poll, transient export retry, non-
     paLinksMsg.links?.some((l) => l.url === `${ORIGIN}/agent/chat-pa-links`),
     'Personal Agent outbound card must retain /agent/:chatId even when gated with many deliverable links',
   );
+
+  // 5. Personal Agent Turn 2 pure-text follow-up after Turn 1 video does NOT emit done/Ready or stale Turn 1 download/editor links
+  const paTurn2Msg = await buildPersonalAgentOutboundMessage({
+    deps: turn2Deps,
+    owner: OWNER,
+    channel: makeFeishuChannel(),
+    event: makeFeishuEvent('这个视频的节奏怎么优化？'),
+    dryRun: false,
+    paRes: {
+      title: 'Odi',
+      text: '建议把前 3 秒钩子压缩到 1.5 秒，并加快中段转场。',
+      links: [
+        { label: 'Download Video', url: `${ORIGIN}/motion-api/exports/11111111-1111-4111-8111-111111111111/download` },
+        { label: 'Edit Odi Promo', url: `${ORIGIN}/editor/p1` },
+        { label: 'View task', url: `${ORIGIN}/agent/chat-pa-multi` },
+      ],
+      artifacts: [
+        {
+          id: 'export:11111111-1111-4111-8111-111111111111',
+          kind: 'motion-export',
+          url: `${ORIGIN}/motion-api/exports/11111111-1111-4111-8111-111111111111/view`,
+          downloadUrl: `${ORIGIN}/motion-api/exports/11111111-1111-4111-8111-111111111111/download`,
+        },
+      ],
+      actions: [],
+      activeWorkerChatId: 'chat-pa-multi',
+      workerResult: {
+        chatId: 'chat-pa-multi',
+        state: 'idle',
+        assistantText: '建议把前 3 秒钩子压缩到 1.5 秒，并加快中段转场。',
+        turnUserMessageId: 'u-pa-turn-2',
+        turnStartedAt: 20_000,
+        artifacts: [
+          { id: 'motion:p1', kind: 'motion-project', projectId: 'p1', originTurnMessageId: 'u-pa-turn-1', updatedAt: 10_000 },
+          {
+            id: 'export:11111111-1111-4111-8111-111111111111',
+            kind: 'motion-export',
+            jobId: '11111111-1111-4111-8111-111111111111',
+            url: '/motion-api/exports/11111111-1111-4111-8111-111111111111/view',
+            downloadUrl: '/motion-api/exports/11111111-1111-4111-8111-111111111111/download',
+            originTurnMessageId: 'u-pa-turn-1',
+            updatedAt: 10_500,
+          },
+        ],
+        approvals: [],
+      },
+    },
+  });
+  assert.equal(paTurn2Msg.cardTone, 'info', 'Personal Agent Turn 2 pure-text reply must not emit done card');
+  assert.notEqual(paTurn2Msg.statusLabel, '已完成');
+  assert.ok(!paTurn2Msg.links?.some((l) => l.url.includes('/exports/')), 'Personal Agent Turn 2 must drop stale Turn 1 export link');
+  assert.ok(!paTurn2Msg.links?.some((l) => l.url.includes('/editor/p1')), 'Personal Agent Turn 2 must drop stale Turn 1 editor link');
+  assert.ok(paTurn2Msg.links?.some((l) => l.url === `${ORIGIN}/agent/chat-pa-multi`), 'Personal Agent Turn 2 must keep /agent/:chatId');
+  assert.equal(paTurn2Msg.media, undefined);
+
+  // 6. Motion project edit turn without video/export intent stays not_video (not missing_video)
+  const editGate = evaluateVideoDeliverableGate({
+    promptText: '把片头标题改成蓝色',
+    result: { turnUserMessageId: 'u-edit', turnStartedAt: 30_000 },
+    artifacts: [
+      { id: 'motion:p1', kind: 'motion-project', projectId: 'p1', originTurnMessageId: 'u-edit', updatedAt: 30_500 },
+    ],
+  });
+  assert.equal(editGate.status, 'not_video', 'Ordinary motion-project edit without export/video intent must not trigger missing_video');
+
+  // 7. Feishu follow-up file message send failure surfaces a fallback notice instead of failing silently
+  const sentPayloads: Array<{ msgType?: string; content?: string }> = [];
+  const fileFailFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/tenant_access_token/internal')) {
+      return new Response(JSON.stringify({ code: 0, tenant_access_token: 'tok-test', expire: 3600 }), { status: 200 });
+    }
+    if (url.includes('/im/v1/files')) {
+      return new Response(JSON.stringify({ code: 0, data: { file_key: 'file_k_1' } }), { status: 200 });
+    }
+    const parsed = JSON.parse(String(init?.body ?? '{}')) as { msg_type?: string; content?: string };
+    sentPayloads.push({ msgType: parsed.msg_type, content: parsed.content });
+    if (parsed.msg_type === 'file') {
+      return new Response(JSON.stringify({ code: 230001, msg: 'send file failed' }), { status: 400 });
+    }
+    return new Response(JSON.stringify({ code: 0, data: { message_id: 'om_ok' } }), { status: 200 });
+  }) as typeof fetch;
+  await feishuAdapter.sendMessage(
+    makeFeishuChannel(),
+    {
+      chatId: 'oc_video_1',
+      title: 'OpenDesign · 作品已就绪',
+      cardTone: 'done',
+      text: '视频已渲染完成！',
+      links: [{ label: '下载视频', url: `${ORIGIN}/motion-api/exports/11111111-1111-4111-8111-111111111111/download` }],
+      media: [{ kind: 'video', filename: 'odi_final.mp4', mimeType: 'video/mp4', bytes: Buffer.from('mp4') }],
+    },
+    fileFailFetch,
+  );
+  assert.ok(
+    sentPayloads.some((p) => p.msgType === 'text' && /odi_final\.mp4/.test(p.content ?? '') && /失败/.test(p.content ?? '')),
+    'Failed Feishu file-message post must emit a visible follow-up notice',
+  );
 });

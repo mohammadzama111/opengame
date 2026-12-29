@@ -693,10 +693,49 @@ export async function buildPersonalAgentOutboundMessage(params: {
   const keepAudioLinks = !isVideoContext || explicitlyRequestsAudioDeliverable(event.text);
   const { artifactKindByUrl, supersededExportUrls } = buildArtifactLinkIndex(
     mergedArtifactsRaw,
-    mergedArtifacts,
+    paTurnScopedArtifacts,
     publicOrigin,
     previewOrigin,
   );
+  const collectDerivedArtifactUrls = (art: ChannelArtifactSummary): string[] => {
+    const derived: string[] = [];
+    if (originBase && art.projectId) {
+      const encoded = encodeURIComponent(art.projectId);
+      if (art.kind === 'motion-project') {
+        derived.push(`${originBase}/editor/${encoded}`);
+        if (art.sessionId) derived.push(`${originBase}/editor/${encoded}?session=${encodeURIComponent(art.sessionId)}`);
+      } else if (art.kind === 'game-project') {
+        derived.push(`${originBase}/studios/game?game=${encoded}`);
+      } else if (art.kind === 'design-project') {
+        derived.push(`${originBase}/design/projects/${encoded}`);
+      }
+    }
+    if (art.kind === 'motion-export' && originBase) {
+      const exportJobId = extractExportJobIdFromArtifact(art, publicOrigin);
+      if (exportJobId) {
+        const encJob = encodeURIComponent(exportJobId);
+        derived.push(`${originBase}/motion-api/exports/${encJob}/download`);
+        derived.push(`${originBase}/motion-api/exports/${encJob}/view`);
+      }
+    }
+    const vidUrl = resolveVideoDownloadUrl(art, publicOrigin);
+    if (vidUrl) derived.push(vidUrl);
+    return derived;
+  };
+  const currentTurnArtifactSet = new Set(paTurnScopedArtifacts);
+  const currentTurnDerivedUrls = new Set<string>();
+  for (const art of paTurnScopedArtifacts) {
+    for (const u of collectDerivedArtifactUrls(art)) currentTurnDerivedUrls.add(u);
+  }
+  const staleTurnArtifactUrls = new Set<string>(supersededExportUrls);
+  for (const art of mergedArtifactsRaw) {
+    if (currentTurnArtifactSet.has(art)) continue;
+    for (const u of collectDerivedArtifactUrls(art)) {
+      if (!artifactKindByUrl.has(u) && !currentTurnDerivedUrls.has(u)) {
+        staleTurnArtifactUrls.add(u);
+      }
+    }
+  }
   const isAgentTaskLink = (url: string) => /\/agent\/[^/?#]+/i.test(url);
   const seenBaseUrls = new Set<string>();
   const deliverableLinks: OutboundLinkItem[] = [];
@@ -718,7 +757,7 @@ export async function buildPersonalAgentOutboundMessage(params: {
   for (const l of paRes.links) {
     const normalizedLink = canonicalizeLibraryAssetUrl(l.url, publicOrigin) ?? l.url;
     const url = absoluteUrl(normalizedLink, publicOrigin, previewOrigin) ?? normalizedLink;
-    if (!/^https?:\/\//i.test(url) || isInternalWorkspaceFileContentUrl(url) || seenBaseUrls.has(url) || supersededExportUrls.has(url)) continue;
+    if (!/^https?:\/\//i.test(url) || isInternalWorkspaceFileContentUrl(url) || seenBaseUrls.has(url) || staleTurnArtifactUrls.has(url)) continue;
     if (isAgentTaskLink(url)) {
       if (!preservedTaskLink) {
         seenBaseUrls.add(url);
@@ -789,8 +828,9 @@ export async function buildPersonalAgentOutboundMessage(params: {
   } else if (mediaNoticeText) {
     finalText = `${resolvedText.trim()}\n\n${mediaNoticeText}`;
   }
+  const hasCurrentTurnArtifacts = paTurnScopedArtifacts.length > 0;
   const isIntroOrHelp = isGreetingOrCapabilityPrompt(event.text) || cmd === 'help';
-  const isIntroOrDeliverable = isIntroOrHelp || mergedArtifacts.length > 0 || baseLinks.length > 0;
+  const isIntroOrDeliverable = isIntroOrHelp || hasCurrentTurnArtifacts || baseLinks.length > 0;
   const isRichCardPlatform = channel.platform === 'feishu'
     || channel.platform === 'discord'
     || channel.platform === 'slack';
@@ -853,7 +893,7 @@ export async function buildPersonalAgentOutboundMessage(params: {
         : undefined;
   const portals = effectiveTaskContext
     ? undefined
-    : isIntroOrHelp || mergedArtifacts.length > 0
+    : isIntroOrHelp || hasCurrentTurnArtifacts
       ? buildOpenDesignStudioPortals(publicOrigin, isZh)
       : isRichCardPlatform
         ? buildOpenDesignMinimalPortals(isZh)
@@ -870,7 +910,7 @@ export async function buildPersonalAgentOutboundMessage(params: {
             ? copy.statusPendingExport
             : isWorkerCancelled
               ? copy.statusStopped
-              : mergedArtifacts.length > 0
+              : hasCurrentTurnArtifacts
                 ? copy.statusReady
                 : copy.statusOpenSource;
   const cardTone: OutboundChannelMessage['cardTone'] = isWorkerFailed || isWorkerCancelled || paVideoGate.status === 'export_failed'
@@ -881,7 +921,7 @@ export async function buildPersonalAgentOutboundMessage(params: {
         ? 'working'
         : paVideoGate.status === 'missing_video'
           ? 'info'
-          : mergedArtifacts.length > 0
+          : hasCurrentTurnArtifacts
             ? 'done'
             : 'info';
   return {

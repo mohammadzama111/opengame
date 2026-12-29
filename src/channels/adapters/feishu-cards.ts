@@ -6,6 +6,7 @@ import type { DecryptedChannel, OutboundChannelMessage, OutboundMediaItem } from
 import { buildMediaDeliveryNoticeText, type ChannelMediaDeliveryNotice } from '../video-delivery.ts';
 
 export type UploadedFeishuImage = { imageKey: string; alt: string };
+export type UploadedFeishuFile = { fileKey: string; filename: string; kind: OutboundMediaItem['kind'] };
 export type FailedFeishuMediaUpload = {
   kind: OutboundMediaItem['kind'];
   filename: string;
@@ -576,11 +577,11 @@ export async function uploadFeishuMedia(
   fetchImpl: typeof fetch,
 ): Promise<{
   uploadedImages: UploadedFeishuImage[];
-  uploadedFiles: Array<{ fileKey: string; filename: string }>;
+  uploadedFiles: UploadedFeishuFile[];
   failedUploads: FailedFeishuMediaUpload[];
 }> {
   const uploadedImages: UploadedFeishuImage[] = [];
-  const uploadedFiles: Array<{ fileKey: string; filename: string }> = [];
+  const uploadedFiles: UploadedFeishuFile[] = [];
   const failedUploads: FailedFeishuMediaUpload[] = [];
   if (!message.media || message.media.length === 0) {
     return { uploadedImages, uploadedFiles, failedUploads };
@@ -610,7 +611,7 @@ export async function uploadFeishuMedia(
         return null;
       });
       if (fileKey) {
-        uploadedFiles.push({ fileKey, filename: item.filename });
+        uploadedFiles.push({ fileKey, filename: item.filename, kind: item.kind });
       } else {
         failedUploads.push({ kind: item.kind, filename: item.filename || 'attachment', viaFileUpload: true });
       }
@@ -646,11 +647,11 @@ export async function sendFeishuFiles(
   useReply: boolean,
   chatId: string,
   token: string,
-  files: ReadonlyArray<{ fileKey: string; filename: string }>,
+  files: ReadonlyArray<UploadedFeishuFile>,
   fetchImpl: typeof fetch,
   replyInThread = false,
-): Promise<string[]> {
-  const failedFilenames: string[] = [];
+): Promise<FailedFeishuMediaUpload[]> {
+  const failedFiles: FailedFeishuMediaUpload[] = [];
   for (const file of files) {
     const body = useReply
       ? {
@@ -670,7 +671,7 @@ export async function sendFeishuFiles(
         return {};
       })) as { code?: number; msg?: string };
       if (!res.ok || (data.code !== undefined && data.code !== 0)) {
-        failedFilenames.push(file.filename);
+        failedFiles.push({ kind: file.kind, filename: file.filename, viaFileUpload: true });
         console.warn('[channels/feishu] File message send failed', {
           filename: file.filename,
           status: res.status,
@@ -679,12 +680,47 @@ export async function sendFeishuFiles(
         });
       }
     } catch (error) {
-      failedFilenames.push(file.filename);
+      failedFiles.push({ kind: file.kind, filename: file.filename, viaFileUpload: true });
       console.warn('[channels/feishu] File message send threw', {
         filename: file.filename,
         error: error instanceof Error ? error.message : String(error),
       });
     }
   }
-  return failedFilenames;
+  return failedFiles;
+}
+
+export async function sendFeishuMediaFailureFollowUp(
+  endpoint: string,
+  useReply: boolean,
+  chatId: string,
+  token: string,
+  referenceMessage: OutboundChannelMessage,
+  failedFiles: ReadonlyArray<FailedFeishuMediaUpload>,
+  fetchImpl: typeof fetch,
+  replyInThread = false,
+): Promise<void> {
+  if (failedFiles.length === 0) return;
+  const isZh = isChineseFeishuText(
+    `${referenceMessage.title ?? ''} ${referenceMessage.subtitle ?? ''} ${referenceMessage.text}`,
+  );
+  const noticeText = buildMediaDeliveryNoticeText(
+    failedFiles.map((item) => ({
+      reason: 'upload_failed',
+      kind: item.kind,
+      filename: item.filename,
+    })),
+    isZh,
+  );
+  if (!noticeText) return;
+  const body = useReply
+    ? { msg_type: 'text', content: JSON.stringify({ text: noticeText }), ...(replyInThread ? { reply_in_thread: true } : {}) }
+    : { receive_id: chatId, msg_type: 'text', content: JSON.stringify({ text: noticeText }) };
+  await fetchWithRetryAfter(fetchImpl, endpoint, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).catch(() => {
+    /* fail-open: supplementary delivery-failure notice is best-effort */
+  });
 }

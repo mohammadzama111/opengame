@@ -209,6 +209,13 @@ export function evaluateVideoDeliverableGate(params: {
     return { status: 'not_video' };
   }
 
+  // Ordinary project-edit turns (e.g., tweaking text/timing in an existing Motion project
+  // without requesting video production or an export) must not be rewritten as "missing video".
+  const hasExplicitVideoOrExportRequest = turnExportJobIds.length > 0 || promptHasVideoIntent(params.promptText);
+  if (!hasExplicitVideoOrExportRequest) {
+    return { status: 'not_video' };
+  }
+
   const hasTurnMotionProject = turnScoped.some((art) => art.kind === 'motion-project');
   // Pure conversational Q&A (zero current-turn deliverables and zero requested exports)
   // must stay a normal text reply instead of being rewritten into "video not exported".
