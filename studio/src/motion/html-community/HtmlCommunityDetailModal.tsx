@@ -24,7 +24,7 @@ import { useI18n } from '../../i18n/I18n';
 import { HtmlDetailComments } from './HtmlDetailComments';
 import { HtmlDetailStage } from './HtmlDetailStage';
 import { resolveHtmlCoverSrc } from './HtmlItemThumb';
-import { htmlCommunityClient, localizeHtmlItem } from './htmlCommunityClient';
+import { HtmlCommunityApiError, htmlCommunityClient, localizeHtmlItem } from './htmlCommunityClient';
 import { assignUniquePixelAvatars } from './htmlCommunityVisuals';
 import { useHtmlFeedNavigation } from './htmlFeedEngine';
 
@@ -122,10 +122,10 @@ export function HtmlCommunityDetailModal({
   const [comments, setComments] = useState<HtmlCommunityComment[]>([]);
   const [viewer, setViewer] = useState<ViewerEngagement>(EMPTY_VIEWER);
   const [loading, setLoading] = useState(false);
-  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ id: string; message: string; notFound: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
   const write = useHtmlCommunityWrite(guest, onNotify);
-  const [asideOpen, setAsideOpen] = useState(openComments);
+  const [asideRequested, setAsideOpen] = useState(openComments);
   useEffect(() => { if (openComments) setAsideOpen(true); }, [openComments]);
   const [pinMode, setPinMode] = useState(false);
   const [pendingAnchor, setPendingAnchor] = useState<HtmlCommentAnchor | null>(null);
@@ -175,7 +175,10 @@ export function HtmlCommunityDetailModal({
     () => (activeId ? effectivePool.find(entry => entry.id === activeId || entry.slug === activeId) ?? null : null),
     [activeId, effectivePool],
   );
-  const activeItem = item && (item.id === activeId || item.slug === activeId) ? item : poolItem;
+  const fetchError = failure?.id === activeId ? failure : null;
+  const matchingItem = item && (item.id === activeId || item.slug === activeId) ? item : poolItem;
+  const activeItem = fetchError?.notFound ? null : matchingItem;
+  const asideOpen = asideRequested && Boolean(activeItem || !fetchError);
 
   const feedNav = useHtmlFeedNavigation({
     activeItemId: activeId ? activeItem?.id : null,
@@ -188,12 +191,12 @@ export function HtmlCommunityDetailModal({
   useEffect(() => {
     if (!activeId) {
       setItem(null);
-      setFetchError(null);
+      setFailure(null);
       return;
     }
     let alive = true;
     setLoading(true);
-    setFetchError(null);
+    setFailure(null);
     setComments([]);
     setViewer(EMPTY_VIEWER);
     setCopied(false);
@@ -211,7 +214,13 @@ export function HtmlCommunityDetailModal({
       })
       .catch(err => {
         if (!alive) return;
-        setFetchError(err instanceof Error ? err.message : t('Could not load this creation.'));
+        const notFound = err instanceof HtmlCommunityApiError && err.status === 404;
+        let message = t('Could not load this creation.');
+        if (notFound) message = t('Creation not found.');
+        else if (err instanceof Error && !(err instanceof HtmlCommunityApiError) && !(err instanceof TypeError)) {
+          message = err.message || message;
+        }
+        setFailure({ id: activeId, message, notFound });
       })
       .finally(() => { if (alive) setLoading(false); });
 
@@ -487,7 +496,7 @@ export function HtmlCommunityDetailModal({
           <HtmlDetailStage
             stageRef={stageRef} activeItem={activeItem} localizedTitle={localized.title}
             openTabHref={openTabHref} canCopyShareUrl={Boolean(fullShareUrl)}
-            loading={loading} fetchError={fetchError} isStageFullscreen={isStageFullscreen}
+            loading={loading} fetchError={fetchError?.message ?? null} isStageFullscreen={isStageFullscreen}
             asideOpen={asideOpen} commentsCount={comments.length}
             liked={viewer.liked} bookmarked={viewer.bookmarked} copied={copied}
             pin={{
