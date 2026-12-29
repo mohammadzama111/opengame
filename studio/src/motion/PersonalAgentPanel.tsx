@@ -38,7 +38,7 @@ import {
   publishPersonalAgentAuthRequired,
   publishPersonalAgentPresence,
 } from './personal-agent/personalAgentPresence';
-import { usePersonalAgentActions } from './personal-agent/usePersonalAgentActions';
+import { usePersonalAgentActions, type TurnBillingNotice } from './personal-agent/usePersonalAgentActions';
 import { usePersonalAgentPalette } from './personal-agent/usePersonalAgentPalette';
 import './personalAgent.css';
 
@@ -108,6 +108,7 @@ export function PersonalAgentPanel({
   const [typing, setTyping] = useState(false);
   const [reaction, setReaction] = useState<{ mood: 'happy' | 'concerned' } | null>(null);
   const [sending, setSending] = useState(false);
+  const [billingNotice, setBillingNotice] = useState<TurnBillingNotice | null>(null);
   const [pendingUserText, setPendingUserText] = useState<string | null>(null);
   const [pendingReplyTo, setPendingReplyTo] = useState<PersonalAgentMessageReplyRef | null>(null);
   const [pendingBaselineCount, setPendingBaselineCount] = useState(0);
@@ -308,6 +309,7 @@ export function PersonalAgentPanel({
       sendingRef.current = false;
       deferredForSilentAuthRef.current = false;
       setSending(false);
+      setBillingNotice(null);
       setPendingUserText(null);
       setPendingReplyTo(null);
       setPendingBaselineCount(0);
@@ -368,12 +370,12 @@ export function PersonalAgentPanel({
     }
     const el = streamRef.current;
     if (!el) return;
-    if ((state?.messages?.length ?? 0) === 0 && !pendingUserText) {
+    if ((state?.messages?.length ?? 0) === 0 && !pendingUserText && !billingNotice) {
       el.scrollTop = 0;
       return;
     }
     el.scrollTop = el.scrollHeight;
-  }, [state?.messages?.length, pendingUserText, sending]);
+  }, [state?.messages?.length, pendingUserText, sending, billingNotice]);
 
   const handleSignIn = useCallback(() => {
     if (onSignIn) {
@@ -438,6 +440,7 @@ export function PersonalAgentPanel({
     setReplyTarget,
     sending,
     setSending,
+    setBillingNotice,
     setPendingUserText,
     setPendingReplyTo,
     setPendingBaselineCount,
@@ -544,7 +547,7 @@ export function PersonalAgentPanel({
   const olderRemainingCount = Math.max(0, (state?.contextStatus?.totalMessages ?? messages.length) - messages.length);
   const displayName = state?.profile.name || DEFAULT_PERSONAL_AGENT_NAME;
   const pendingApprovalTotal = state?.workspaceSummary.pendingApprovals ?? 0;
-  const isEmptyThread = messages.length === 0 && !pendingUserText;
+  const isEmptyThread = messages.length === 0 && !pendingUserText && !billingNotice;
   const isEmptyChannelOnboarding = isEmptyThread && enabledChannels.length === 0;
 
   const { mood, text: statusText, dot } = resolveAgentPresence({
@@ -607,6 +610,7 @@ export function PersonalAgentPanel({
           loading={loading}
           hasState={Boolean(state)}
           messages={messages}
+          billingNotice={billingNotice}
           pendingUserText={pendingUserText}
           pendingReplyTo={pendingReplyTo}
           pendingBaselineCount={pendingBaselineCount}
