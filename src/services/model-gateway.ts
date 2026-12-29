@@ -139,6 +139,7 @@ export interface PlatformModelGateway {
   resolveMediaSdk?(ctx: GatewayCallContext): Promise<boolean>;
   listMediaModels(ctx: GatewayCallContext, options?: { refresh?: boolean }): Promise<Model[]>;
   listLinkModels?(ctx: GatewayCallContext): Promise<LinkModelEntry[]>;
+  preflightReferences?(ctx: GatewayCallContext, input: GatewaySubmitInput, cachedCount?: number): Promise<void>;
   uploadReference(
     ctx: GatewayCallContext,
     input: ReferenceUpload,

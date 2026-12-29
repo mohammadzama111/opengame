@@ -32,6 +32,7 @@ import type { ThumbnailFormat } from '../services/image-thumbnail.ts';
 import {
   GatewayError,
   type GatewayCallContext as ModelGatewayContext,
+  type GatewaySubmitInput,
   type GatewayTaskOutput,
   type GatewayTaskPollResult,
   type GatewayUploadedInput,
@@ -100,7 +101,7 @@ export {
 export type { GatewaySubmitInput, GatewayTaskOutput, GatewayTaskPollResult, GatewayUploadedInput } from '../services/model-gateway.ts';
 export type GatewayCallContext = ModelGatewayContext & { readonly signal: AbortSignal };
 export type PlatformModelGateway = Pick<ModelGateway,
-  'providerId' | 'listMediaModels' | 'uploadReference' | 'recoverTask' | 'submitTask' | 'pollTask' | 'downloadOutput'
+  'providerId' | 'listMediaModels' | 'preflightReferences' | 'uploadReference' | 'recoverTask' | 'submitTask' | 'pollTask' | 'downloadOutput'
 >;
 
 export interface MediaGenerateDeps {
@@ -649,6 +650,20 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
           }
         }
       }
+      const submitInput = (inputs: readonly GatewayUploadedInput[]): GatewaySubmitInput => ({
+        jobId,
+        modality: spec.modality,
+        mode: spec.mode,
+        modelId: spec.modelId,
+        prompt: spec.prompt,
+        parameters: spec.parameters,
+        ...(spec.requireSignupGrant ? { requireSignupGrant: true } : {}),
+        inputs,
+      });
+      const recordSubmitRefusal = (error: unknown): never => {
+        submitRefused = error instanceof GatewayError && !error.outcomeUnknown;
+        throw error;
+      };
       let retriedExpiredUploads = false;
       while (!remoteId) {
         let usedCachedUploads = false;
@@ -658,6 +673,16 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             usedCachedUploads = true;
             uploadedInputs.push(...uploadedInputsSnapshot);
           } else {
+            if (callCtx.mediaSdkEnabled && uploadedInputsSnapshot.length < spec.references.length && deps.gateway.preflightReferences) {
+              if (callCtx.signal.aborted) throw new MediaJobCancelledError();
+              usedCachedUploads = uploadedInputsSnapshot.length > 0;
+              const placeholders = spec.references.map(({ role }, index) => uploadedInputsSnapshot[index] ?? ({
+                remoteAssetId: `asset_placeholder_${index}`,
+                ...(role ? { role } : {}),
+              }));
+              await deps.gateway.preflightReferences(callCtx, submitInput(placeholders), uploadedInputsSnapshot.length)
+                .catch(recordSubmitRefusal);
+            }
             await publishProgress('running', 'uploading', 10);
             for (const [index, ref] of spec.references.entries()) {
               if (abortController.signal.aborted) throw new MediaJobCancelledError();
@@ -671,6 +696,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
               const bytes = ref.location
                 ? await readLibraryBuffer(requireLibrary(deps), ref.location, MAX_MEDIA_BYTES)
                 : await deps.storage.getObjectBuffer(workspaceBlobKey(workspaceId, ref.sha256), MAX_MEDIA_BYTES);
+              if (callCtx.signal.aborted) throw new MediaJobCancelledError();
               currentStage = 'upstream';
               const uploadKey =
                 uploadGeneration > 0 ? `${jobId}-upload-g${uploadGeneration}-${index}` : `${jobId}-upload-${index}`;
@@ -693,16 +719,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
           }
           currentStage = 'upstream';
           await publishProgress('running', 'submitting', 20);
-          const submitted = await deps.gateway.submitTask(callCtx, {
-            jobId,
-            modality: spec.modality,
-            mode: spec.mode,
-            modelId: spec.modelId,
-            prompt: spec.prompt,
-            parameters: spec.parameters,
-            ...(spec.requireSignupGrant ? { requireSignupGrant: true } : {}),
-            inputs: uploadedInputs,
-          }, async key => {
+          const submitted = await deps.gateway.submitTask(callCtx, submitInput(uploadedInputs), async key => {
             callCtx.signal.throwIfAborted();
             await saveSubmissionCheckpoint(
               { db: deps.db, jobId, workspaceId, claimToken },
@@ -712,10 +729,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             );
             checkpointed = true;
             callCtx.signal.throwIfAborted();
-          }).catch((error: unknown) => {
-            submitRefused = error instanceof GatewayError && !error.outcomeUnknown;
-            throw error;
-          });
+          }).catch(recordSubmitRefusal);
           remoteId = submitted.remoteTaskId;
         } catch (submitErr) {
           if (

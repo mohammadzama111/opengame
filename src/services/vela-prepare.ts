@@ -22,7 +22,9 @@ export type VelaMediaEndpoint = keyof typeof operations;
 type Operation = typeof operations[VelaMediaEndpoint];
 type WireRequest = Record<string, unknown>;
 
-type PreparedRequest = { operation: Operation; request: WireRequest; rule_version: string; provisional?: boolean };
+type PendingAsset = { asset_id: string; kind: 'image' | 'audio' | 'video' };
+type PrepareInput = { operation: Operation; request: WireRequest; pending_assets?: readonly PendingAsset[] };
+type PreparedRequest = PrepareInput & { rule_version: string; provisional?: boolean };
 type PrepareOptions = { signal?: AbortSignal; headers: Record<string, string> };
 type SubmissionKey = { idempotencyKey: string; fingerprint: string };
 type RecoveredReceipt = { taskId: string; status: string };
@@ -31,10 +33,11 @@ type SubmitOptions = PrepareOptions & { idempotencyKey: string; onSubmissionKey?
 /** Structural dependency so public installations do not need the private SDK. */
 export interface VelaPrepareClient {
   guidanceFor?: BillingGuidance;
+  mediaPrepareInput?(operation: Operation, request: WireRequest, pendingAssetIds: readonly string[]): PrepareInput;
   images?: { recover(key: SubmissionKey & { operation: 'generations' | 'edits' }, options: PrepareOptions): Promise<RecoveredReceipt> };
   videos?: { recover(key: SubmissionKey, options: PrepareOptions): Promise<RecoveredReceipt> };
   preflight?(
-    input: { operation: Operation; request: WireRequest },
+    input: PrepareInput,
     options?: PrepareOptions,
   ): Promise<{ ok: true; prepared: PreparedRequest } | ({ ok: false } & VelaBlock)>;
   prepare?(
@@ -93,17 +96,46 @@ function restoreWireOrder(value: unknown, prepared: unknown): unknown {
   return value;
 }
 
-export async function prepareVelaRequest(
+/** Validate local references before upload. A provisional result must never reach submission. */
+export async function preflightVelaReferences(
+  client: VelaPrepareClient,
+  endpoint: VelaMediaEndpoint,
+  request: WireRequest,
+  options: PrepareOptions,
+  pendingAssetIds: string[],
+): Promise<void> {
+  options.signal?.throwIfAborted();
+  if (!Array.isArray(pendingAssetIds) || !pendingAssetIds.length ||
+      pendingAssetIds.some(id => typeof id !== 'string' || !id.trim())) invalidPreparation();
+  await checkedPreparation(client, endpoint, request, options, pendingAssetIds);
+}
+
+export function prepareVelaRequest(
+  client: VelaPrepareClient,
+  endpoint: VelaMediaEndpoint,
+  request: WireRequest,
+  options: PrepareOptions,
+): Promise<PreparedRequest> {
+  return checkedPreparation(client, endpoint, request, options);
+}
+
+async function checkedPreparation(
   client: VelaPrepareClient,
   endpoint: VelaMediaEndpoint,
   request: WireRequest,
   { signal, headers }: PrepareOptions,
+  pendingAssetIds?: string[],
 ): Promise<PreparedRequest> {
   const operation = operations[endpoint];
   signal?.throwIfAborted();
   let result;
   try {
-    const input = { operation, request: structuredClone(request) };
+    const copy = structuredClone(request);
+    let input: PrepareInput = { operation, request: copy };
+    if (pendingAssetIds) {
+      if (!client.preflight || !client.mediaPrepareInput) invalidPreparation();
+      input = client.mediaPrepareInput(operation, copy, pendingAssetIds);
+    }
     if (client.preflight) {
       const outcome = await client.preflight(input, { signal, headers });
       signal?.throwIfAborted();
@@ -122,8 +154,14 @@ export async function prepareVelaRequest(
     throw velaGatewayError(details, status, sdkErrorCode(details));
   }
   signal?.throwIfAborted();
-  if (result?.operation !== operation || result.provisional || typeof result.rule_version !== 'string' || !result.rule_version.trim()
-  ) invalidPreparation();
+  if (result?.operation !== operation || typeof result.rule_version !== 'string' || !result.rule_version.trim()) {
+    invalidPreparation();
+  }
+  if (pendingAssetIds) {
+    if (result.provisional !== true) invalidPreparation();
+  } else if (result.provisional || result.pending_assets?.length) {
+    invalidPreparation();
+  }
   const ordered = restoreWireOrder(request, result.request);
   if (!isRecord(ordered)) invalidPreparation();
   return { ...result, request: ordered };

@@ -26,7 +26,7 @@ import { generationOptions, resolveGenerationParameters, validateGenerationOptio
 import { buildImageSubmitRequest, imageSubmissionPath, normalizeImageParameters } from './image-profile-compat.ts';
 import { createVelaCloudClient, resolveVelaRollout } from './vela-cloud-client.ts';
 import {
-  paidSubmissionError, prepareVelaRequest, recoverPreparedTask, submitPreparedTask, VALID_REMOTE_ID_REGEX,
+  paidSubmissionError, preflightVelaReferences, prepareVelaRequest, recoverPreparedTask, submitPreparedTask, VALID_REMOTE_ID_REGEX,
   type VelaMediaEndpoint, type VelaPrepareClient,
 } from './vela-prepare.ts';
 import { buildAudioSubmitRequest } from './opendesign-audio-routing.ts';
@@ -658,16 +658,7 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
     });
   }
 
-  /**
-   * Submit a paid generation task with stable `Idempotency-Key`.
-   * NEVER wrapped in automatic retry to prevent silent double-billing.
-   */
-  async submitTask(
-    ctx: GatewayCallContext,
-    input: GatewaySubmitInput,
-    save?: (key: GatewaySubmissionKey) => Promise<void>,
-  ): Promise<{ remoteTaskId: string }> {
-    const useSdk = this.usesSdk(ctx);
+  private async buildSubmissionRequest(ctx: GatewayCallContext, input: GatewaySubmitInput, useSdk: boolean) {
     const inferredAudioKind =
       input.modality === 'audio' ? classifyAudioKind(input.modelId, input.mode) : undefined;
     const effectiveMode =
@@ -716,7 +707,6 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
       );
     }
 
-    const mediaApi = `${this.apiUrl}/api/v1/media`;
     let endpoint: VelaMediaEndpoint;
     let payload: Record<string, unknown>;
 
@@ -734,9 +724,33 @@ export class OpenDesignModelGateway implements PlatformModelGateway {
       payload = buildAmrVideoSubmitPayload(input, resolved);
     }
 
+    return { endpoint, payload, headers: this.submissionHeaders(input) };
+  }
+
+  async preflightReferences(ctx: GatewayCallContext, input: GatewaySubmitInput, cachedCount = 0): Promise<void> {
+    const useSdk = this.usesSdk(ctx);
+    if (!useSdk || input.inputs.length === 0) return;
+    const { endpoint, payload, headers } = await this.buildSubmissionRequest(ctx, input, useSdk);
+    await preflightVelaReferences(
+      this.velaClient(ctx), endpoint, payload, { signal: ctx.signal, headers },
+      input.inputs.slice(cachedCount).map(reference => reference.remoteAssetId),
+    );
+  }
+
+  /**
+   * Submit a paid generation task with stable `Idempotency-Key`.
+   * NEVER wrapped in automatic retry to prevent silent double-billing.
+   */
+  async submitTask(
+    ctx: GatewayCallContext,
+    input: GatewaySubmitInput,
+    save?: (key: GatewaySubmissionKey) => Promise<void>,
+  ): Promise<{ remoteTaskId: string }> {
+    const useSdk = this.usesSdk(ctx);
+    const { endpoint, payload, headers } = await this.buildSubmissionRequest(ctx, input, useSdk);
+    const mediaApi = `${this.apiUrl}/api/v1/media`;
     const client = useSdk ? this.velaClient(ctx) : undefined;
     const idempotencyKey = ctx.idempotencyKey ?? input.jobId;
-    const headers = this.submissionHeaders(input);
     const prepared = client && await prepareVelaRequest(client, endpoint, payload, { signal: ctx.signal, headers });
     let submitted: Record<string, unknown>;
     try {

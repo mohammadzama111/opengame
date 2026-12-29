@@ -263,9 +263,18 @@ for (const [status, code] of [
 }
 
 it('refreshes the reference and rotates the key once after confirmed asset expiry', async () => {
-  const { run, calls, keys } = cachedVideo(404, 'asset_not_found');
+  const { run, calls, keys, client } = cachedVideo(404, 'asset_not_found');
+  client.mediaPrepareInput = (operation, request, ids) => ({
+    operation, request, pending_assets: ids.map(asset_id => ({ asset_id, kind: 'image' })),
+  });
+  client.preflight = async input => {
+    if (!input.pending_assets) return { ok: true, prepared: await client.prepare!(input) };
+    calls.push('provisional');
+    assert.deepEqual(input.pending_assets, [{ asset_id: 'asset_placeholder_0', kind: 'image' }]);
+    return { ok: true, prepared: { ...input, rule_version: '1', provisional: true } };
+  };
   await run();
-  assert.deepEqual(calls, ['prepare', 'POST', 'upload', 'prepare', 'POST', 'poll']);
+  assert.deepEqual(calls, ['prepare', 'POST', 'provisional', 'upload', 'prepare', 'POST', 'poll']);
   assert.equal(keys[0], key.idempotencyKey);
   assert.notEqual(keys[1], keys[0]);
 });

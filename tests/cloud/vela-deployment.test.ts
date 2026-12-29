@@ -79,7 +79,7 @@ test('Vela installer makes owner-only tar entries readable to the runtime user',
     name: '@powerformer-internal/vela-sdk', version, main: 'dist/index.cjs', exports: { '.': './dist/index.cjs', './node': './dist/node.cjs' },
   }), { mode: 0o600 });
   writeFileSync(join(dir, 'package/dist/index.cjs'),
-    'exports.mediaGuidance = () => {}; exports.createMediaClient = () => ({ preflight() {}, submitPrepared() {} });', { mode: 0o600 });
+    'exports.mediaPrepareInput = () => {}; exports.mediaGuidance = () => {}; exports.createMediaClient = () => ({ preflight() {}, submitPrepared() {} });', { mode: 0o600 });
   writeFileSync(join(dir, 'package/dist/node.cjs'), 'exports.prepareNodeImage = () => {};', { mode: 0o600 });
   const archive = join(dir, 'fixture.tgz');
   const pack = spawnSync('tar', ['-czf', archive, 'package'], { cwd: dir, encoding: 'utf8' });

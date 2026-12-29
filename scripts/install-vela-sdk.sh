@@ -42,10 +42,10 @@ const pkg = require('./node_modules/@powerformer-internal/vela-sdk/package.json'
 if (pkg.name !== '@powerformer-internal/vela-sdk' || pkg.version !== process.argv[2] || Object.keys(pkg.dependencies || {}).length) {
   throw new Error('Expected a self-contained Vela SDK');
 }
-const { createMediaClient, mediaGuidance } = require('@powerformer-internal/vela-sdk');
+const { createMediaClient, mediaGuidance, mediaPrepareInput } = require('@powerformer-internal/vela-sdk');
 const probe = createMediaClient({auth: 'build-check', baseUrl: 'https://example.invalid'});
 const { prepareNodeImage } = require('@powerformer-internal/vela-sdk/node');
-if (typeof mediaGuidance !== 'function' || typeof probe.preflight !== 'function' || typeof probe.submitPrepared !== 'function' || typeof prepareNodeImage !== 'function') {
-  throw new Error('Vela SDK must support preflight, prepared submissions and Node image compression');
+if (typeof mediaPrepareInput !== 'function' || typeof mediaGuidance !== 'function' || typeof probe.preflight !== 'function' || typeof probe.submitPrepared !== 'function' || typeof prepareNodeImage !== 'function') {
+  throw new Error('Vela SDK must support pending references, preflight, prepared submissions and Node image compression');
 }
 JS

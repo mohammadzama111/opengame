@@ -33,6 +33,7 @@ export async function resolveVelaRollout(
 /** Only the dedicated cloud build installs the optional candidate package. */
 function loadSdk(): {
   createMediaClient: Factory;
+  mediaPrepareInput: NonNullable<VelaPrepareClient['mediaPrepareInput']>;
   mediaGuidance: (code: string, workspaceId?: string, consoleUrl?: string) => ReturnType<BillingGuidance>;
 } {
   const sdk = createRequire(import.meta.url)('@powerformer-internal/vela-sdk');
@@ -79,6 +80,7 @@ export function createVelaCloudClient(options: {
     const { mediaGuidance } = sdk;
     const workspaceId = ctx.externalWorkspaceId;
     return {
+      mediaPrepareInput: sdk.mediaPrepareInput,
       preflight: client.preflight?.bind(client),
       submitPrepared: client.submitPrepared.bind(client),
       images: client.images,
