@@ -29,7 +29,7 @@ vi.mock('../utils/cloudRuntime', async importOriginal => ({
   useIsKnownCloudGuest: () => cloudState.guest,
 }));
 
-const startAccountLogin = vi.hoisted(() => vi.fn(async () => undefined));
+const startAccountLogin = vi.hoisted(() => vi.fn<typeof import('../motion/accountLogin').startAccountLogin>(async () => undefined));
 vi.mock('../motion/accountLogin', () => ({ startAccountLogin }));
 
 vi.mock('../motion/tracking', () => ({ trackMotion: vi.fn(async () => 'queued') }));
@@ -128,6 +128,24 @@ function renderStream(opts?: {
 }
 
 describe('instant starter Tracking v2 funnel', () => {
+  it('pairs a manual Agent prompt with direct sign-in when no modal host is mounted', async () => {
+    renderStream({ draftSeedText: 'Explain my project structure' });
+    await flush();
+    await act(async () => { container!.querySelector<HTMLButtonElement>('.om-sa-send-btn')!.click(); });
+    await flush();
+
+    expect(startAccountLogin).toHaveBeenCalledExactlyOnceWith({
+      hookId: 'studio_generate', entryId: expect.any(String),
+    });
+    expect(trackV2ElementClicked).toHaveBeenCalledExactlyOnceWith({
+      page: 'chat',
+      area: 'composer',
+      element: 'sign_in',
+      hook_id: 'onboarding_signin',
+      entry_id: startAccountLogin.mock.calls[0][0].entryId,
+    }, { studio: 'super_agent', workType: 'none' });
+  });
+
   it('tracks placeholder exposure, random pick, and unmodified 0-token send with paired entry_id without firing sign_in', async () => {
     const onRunInstantStarter = vi.fn();
     renderStream({ onRunInstantStarter });

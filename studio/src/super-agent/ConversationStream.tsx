@@ -57,7 +57,7 @@ import type { SuperAgentChoiceCardDraft } from './ChoiceCard';
 import { readV2ShareReferral, trackV2ElementClicked, trackV2ElementViewed } from '../motion/trackingV2';
 import { useOptionalWorkspaceChrome } from '../motion/WorkspaceChromeContext';
 import { useV2RouteContext } from '../router/V2RouteContext';
-import { normalizeHookId, normalizeStudio, sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
+import { normalizeStudio, sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import { getRemixState } from '../motion/game/gameSkins';
 import { ComposerSurface } from './ComposerSurface';
 import { DockableModeComposer, type DockableComposerHandle } from './DockableModeComposer';
@@ -93,7 +93,7 @@ import {
   type StudioPromptStarter,
 } from './studioPromptStarters';
 import { isInstantStarterChat, type InstantStarterHandoff, type InstantStarterMatch, type InstantStarterRunOrigin } from './instantStarterPool';
-import { resolveEligibleInstantStarterMatch, resolveInstantSignInContext, restoreSavedGuestDraft, trackRandomInspirationPick, trackStarterPromptTabAccept, tryRunInstantStarterSubmit, trySubmitInstantStarterChoiceCard, useStarterPromptViewTracking, type InstantHandoffExtras } from './instantStarterComposer';
+import { resolveEligibleInstantStarterMatch, resolveInstantSignInContext, restoreSavedGuestDraft, trackComposerSignInClick, trackRandomInspirationPick, trackStarterPromptTabAccept, tryRunInstantStarterSubmit, trySubmitInstantStarterChoiceCard, useStarterPromptViewTracking, type InstantHandoffExtras } from './instantStarterComposer';
 import guideHandUrl from '../motion/game/art/guide-hand.webp';
 import { communityRemixPrompt, composeBrief, gameApi, gameRemixIntent, firstSendRequestId, isPlayableRemixDraft, genreLabels, genrePlaceholders, rememberInstruction, settingLabels, styleLabels } from '../motion/game/gameCatalogRuntime';
 import {
@@ -1371,11 +1371,7 @@ export function ConversationStream({
         page_name: 'creative_studio', area: studioId ? 'game_composer' : 'asset_create',
         element: 'sign_in', hook_id: hookId, entry_id: entryId, ...(studioId ? { studio_id: studioId } : {}),
       });
-      trackV2ElementClicked({
-        page: routeCtx.page, ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
-        area: 'composer', element: opensModal ? 'open_sign_in_modal' : 'sign_in',
-        hook_id: normalizeHookId(hookId), entry_id: entryId,
-      }, { studio: studioId ?? 'super_agent', workType: studioId === 'game' ? 'game' : 'none' });
+      trackComposerSignInClick(routeCtx, signInCtx, opensModal);
     }
     const shouldAutoSend = !pickerEntryId && !resolvedInstantHandoff && hasDraft;
     const { draft, hasSavedDraft, serializedDraft } = resolvedInstantHandoff
@@ -1389,7 +1385,8 @@ export function ConversationStream({
           supportsChoiceCard: resolvedInstantHandoff.supportsChoiceCard,
           projectStarterId: projectStarter?.id,
           motionGallery,
-          modeId: effectiveModeIdForDraft, modeOptions: effectiveModeOptionsForDraft,
+          modeId: effectiveModeIdForDraft,
+          modeOptions: effectiveModeOptionsForDraft,
           appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current,
           cloneUrl,
           idempotencyKey: entryId,
