@@ -1138,3 +1138,32 @@ it('closes a confirmed Studio popup without creating a session or reporting a fa
   });
   assert.deepEqual(failures, ['binding_failed']);
 });
+
+it('recovers utm_* and ref from returnTo query on /auth/login when top-level params are absent and suppresses under DNT', async () => {
+  const { app } = await createOidcHarness();
+  const returnTo = encodeURIComponent(
+    '/agent?utm_source=youtube&utm_medium=creator&utm_campaign=test&utm_content=test11&ref=0f7f422d29904df3a1765acb0bb4cfba',
+  );
+  const res = await app.request(`/auth/login?returnTo=${returnTo}`);
+  assert.equal(res.status, 302);
+  const location = new URL(res.headers.get('location') ?? '');
+  assert.equal(location.searchParams.get('utm_source'), 'youtube');
+  assert.equal(location.searchParams.get('utm_medium'), 'creator');
+  assert.equal(location.searchParams.get('utm_campaign'), 'test');
+  assert.equal(location.searchParams.get('utm_content'), 'test11');
+  assert.equal(location.searchParams.get('ref'), '0f7f422d29904df3a1765acb0bb4cfba');
+
+  // Top-level query wins over returnTo query
+  const overrideRes = await app.request(`/auth/login?returnTo=${returnTo}&ref=top_level_ref&utm_source=x`);
+  assert.equal(overrideRes.status, 302);
+  const overrideLoc = new URL(overrideRes.headers.get('location') ?? '');
+  assert.equal(overrideLoc.searchParams.get('ref'), 'top_level_ref');
+  assert.equal(overrideLoc.searchParams.get('utm_source'), 'x');
+
+  // DNT=1 drops all attribution params from both top-level and returnTo
+  const dntRes = await app.request(`/auth/login?returnTo=${returnTo}`, { headers: { dnt: '1' } });
+  assert.equal(dntRes.status, 302);
+  const dntLoc = new URL(dntRes.headers.get('location') ?? '');
+  assert.equal(dntLoc.searchParams.get('ref'), null);
+  assert.equal(dntLoc.searchParams.get('utm_source'), null);
+});

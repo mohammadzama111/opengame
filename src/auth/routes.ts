@@ -177,6 +177,7 @@ function sanitizeUpgradeAttributionValue(key: string, value: string | null): str
   if (key === 'plan' || key === 'plan_id') return value && RECOMMENDED_PLAN_VALUES.has(value.trim()) ? value.trim() : undefined;
   if (key === 'billing_cycle' || key === 'interval' || key === 'billing_interval') return value && BILLING_CYCLE_VALUES.has(value.trim()) ? value.trim() : undefined;
   if (key === 'checkout') return value?.trim() === 'auto' ? 'auto' : undefined;
+  if (key === 'ref' || key === 'od_ref_share' || key === 'od_ref_work') return sanitizeV2EntityId(value ?? undefined);
   const landingKey = LANDING_ATTRIBUTION_KEYS.find(candidate => candidate === key);
   return landingKey ? sanitizeLandingAttributionValue(landingKey, value) : sanitizeOptionalShortString(value, 256);
 }
@@ -582,13 +583,21 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
     if (rawStudio) v2Handoff.studio = normalizeStudio(rawStudio);
     const rawWorkType = c.req.query('work_type') ?? c.req.header(V2_HEADER_NAMES.workType);
     if (rawWorkType) v2Handoff.work_type = normalizeWorkType(rawWorkType);
+    const returnToParams = (() => {
+      try {
+        return new URL(returnTo, 'https://example.invalid').searchParams;
+      } catch {
+        // fail-open: ignore malformed returnTo when extracting optional attribution query params.
+        return new URLSearchParams();
+      }
+    })();
     if (!dntSuppressed) {
       for (const key of ['od_ref_share', 'od_ref_work', 'ref'] as const) {
-        const val = sanitizeV2EntityId(c.req.query(key));
+        const val = sanitizeV2EntityId(c.req.query(key) ?? returnToParams.get(key) ?? undefined);
         if (val) v2Handoff[key] = val;
       }
       for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const) {
-        const val = sanitizeV2ShortText(c.req.query(key), 256);
+        const val = sanitizeV2ShortText(c.req.query(key) ?? returnToParams.get(key) ?? undefined, 256);
         if (val) v2Handoff[key] = val;
       }
     }
