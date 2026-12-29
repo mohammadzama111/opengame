@@ -20,6 +20,7 @@ import type { AuthContext } from '../contracts/auth.ts';
 import type { DesignOwner, DesignReceipt } from '../contracts/design-store.ts';
 import { CloudError } from '../contracts/errors.ts';
 import type { DesignWebPublishService } from './design-web-publish.ts';
+import { prepareDesignAsset, type DesignAssetLibrary } from './external-design-asset.ts';
 import type { ExternalGameToolMeta } from './external-game-projects.ts';
 
 type Args = Record<string, unknown>;
@@ -76,6 +77,7 @@ export interface ExternalDesignProjectHandler {
 
 export interface ExternalDesignToolOptions {
   client: ExternalDesignClientPort;
+  assets?: DesignAssetLibrary;
   publication?: Pick<DesignWebPublishService, 'status' | 'change'>;
   appOrigin: string;
 }
@@ -502,7 +504,7 @@ export function createExternalDesignTool(options: ExternalDesignToolOptions): Ex
             entry: result.entry,
           },
         }).catch(() => {
-          // Receipt write failure should not discard an already committed project creation.
+          console.warn('Could not persist the external Design project creation receipt.');
         });
         return result;
       }
@@ -582,8 +584,12 @@ export function createExternalDesignTool(options: ExternalDesignToolOptions): Ex
         };
       }
 
-      if (name === 'opendesign_file_write' && args.action === 'write') {
-        const puts = validateFileBatch(args.files);
+      if (name === 'opendesign_file_write' && (args.action === undefined || args.action === 'write' || args.action === 'import_asset')) {
+        const importing = args.action === 'import_asset';
+        const files = importing ? [] : validateFileBatch(args.files);
+        if (importing && args.path !== undefined && !visibleDesignPath(args.path)) {
+          throw new CloudError('INVALID_PATH', 'Use a relative Design asset path.');
+        }
         const rawExpected = requireVersion(args.expectedVersionId);
         const rawRequestId = requireRequestId(args.requestId);
         const detail = await client.getExternalProjectDetail(auth, projectId);
@@ -594,27 +600,48 @@ export function createExternalDesignTool(options: ExternalDesignToolOptions): Ex
         if (project.writable === false) {
           throw new CloudError('FORBIDDEN', 'This Design project is read-only.', { status: 403, applied: false });
         }
-        // Accept either a Shelf revision ("1", "2") or a version UUID mapped to its Shelf revision.
-        const matchedVersion = (detail.versions ?? []).find(v => v.id === rawExpected);
-        const basis = matchedVersion?.revision ? String(matchedVersion.revision) : rawExpected;
-        const requestKey = 'od-mcp:' + requestDigest([projectId, rawRequestId]);
+        const basis = importing
+          ? resolveProjectRevision(detail, rawExpected).revision
+          : String(detail.versions?.find(v => v.id === rawExpected)?.revision || rawExpected);
+        const asset = importing ? await prepareDesignAsset(options.assets, auth, args) : undefined;
+        const puts = asset ? [asset] : files.map(file => ({
+          path: file.path,
+          contentBase64: Buffer.from(file.body, 'utf8').toString('base64'),
+        }));
+        const inputHash = sha256Json([projectId, rawExpected, importing
+          ? ['import_asset', args.assetId, args.versionId, args.path ?? null]
+          : ['write', files]]);
+        const receiptKey = 'od-mcp-file:' + requestDigest([cloudDataKey(auth), rawRequestId]);
+        // Design receipts are insert-only. Read back the winning claim before the commit can replay by key alone.
+        let claim = await client.readExternalReceipt(auth, receiptKey);
+        if (!claim) {
+          await client.writeExternalReceipt(auth, receiptKey, { inputHash, result: null });
+          claim = await client.readExternalReceipt(auth, receiptKey);
+        }
+        if (!claim) throw new CloudError('SERVICE_UNAVAILABLE', 'Could not confirm the write request.', { applied: false });
+        if (claim.inputHash !== inputHash) {
+          throw new CloudError('REQUEST_ID_CONFLICT', 'Use a fresh requestId for a different Design write.', { applied: false });
+        }
+        const requestKey = asset
+          ? 'od-mcp-import:' + requestDigest([cloudDataKey(auth), projectId, rawRequestId])
+          : 'od-mcp:' + requestDigest([projectId, rawRequestId]);
         const saved = await client.commitExternalProjectFiles(auth, {
           projectId,
           basis,
           requestKey,
-          puts: puts.map(file => ({
-            path: file.path,
-            contentBase64: Buffer.from(file.body, 'utf8').toString('base64'),
-          })),
-          entry: project.entry,
-          title: project.title,
-          summary: `External MCP write (${puts.length} file${puts.length === 1 ? '' : 's'})`,
+          puts,
+          ...(asset ? { summary: `Imported ${asset.path}` } : {
+            entry: project.entry,
+            title: project.title,
+            summary: `External MCP write (${puts.length} file${puts.length === 1 ? '' : 's'})`,
+          }),
         });
         return {
           studio: 'design',
           projectId,
           versionId: String(saved.revision),
           files: puts.map(file => file.path),
+          ...(asset ? { path: asset.path } : {}),
           studioUrl: designStudioUrl(appOrigin, projectId, clientName),
         };
       }
