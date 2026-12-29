@@ -10,6 +10,9 @@ import {
 } from '../../src/services/prism-social-catalog.ts';
 import { createSocialTemplateRoutes } from '../../src/routes/social-templates.ts';
 import { dispatchCloudCatalog } from '../../src/mcp/pilot-motion-kernel.ts';
+import { InMemoryMcpSessionStore, McpStreamableHttpHandler, McpToolDispatcher } from '../../src/mcp/index.ts';
+import { parseConfig } from '../../src/infra/config.ts';
+import { createSocialMcpCatalogPorts } from '../../src/services/social-catalog-wiring.ts';
 import { preparePilotAttachments } from '../../gateway/cloud/pilot/attachments.ts';
 import { sanitizeControlledToolOutput } from '../../gateway/cloud/pilot/controlled-output.ts';
 import { CloudError } from '../../src/contracts/errors.ts';
@@ -440,6 +443,116 @@ test('MCP opendesign_catalog separates internal pilot_turn recipe access from ex
   const redactedText = sanitizeControlledToolOutput(JSON.stringify(pilotDetail)) as string;
   assert.equal(redactedText.includes(secretMarker), false);
   assert.equal(redactedText.includes('"redacted":true'), true);
+});
+
+test('hosted OpenGame MCP exposes read-only social catalog to OAuth and PAT while gating full recipes to Pilot', async () => {
+  const cms = makeCatalog('dev');
+  await cms.catalog.getSnapshot({ requirePublication: true });
+  const config = parseConfig({
+    APP_PRODUCT: 'opengame',
+    AUTH_MODE: 'dev',
+    MODEL_GATEWAY_MODE: 'mock',
+    DATABASE_URL: 'postgres://localhost/test',
+    REDIS_URL: 'redis://localhost:6379',
+  });
+  const dispatcher = new McpToolDispatcher(config, {
+    catalog: {
+      async listTemplates() { return { templates: [], total: 0 }; },
+      async getTemplate(_auth, args) {
+        throw new CloudError('NOT_FOUND', `Motion template '${args.templateId}' not found`, { status: 404, applied: false });
+      },
+      async listSkills() { return { skills: [], total: 0 }; },
+      async getSkill() { throw new CloudError('NOT_FOUND', 'not found', { status: 404, applied: false }); },
+      ...createSocialMcpCatalogPorts(cms.catalog),
+    },
+  });
+  const handler = new McpStreamableHttpHandler({
+    config,
+    sessionStore: new InMemoryMcpSessionStore(),
+    dispatcher,
+  });
+
+  const rpc = async (method: string, params: Record<string, unknown>, actor: AuthContext) => {
+    const res = await handler.handle(
+      new Request(`${config.APP_PUBLIC_ORIGIN}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      }),
+      actor,
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()).result;
+  };
+
+  const baseActor: AuthContext = {
+    userId: '00000000-0000-4000-8000-000000000001',
+    workspaceId: '00000000-0000-4000-8000-000000000002',
+    role: 'owner',
+    authMode: 'oidc',
+    authMethod: 'oauth_bearer',
+    entry: 'mcp',
+    scopes: ['mcp:tools', 'projects:read'],
+  };
+
+  for (const authMethod of ['oauth_bearer', 'pat'] as const) {
+    const actor: AuthContext = { ...baseActor, authMethod };
+    const listedTools = (await rpc('tools/list', {}, actor)).tools as Array<{ name: string; annotations?: { readOnlyHint?: boolean } }>;
+    const catalogTool = listedTools.find(tool => tool.name === 'opendesign_catalog');
+    assert.ok(catalogTool, `${authMethod} must discover opendesign_catalog`);
+    assert.equal(catalogTool?.annotations?.readOnlyHint, true);
+
+    const listRes = await rpc('tools/call', {
+      name: 'opendesign_catalog',
+      arguments: { kind: 'templates', action: 'list', studio: 'motion', category: 'social-viral', limit: 2 },
+    }, actor);
+    assert.notEqual(listRes.isError, true, `${authMethod} list should succeed`);
+    assert.equal(listRes.structuredContent.total, 2);
+    assert.equal(JSON.stringify(listRes.structuredContent).includes(secretMarker), false);
+
+    const getRes = await rpc('tools/call', {
+      name: 'opendesign_catalog',
+      arguments: { kind: 'templates', action: 'get', studio: 'motion', category: 'social-viral', id: 'surprise-unboxing' },
+    }, actor);
+    assert.notEqual(getRes.isError, true, `${authMethod} get should succeed`);
+    assert.equal(getRes.structuredContent.recipeAccess, 'public_only');
+    assert.equal(getRes.structuredContent.studio, 'motion');
+    assert.equal('agentSpec' in getRes.structuredContent, false);
+    assert.equal(JSON.stringify(getRes.structuredContent).includes(secretMarker), false);
+
+    // Non-social catalog reads must stay rejected on the external hosted OpenGame surface.
+    const rejected = await rpc('tools/call', {
+      name: 'opendesign_catalog',
+      arguments: { kind: 'skills', action: 'list', studio: 'game' },
+    }, actor);
+    assert.equal(rejected.isError, true);
+    assert.equal(rejected.structuredContent.error.status, 400);
+  }
+
+  // Missing projects:read omits opendesign_catalog from discovery and rejects calls with 403.
+  const noReadActor: AuthContext = { ...baseActor, scopes: ['mcp:tools', 'assets:read'] };
+  const noReadTools = (await rpc('tools/list', {}, noReadActor)).tools as Array<{ name: string }>;
+  assert.equal(noReadTools.some(tool => tool.name === 'opendesign_catalog'), false);
+  const noReadCall = await rpc('tools/call', {
+    name: 'opendesign_catalog',
+    arguments: { kind: 'templates', action: 'list', studio: 'motion', category: 'social-viral' },
+  }, noReadActor);
+  assert.equal(noReadCall.isError, true);
+  assert.equal(noReadCall.structuredContent.error.code, 'INSUFFICIENT_SCOPE');
+
+  // Control: internal Pilot turn still receives the full authoritative recipe.
+  const pilotActor: AuthContext = {
+    ...baseActor,
+    authMethod: 'pilot_turn',
+    pilotTurn: { chatId: 'chat-social', turnId: 'turn-social' },
+  };
+  const pilotGet = await rpc('tools/call', {
+    name: 'opendesign_catalog',
+    arguments: { kind: 'templates', action: 'get', studio: 'motion', category: 'social-viral', id: 'surprise-unboxing' },
+  }, pilotActor);
+  assert.notEqual(pilotGet.isError, true);
+  assert.equal(pilotGet.structuredContent.recipeAccess, 'full');
+  assert.ok(JSON.stringify(pilotGet.structuredContent).includes(secretMarker));
 });
 
 test('Pilot attachment verifier validates live social-template and rejects delisted IDs', async () => {

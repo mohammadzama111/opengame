@@ -1,5 +1,6 @@
 import { requireToolScopes } from './tool-scopes.ts';
-import type { SocialCatalogMcpPort } from './social-template-catalog.ts';
+import { dispatchExternalSocialCatalogTool, type SocialCatalogMcpPort } from './social-template-catalog.ts';
+import { externalCatalogTools } from '../../shared/external-social-catalog-mcp.ts'; const [externalSocialCatalogTool] = externalCatalogTools;
 import { balanceStopResult, isBalanceRefusal, isFailedBalanceJob } from './media-balance-result.ts';
 import { pilotGameToolError } from './tool-errors.ts';
 import { classifyMcpToolError, resolveMcpToolTimeoutMs, runWithMcpToolTimeout } from './tool-timeout.ts';
@@ -360,7 +361,7 @@ export class McpToolDispatcher {
     const pilotTurn = ctx.auth.authMethod === 'pilot_turn' ? ctx.auth.pilotTurn : undefined;
     const externalTool = ctx.externalGame?.definition;
     const definition = pilotTurn ? pilotTurnToolsByName.get(name)
-      : externalTool?.name === name ? externalTool : this.phase1ByName.get(name);
+      : externalTool?.name === name ? externalTool : name === externalSocialCatalogTool.name ? externalSocialCatalogTool : this.phase1ByName.get(name);
     // Studio's manual phase-one bridge checks project locks against the original arguments.
     const agentCall = pilotTurn || ctx.auth.entry === 'mcp' || ctx.externalGame;
     const argumentCategory = !agentCall && ctx.auth.entry === 'web' ? 'user' : 'product';
@@ -771,10 +772,12 @@ export class McpToolDispatcher {
           clientName: resolveAuthClientAppRaw(ctx.auth, explicitClientName),
           traceId: callTraceId(),
         });
-        emitToolFinished('success', {
-          replayed: result.replayed === true,
-          workId: typeof result.projectId === 'string' ? result.projectId : undefined,
-        });
+        emitToolFinished('success', { replayed: result.replayed === true, workId: typeof result.projectId === 'string' ? result.projectId : undefined });
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+      }
+      if (name === externalSocialCatalogTool.name) {
+        const result = publicToolResult(await dispatchExternalSocialCatalogTool(ctx.auth, this.ports.catalog, argsObj, () => { accepted = true; })) as Record<string, unknown>;
+        emitToolFinished('success');
         return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
       }
 

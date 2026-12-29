@@ -1,7 +1,11 @@
-import type { AuthContext } from '../contracts/auth.ts';
+import { hasScope, type AuthContext } from '../contracts/auth.ts';
 import { CloudError } from '../contracts/errors.ts';
+import { externalCatalogTools } from '../../shared/external-social-catalog-mcp.ts';
+const [externalSocialCatalogTool] = externalCatalogTools;
+import { validateInput } from '../../shared/phase1-tools.ts';
 import { ToolInputError } from '../../shared/tool-input-error.ts';
 import { SOCIAL_TEMPLATES_CATEGORY } from '../services/prism-social-catalog.ts';
+import { requireToolScopes } from './tool-scopes.ts';
 
 type Args = Record<string, unknown>;
 
@@ -107,6 +111,35 @@ export async function getSocialTemplateForMcp(
     category: SOCIAL_TEMPLATES_CATEGORY,
     recipeAccess: includeRecipe ? 'full' : 'public_only',
   };
+}
+
+export function canDiscoverExternalSocialCatalogTool(auth: AuthContext): boolean {
+  return auth.authMethod !== 'preview_token' && hasScope(auth, 'mcp:tools') && hasScope(auth, 'projects:read');
+}
+
+export async function dispatchExternalSocialCatalogTool(
+  auth: AuthContext,
+  catalogPort: SocialCatalogMcpPort | undefined,
+  args: Args,
+  onAccepted?: () => void,
+): Promise<Args> {
+  if (auth.authMethod === 'preview_token') {
+    throw new CloudError('FORBIDDEN', 'Preview tokens cannot query the social template catalog.', { status: 403, applied: false });
+  }
+  requireToolScopes(auth, ['projects:read']);
+  validateInput(externalSocialCatalogTool.inputSchema, args);
+  onAccepted?.();
+  return dispatchSocialCatalogCategory(
+    auth,
+    catalogPort,
+    typeof args.action === 'string' ? args.action : 'list',
+    typeof args.id === 'string' ? args.id.trim() : undefined,
+    {
+      query: typeof args.query === 'string' ? args.query : undefined,
+      limit: typeof args.limit === 'number' ? args.limit : undefined,
+      cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
+    },
+  );
 }
 
 export async function tryFallbackSocialTemplateForMcp(

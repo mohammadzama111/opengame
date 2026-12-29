@@ -1,48 +1,139 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { Button } from 'open-design-ui/button';
 import type { SuperAgentContextTag, SuperAgentPromptSegment, SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { RemixIcon } from '../icons/RemixIcons';
+import type { ComposerSnapshot } from './ComposerPromptEditor';
+import { manualDraft, type ComposerExample } from './composerExample';
 import './socialTemplate.css';
 
-export function useClearHomeGameOnSocialTemplate(
-  isHomeComposer: boolean,
-  attachments: readonly SuperAgentResourceAttachment[],
-  clearHomeGame: () => void,
+export function stripSocialTemplateAttachments(
+  items: readonly SuperAgentResourceAttachment[],
+): SuperAgentResourceAttachment[] {
+  return items.filter(att => att.kind !== 'social-template');
+}
+
+export function removeSocialTemplatesFromRef(
+  attachmentsRef: { current: SuperAgentResourceAttachment[] },
+  onAttachmentsChange: (items: SuperAgentResourceAttachment[]) => void,
 ): void {
-  const hasSocial = attachments.some(item => item.kind === 'social-template');
+  const next = stripSocialTemplateAttachments(attachmentsRef.current);
+  if (next.length !== attachmentsRef.current.length) {
+    attachmentsRef.current = next;
+    onAttachmentsChange(next);
+  }
+}
+
+export function stageGuestFilesForSignIn(
+  files: File[],
+  stageGuestFiles: (files: File[]) => void,
+  inputs: ReadonlyArray<{ current: HTMLInputElement | null }>,
+  startSignIn: () => void,
+): void {
+  stageGuestFiles(files);
+  for (const input of inputs) {
+    if (input.current) input.current.value = '';
+  }
+  startSignIn();
+}
+
+export function pickerAuthSuccessHandler(
+  entryId: string,
+  intentRef: { current: string | null },
+  guestRef: { current: boolean },
+  clearDraft: () => void,
+): { onAuthSuccess: () => void } {
+  return {
+    onAuthSuccess: () => {
+      if (intentRef.current === entryId) intentRef.current = null;
+      if (!guestRef.current) clearDraft();
+    },
+  };
+}
+
+export function usePendingGuestUploads(
+  cloudGuest: boolean,
+  awaitingCloudIdentity: boolean,
+  onFlush: (files: File[]) => void,
+) {
+  const pendingFilesRef = useRef<File[]>([]);
+  const onFlushRef = useRef(onFlush);
+  onFlushRef.current = onFlush;
+
   useEffect(() => {
-    if (isHomeComposer && hasSocial) clearHomeGame();
-  }, [isHomeComposer, hasSocial, clearHomeGame]);
+    if (cloudGuest || awaitingCloudIdentity || pendingFilesRef.current.length === 0) return;
+    const files = pendingFilesRef.current;
+    pendingFilesRef.current = [];
+    onFlushRef.current(files);
+  }, [cloudGuest, awaitingCloudIdentity]);
+
+  const stageGuestFiles = useCallback((files: File[]) => {
+    if (files.length > 0) pendingFilesRef.current = [...pendingFilesRef.current, ...files];
+  }, []);
+
+  const clearStagedGuestFiles = useCallback(() => {
+    pendingFilesRef.current = [];
+  }, []);
+
+  return { stageGuestFiles, clearStagedGuestFiles };
 }
 
 export function applyPreservedDraftSeed(params: {
   addition: string;
-  existingText: string;
+  existingSnapshot: ComposerSnapshot;
+  exampleDraft: ComposerExample | null;
   hasSocialAttachment: boolean;
   hiddenInstructions?: string;
   contextTags?: SuperAgentContextTag[];
+  clearExampleDraft: () => void;
+  clearStarterContext?: () => void;
   setText: (next: string) => void;
   setSegments: (next: SuperAgentPromptSegment[]) => void;
   setInlineMentions: (next: SuperAgentResourceAttachment[]) => void;
   clearInlineKeys: () => void;
   setPlainText: (next: string) => void;
+  setStructuredContent: (
+    text: string,
+    segments: SuperAgentPromptSegment[],
+    mentions: SuperAgentResourceAttachment[],
+  ) => void;
   setPendingHidden: (next: string | undefined) => void;
   setPendingTags: (next: SuperAgentContextTag[] | undefined) => void;
   scrollTop: () => void;
   focusComposer: () => void;
 }): void {
+  const manual = manualDraft(params.existingSnapshot, params.exampleDraft);
+  const strippedExample = manual !== params.existingSnapshot;
+  params.clearExampleDraft();
+  params.clearStarterContext?.();
   const trimmed = params.addition.trim();
   if (trimmed) {
-    const combined = params.existingText.trim() ? `${params.existingText.trimEnd()}\n${trimmed}` : trimmed;
-    params.setText(combined);
-    params.setSegments([]);
-    params.setInlineMentions([]);
-    params.clearInlineKeys();
-    params.setPlainText(combined);
+    if (!manual.text.trim() && !manual.mentions.length) {
+      params.setText(trimmed);
+      params.setSegments([]);
+      params.setInlineMentions([]);
+      params.clearInlineKeys();
+      params.setPlainText(trimmed);
+    } else {
+      const suffix = (manual.text && !manual.text.endsWith('\n') ? '\n' : '') + trimmed;
+      const combined = manual.text + suffix;
+      const nextSegments: SuperAgentPromptSegment[] = [...manual.segments, { type: 'text', text: suffix }];
+      params.setText(combined);
+      params.setSegments(nextSegments);
+      params.setInlineMentions(manual.mentions);
+      params.setStructuredContent(combined, nextSegments, manual.mentions);
+    }
+  } else if (strippedExample) {
+    params.setText(manual.text);
+    params.setSegments(manual.segments);
+    params.setInlineMentions(manual.mentions);
+    if (!manual.text && !manual.mentions.length) {
+      params.clearInlineKeys();
+      params.setPlainText('');
+    } else {
+      params.setStructuredContent(manual.text, manual.segments, manual.mentions);
+    }
   }
-  params.setPendingHidden(
-    params.hasSocialAttachment ? undefined : (params.hiddenInstructions?.trim() || undefined),
-  );
+  params.setPendingHidden(params.hasSocialAttachment ? undefined : (params.hiddenInstructions?.trim() || undefined));
   if (params.contextTags?.length) {
     params.setPendingTags(params.contextTags);
   }

@@ -2,6 +2,8 @@ import { publicToolName } from '../../shared/public-names.mjs';
 import { publishApprovalMcpResult, publishApprovalRetry } from '../../shared/mcp-publish-approval.ts';
 import { externalMediaTools } from '../../shared/external-media-mcp.ts';
 import { externalGameTools } from '../../shared/external-game-mcp.ts';
+import { externalCatalogTools } from '../../shared/external-social-catalog-mcp.ts';
+const [externalSocialCatalogTool] = externalCatalogTools;
 import { assetUseTool } from '../../shared/cloud-asset-tools.ts';
 import { CLIENT_CAPABILITIES_META_KEY, Server, inputRequired } from '@modelcontextprotocol/server';
 import { createToolRegistry } from '../../shared/mcp-registry.ts';
@@ -22,6 +24,7 @@ import {
 import { CloudError } from '../contracts/errors.ts';
 import { elapsedSecondsSince, recordMcpToolCall } from '../observability/metrics.ts';
 import { canDiscoverExternalGameTool, type ExternalGameProjectTool } from '../services/external-game-projects.ts';
+import { canDiscoverExternalSocialCatalogTool } from './social-template-catalog.ts';
 import { formatErrorResult, type McpToolDispatcher } from './tool-dispatcher.ts';
 import { pilotTurnTools } from './pilot-turn-tools.ts';
 import type { PilotShelfRevisions } from '../auth/pilot-turn-token.ts';
@@ -131,6 +134,7 @@ function discoverExternalTools(auth: AuthContext) {
     ...mediaToolDefinitions.filter(tool => assetsRead
       || (tool.name === assetUseTool.name && hasScope(auth, 'media:generate'))),
     ...externalGameTools.filter(tool => canDiscoverExternalGameTool(auth, tool.name)),
+    ...(canDiscoverExternalSocialCatalogTool(auth) ? [externalSocialCatalogTool] : []),
   ];
 }
 
@@ -232,24 +236,17 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
     const gameTool = options.hostedOpenGame && externalGameTools.find(tool => tool.name === request.params.name);
     if (options.hostedOpenGame) {
       const hostedToolName = request.params.name;
-      const mediaTool = mediaToolDefinitions.find(entry => entry.name === hostedToolName);
-      if (mediaTool) {
+      const validatedTool = mediaToolDefinitions.find(entry => entry.name === hostedToolName)
+        ?? (hostedToolName === externalSocialCatalogTool.name ? externalSocialCatalogTool : undefined);
+      if (validatedTool) {
         try {
-          validateInput(mediaTool.inputSchema, request.params.arguments ?? {});
+          validateInput(validatedTool.inputSchema, request.params.arguments ?? {});
         } catch (error) {
-          recordMcpToolCall({
-            tool: name,
-            outcome: 'error',
-            durationSeconds: elapsedSecondsSince(startedNs),
-          });
+          recordMcpToolCall({ tool: name, outcome: 'error', durationSeconds: elapsedSecondsSince(startedNs) });
           return formatErrorResult(error);
         }
       } else if (!gameTool) {
-        recordMcpToolCall({
-          tool: name,
-          outcome: 'error',
-          durationSeconds: elapsedSecondsSince(startedNs),
-        });
+        recordMcpToolCall({ tool: name, outcome: 'error', durationSeconds: elapsedSecondsSince(startedNs) });
         return formatErrorResult(new CloudError('NOT_FOUND', 'Unknown hosted OpenGame tool.', { applied: false }));
       }
     }
