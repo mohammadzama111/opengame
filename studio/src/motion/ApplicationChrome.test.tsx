@@ -127,6 +127,22 @@ it('refreshes billing on sign-in and return, not on each SPA route change', asyn
   expect(accountHook.refresh.mock.calls).toEqual([[true, true], [true, true], [true, true]]);
 });
 
+it.each(['header', 'sidebar'] as const)('requests fresh billing only when opening the signed-in cloud %s menu', async variant => {
+  setCachedCloudDisklessMode(true);
+  try {
+    accountHook.account = { state: 'signed-in', balance: '18.50' };
+    mountHost(<I18nProvider initialLocale="en"><ApplicationAccountMenu variant={variant} settings={null} openSettings={() => {}} trackingPage="studio" /></I18nProvider>);
+    accountHook.refresh.mockClear();
+    const trigger = document.querySelector('.om-account-trigger');
+    await click(trigger);
+    expect(accountHook.refresh).toHaveBeenCalledExactlyOnceWith(true, false);
+    await click(trigger);
+    expect(accountHook.refresh).toHaveBeenCalledOnce();
+  } finally {
+    setCachedCloudDisklessMode(null);
+  }
+});
+
 it('switches the shared locale from the account submenu and keeps settings in sync', async () => {
   mountHost(<I18nProvider initialLocale="en"><ApplicationAccountMenu settings="general" openSettings={() => {}} /><SettingsCenter section="general" onSection={() => {}} openConnections={() => {}} /></I18nProvider>);
   await click(document.querySelector('[aria-label="Account menu"]'));
