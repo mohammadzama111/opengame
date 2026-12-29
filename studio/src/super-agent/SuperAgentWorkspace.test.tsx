@@ -1026,9 +1026,10 @@ it('keeps the home upload tile separate from the workspace resources menu', asyn
   expect(menu.querySelector('input')).toBeNull();
   const actions = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')];
   expect(actions.map(action => action.textContent)).toEqual([
-    'Local upload', 'From asset library', 'Brand Kit', 'Reference other projects', 'Skills & Workflows', 'Templates',
+    'Brand Kit', 'Reference other projects', 'Skills & Workflows', 'Templates',
   ]);
-  await act(async () => actions[3].click());
+  const projectAction = actions.find(action => action.textContent === 'Reference other projects')!;
+  await act(async () => projectAction.click());
   const projects = document.querySelector<HTMLElement>('[data-composer-submenu][data-source="projects"]')!;
   await vi.waitFor(async () => {
     await flush();

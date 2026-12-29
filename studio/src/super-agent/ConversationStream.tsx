@@ -4215,6 +4215,7 @@ export function ConversationStream({
             open={mentionMenuOpen && !hasPendingApproval}
             source={mentionMenuSource}
             hideBrandKit={designIntegratedComposer}
+            hasUploadTile={showUploadTile}
             anchorRef={anchorsToAttachmentButton(mentionMenuSource) ? attachmentTriggerRef : composerShellRef}
             query={mentionQuery}
             category={mentionCategory}

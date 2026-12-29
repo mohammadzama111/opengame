@@ -260,7 +260,7 @@
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  color: white;
-  background: color-mix(in srgb, var(--motion-neutral-n11) 55%, transparent);
+  color: var(--color-white);
+  background: var(--motion-video-overlay);
   pointer-events: none;
 }

@@ -331,7 +331,7 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
                 onSelectMedia(item.id);
               }}
               aria-current={isActive ? 'page' : undefined} style={{ textDecoration: 'none' }}>
-              {cover ? <img width="22" height="22" style={{ borderRadius: 5, objectFit: 'cover' }} alt="" src={assetMediaUrl(cover.assetId, cover.versionId)} />
+              {cover ? <img width="22" height="22" style={{ borderRadius: 'var(--motion-radius-step-5)', objectFit: 'cover' }} alt="" src={assetMediaUrl(cover.assetId, cover.versionId)} />
                 : <RemixIcon name={first?.modality === 'audio' ? 'voiceprint-line' : first?.modality === 'video' ? 'film-line' : 'image-line'} size={16} />}
               <span className="om-sa-chat-title">{item.title}</span>
               {item.busy && <span className="om-sa-chat-status" data-state="running" aria-label={t('Generating')}>
