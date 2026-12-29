@@ -22,7 +22,6 @@ import { subscribeEntitlementModal, type EntitlementModalRequest } from '../moti
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { completeRedirect, prepareRedirect, signedIn as loginScope, startRedirect } from '../../tests/guestLoginTestHarness';
 import { safeLocalStorage } from '../utils/safeStorage';
-import { typeInComposer } from './motionComposer.test-utils';
 
 const cloudState = vi.hoisted(() => ({ guest: true }));
 vi.mock('../utils/cloudRuntime', async importOriginal => ({
