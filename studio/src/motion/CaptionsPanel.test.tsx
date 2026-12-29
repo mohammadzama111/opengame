@@ -277,6 +277,16 @@ it('reselecting the same caption clip after clearing the selection opens its sty
   await act(async () => usePlayerStore.setState({ selectedElementId: clip.id }));
   expect(button('Paper card')).toBeDefined();
 });
+it('returning to a caption clip from another clip opens its style again', async () => {
+  const clip = { id: 'clip', domId: 'transcript-doc-cue', tag: 'div', sourceFile: 'index.html' };
+  state.elements = [clip, { id: 'photo', domId: 'photo', tag: 'img', sourceFile: 'index.html' }];
+  usePlayerStore.setState({ selectedElementId: clip.id });
+  await render(); await act(async () => button('Add captions').click());
+  await act(async () => usePlayerStore.setState({ selectedElementId: 'photo' }));
+  expect(document.querySelector('section[aria-label="Manual captions"] textarea')).not.toBeNull();
+  await act(async () => usePlayerStore.setState({ selectedElementId: clip.id }));
+  expect(button('Paper card')).toBeDefined();
+});
 it('the CC switch enables an empty track once and retains Off after reload', async () => {
   state.tracks = [];
   await render(<TimelineCaptionsMenu />); expect(button('Caption visibility').textContent).toBe('Off');

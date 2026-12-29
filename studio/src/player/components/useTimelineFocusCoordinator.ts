@@ -72,12 +72,7 @@ function focusElement(container: HTMLDivElement, targetId: string): boolean {
 /** True once the user has focused another control, such as an open menu, since the request. */
 function focusMovedElsewhere(container: HTMLDivElement, origin: Element | null): boolean {
   const { activeElement, body } = container.ownerDocument;
-  return (
-    activeElement !== null &&
-    activeElement !== body &&
-    activeElement !== origin &&
-    !container.contains(activeElement)
-  );
+  return activeElement !== null && activeElement !== body && activeElement !== origin;
 }
 
 // This is one atomic two-axis reveal calculation; each branch selects target geometry only.

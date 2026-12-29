@@ -77,8 +77,9 @@ function CaptionControls() {
   useEffect(() => { if (visible && selection?.transcriptId) { setMode('style'); setSource(selection.transcriptId); setTarget(tracks.some(track => track.id === selection.transcriptId) ? selection.transcriptId : 'new'); } }, [visible, selection?.nonce]);
   useEffect(() => { if (current) { setSettings(current.settings); setSource(current.id); } }, [target, current?.id]);
   useEffect(() => {
-    if (!visible || !selectedId) { followedClip.current = null; return; }
-    if (!selectedTrackId || pendingClip.current || followedClip.current === selectedId) return;
+    if (visible && followedClip.current === selectedId) return;
+    followedClip.current = null;
+    if (!visible || !selectedId || !selectedTrackId || pendingClip.current) return;
     followedClip.current = selectedId; setMode('style'); setTarget(selectedTrackId);
   }, [visible, selectedId, selectedTrackId]);
   useEffect(() => {

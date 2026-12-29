@@ -197,6 +197,20 @@ describe("useTimelineFocusCoordinator", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it("leaves focus on another timeline control the user moved to", async () => {
+    await act(async () => root.render(<Harness mountedId={rowId} />));
+    usePlayerStore.getState().requestTimelineFocus(clipId);
+    await act(async () => root.render(<Harness logicalRows={[...rows]} mountedId={rowId} />));
+    const other = host.querySelector<HTMLElement>("[data-timeline-focus-id]")!;
+    other.focus();
+    const target = document.createElement("button");
+    target.dataset.timelineFocusId = clipId;
+    other.parentElement!.append(target);
+
+    await act(async () => root.render(<Harness logicalRows={[...rows]} mountedId={rowId} />));
+    expect(document.activeElement).toBe(other);
+  });
+
   it("focuses a late clip when the user stayed on the control that requested it", async () => {
     const trigger = document.createElement("button");
     document.body.append(trigger);
