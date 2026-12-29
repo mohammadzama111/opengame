@@ -9891,7 +9891,7 @@ export class SuperAgentConversations {
           inputPreview: hasToolArgs
             ? previewJson(toolArgs, 1800)
             : prevEvent?.inputPreview ?? previewJson(toolArgs, 1800),
-          outputPreview: previewJson(sanitizeControlledToolOutput(ev.output), 2400),
+          outputPreview: previewJson(sanitizeControlledToolOutput(ev.output, ev.tool), 2400),
           validationPassed: validated,
           ...(artifact ? { artifactId: artifact.id } : prevEvent?.artifactId ? { artifactId: prevEvent.artifactId } : {}),
           ...(actionCard ? { actionCard } : {}),

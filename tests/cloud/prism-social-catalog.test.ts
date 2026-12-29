@@ -445,6 +445,46 @@ test('MCP opendesign_catalog separates internal pilot_turn recipe access from ex
   assert.equal(redactedText.includes('"redacted":true'), true);
 });
 
+test('controlled recipe redaction leaves non-catalog plain strings intact and still redacts catalog outputs', () => {
+  const recipeJson = JSON.stringify({
+    id: 'surprise-unboxing',
+    category: 'social-viral',
+    recipeAccess: 'full',
+    agentSpec: { skillMarkdown: `# recipe ${secretMarker}` },
+  });
+
+  for (const toolName of ['read_file', 'bash']) {
+    const plain = `grep hit: agentSpec and skillMarkdown in ${secretMarker}`;
+    assert.equal(sanitizeControlledToolOutput(plain, toolName), plain);
+    const truncated = `{"agentSpec":{"skillMarkdown":"${secretMarker}`;
+    assert.equal(sanitizeControlledToolOutput(truncated, toolName), truncated);
+    const ordinary = { agentSpec: 'reference notes', skillMarkdown: 'draft outline', recipeAccess: 'summary' };
+    assert.equal(sanitizeControlledToolOutput(ordinary, toolName), ordinary);
+    const ordinaryJson = JSON.stringify({ file: 'notes.md', agentSpec: 'reference notes' });
+    assert.equal(sanitizeControlledToolOutput(ordinaryJson, toolName), ordinaryJson);
+    const controlled = sanitizeControlledToolOutput({ id: 'surprise-unboxing', category: 'social-viral', agentSpec: { secret: secretMarker } }, toolName) as Record<string, unknown>;
+    assert.deepEqual(controlled.agentSpec, { redacted: true });
+    assert.equal(JSON.stringify(controlled).includes(secretMarker), false);
+    const parsedControlled = sanitizeControlledToolOutput(recipeJson, toolName) as string;
+    assert.equal(parsedControlled.includes(secretMarker), false);
+    assert.equal(parsedControlled.includes('"redacted":true'), true);
+  }
+
+  for (const toolName of ['opendesign_catalog', 'mcp__openmotion__opendesign_catalog']) {
+    const structured = sanitizeControlledToolOutput({ id: 'surprise-unboxing', recipeAccess: 'full', agentSpec: { skillMarkdown: secretMarker }, skillMarkdown: secretMarker }, toolName) as Record<string, unknown>;
+    assert.deepEqual(structured.agentSpec, { redacted: true });
+    assert.equal(structured.skillMarkdown, '[redacted]');
+    assert.equal('recipeAccess' in structured, false);
+    assert.equal(JSON.stringify(structured).includes(secretMarker), false);
+    const parsedText = sanitizeControlledToolOutput(recipeJson, toolName) as string;
+    assert.equal(parsedText.includes(secretMarker), false);
+    assert.equal(parsedText.includes('"redacted":true'), true);
+    assert.equal(sanitizeControlledToolOutput(`truncated {"skillMarkdown":"${secretMarker}`, toolName), '[redacted controlled template recipe]');
+  }
+
+  assert.equal(sanitizeControlledToolOutput(`truncated agentSpec ${secretMarker}`), '[redacted controlled template recipe]');
+});
+
 test('hosted OpenGame MCP exposes read-only social catalog to OAuth and PAT while gating full recipes to Pilot', async () => {
   const cms = makeCatalog('dev');
   await cms.catalog.getSnapshot({ requirePublication: true });

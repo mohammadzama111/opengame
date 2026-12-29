@@ -865,7 +865,7 @@ export function createPilotEventTranslator(
         await context.onMediaJobs(updates, 'finished');
       }
     }
-    const safeOutput = output === undefined ? undefined : sanitizeControlledToolOutput(output);
+    const safeOutput = output === undefined ? undefined : sanitizeControlledToolOutput(output, event.name);
     const plainText = typeof safeOutput === 'string' ? safeOutput : displayText;
     const plainSummary = !(safeOutput !== null && typeof safeOutput === 'object') && plainText.trim() ? clip(plainText) : undefined;
     await sink({
