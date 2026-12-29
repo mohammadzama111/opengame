@@ -38,15 +38,16 @@ function resolveShellLocale(acceptLanguage: string | undefined): ShareShellCopyL
 }
 
 /**
- * Resolves the canonical first-party base URL for cloud game public share shell pages:
+ * Resolves the canonical first-party base URL for cloud game public share shell pages
+ * when a merged-site origin (`APP_MERGED_SITE_ORIGIN`) is configured:
  * - On merged-site requests (`https://open-design.ai/studio/*`), returns `https://open-design.ai/studio/g`.
  * - On direct/non-request calls with merged-site configured, uses the primary configured merged-site origin.
- * - Otherwise falls back to `${appOrigin}/g`.
+ * - When merged-site is not configured, returns `undefined` so existing preview share URLs remain unchanged.
  */
 export function resolveGameShareShellBaseUrl(
   config: MergedSiteConfig,
   request?: Request,
-): string {
+): string | undefined {
   const requestBase = request ? resolveMergedSiteBase(config, request) : null;
   if (requestBase) {
     return `${requestBase.origin}${requestBase.pagePrefix}/g`;
@@ -60,7 +61,7 @@ export function resolveGameShareShellBaseUrl(
   if (primaryBase) {
     return `${primaryBase.origin}${primaryBase.pagePrefix}/g`;
   }
-  return `${new URL(config.APP_PUBLIC_ORIGIN).origin}/g`;
+  return undefined;
 }
 
 function isOwnerMatch(ownerUserId: string, auth: AuthContext | null): boolean {

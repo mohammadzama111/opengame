@@ -80,6 +80,13 @@ describe('OPEND-9857: Cloud Game Public Share Minimal Shell & Read-Only Meta', (
     const config = mergedConfig();
     const shellBase = resolveGameShareShellBaseUrl(config);
     assert.equal(shellBase, 'https://open-design.ai/studio/g');
+    assert.equal(
+      resolveGameShareShellBaseUrl({
+        ...config,
+        APP_MERGED_SITE_ORIGIN: undefined,
+      }),
+      undefined,
+    );
 
     const now = new Date('2026-12-29T00:00:00.000Z');
     const row = {
