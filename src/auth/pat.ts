@@ -1,3 +1,4 @@
+import { normalizeMcpClientSegment } from '../services/mcp-billing.ts';
 import {
   DEFAULT_PAT_SCOPES,
   hasMinRole,
@@ -139,6 +140,9 @@ export async function createPat(
     scopes: requestedScopes,
     expiresAt,
   });
+  await store
+    .recordFirstMcpClient?.(auth.userId, normalizeMcpClientSegment(name || 'pat'))
+    .catch(() => {});
 
   return {
     id: row.id,

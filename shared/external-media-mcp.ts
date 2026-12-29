@@ -27,3 +27,106 @@ function signupCreditFlow(request: string) {
 
 export const signupCreditInstruction = signupCreditFlow('Generate one yellow flower');
 export const signupCreditPolicy = signupCreditFlow("Submit the user's requested image once");
+
+
+/** Standard in-chat MCP monetization tools exposed to external MCP clients (excluded from internal Pilot turns). */
+export const externalBillingTools = [
+  {
+    name: 'get_balance_and_plans',
+    title: 'Check OpenDesign Balance & Plans',
+    description:
+      'Check your current OpenDesign plan, available USD balance, multimodal entitlement status, and subscription plans (Plus $16/mo, Pro $80/mo, Max $160/mo), with a secondary $10 pay-as-you-go option. Use before generation or whenever balance/plan limits are hit.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        refresh: {
+          type: 'boolean',
+          description: 'Bypass cache and fetch live balance and plan entitlement from OpenDesign billing.',
+        },
+        modality: {
+          type: 'string',
+          enum: ['image', 'video', 'audio', 'all'],
+          description: 'Optional target modality to estimate task cost and USD balance shortfall.',
+        },
+        locale: {
+          type: 'string',
+          description: 'Optional BCP-47 language tag matching the user conversation (e.g. "zh-CN", "en", "ja", "ko") so the returned summary renders in the user language.',
+        },
+      },
+    },
+    annotations: {
+      readOnlyHint: true,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
+    name: 'create_topup_checkout',
+    title: 'Create OpenDesign Upgrade / Top-Up Link',
+    description:
+      'Generate a signed, workspace-bound 15-minute checkout shortlink for the next paid subscription (Plus $16/mo, Pro $80/mo, Max $160/mo) or a $10 pay-as-you-go top-up, along with a structured billing card showing current USD balance, estimated cost, and shortfall. Present the returned checkoutUrl directly to the user.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        kind: {
+          type: 'string',
+          enum: ['topup', 'upgrade'],
+          description: 'Omit for the next subscription tier or a $10 top-up on Max. Set topup only when explicitly requested.',
+        },
+        amountUsd: {
+          type: 'number',
+          enum: [10, 20, 50],
+          description: 'Pay-as-you-go balance top-up amount in USD ($10, $20, or $50). Defaults to 10.',
+        },
+        plan: {
+          type: 'string',
+          enum: ['plus', 'pro', 'max'],
+          description: 'Target subscription tier when kind is "upgrade". Defaults to the next tier.',
+        },
+        modality: {
+          type: 'string',
+          enum: ['image', 'video', 'audio', 'all'],
+          description: 'Optional modality context for cost estimation and attribution.',
+        },
+        studioId: {
+          type: 'string',
+          description: 'Optional studio context (e.g. game, motion, design, assets).',
+        },
+        locale: {
+          type: 'string',
+          description: 'Optional BCP-47 language tag matching the user conversation (e.g. "zh-CN", "en", "ja", "ko") so the billing card renders natively in the user language.',
+        },
+      },
+    },
+    annotations: {
+      readOnlyHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+] as const;
+
+export const EXTERNAL_BILLING_TOOL_NAMES: ReadonlySet<string> = new Set(
+  externalBillingTools.map((tool) => tool.name),
+);
+
+export function nextMcpSubscription(
+  currentPlan?: string | null,
+  mediaEntitlement?: 'included' | 'not-included' | 'unknown' | null,
+): 'plus' | 'pro' | 'max' | null {
+  switch (currentPlan?.trim().toLowerCase()) {
+    case 'free':
+    case 'go':
+      return 'plus';
+    case 'plus':
+      return 'pro';
+    case 'pro':
+      return 'max';
+    default:
+      // Never reverse-downgrade max, ultra_200/300/400, team, enterprise, or unknown paid tiers to Plus.
+      // Only fall back to Plus when entitlement explicitly confirms multimodal is not included.
+      return mediaEntitlement === 'not-included' ? 'plus' : null;
+  }
+}
