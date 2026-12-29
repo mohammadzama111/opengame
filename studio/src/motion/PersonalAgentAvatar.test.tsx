@@ -106,7 +106,7 @@ describe('Odi avatar', () => {
     const face = host.querySelector('svg')!;
     const head = face.querySelector('[data-part="head"]')!;
     const eyes = face.querySelector('[data-part="eyes"]')!;
-    vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 56, 52));
+    const measure = vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 56, 52));
     const pointer = (type: string, x = 25, kind = 'mouse') => {
       button.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: kind, clientX: x, clientY: 35 }));
     };
@@ -118,7 +118,7 @@ describe('Odi avatar', () => {
       draw(now);
       return Number(head.getAttribute('transform')?.match(/translate\(([^ ]+)/)?.[1]);
     };
-    return { face, head, eyes, pointer, tick, schedule, cancel };
+    return { face, head, eyes, pointer, tick, schedule, cancel, measure };
   }
 
   it('tracks only in the button and shows the back once on a full turn after mouse leave', () => {
@@ -168,6 +168,8 @@ describe('Odi avatar', () => {
     pointer('pointercancel');
     tick();
     expect(face.dataset.pose).toBe('idle');
+    expect(schedule).not.toHaveBeenCalled();
+    pointer('pointerenter');
     expect(schedule).toHaveBeenCalledOnce();
     render('working');
     expect(cancel).toHaveBeenCalledWith(73);
@@ -180,6 +182,7 @@ describe('Odi avatar', () => {
     const { head, eyes, tick, schedule } = mountFace();
     const open = eyes.getAttribute('d');
     const front = head.getAttribute('d');
+    const writeHead = vi.spyOn(head, 'setAttribute');
     vi.advanceTimersByTime(1799);
     expect(schedule).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
@@ -187,30 +190,54 @@ describe('Odi avatar', () => {
     expect(head.getAttribute('d')).toBe(front);
     expect(eyes.getAttribute('d')).not.toBe(open);
     tick(220);
+    expect(writeHead).not.toHaveBeenCalled();
     expect(eyes.getAttribute('d')).toBe(open);
     expect(schedule).not.toHaveBeenCalled();
   });
 
-  it('waves once and replays in the same SVG only on a new mouse entry', () => {
+  it('reuses hover bounds and clears the old angle after pointer cancellation', () => {
+    const { pointer, tick, measure } = mountFace();
+    render('listening');
+    pointer('pointerenter', 63);
+    pointer('pointermove', 62);
+    pointer('pointermove', 63);
+    expect(measure).toHaveBeenCalledOnce();
+    const right = tick();
+    pointer('pointercancel');
+    tick();
+    pointer('pointerenter', 63);
+    expect(measure).toHaveBeenCalledTimes(2);
+    expect(tick()).toBeCloseTo(right);
+    host.dispatchEvent(new Event('scroll'));
+    pointer('pointermove', 56);
+    expect(measure).toHaveBeenCalledTimes(3);
+  });
+
+  it('finishes the greeting once and never overrides live expressions on the empty page', () => {
+    vi.useFakeTimers();
     render('idle', true);
-    const wave = host.querySelector('.om-pa-greeting')!;
-    expect(wave.querySelectorAll('animate')).toHaveLength(4);
-    const track = wave.querySelector('animate')!;
-    Object.defineProperty(track, 'beginElement', { value: vi.fn() });
-    for (const state of ['listening', 'typing', 'happy', 'working'] as const) {
+    const face = host.querySelector('svg')!;
+    expect(face.dataset.state).toBe('greeting');
+    expect(face.querySelectorAll('animate')).toHaveLength(4);
+    act(() => { vi.advanceTimersByTime(2600); });
+    expect(face.dataset.state).toBe('idle');
+    expect(face.dataset.pose).toBe('idle');
+    for (const state of ['listening', 'typing', 'happy', 'working', 'resting', 'idle'] as const) {
       render(state, true);
-      expect(host.querySelector('.om-pa-greeting')).toBe(wave);
+      expect(host.querySelector('svg')).toBe(face);
+      expect(face.dataset.state).toBe(state);
     }
-    const pointer = (type: string, pointerType: string) => {
-      host.querySelector('button')!.dispatchEvent(new PointerEvent(type, { pointerType }));
-    };
-    pointer('pointerenter', 'touch');
-    pointer('pointermove', 'mouse');
-    expect(track.beginElement).not.toHaveBeenCalled();
-    pointer('pointerenter', 'mouse');
-    expect(track.beginElement).toHaveBeenCalledOnce();
-    render('resting', true);
-    expect(wave.querySelector('animate')).toBeNull();
+  });
+
+  it('immediately yields a greeting to typing and does not restart the wave on blur', () => {
+    render('idle', true);
+    const face = host.querySelector('svg')!;
+    render('listening', true);
+    expect(face.dataset.state).toBe('listening');
+    render('typing', true);
+    expect(face.dataset.state).toBe('typing');
+    render('idle', true);
+    expect(face.dataset.state).toBe('idle');
   });
 
   it('uses a matching still and disables tracking when motion is reduced', () => {
@@ -232,7 +259,35 @@ describe('Odi avatar', () => {
     const icons = Array.from(host.querySelectorAll('svg'));
     expect(icons.map(icon => icon.dataset.state)).toEqual(['idle', 'working', 'waiting', 'resting']);
     expect(new Set(icons.map(icon => icon.querySelector('pattern')?.id)).size).toBe(4);
-    expect(icons[0].querySelector('animate')?.getAttribute('dur')).toBe('8000ms');
-    expect(icons[3].querySelector('animate')).toBeNull();
+    expect(icons.map(icon => icon.querySelectorAll('animate').length)).toEqual([0, 2, 2, 0]);
+    expect(icons[0].getAttribute('data-paused')).toBe('true');
+  });
+
+  it('suspends offscreen work and releases its observer when the message becomes idle', () => {
+    let visibility: (isIntersecting: boolean) => void;
+    const disconnect = vi.fn();
+    const observe = vi.fn();
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+        visibility = isIntersecting => callback([{ isIntersecting }]);
+      }
+      observe = observe;
+      disconnect = disconnect;
+    });
+    try {
+      act(() => root.render(<OdiMiniIcon mood="working" />));
+      const svg = host.querySelector('svg')!;
+      expect(observe).toHaveBeenCalledWith(svg);
+      expect(svg.querySelectorAll('animate')).toHaveLength(2);
+      act(() => visibility(false));
+      expect(svg.querySelector('animate')).toBeNull();
+      act(() => visibility(true));
+      expect(svg.querySelectorAll('animate')).toHaveLength(2);
+      act(() => root.render(<OdiMiniIcon mood="idle" />));
+      expect(disconnect).toHaveBeenCalledOnce();
+      expect(svg.querySelector('animate')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

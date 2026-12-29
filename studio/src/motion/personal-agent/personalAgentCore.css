@@ -78,7 +78,8 @@
 .om-pa-empty-identity {
   max-width: 100%;
   gap: var(--motion-space-4);
-  margin-bottom: var(--motion-space-4);
+  /* Reserve the wheel's lower edge even before opening so the heading stays put. */
+  margin-bottom: var(--motion-space-24);
 }
 
 .om-pa-identity-info {

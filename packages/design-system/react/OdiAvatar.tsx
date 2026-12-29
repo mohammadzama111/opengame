@@ -5,6 +5,10 @@ import { followOdiPointer, frontPose } from './odiGaze';
 
 export type OdiState = keyof typeof motion;
 
+export function odiClipDuration(state: OdiState) {
+  return motion[state].ms;
+}
+
 type Props = {
   state: OdiState;
   material?: OdiMaterial;
@@ -21,21 +25,29 @@ function pose(track: Track, paused: boolean) {
   return track.values.split(';', paused && track.poster ? track.poster + 1 : 1).at(-1)!;
 }
 
-function useMotionPaused() {
+function useMotionPaused(ref: RefObject<SVGSVGElement | null>, disabled: boolean) {
   const [paused, setPaused] = useState(() => typeof document !== 'undefined'
     && (document.hidden || !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches));
   useEffect(() => {
+    if (disabled || !ref.current) return;
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const sync = () => setPaused(document.hidden || !!media?.matches);
+    let visible = true;
+    const sync = () => setPaused(!visible || document.hidden || !!media?.matches);
+    const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+      visible = entries[entries.length - 1].isIntersecting;
+      sync();
+    });
+    observer?.observe(ref.current);
     sync();
     media?.addEventListener('change', sync);
     document.addEventListener('visibilitychange', sync);
     return () => {
+      observer?.disconnect();
       media?.removeEventListener('change', sync);
       document.removeEventListener('visibilitychange', sync);
     };
-  }, []);
-  return paused;
+  }, [disabled, ref]);
+  return disabled || paused;
 }
 
 /** The original 30 fps artwork is fitted to path keyframes. Play contours
@@ -43,7 +55,7 @@ function useMotionPaused() {
 export function OdiAvatar({ state, material = 'original', size, className, paused = false, target }: Props) {
   const id = useId();
   const ref = useRef<SVGSVGElement>(null);
-  const stopped = useMotionPaused() || paused;
+  const stopped = useMotionPaused(ref, paused);
   const clip = motion[state];
   const wave = state === 'greeting';
   const { texture, base } = odiMaterials[material];

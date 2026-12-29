@@ -68,6 +68,7 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
       { ...first, id: 'question', role: 'user', text: 'What is next?' },
       { ...first, id: 'answer', text: 'Review the draft.' },
       { ...first, id: 'followup', text: 'One more thing.' },
+      { ...first, id: 'pending', role: 'user', text: 'A saved request' },
     );
     const turn = Promise.withResolvers<Response>();
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
@@ -214,7 +215,10 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     }
   });
 
-  it('keeps a saved finish while a completed task plays the two-second happy reaction', async () => {
+  it.each([
+    ['completed', 'happy', 2000],
+    ['failed', 'concerned', 2133],
+  ] as const)('keeps a saved finish for the full %s reaction', async (status, mood, duration) => {
     vi.useFakeTimers();
     const snapshot = makeSnapshot();
     snapshot.sessions[0]!.pendingApprovalCount = 0;
@@ -231,16 +235,16 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
       expect(face.dataset.state).toBe('working');
       expect(face.dataset.material).toBe('fur');
 
-      snapshot.activities[0]!.status = 'completed';
+      snapshot.activities[0]!.status = status;
       snapshot.sessions[0]!.state = 'idle';
       snapshot.workspaceSummary.runningSessions = 0;
       // Let the regular active-task poll deliver the completion.
       await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
       await flushMicrotasks();
-      expect(face.dataset.state).toBe('happy');
-      expect(face.querySelector('animate')?.getAttribute('dur')).toBe('2000ms');
-      await act(async () => { await vi.advanceTimersByTimeAsync(1999); });
-      expect(face.dataset.state).toBe('happy');
+      expect(face.dataset.state).toBe(mood);
+      expect(face.querySelector('animate')?.getAttribute('dur')).toBe(duration + 'ms');
+      await act(async () => { await vi.advanceTimersByTimeAsync(duration - 1); });
+      expect(face.dataset.state).toBe(mood);
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(face.dataset.state).toBe('idle');
       expect(face.dataset.material).toBe('fur');
@@ -773,6 +777,10 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
   it('previews the first visit without losing history or hiding new replies', async () => {
     const originalUrl = window.location.href;
     const snapshot = makeSnapshot();
+    snapshot.sessions = [];
+    snapshot.activities = [];
+    snapshot.workspaceSummary.pendingApprovals = 0;
+    snapshot.workspaceSummary.runningSessions = 0;
     const previous = snapshot.messages[0]!;
     const connect = vi.fn();
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -794,7 +802,8 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
       expect(container.querySelector('.om-pa-empty')).not.toBeNull();
       const greeting = container.querySelector<HTMLButtonElement>('.om-pa-empty-identity button')!;
       expect(greeting.getAttribute('aria-label')).toBe('Choose a material for Odi');
-      const wave = greeting.querySelector('.om-pa-greeting')!;
+      const wave = greeting.querySelector<SVGSVGElement>('.om-pa-greeting')!;
+      const track = wave.querySelector('animate')!;
       expect(wave.querySelector('animate')?.getAttribute('dur')).toBe('2600ms');
       expect(wave.querySelector('animate')?.getAttribute('repeatCount')).toBe('1');
       const editor = container.querySelector<HTMLTextAreaElement>('.om-pa-composer textarea')!;
@@ -804,9 +813,13 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
       await act(async () => center.click());
       expect(greeting.getAttribute('aria-expanded')).toBe('false');
       expect(greeting.querySelector('.om-pa-greeting')).toBe(wave);
+      expect(wave.querySelector('animate')).toBe(track);
       await act(async () => container.querySelector<HTMLButtonElement>('.om-pa-im-platform-btn')!.click());
       expect(connect).toHaveBeenCalledOnce();
+      await act(async () => editor.focus());
+      expect(wave.dataset.state).toBe('listening');
       await act(async () => setNativeValue(editor, 'Hello'));
+      expect(wave.dataset.state).toBe('typing');
       await act(async () => { editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
       await flushMicrotasks();
       expect(container.querySelector('[data-message-id="new-reply"]')).not.toBeNull();

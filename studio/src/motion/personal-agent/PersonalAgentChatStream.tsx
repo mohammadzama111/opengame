@@ -106,6 +106,7 @@ export function PersonalAgentChatStream({
   );
 
   const showTyping = sending && !!pendingUserText;
+  const latestReply = showTyping ? -1 : messages.findLastIndex(message => message.role === 'assistant');
   const isEmpty = !(loading && !hasState) && messages.length === 0 && !pendingUserText;
 
   return (
@@ -232,7 +233,7 @@ export function PersonalAgentChatStream({
                   <PersonalAgentMessageBubble
                     msg={msg}
                     assistantName={displayName}
-                    showAvatar={!nextMsg && !showTyping}
+                    showAvatar={idx === latestReply}
                     groupedPrev={groupedPrev}
                     groupedNext={groupedNext}
                     highlighted={highlightedMsgId === msg.id}

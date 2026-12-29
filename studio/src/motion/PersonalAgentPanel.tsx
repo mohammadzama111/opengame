@@ -2,6 +2,7 @@ import { OdiGuestLoginModal } from './personal-agent/OdiGuestLoginModal';
 import { type DrawerIntent, type GuestSettings, useOdiGuestLogin } from './personal-agent/useOdiGuestLogin';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { recordPerformanceMetric } from '../../../packages/observability/browser';
+import { odiClipDuration } from '../../../packages/design-system/react/OdiAvatar';
 import type { ChannelPlatform, ChannelSummary } from '../../../shared/channels';
 import {
   DEFAULT_PERSONAL_AGENT_NAME,
@@ -175,9 +176,7 @@ function PersonalAgentContent({
 
   useEffect(() => {
     if (!reaction) return;
-    // Let the 60-frame happy animation play through once at 30 fps.
-    const duration = reaction.mood === 'happy' ? 2000 : 1500;
-    const timer = window.setTimeout(() => setReaction(null), duration);
+    const timer = window.setTimeout(() => setReaction(null), odiClipDuration(reaction.mood));
     return () => window.clearTimeout(timer);
   }, [reaction]);
 

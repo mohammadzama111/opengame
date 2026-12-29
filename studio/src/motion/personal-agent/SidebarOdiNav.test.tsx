@@ -117,22 +117,23 @@ it('plays Odi only on mouse hover and respects reduced motion and paused status'
   const pointer = (type: string, pointerType = 'mouse') => act(() => {
     button.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType }));
   });
-  const body = icon.querySelector('svg > g > path')!;
-  const mask = icon.querySelector('mask')!;
+  const svg = icon.querySelector('svg')!;
+  const [body, eyes] = svg.querySelectorAll(':scope > path');
   expect(body.getAttribute('fill')).toBe('light-dark(var(--color-black), var(--motion-brand-surface))');
   expect(body.getAttribute('stroke')).toBe(body.getAttribute('fill'));
-  expect(body.parentElement?.getAttribute('mask')).toBe(`url(#${mask.id})`);
-  expect(mask.querySelector('use')?.getAttribute('href')).toBe(`#${icon.querySelector('defs > path')!.id}`);
-  expect(mask.querySelector('use')?.getAttribute('fill')).toBe('light-dark(white, black)');
-  expect(icon.querySelector('g > use')?.getAttribute('fill')).toBe('var(--motion-brand-surface)');
+  expect(eyes.getAttribute('fill')).toBe('light-dark(var(--motion-brand-surface), var(--motion-chrome-active))');
+  expect(svg.querySelector('defs, mask, use')).toBeNull();
   expect(icon.querySelector('animate')).toBeNull();
   await pointer('pointerover', 'touch');
   expect(icon.querySelector('animate')).toBeNull();
   await pointer('pointerout', 'touch');
   await pointer('pointerover');
   expect(icon.querySelectorAll('animate')).toHaveLength(2);
+  expect(icon.querySelector('svg')).toBe(svg);
+  expect(svg.querySelector('path')).toBe(body);
   await pointer('pointerout');
   expect(icon.querySelector('animate')).toBeNull();
+  expect(icon.querySelector('svg')).toBe(svg);
   await pointer('pointerover');
   expect(icon.querySelectorAll('animate')).toHaveLength(2);
 
@@ -250,8 +251,8 @@ describe('SidebarOdiNav signed-out indicator (OPEND-8930)', () => {
     });
     const btn = container.querySelector<HTMLButtonElement>('.om-app-sidebar-odi');
     expect(btn?.getAttribute('data-odi-status')).toBe('ready');
-    expect(btn?.querySelector('.om-app-sidebar-odi-icon svg > g > path')?.getAttribute('fill')).toBe('none');
-    expect(btn?.querySelector('.om-app-sidebar-odi-icon g > use')?.getAttribute('fill')).toBe('light-dark(var(--motion-asset-logo-ink), currentColor)');
+    expect(btn?.querySelector('.om-app-sidebar-odi-icon svg > path')?.getAttribute('fill')).toBe('none');
+    expect(btn?.querySelector('.om-app-sidebar-odi-icon svg > path:last-child')?.getAttribute('fill')).toBe('light-dark(var(--motion-asset-logo-ink), currentColor)');
     expect(btn?.querySelector('mask')).toBeNull();
     expect(container.querySelector('.om-app-sidebar-odi-dot')).not.toBeNull();
   });

@@ -6,7 +6,7 @@ const edgeDelay = 90;
 const spinDuration = 940;
 
 // The two raised tips of the frontal silhouette, in 1/96 turn increments.
-// Everywhere else the shell is spherical. Rotate the volume, not a sprite.
+// Everywhere else the shell is spherical.
 const topTip = [30.5, 28, 22, 17.25, 13, 9.75, 7, 4.75, 3, 1.75, 0.75, 0.25, 0];
 const sideTip = [19, 17, 11.75, 7.25, 3.5, 0.5, 0];
 
@@ -81,6 +81,9 @@ export function followOdiPointer(button: HTMLElement, svg: SVGSVGElement, listen
   let frame = 0, previous = 0, blinkTimer = 0;
   let blinkAt = performance.now() + 1800;
   let tracking = false;
+  let bounds: DOMRect | undefined;
+  const invalidate = () => { bounds = undefined; };
+  const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(invalidate) : null;
   let spin: {
     start: number; from: number; to: number;
     headX: number; headY: number; eyeX: number; eyeY: number;
@@ -93,6 +96,7 @@ export function followOdiPointer(button: HTMLElement, svg: SVGSVGElement, listen
 
   function draw(now: number) {
     frame = 0;
+    const oldX = headX, oldY = headY, oldTurn = turn;
     const dt = previous ? Math.min((now - previous) / 1000, 0.068) : 1 / 60;
     previous = now;
 
@@ -122,6 +126,10 @@ export function followOdiPointer(button: HTMLElement, svg: SVGSVGElement, listen
       // Limit the first step when the pointer returns while the back is visible.
       turn -= Math.sign(turn) * Math.min(12 * dt, Math.abs(turn) * (1 - Math.exp(-22 * dt)));
       if (Math.abs(turn) < 0.001) turn = 0;
+      if (Math.hypot(targetX - headX, targetY - headY) <= 0.001) {
+        headX = eyeX = targetX;
+        headY = eyeY = targetY;
+      }
     }
 
     let blinkFrame = Math.max(0, Math.floor((now - blinkAt) * 30 / 1000));
@@ -131,8 +139,9 @@ export function followOdiPointer(button: HTMLElement, svg: SVGSVGElement, listen
     }
 
     const pose = tracking ? 'tracking' : spin ? 'spinning' : 'idle';
+    const leavingClip = listening && svg.dataset.pose === 'idle' && pose !== 'idle';
     if (pose !== svg.dataset.pose) {
-      if (listening && svg.dataset.pose === 'idle') animations.forEach(a => a.endElement?.());
+      if (leavingClip) animations.forEach(a => a.endElement?.());
       svg.dataset.pose = pose;
       if (listening && pose === 'idle') {
         restore();
@@ -141,14 +150,16 @@ export function followOdiPointer(button: HTMLElement, svg: SVGSVGElement, listen
         return;
       }
     }
-    const roll = (0.185 * headX + 0.038 * headX * headY) * 360 / fullTurn;
-    const transform = `translate(${10 * headX} ${7 * headY}) rotate(${roll})`;
-    head.setAttribute('transform', transform);
-    eyes.setAttribute('transform', transform);
-    head.setAttribute('d', headX || headY || turn ? headPath(turn + 0.56 * headX, 0.415 * headY) : frontPose.head);
+    if (leavingClip || oldX !== headX || oldY !== headY || oldTurn !== turn) {
+      const roll = (0.185 * headX + 0.038 * headX * headY) * 360 / fullTurn;
+      const transform = `translate(${10 * headX} ${7 * headY}) rotate(${roll})`;
+      head.setAttribute('transform', transform);
+      eyes.setAttribute('transform', transform);
+      head.setAttribute('d', headX || headY || turn ? headPath(turn + 0.56 * headX, 0.415 * headY) : frontPose.head);
+    }
     eyes.setAttribute('d', eyePath(turn + 0.265 * headX + 0.305 * eyeX, 0.185 * headY + 0.285 * eyeY, blinkFrame));
 
-    if (spin || turn || Math.hypot(targetX - headX, targetY - headY) > 0.001 || now >= blinkAt) {
+    if (spin || turn || targetX !== headX || targetY !== headY || now >= blinkAt) {
       wake();
     } else {
       previous = 0;
@@ -165,7 +176,7 @@ export function followOdiPointer(button: HTMLElement, svg: SVGSVGElement, listen
 
   function follow(event: PointerEvent) {
     if (event.pointerType !== 'mouse') return;
-    const rect = button.getBoundingClientRect();
+    const rect = bounds ??= button.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const x = (event.clientX - rect.left - rect.width / 2) / (0.61 * rect.width);
     const y = (event.clientY - rect.top - rect.height / 2) / (0.55 * rect.height);
@@ -180,6 +191,7 @@ export function followOdiPointer(button: HTMLElement, svg: SVGSVGElement, listen
 
   function leave(event: PointerEvent) {
     if (!tracking || event.pointerType !== 'mouse') return;
+    invalidate();
     tracking = false;
     // Turn toward the side Odi is already looking at, without snapping forward first.
     spin = {
@@ -192,9 +204,11 @@ export function followOdiPointer(button: HTMLElement, svg: SVGSVGElement, listen
 
   function reset() {
     if (!tracking && !spin) return;
+    invalidate();
     tracking = false;
     spin = null;
-    targetX = targetY = 0;
+    targetX = targetY = headX = headY = eyeX = eyeY = turn = previous = 0;
+    restore();
     wake();
   }
 
@@ -204,6 +218,9 @@ export function followOdiPointer(button: HTMLElement, svg: SVGSVGElement, listen
   button.addEventListener('pointermove', follow);
   button.addEventListener('pointerleave', leave);
   button.addEventListener('pointercancel', reset);
+  resize?.observe(button);
+  window.addEventListener('scroll', invalidate, true);
+  window.addEventListener('resize', invalidate);
   window.addEventListener('blur', reset);
   return () => {
     delete svg.dataset.pose;
@@ -216,6 +233,9 @@ export function followOdiPointer(button: HTMLElement, svg: SVGSVGElement, listen
     button.removeEventListener('pointermove', follow);
     button.removeEventListener('pointerleave', leave);
     button.removeEventListener('pointercancel', reset);
+    resize?.disconnect();
+    window.removeEventListener('scroll', invalidate, true);
+    window.removeEventListener('resize', invalidate);
     window.removeEventListener('blur', reset);
   };
 }

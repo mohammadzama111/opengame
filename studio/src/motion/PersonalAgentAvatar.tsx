@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { IconButton } from 'open-design-ui/icon-button';
-import { OdiAvatar, type OdiState } from '../../../packages/design-system/react/OdiAvatar';
+import { OdiAvatar, odiClipDuration, type OdiState } from '../../../packages/design-system/react/OdiAvatar';
 import { Popover } from '../components/ui/Popover';
 import { useI18n } from '../i18n/I18n';
 import { useOdiMaterial } from './personal-agent/OdiMaterial';
@@ -18,19 +18,31 @@ export function PersonalAgentAvatar(props: Props) {
   const { t } = useI18n();
   const { material } = useOdiMaterial();
   const { expression } = props;
-  // The wave belongs to the original character. The new set has no hands.
-  const greeting = props.greeting && material === 'original';
+  const canWave = !!props.greeting && material === 'original' && expression === 'idle';
+  const [wavePending, setWavePending] = useState(canWave);
+  const greeting = wavePending && canWave;
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const [offset, setOffset] = useState(0);
+
+  // A live expression can interrupt the first wave. Returning to idle never replays it.
+  useEffect(() => {
+    if (!wavePending) return;
+    if (!canWave) {
+      setWavePending(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setWavePending(false), odiClipDuration('greeting'));
+    return () => window.clearTimeout(timer);
+  }, [canWave, wavePending]);
+
   const portrait = (
     <span className="om-pa-sprig" aria-hidden="true">
       <OdiAvatar
         className={greeting ? 'om-pa-greeting' : 'om-pa-expression'}
         material={material}
         state={greeting ? 'greeting' : expression}
-        paused={open || (greeting && expression === 'resting')}
-        target={props.decorative ? undefined : button}
+        paused={open && !greeting}
+        target={props.decorative || greeting ? undefined : button}
       />
     </span>
   );
@@ -43,15 +55,13 @@ export function PersonalAgentAvatar(props: Props) {
   return (
     <Popover
       open={open}
-      onOpenChange={next => {
-        if (next) setOffset(-(button.current?.getBoundingClientRect().height ?? 0));
-        setOpen(next);
-      }}
+      onOpenChange={setOpen}
       aria-label={label}
       initialFocus={type => type === 'keyboard'}
-      sideOffset={offset}
+      sideOffset={({ anchor, positioner }) =>
+        props.greeting ? -(anchor.height + positioner.height) / 2 : -anchor.height}
       collisionAvoidance={{ side: 'shift', align: 'shift' }}
-      renderPanel={<div />}
+      renderPanel={<div data-centered={props.greeting || undefined} />}
       className="om-pa-material-popup"
       trigger={
         <IconButton
@@ -84,7 +94,12 @@ export function OdiMiniIcon({
   const sleeping = effectiveMood === 'paused';
   return (
     <span className="om-pa-mini-icon" data-paused={sleeping || undefined} data-mood={effectiveMood} aria-hidden="true">
-      <OdiAvatar material={material} state={sleeping ? 'resting' : effectiveMood} size={size} paused={sleeping} />
+      <OdiAvatar
+        material={material}
+        state={sleeping ? 'resting' : effectiveMood}
+        size={size}
+        paused={paused || sleeping || effectiveMood === 'idle'}
+      />
     </span>
   );
 }

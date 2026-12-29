@@ -1,3 +1,9 @@
+.om-pa-dot-orb,
+.om-pa-drawer-orb,
+.om-pa-mini-icon {
+  contain: layout style;
+}
+
 .om-pa-dot-orb {
   display: grid;
   place-items: center;
@@ -74,10 +80,14 @@
 }
 
 .om-pa-material-popup {
-  --wheel: min(248px, 100vw - 24px, 100dvh - 24px);
+  --wheel: min(248px, 100vw - 24px, 100dvh - 24px, var(--wheel-limit, 248px));
   width: var(--wheel);
   height: var(--wheel);
   border-radius: var(--motion-radius-full);
+}
+
+.om-pa-material-popup[data-centered] {
+  --wheel-limit: max(210px, var(--anchor-height) + 120px);
 }
 
 .om-pa-material-wheel {
@@ -156,6 +166,10 @@
   }
 
   .om-pa-material-popup:is([data-starting-style], [data-ending-style]) .om-pa-material-current {
+    transform: scale(.75);
+  }
+
+  .om-pa-material-popup:not([data-centered]):is([data-starting-style], [data-ending-style]) .om-pa-material-current {
     transform: translateY(calc((var(--anchor-height) - var(--wheel)) / 2)) scale(.75);
   }
 
