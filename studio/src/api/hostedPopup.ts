@@ -1,6 +1,7 @@
 import { isRequestTimeoutError, runWithRequestTimeout } from '../motion/requestTimeout';
 import { hostedPopupApi } from '../utils/hostedPopup';
 import { publicUrl } from '../utils/publicBase';
+import { copyAgentCampaign, isAgentLanding } from '../motion/agentAttribution';
 
 const providerOrigins = {
   google: 'https://accounts.google.com',
@@ -15,6 +16,7 @@ export function signInAttribution(params: URLSearchParams, attemptId?: string) {
   // Match the hosted login route even when the browser opts out of attribution.
   const query = new URLSearchParams({ surface: 'cloud_web' });
   if (params.get('tracking') === 'off') return query;
+  if (isAgentLanding()) copyAgentCampaign(query, params);
   const hook = params.get('hook_id');
   const entry = params.get('entry_id');
   if (hook && entry) {

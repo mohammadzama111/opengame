@@ -13,6 +13,8 @@ import { hostedPopupApi } from '../utils/hostedPopup';
 import { hasEntitlementModalListeners, openEntitlementModal } from './entitlementModalBus';
 import { guestLoginFragment } from './guestAction';
 import { publicUrl } from '../utils/publicBase';
+import { mergedHostReturnTo } from '../utils/draftCarry';
+import { copyAgentCampaign, isAgentLanding } from './agentAttribution';
 
 export function buildLoginUrl(
   returnTo = currentReturnToPath(),
@@ -27,6 +29,12 @@ export function buildLoginUrl(
     popupAttemptId?: string;
   },
 ): string {
+  const agent = isAgentLanding();
+  if (agent) {
+    const target = new URL(mergedHostReturnTo(returnTo, null), window.location.origin);
+    copyAgentCampaign(target.searchParams, target.searchParams);
+    returnTo = mergedHostReturnTo(target.pathname + target.search + target.hash, null);
+  }
   const params = new URLSearchParams({ returnTo: returnTo || '/' });
   // Hosted sign-out deliberately preserves the OpenDesign session. Require fresh
   // authentication on the next explicit sign-in instead of silently adopting it.
@@ -44,6 +52,11 @@ export function buildLoginUrl(
     studio: attribution?.studio ?? attribution?.studioId,
     workType: attribution?.workType,
   });
+  if (agent && params.get('tracking') !== 'off') {
+    // Validate the original invitation before a handoff can collapse duplicate query fields.
+    const current = new URLSearchParams(window.location.search);
+    copyAgentCampaign(params, current.has('ref') ? current : params);
+  }
   // Under the merged-site prefix the sign-in route lives below the auth prefix; returnTo stays an internal path.
   const url = publicUrl(`/auth/login?${params.toString()}`);
   if (attribution?.popup) return url;

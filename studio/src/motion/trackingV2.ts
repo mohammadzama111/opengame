@@ -47,6 +47,7 @@ import type {
   V2SearchFinishedProps,
   V2WorkLoadFinishedProps,
 } from '../../../tracking/v2/contract.ts';
+import { captureAgentAttribution, isAgentLanding } from './agentAttribution';
 import {
   readTrackingRuntimeConfigFromDocument,
   type BrowserTrackingRuntimeConfig,
@@ -294,6 +295,14 @@ function parseJsonCookie<T extends Record<string, unknown>>(name: string): T | u
   return undefined;
 }
 
+const attributionCookies = { read: parseJsonCookie, write: writeCookie, ttl: THIRTY_DAYS_SEC };
+
+function agentLandingEnabled(): boolean {
+  if (!isAgentLanding()) return false;
+  const config = runtimeConfigState ?? readTrackingRuntimeConfigFromDocument();
+  return config?.enabled !== false && (!config?.env || config.env === 'production');
+}
+
 function localCalendarDay(now: Date): string {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
@@ -523,6 +532,9 @@ export function captureV2AttributionFromLocation(
   };
 
   const suppressed = isBrowserDnt() || userOptedOut;
+  const agent = !suppressed && agentLandingEnabled();
+  let firstTouch = readV2FirstTouch();
+  if (agent) captureAgentAttribution(params, firstTouch, now, attributionCookies);
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : undefined;
   const internalHosts = [
     'open-design.ai',
@@ -546,7 +558,7 @@ export function captureV2AttributionFromLocation(
   if (suppressed) {
     return {
       deviceId: '',
-      firstTouch: readV2FirstTouch(),
+      firstTouch,
       lastTouch: readV2LastTouch(),
       referrerKind,
       utmSource,
@@ -565,7 +577,6 @@ export function captureV2AttributionFromLocation(
   const deviceId = getOrCreateV2DeviceId(trustedDeviceCandidate);
 
   const isoNow = now.toISOString();
-  let firstTouch = readV2FirstTouch();
   if (!firstTouch) {
     const candidate: V2FirstTouch = {
       ...(utmSource ? { utm_source: utmSource } : {}),
@@ -683,7 +694,10 @@ export function appendV2AuthHandoffParams(
   if (workType && workType !== 'none') params.set('work_type', workType);
 
   const lastTouch = readV2LastTouch();
-  const firstTouch = readV2FirstTouch();
+  // The first sign-in click can precede the route's page-view effect.
+  const firstTouch = agentLandingEnabled()
+    ? captureAgentAttribution(new URLSearchParams(window.location.search), readV2FirstTouch(), new Date(), attributionCookies)
+    : readV2FirstTouch();
   const refShare = lastTouch?.ref_share_id ?? firstTouch?.ref_share_id;
   const refWork = lastTouch?.ref_work_id ?? firstTouch?.ref_work_id;
   if (refShare && !params.has('od_ref_share')) params.set('od_ref_share', refShare);
