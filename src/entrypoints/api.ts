@@ -4546,7 +4546,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
   app.get('/motion-api/github-stars', respondGithubStars);
 
   const preparePage = createPageRollout(config, authStore, authCache);
-  registerLegacyPageRedirects(app, { config, preparePage });
+  registerLegacyPageRedirects(app, { config, preparePage, designStudioEnabled, gameStudioEnabled: isCloudBridgeEnabled(config), motionLane });
 
   // -------------------------------------------------------------------------
   // 2. Auth & OAuth 2.1 Routes (`/auth/*`, `/.well-known/*`, `/oauth/*`, `/motion-api/tokens*`)
