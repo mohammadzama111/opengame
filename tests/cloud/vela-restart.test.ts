@@ -51,6 +51,10 @@ function fixture(video = false) {
       ...(enabled ? { velaClient: () => client } : {}),
       fetcher: async () => { calls.push('raw HTTP'); assert.fail('Unexpected HTTP fallback'); },
     });
+    gateway.uploadReference = async () => {
+      calls.push('upload');
+      return { remoteAssetId: 'fresh-reference' };
+    };
     gateway.pollTask = async (_ctx, input) => {
       calls.push('poll');
       assert.equal(row.remoteId, receipt.taskId);
@@ -62,7 +66,7 @@ function fixture(video = false) {
       return { remoteTaskId: input.remoteTaskId, status: 'running' };
     };
     return processMediaGenerateJob({
-      db, storage: {} as never, gateway, workerId: 'worker', logger: SILENT_LOGGER,
+      db, storage: { getObjectBuffer: async () => Buffer.from('image') } as never, gateway, workerId: 'worker', logger: SILENT_LOGGER,
       eventBus: { publish: async () => 1, subscribe: async () => async () => {} },
       ...(canDelay ? { delayJob: async (ms: number) => { delays.push(ms); } } : {}), staleClaimTimeoutMs: 60_000,
     }, 'generate_media', { jobId: JID, workspaceId: WID });
@@ -213,3 +217,80 @@ for (const failures of [1, 2, 4]) {
     }
   });
 }
+
+function cachedVideo(status: number, code: string) {
+  const context = fixture(true);
+  const { row, calls, client } = context;
+  const keys: string[] = [];
+  Object.assign(row.inputPayload, {
+    references: [{ assetId: JID, versionId: WID, sha256: 'a'.repeat(64), mimeType: 'image/png', role: 'reference' }],
+    __cachedUploadedInputs: [{ remoteAssetId: 'old-reference', role: 'reference' }],
+  });
+  client.submitPrepared = async (_, controls) => {
+    await controls.onSubmissionKey!({ ...key, idempotencyKey: controls.idempotencyKey });
+    keys.push(controls.idempotencyKey);
+    calls.push('POST');
+    if (keys.length === 1) throw { status, code };
+    return receipt;
+  };
+  const lookups: unknown[] = [];
+  client.videos!.recover = async sent => {
+    calls.push('GET');
+    lookups.push(sent);
+    return { status: 'pending', taskId: '' };
+  };
+  return { ...context, keys, lookups };
+}
+
+for (const [status, code] of [
+  [502, 'asset_not_found'], [404, 'request_state_unknown'],
+  [429, 'request_in_progress'], [429, 'request_state_unknown'],
+] as const) {
+  it(`never resubmits a cached video on ${status} ${code} with a pending receipt`, async () => {
+    const { row, run, calls, delays, keys, lookups } = cachedVideo(status, code);
+    const result = await run().catch(error => error);
+    await run();
+    assert.deepEqual(calls, ['prepare', 'POST', 'GET']);
+    assert.deepEqual(lookups, [key]);
+    assert.equal(result.outcomeUnknown, true);
+    assert.equal(result.code, code);
+    assert.equal(row.state, 'failed');
+    assert.deepEqual(delays, []);
+    assert.deepEqual(keys, [key.idempotencyKey]);
+    assert.equal(row.inputPayload.__submitIdempotencyKey, key.idempotencyKey);
+    assert.equal((row.inputPayload.__velaSubmission as typeof key).fingerprint, key.fingerprint);
+  });
+}
+
+it('refreshes the reference and rotates the key once after confirmed asset expiry', async () => {
+  const { run, calls, keys } = cachedVideo(404, 'asset_not_found');
+  await run();
+  assert.deepEqual(calls, ['prepare', 'POST', 'upload', 'prepare', 'POST', 'poll']);
+  assert.equal(keys[0], key.idempotencyKey);
+  assert.notEqual(keys[1], keys[0]);
+});
+
+it('backs off an ordinary 429 without looking up a receipt or reuploading', async () => {
+  const { run, calls, delays, row } = cachedVideo(429, 'rate_limit_exceeded');
+  await run();
+  assert.deepEqual(calls, ['prepare', 'POST']);
+  assert.equal(delays.length, 1);
+  assert.ok(delays[0]! > 0);
+  assert.equal(row.inputPayload.__velaSubmission, undefined);
+});
+
+for (const status of [404, 410]) {
+  it(`does not rotate a paid key for a generic HTTP ${status}`, async () => {
+    const { run, calls } = cachedVideo(status, 'not_found');
+    await assert.rejects(run());
+    assert.deepEqual(calls, ['prepare', 'POST']);
+  });
+}
+
+it('resumes the original video when a 429 in-progress receipt is found', async () => {
+  const { run, row, client, calls } = cachedVideo(429, 'request_in_progress');
+  client.videos!.recover = async () => { calls.push('GET'); return receipt; };
+  await run();
+  assert.deepEqual(calls, ['prepare', 'POST', 'GET', 'poll']);
+  assert.equal(row.remoteId, receipt.taskId);
+});

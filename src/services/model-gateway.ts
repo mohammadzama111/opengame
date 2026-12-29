@@ -312,7 +312,8 @@ export function classifyGatewayError(
     && !(
       code
       && (
-        CONCURRENCY_GATE_ERROR_CODES.has(code)
+        OUTCOME_UNKNOWN_CODES.has(code)
+        || CONCURRENCY_GATE_ERROR_CODES.has(code)
         || code === 'provider_concurrency_exceeded'
         || code === 'model_limit_exceeded'
       )
@@ -347,6 +348,7 @@ export function normalizeGatewayErrorMessage(code?: string, status?: number): st
   if (code && Object.hasOwn(GATEWAY_ERROR_MESSAGES, code)) {
     return GATEWAY_ERROR_MESSAGES[code];
   }
+  if (code && OUTCOME_UNKNOWN_CODES.has(code)) return GATEWAY_ERROR_MESSAGES.request_state_unknown;
   if (status === 401) return GATEWAY_ERROR_MESSAGES.unauthorized;
   if (status === 403) return code ? 'This workspace or model is not authorized for the request. Sync models or contact support.' : GATEWAY_ERROR_MESSAGES.forbidden_api_key;
   if (status === 402 && !code) return GATEWAY_ERROR_MESSAGES.insufficient_balance;
