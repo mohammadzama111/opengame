@@ -68,13 +68,9 @@ import {
   forwardCloudBridgeExportFinished,
   forwardCloudBridgeGenerationFinished,
 } from '../services/cloud-bridge-tracking-hooks.ts';
-import {
-  CatalogFilmstripAutoBakeDispatcher,
-  InMemoryCatalogFilmstripBakeState,
-  RedisCatalogFilmstripBakeState,
-  type CatalogFilmstripBakeStatePort,
-} from '../services/catalog-filmstrip-autobake.ts';
+import { CatalogFilmstripAutoBakeDispatcher, InMemoryCatalogFilmstripBakeState, RedisCatalogFilmstripBakeState, type CatalogFilmstripBakeStatePort } from '../services/catalog-filmstrip-autobake.ts';
 import { PrismMotionCatalog } from '../services/prism-motion-catalog.ts';
+import { createApiSocialCatalog, createSocialMcpCatalogPorts, mountSocialTemplateRoutes, type PrismSocialCatalog } from '../services/social-catalog-wiring.ts';
 import { commitCaptionCommand } from '../mcp/caption-mutations.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -964,7 +960,7 @@ export interface CreateApiAppDeps extends ChannelsOdiApiDeps {
   readonly gateway?: PlatformModelGateway;
   readonly mcpSessionStore?: McpSessionStore;
   readonly pilotSkillBundleStore?: PilotSkillBundleStore;
-  readonly welcomeBootstrap?: WelcomeBootstrapService;
+  readonly welcomeBootstrap?: WelcomeBootstrapService; readonly socialCatalog?: PrismSocialCatalog;
   readonly disableWelcomeBootstrap?: boolean;
   readonly startWorkflowAppRunner?: boolean;
   readonly requireBearerOnDevMcp?: boolean;
@@ -1984,7 +1980,7 @@ export function createMcpDomainPorts(deps: {
   workspace: WorkspaceService;
   files: ProjectFilesService;
   history: VersionHistoryService;
-  catalog: CatalogService;
+  catalog: CatalogService; socialCatalog?: PrismSocialCatalog;
   assets: AssetLibraryService;
   exports: ExportService;
   workRounds: WorkRoundsService;
@@ -2596,7 +2592,7 @@ export function createMcpDomainPorts(deps: {
         const detail = await deps.catalog.getTemplate(String(args.templateId ?? ''));
         return detail as unknown as Record<string, unknown>;
       },
-
+      ...createSocialMcpCatalogPorts(deps.socialCatalog),
       async listSkills(_auth, _args) {
         const skills = await loadLibrarySkills(deps.runtimeRoot, false);
         const skillVersion = createHash('sha256')
@@ -3041,6 +3037,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
       : undefined,
   }) : undefined;
   const isCatalogReady = prismCatalog?.startReadinessWarmup(config.PRISM_CATALOG_READINESS_TIMEOUT_MS);
+  const socialCatalog = createApiSocialCatalog({ override: deps.socialCatalog, contentEnv: config.PRISM_CONTENT_ENV, publicOrigin: config.PRISM_PUBLIC_ORIGIN, logger });
   const catalog = new CatalogService({
     prismCatalog,
     db,
@@ -3478,7 +3475,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
     libraryQuota: createLibraryQuotaGuard({ db, gateway, config, logger }),
   });
   cloudLibraryIndexer = assets;
-  cloudMotionCatalog = { catalog, runtimeRoot };
+  cloudMotionCatalog = { catalog, socialCatalog, runtimeRoot };
   const stabilitySurface = config.APP_DEPLOYMENT_MODE === 'cloud' ? 'cloud' : 'desktop';
   const exportsService = new ExportService({
     db,
@@ -3673,6 +3670,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
       files,
       history,
       catalog,
+      socialCatalog,
       assets,
       exports: exportsService,
       workRounds,
@@ -4686,6 +4684,7 @@ export function createApiApp(deps: CreateApiAppDeps): {
 
   app.route('/api', createCatalogRoutes({ catalog, logger, basePath: '', cloudTracking, workUsableMilestones }));
   app.route('/motion-api', createCatalogRoutes({ catalog, logger, basePath: '', cloudTracking, workUsableMilestones }));
+  mountSocialTemplateRoutes(app, socialCatalog, logger);
 
   // -------------------------------------------------------------------------
   // 6. Authenticated Cloud Integration, Runtime, Connect & Telemetry Endpoints
