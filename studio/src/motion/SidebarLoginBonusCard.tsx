@@ -10,6 +10,7 @@ import { RemixIcon } from '../icons/RemixIcons';
 import { mapCreativePageToV2Page } from '../router/routeRegistry';
 import { useV2RouteContext } from '../router/V2RouteContext';
 import { safeLocalStorage } from '../utils/safeStorage';
+import { publicUrl } from '../utils/publicBase';
 import { useAccountSummary, type CloudAccountSummary } from './AccountSettings';
 import { startSignupGrantLogin } from './accountLogin';
 import { templateTrackingIds } from './entitlementAttribution';
@@ -21,6 +22,7 @@ import { subscribePrivateStorageInvalidation } from './swrCache';
 import { trackV2ElementClicked, trackV2ElementViewedWithEntryId } from './trackingV2';
 import { useSignupGrantOffer } from './useSignupGrantOffer';
 import styles from './SidebarLoginBonusCard.module.css';
+import { RiArrowRightLine } from 'open-design-ui/icons';
 
 const ACTIVE_CARD_DISMISSED_UNTIL_KEY = 'signup-grant-active-card-dismissed-until';
 const ACTIVE_CARD_DISMISS_TTL_MS = 24 * 60 * 60 * 1000;
@@ -285,7 +287,7 @@ export function SidebarLoginBonusCard({
     if (onActivateFreeImage) {
       onActivateFreeImage(defaultModelId);
     } else if (typeof window !== 'undefined') {
-      window.location.assign('/create/text-to-image');
+      window.location.assign(publicUrl('/create/text-to-image'));
     }
   }
 
@@ -343,7 +345,7 @@ export function SidebarLoginBonusCard({
       </div>
       <Button variant="plain" type="button" className={styles.cta} onClick={handleActivateTrial}>
         <span>{t('Try free image')}</span>
-        <RemixIcon name="arrow-right-line" size={13} className={styles.ctaArrow} />
+        <RiArrowRightLine size={13} className={styles.ctaArrow} />
       </Button>
     </section>
   );

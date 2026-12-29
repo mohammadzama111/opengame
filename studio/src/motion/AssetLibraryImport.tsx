@@ -1,4 +1,3 @@
-import { RiFolderOpenLine, RiLoader4Line, RiUpload2Line } from 'open-design-ui-studio/icons';
 import { useRef, useState } from 'react';
 import type { AssetReference } from '../../../shared/asset-library';
 import { AssetPicker } from './AssetBrowser';
@@ -8,9 +7,9 @@ import { useI18n } from '../i18n/I18n';
 import { useToast } from '../hooks/useToast';
 import { useMountEffect } from '../hooks/useMountEffect';
 import { StudioToastViewport } from '../components/StudioToastViewport';
-import { IconButton } from 'open-design-ui-studio/icon-button';
-import { Dropdown, DropdownTrigger, DropdownContent, DropdownItem } from 'open-design-ui-studio/dropdown';
-import { Tooltip, TooltipTrigger, TooltipContent } from 'open-design-ui-studio/tooltip';
+import { Button } from 'open-design-ui/button';
+import { Menu, MenuItem } from '../components/ui/Menu';
+import { RiFolderOpenLine, RiLoader4Line, RiUpload2Line } from 'open-design-ui/icons';
 
 type AssetImportMenuProps = {
   projectId: string;
@@ -107,19 +106,13 @@ function ProjectAssetImportMenu({ projectId, importing, onUpload, onImported }: 
   }
 
   return <>
-    <Dropdown modal={false}>
-      <Tooltip>
-        <TooltipTrigger render={<DropdownTrigger render={
-      <IconButton type="button" className="shrink-0" disabled={pending || chrome?.switchingDisabled} aria-busy={pending} aria-label={t(pending ? 'Importing…' : 'Import media')}
-        icon={pending ? <RiLoader4Line size={16} className={pending ? 'animate-spin motion-reduce:animate-none' : undefined} /> : <RiUpload2Line size={16} className={pending ? 'animate-spin motion-reduce:animate-none' : undefined} />} />
-        } />} />
-        <TooltipContent positionerClassName="z-200">{t(pending ? 'Importing…' : 'Import media')}</TooltipContent>
-      </Tooltip>
-      <DropdownContent data-odui-surface="studio" positionerClassName="z-200" align="end" aria-label={t('Import media')}>
-      <DropdownItem icon={<RiUpload2Line />} onClick={onUpload}>{t('Upload from computer')}</DropdownItem>
-      {chrome && onImported && <DropdownItem icon={<RiFolderOpenLine />} onClick={() => setOpen(true)}>{t('Import from asset library')}</DropdownItem>}
-    </DropdownContent>
-    </Dropdown>
+    <Menu tooltip={t(pending ? 'Importing…' : 'Import media')} modal={false} align="end" aria-label={t('Import media')} className="om-menu-panel" trigger={
+      <Button variant="ghost" size="xs" type="button" className="shrink-0" disabled={pending || chrome?.switchingDisabled} aria-busy={pending} aria-label={t(pending ? 'Importing…' : 'Import media')}
+        icon={(pending ? <RiLoader4Line size={16} className={pending ? 'animate-spin motion-reduce:animate-none' : undefined} /> : <RiUpload2Line size={16} className={pending ? 'animate-spin motion-reduce:animate-none' : undefined} />)} />
+    }>
+      <MenuItem onClick={onUpload}><span className="om-menu-label"><RiUpload2Line size={16} />{t('Upload from computer')}</span></MenuItem>
+      {chrome && onImported && <MenuItem onClick={() => setOpen(true)}><span className="om-menu-label"><RiFolderOpenLine size={16} />{t('Import from asset library')}</span></MenuItem>}
+    </Menu>
     {open && chrome && <AssetPicker title="Import from asset library" confirmLabel="Import selected version" busyLabel="Importing…" busy={busy} onClose={() => { if (!working.current) setOpen(false); }} onPick={reference => { void importReference(reference); }} />}
     <StudioToastViewport {...toast} />
   </>;

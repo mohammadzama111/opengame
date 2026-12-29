@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import type { DesignScenarioId } from '../../../shared/design-project';
+import type { GameGenre } from '../../../shared/game-contract';
 import type {
   SuperAgentChat,
   SuperAgentPromptSegment,
@@ -11,6 +12,8 @@ import type { Translate } from '../i18n/messages';
 import { findStarterBundledGame } from '../motion/game/starterBundledGames';
 type GameCard = NonNullable<ReturnType<typeof findStarterBundledGame>>;
 import { trackV2ElementClicked, trackV2ElementViewed } from '../motion/trackingV2';
+import { send as sendMotionReport } from '../motion/reporting';
+import { buildGuestSendDraftSnapshot, type GuestSendDraftBuildInput } from './useGuestSendDraft';
 import type { SuperAgentChoiceCardDraft } from './ChoiceCard';
 import type { ComposerSnapshot } from './ConversationPromptEditor';
 import type { SuperAgentCreationModeId } from './ModeResourceShowcase';
@@ -26,9 +29,9 @@ import {
 } from './instantStarterPool';
 import {
   DEFAULT_RANDOM_INSPIRATION_IDS,
-  HOME_PLACEHOLDER_IDS,
   type PromptStarterStudio,
 } from './studioPromptStarters';
+import { resolveStarterPromptTabAttribution } from './starterPromptAttribution';
 import { DEFAULT_MODE_COMPOSER_OPTIONS, type ModeComposerOptions } from './ModeComposerControls';
 
 type RouteTrackingCtx = {
@@ -141,35 +144,67 @@ export function trackRandomInspirationPick(params: {
 
 export function trackStarterPromptTabAccept(params: {
   examplePrompt: string;
-  placeholderIdx: number;
+  hasMotionTab: boolean;
+  motionTabIndex: number;
+  starterPlaceholderIndex: number;
+  placeholderCount: number;
   defaultMotionPrompt: boolean | null;
+  showDesignLandingTabs: boolean;
+  showGameLandingTabs: boolean;
+  designFormat?: string;
+  designScenario: DesignScenarioId;
   starterStudio: PromptStarterStudio | null;
   activeModeId?: SuperAgentCreationModeId;
-  gameGenre?: string | null;
+  gameGenre?: GameGenre | null;
   isHomeComposer: boolean;
   routeCtx: RouteTrackingCtx;
   locale: string;
   t: Translate;
 }) {
-  const { examplePrompt, placeholderIdx, defaultMotionPrompt, starterStudio, activeModeId, gameGenre, isHomeComposer, routeCtx, locale, t } = params;
-  const studioKey = sanitizeSnakeEnum(starterStudio ?? activeModeId ?? 'agent') ?? 'agent';
+  const {
+    examplePrompt,
+    hasMotionTab,
+    motionTabIndex,
+    starterPlaceholderIndex,
+    placeholderCount,
+    defaultMotionPrompt,
+    showDesignLandingTabs,
+    showGameLandingTabs,
+    designFormat,
+    designScenario,
+    starterStudio,
+    activeModeId,
+    gameGenre,
+    isHomeComposer,
+    routeCtx,
+    locale,
+    t,
+  } = params;
   const acceptedMatch = resolveInstantStarterMatch({ text: examplePrompt, studio: starterStudio, locale, translateFn: t });
   const acceptedMeta = acceptedMatch ? resolveInstantStarterTrackingMeta(acceptedMatch) : null;
-  const optionValue = acceptedMeta?.starterId
-    ?? (isHomeComposer
-      ? HOME_PLACEHOLDER_IDS[placeholderIdx] ?? `home_placeholder_${placeholderIdx + 1}`
-      : gameGenre
-        ? `game_${sanitizeSnakeEnum(gameGenre) ?? 'other'}`
-        : `${defaultMotionPrompt ? 'motion_default' : studioKey}_${placeholderIdx + 1}`);
+  const fallbackAttribution = resolveStarterPromptTabAttribution({
+    isHomeComposer,
+    showDesignLandingTabs,
+    showGameLandingTabs,
+    defaultMotionPrompt: Boolean(defaultMotionPrompt),
+    hasMotionTab,
+    motionTabIndex,
+    starterPlaceholderIndex,
+    placeholderCount,
+    studioId: starterStudio ?? activeModeId ?? 'agent',
+    designFormat,
+    designScenario,
+    gameGenre,
+  });
   trackV2ElementClicked(
     {
       page: isHomeComposer ? 'home' : routeCtx.page,
       ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
       area: 'composer',
       element: 'starter_prompt',
-      option_value: optionValue,
+      option_value: acceptedMeta?.starterId ?? fallbackAttribution.optionValue,
       ...(acceptedMeta?.templateId ? { template_id: acceptedMeta.templateId } : {}),
-      position: placeholderIdx + 1,
+      position: fallbackAttribution.position,
     },
     {
       studio: acceptedMeta?.studio ?? (routeCtx.studio === 'none' ? 'super_agent' : routeCtx.studio),
@@ -406,7 +441,6 @@ export type GuestDraftRestorePayload<TMotionGallery = unknown> = {
   text: string;
   example: boolean;
   gameTemplate: GameCard | null;
-  attachments?: SuperAgentResourceAttachment[];
   templateAttachment?: SuperAgentResourceAttachment;
   instantHandoffRestore?: boolean;
   projectStarterId?: string;
@@ -454,13 +488,10 @@ export function restoreSavedGuestDraft<TMotionGallery>(
   } else if (ctx.isHomeComposer && saved.projectStarterId) {
     ctx.setSelectedStarter(saved.projectStarterId);
   }
-  if (saved.templateAttachment || saved.attachments?.length) {
-    const merged = [...ctx.currentAttachments];
-    const append = (item: SuperAgentResourceAttachment) => {
-      if (!merged.some(existing => ctx.resourceKey(existing) === ctx.resourceKey(item))) merged.push(item);
-    };
-    saved.attachments?.forEach(append);
-    if (saved.templateAttachment) append(saved.templateAttachment);
+  if (saved.templateAttachment) {
+    const merged = ctx.currentAttachments.some(item => ctx.resourceKey(item) === ctx.resourceKey(saved.templateAttachment!))
+      ? [...ctx.currentAttachments]
+      : [...ctx.currentAttachments, saved.templateAttachment];
     ctx.onAttachmentsChange(ctx.keepLatestDesignTemplate(merged).slice(0, ctx.maxTurnAttachments));
   }
   if (saved.example) {
@@ -471,4 +502,64 @@ export function restoreSavedGuestDraft<TMotionGallery>(
   } else if (saved.text.trim()) {
     ctx.setPlainDraftText(saved.text);
   }
+}
+
+export function trackComposerSignInClick(params: {
+  routeCtx: RouteTrackingCtx;
+  hookId: ReturnType<typeof resolveInstantSignInContext>['hookId'];
+  entryId: string;
+  studioId?: string;
+}) {
+  const { routeCtx, hookId, entryId, studioId } = params;
+  sendMotionReport('ui_click', {
+    page_name: 'creative_studio',
+    area: studioId ? 'game_composer' : 'asset_create',
+    element: 'sign_in',
+    hook_id: hookId,
+    entry_id: entryId,
+    ...(studioId ? { studio_id: studioId } : {}),
+  });
+  trackV2ElementClicked(
+    {
+      page: routeCtx.page,
+      ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
+      area: 'composer',
+      element: 'sign_in',
+      hook_id: 'onboarding_signin',
+      entry_id: entryId,
+    },
+    { studio: studioId ?? 'super_agent', workType: studioId === 'game' ? 'game' : 'none' },
+  );
+}
+
+export function buildInstantSignInDraftSnapshot(params: {
+  signInCtx: ReturnType<typeof resolveInstantSignInContext>;
+  projectStarterId?: string;
+  motionGallery?: GuestSendDraftBuildInput['motionGallery'];
+  appliedMoneyDefaultPortrait: boolean;
+  cloneUrl: string;
+  shouldAutoSend: boolean;
+  buildFallbackSnapshot: (options?: { autoSend?: boolean; idempotencyKey?: string }) => ReturnType<typeof buildGuestSendDraftSnapshot>;
+}) {
+  const { signInCtx, projectStarterId, motionGallery, appliedMoneyDefaultPortrait, cloneUrl, shouldAutoSend, buildFallbackSnapshot } = params;
+  const { resolvedInstantHandoff, effectiveDraftText, effectiveGameTemplate, instantTemplateAttachment, effectiveModeIdForDraft, effectiveModeOptionsForDraft, entryId } = signInCtx;
+  if (!resolvedInstantHandoff) {
+    return buildFallbackSnapshot({ autoSend: shouldAutoSend, idempotencyKey: entryId });
+  }
+  return buildGuestSendDraftSnapshot({
+    text: effectiveDraftText,
+    example: false,
+    gameTemplate: effectiveGameTemplate,
+    templateAttachment: instantTemplateAttachment ?? undefined,
+    instantHandoffRestore: true,
+    hiddenInstructions: resolvedInstantHandoff.contextInstructions,
+    supportsChoiceCard: resolvedInstantHandoff.supportsChoiceCard,
+    projectStarterId,
+    motionGallery,
+    modeId: effectiveModeIdForDraft,
+    modeOptions: effectiveModeOptionsForDraft,
+    appliedMoneyDefaultPortrait,
+    cloneUrl,
+    idempotencyKey: entryId,
+  });
 }

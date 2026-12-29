@@ -3,10 +3,14 @@
  * `opendesign_capability_run`, `opendesign_job_read`, and `opendesign_job_write`) into strict
  * OpenDesign Tracking v2 `generation_finished` events.
  *
- * Pilot's built-in media tools call AMR's media backend directly (bypassing OpenGame's
- * `/api/media/generate` job queue), so observing their terminal results here closes the cloud
- * SuperAgent media tracking gap without double-counting OpenGame MCP media tools or re-emitted
- * poll responses.
+ * Ownership boundary (non-overlapping with `opengame-worker-media`, audited in OPEND-9271):
+ * - Pilot's built-in media tools call AMR's media backend directly (`generation_id = pilot:...`)
+ *   and never enqueue OpenGame `/api/media/generate` BullMQ `jobs`.
+ * - Session MCP strictly excludes `PILOT_RESERVED_MEDIA_TOOL_NAMES` and rejects legacy
+ *   `openmotion_*` tools on `pilot_turn` requests (`src/mcp/tool-dispatcher.ts`), so a Pilot turn
+ *   cannot double-emit via both this hook and `worker-media` (`generation_id = jobs.id` UUID).
+ * - Repeated `opendesign_job_read`/`opendesign_job_write` polls emit only terminal states with
+ *   deterministic `(pilot:job:<id>, attemptNo)` keys deduplicated per turn and in `cloud-tracking`.
  */
 import { createHash } from 'node:crypto';
 import {
@@ -30,6 +34,7 @@ import {
   classifyPilotMediaFailure,
   extractPilotUpstreamErrorCode,
   readPilotRecordString as readString,
+  sanitizePilotDiagnosticErrorSummary,
 } from './media-tracking-errors.ts';
 import {
   resolvePilotMediaDurationMs,
@@ -39,7 +44,7 @@ export type { PilotObservedRemoteCompletion };
 
 export interface PilotMediaBoundProject {
   readonly projectId: string;
-  readonly studio: 'game' | 'motion' | 'design';
+  readonly studio: 'game' | 'motion' | 'design' | 'tv';
   readonly scenario?: string | null;
   readonly access?: 'rw' | 'ro';
 }
@@ -366,6 +371,9 @@ function projectToWorkContext(project: PilotMediaBoundProject): {
   if (project.studio === 'motion') {
     return { workId: project.projectId, workType: 'motion', studio: 'motion' };
   }
+  if (project.studio === 'tv') {
+    return { workId: project.projectId, workType: 'other', studio: 'super_agent' };
+  }
   return {
     workId: project.projectId,
     workType: designScenarioToV2WorkType(project.scenario),
@@ -528,8 +536,12 @@ function buildGenerationFinishedEvent(
     ? Math.min(86_400_000, Math.max(0, Math.round(params.durationMs)))
     : 0;
   const upstreamErrorCode =
-    params.outcomeInfo.outcome !== 'success'
-      ? extractPilotUpstreamErrorCode(params.record)
+    params.outcomeInfo.outcome === 'failure'
+      ? extractPilotUpstreamErrorCode(params.record, undefined, params.rawErrorText)
+      : undefined;
+  const diagnosticErrorSummary =
+    params.outcomeInfo.outcome === 'failure'
+      ? sanitizePilotDiagnosticErrorSummary(params.rawErrorText)
       : undefined;
 
   return {
@@ -546,6 +558,7 @@ function buildGenerationFinishedEvent(
     ...(params.outcomeInfo.failureCode ? { failureCode: params.outcomeInfo.failureCode } : {}),
     ...(params.outcomeInfo.failureCategory ? { failureCategory: params.outcomeInfo.failureCategory } : {}),
     ...(upstreamErrorCode ? { upstreamErrorCode } : {}),
+    ...(diagnosticErrorSummary ? { diagnosticErrorSummary } : {}),
     durationMs,
     ...(safeWorkId ? { workId: safeWorkId } : {}),
     workType: safeWorkId ? workCtx.workType : 'none',
@@ -555,6 +568,24 @@ function buildGenerationFinishedEvent(
     ...(safeTurnId ? { turnId: safeTurnId } : {}),
     traceId: input.traceId ?? safeTurnId ?? generationId,
   };
+}
+
+function extractPilotErrorText(
+  record: Record<string, unknown> | null,
+  rawOutput?: unknown,
+  summary?: string,
+): string {
+  const nestedError = asRecord(record?.error);
+  const fromRecord =
+    readString(record, 'error')
+    ?? readString(nestedError, 'message')
+    ?? readString(record, 'message');
+  if (fromRecord) return fromRecord;
+  if (typeof rawOutput === 'string') {
+    const trimmed = rawOutput.trim();
+    if (trimmed && !trimmed.startsWith('{')) return trimmed;
+  }
+  return summary ?? '';
 }
 
 function parseJsonRecordIfText(output: unknown): Record<string, unknown> | null {
@@ -588,10 +619,7 @@ export function extractPilotMediaGenerationEvents(
   const outputObj = parseJsonRecordIfText(input.output);
 
   if (input.tool === 'generate_media') {
-    const rawErrorText =
-      typeof input.output === 'string'
-        ? input.output
-        : readString(outputObj, 'error') ?? readString(outputObj, 'message') ?? input.summary ?? '';
+    const rawErrorText = extractPilotErrorText(outputObj, input.output, input.summary);
     const outcomeInfo = input.ok
       ? { outcome: 'success' as const }
       : classifyPilotMediaFailure(outputObj, rawErrorText);
@@ -644,7 +672,7 @@ export function extractPilotMediaGenerationEvents(
     const attemptKey = `${generationKey}:${attemptNo}`;
     if (seenKeys.has(attemptKey)) continue;
 
-    const rawErrorText = readString(job, 'error') ?? readString(job, 'message') ?? '';
+    const rawErrorText = extractPilotErrorText(job);
     const outcomeInfo =
       terminalState === 'completed'
         ? { outcome: 'success' as const }
@@ -673,10 +701,7 @@ export function extractPilotMediaGenerationEvents(
 
   // Immediate failure on `opendesign_capability_run` before a job object is returned.
   if (events.length === 0 && input.tool === 'opendesign_capability_run' && !input.ok) {
-    const rawErrorText =
-      typeof input.output === 'string'
-        ? input.output
-        : readString(outputObj, 'error') ?? readString(outputObj, 'message') ?? input.summary ?? '';
+    const rawErrorText = extractPilotErrorText(outputObj, input.output, input.summary);
     const rawJobId =
       readString(outputObj, 'jobId') ??
       readString(outputObj, 'id') ??

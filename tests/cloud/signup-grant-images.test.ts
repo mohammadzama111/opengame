@@ -68,3 +68,20 @@ it('limits a grant-only reference model to a verified grant at preflight', async
   }
   assert.doesNotThrow(() => runMediaGenerationPreflight({ ...request, requireSignupGrant: true, signup }));
 });
+
+it('rejects grant-only text-to-image without verified funding before enqueue', async () => {
+  const { runMediaGenerationPreflight } = await import('../../src/services/media-preflight-guidance.ts');
+  const model = {
+    id: 'opendesign:test', provider: 'opendesign', modelId: 'test', label: 'Test',
+    modality: 'image', mode: 'text-to-image', source: 'live', imageAccess: 'grant',
+  } as const;
+  const request = {
+    modelForValidation: model, matchedCatalogModel: model, catalogModels: [model],
+    parameters: {}, prompt: 'A flower', resolvedRefs: [],
+  };
+  const signup = { rule: parseModel({})!, consoleUrl: 'https://example.test' };
+  for (const input of [request, { ...request, signup }, { ...request, requireSignupGrant: true }]) {
+    assert.throws(() => runMediaGenerationPreflight(input), { code: 'FORBIDDEN' });
+  }
+  assert.doesNotThrow(() => runMediaGenerationPreflight({ ...request, requireSignupGrant: true, signup }));
+});

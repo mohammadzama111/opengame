@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { computeMotionExportVersionMeta, groupTurnMotionExports, type MotionExportVersionMeta } from './assetPresentation';
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MotionExportHistory } from './motionExportCardPresentation';
 import { Button } from 'open-design-ui/button';
 import type { SuperAgentArtifact } from '../../../shared/super-agent';
 import { sanitizeSnakeEnum, sanitizeV2EntityId } from '../../../tracking/v2/contract';
@@ -23,6 +25,7 @@ import {
 import { resolveArtifactMediaUrl } from './MediaPreviewLightbox';
 import { SupportingAssetsSection } from './SupportingAssetsSection';
 import './deliverableKitBundle.css';
+import { RiArrowRightUpLine, RiDownload2Line, RiPlayFill } from 'open-design-ui/icons';
 
 function isZipBundleArtifact(artifact: SuperAgentArtifact): boolean {
   if (artifact.kind !== 'workspace-file' || !artifact.downloadUrl) return false;
@@ -98,13 +101,14 @@ export function shouldRenderDeliverableKitBundle(
 
 export type DeliverablesTurnGroupProps = Omit<
   ArtifactDeliverableCardProps,
-  'artifact' | 'previewGallery' | 'layout' | 'isActiveInViewer'
+  'artifact' | 'previewGallery' | 'layout' | 'isActiveInViewer' | 'motionExportMeta'
 > & {
   deliverableArtifacts: SuperAgentArtifact[];
   heroDeliverables: SuperAgentArtifact[];
   supportingAssets: SuperAgentArtifact[];
   heroPreviewGallery: SuperAgentArtifact[];
   useHeroSingleLayout: boolean;
+  motionExportMetaById?: ReadonlyMap<string, MotionExportVersionMeta>;
   preserveIndividualCards?: boolean;
   chatTitle?: string;
   activeViewerArtifactId?: string | null;
@@ -114,6 +118,8 @@ export type DeliverablesTurnGroupProps = Omit<
 
 function DeliverableKitBundleCard({
   heroDeliverables,
+  cards,
+  renderHistory,
   supportingAssets,
   chatTitle,
   activeViewerArtifactId,
@@ -123,6 +129,8 @@ function DeliverableKitBundleCard({
   onOpenInMotionStudio,
 }: {
   heroDeliverables: SuperAgentArtifact[];
+  cards: SuperAgentArtifact[];
+  renderHistory: (id: string) => ReactNode;
   supportingAssets: SuperAgentArtifact[];
   chatTitle?: string;
   activeViewerArtifactId?: string | null;
@@ -307,7 +315,7 @@ function DeliverableKitBundleCard({
               disabled={downloadingZip}
               onClick={() => void handleDownloadZip()}
             >
-              <RemixIcon name="download-2-line" size={13} aria-hidden="true" />
+              <RiDownload2Line size={13} aria-hidden="true" />
               <span className="om-sa-kit-bundle-cta-full">
                 {downloadingZip ? t('Downloading…') : t('Download ZIP')}
               </span>
@@ -325,7 +333,7 @@ function DeliverableKitBundleCard({
             >
               <span className="om-sa-kit-bundle-cta-full">{t('Open editor')}</span>
               <span className="om-sa-kit-bundle-cta-short">{t('Edit')}</span>
-              <RemixIcon name="arrow-right-up-line" size={13} aria-hidden="true" />
+              <RiArrowRightUpLine size={13} aria-hidden="true" />
             </Button>
           ) : null}
         </header>
@@ -365,7 +373,7 @@ function DeliverableKitBundleCard({
                   )}
                   {entry.isVideo && !extraCount && (
                     <span className="om-sa-kit-bundle-thumb-play" aria-hidden="true">
-                      <RemixIcon name="play-fill" size={10} />
+                      <RiPlayFill size={10} />
                     </span>
                   )}
                   {extraCount > 0 && (
@@ -378,7 +386,8 @@ function DeliverableKitBundleCard({
         )}
 
         <div className="om-sa-kit-bundle-list" role="list">
-          {listedDeliverables.map((artifact, index) => {
+          {/* Group only the visible rows. The ZIP still includes all delivered files. */}
+          {cards.filter(artifact => artifact.id !== zipArtifact?.id).map((artifact, index) => {
             const meta = artifactDeliverableMeta(artifact);
             const isActive = Boolean(activeViewerArtifactId && activeViewerArtifactId === artifact.id);
             const isEditable =
@@ -435,7 +444,7 @@ function DeliverableKitBundleCard({
                     aria-label={`${t('Open editor')}: ${artifact.title}`}
                     onClick={() => handleOpenEditor(artifact)}
                   >
-                    <RemixIcon name="arrow-right-up-line" size={13} aria-hidden="true" />
+                    <RiArrowRightUpLine size={13} aria-hidden="true" />
                   </Button>
                 ) : canRowDownload ? (
                   <Button
@@ -450,6 +459,7 @@ function DeliverableKitBundleCard({
                     <RemixIcon name="download-2-line" size={13} aria-hidden="true" />
                   </Button>
                 ) : null}
+                {renderHistory(artifact.id)}
               </div>
             );
           })}
@@ -465,6 +475,8 @@ export function DeliverablesTurnGroup({
   supportingAssets,
   heroPreviewGallery,
   useHeroSingleLayout,
+  motionExportMetaById,
+  generating,
   preserveIndividualCards = false,
   chatId,
   chatTitle,
@@ -484,6 +496,21 @@ export function DeliverablesTurnGroup({
   const useKitBundle = deliverableArtifacts.length > 0 && shouldRenderDeliverableKitBundle(heroDeliverables, supportingAssets, {
     preserveIndividualCards,
   });
+  const { visible: cards, history } = groupTurnMotionExports(heroDeliverables);
+  const versions = motionExportMetaById ?? computeMotionExportVersionMeta(heroDeliverables);
+  const renderHistory = (id: string) => {
+    const clips = history.get(id);
+    return clips && <MotionExportHistory clips={clips} versions={versions} onOpen={onOpenArtifactId} />;
+  };
+  const paired = new Set(cards.filter(card => card.kind === 'motion-export' && card.projectId).map(card => card.projectId!));
+  const motionPair = history.size > 0 || cards.some(card => card.kind === 'motion-project' && card.projectId && paired.has(card.projectId));
+  const layoutFor = (card: SuperAgentArtifact) => {
+    if (card.projectId && paired.has(card.projectId)) {
+      if (card.kind === 'motion-project') return 'compact-motion-project';
+      if (card.kind === 'motion-export' && (motionPair || history.has(card.id))) return 'hero';
+    }
+    return useHeroSingleLayout ? 'hero' : 'default';
+  };
   const singleHeroForExpand = deliverableArtifacts.length > 0 && !useKitBundle && heroDeliverables.length === 1 && onExpandToFullKit
     ? heroDeliverables[0]
     : null;
@@ -512,11 +539,13 @@ export function DeliverablesTurnGroup({
   return (
     <div
       className="om-sa-deliverables-group"
-      data-layout={useHeroSingleLayout ? 'hero' : useKitBundle ? 'kit-bundle' : undefined}
+      data-layout={useHeroSingleLayout || motionPair ? 'hero' : useKitBundle ? 'kit-bundle' : undefined}
     >
       {useKitBundle ? (
         <DeliverableKitBundleCard
           heroDeliverables={heroDeliverables}
+          cards={cards}
+          renderHistory={renderHistory}
           supportingAssets={supportingAssets}
           chatTitle={chatTitle}
           activeViewerArtifactId={activeViewerArtifactId}
@@ -529,25 +558,29 @@ export function DeliverablesTurnGroup({
         <div
           className="om-sa-deliverables"
           data-count={heroDeliverables.length === 1 ? 'single' : 'multi'}
-          data-layout={useHeroSingleLayout ? 'hero' : undefined}
+          data-layout={useHeroSingleLayout || motionPair ? 'hero' : undefined}
         >
-          {heroDeliverables.map(artifact => (
-            <ArtifactDeliverableCard
-              key={artifact.id}
-              artifact={artifact}
-              previewGallery={heroPreviewGallery}
-              chatId={chatId}
-              layout={useHeroSingleLayout ? 'hero' : 'default'}
-              isActiveInViewer={Boolean(activeViewerArtifactId && activeViewerArtifactId === artifact.id)}
-              onOpenArtifactId={onOpenArtifactId}
-              onCopyText={onCopyText}
-              onNotify={onNotify}
-              onOpenAccountSettings={onOpenAccountSettings}
-              onOpenInDesignStudio={onOpenInDesignStudio}
-              onOpenInMotionStudio={onOpenInMotionStudio}
-              onOpenInAssets={onOpenInAssets}
-              onOpenInBrandKit={onOpenInBrandKit}
-            />
+          {cards.map(artifact => (
+            <Fragment key={artifact.id}>
+              <ArtifactDeliverableCard
+                artifact={artifact}
+                previewGallery={heroPreviewGallery}
+                chatId={chatId}
+                motionExportMeta={versions.get(artifact.id)}
+                layout={layoutFor(artifact)}
+                generating={generating}
+                isActiveInViewer={Boolean(activeViewerArtifactId && activeViewerArtifactId === artifact.id)}
+                onOpenArtifactId={onOpenArtifactId}
+                onCopyText={onCopyText}
+                onNotify={onNotify}
+                onOpenAccountSettings={onOpenAccountSettings}
+                onOpenInDesignStudio={onOpenInDesignStudio}
+                onOpenInMotionStudio={onOpenInMotionStudio}
+                onOpenInAssets={onOpenInAssets}
+                onOpenInBrandKit={onOpenInBrandKit}
+              />
+              {renderHistory(artifact.id)}
+            </Fragment>
           ))}
         </div>
       ) : null}

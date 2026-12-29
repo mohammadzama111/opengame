@@ -4,10 +4,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { videoReferenceRoles, type AssetReferenceRole } from '../shared/asset-library.ts';
 import { modelReferenceLimit, type GenerationJob, type MediaModalityLimit, type MediaModelLimits, type Model } from '../shared/gateway.ts';
 import { isSfxModel, isSpeechModel } from '../shared/audio-kind.ts';
-import { openDesignImageReferenceCap } from '../shared/opendesign-models.ts';
 import { assertOpenDesignMediaRequestParameters, musicWireParameters, resolveGenerationParameters } from '../shared/generation-options.ts';
 import {
   applyAmrSpatialRowPatch,
+  amrInputCapabilities,
   getAmrSpatialFallbackLabel,
   getAmrSpatialParameters,
   type AmrSpatialParameter,
@@ -200,7 +200,7 @@ export function parseOpenDesignMediaCatalog(rows: unknown[], provider: 'opendesi
         enabled: row.enabled !== false,
         source: 'live' as const,
         ...routingMetadata(row),
-        ...inputImages(row, provider),
+        ...amrInputCapabilities(row, provider),
         ...(limits ? { limits } : {}),
       };
     });
@@ -280,26 +280,6 @@ export async function cloud3dModels(baseUrl: string, bearer: string, fetcher: Fe
 
 export async function cloudWorldModels(baseUrl: string, bearer: string, fetcher: Fetcher = publicProviderFetch): Promise<Cloud3dModelEntry[]> {
   return (await cloudSpatialCatalog(baseUrl, bearer, fetcher)).modelsWorld;
-}
-
-/** Edit-capable image models accept references; video models with input images accept a first frame. */
-function inputImages(row: any, provider: 'opendesign' | 'account' = 'opendesign'): Partial<Model> {
-  const capabilities = row.capabilities && typeof row.capabilities === 'object' && !Array.isArray(row.capabilities) ? row.capabilities as Record<string, unknown> : undefined;
-  if (!capabilities) return {};
-  if (row.kind === 'image' && capabilities.max_input_images === 0) {
-    return {
-      nativeOptions: capabilities,
-      maxInputImages: 0,
-      ...(provider === 'opendesign' || capabilities.edits === true ? { supportsImageReference: false } : {}),
-    };
-  }
-  const max = Number.isInteger(capabilities.max_input_images) && (capabilities.max_input_images as number) > 0 ? capabilities.max_input_images as number : undefined;
-  if (row.kind === 'image' && capabilities.edits === true) {
-    const cap = max ?? (provider === 'opendesign' ? openDesignImageReferenceCap(row.model) ?? 1 : undefined);
-    return { nativeOptions: capabilities, supportsImageReference: true, ...(cap !== undefined ? { maxInputImages: cap } : {}) };
-  }
-  if (row.kind === 'video' && max) return { nativeOptions: capabilities, maxInputImages: max };
-  return { nativeOptions: capabilities, ...(provider === 'opendesign' && row.kind === 'image' && capabilities.edits === false ? { supportsImageReference: false } : {}) };
 }
 
 /** Shared OpenDesign `/api/v1/media/*` endpoint and request payload builder for Cloud API key and signed-in Account. */

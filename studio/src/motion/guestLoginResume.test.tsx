@@ -8,6 +8,7 @@ import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRunt
 import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 import { navigateWorkspaceHistory } from '../utils/workspaceHistory';
 import { PILOT_RUNTIME_ID } from '../../../shared/agent-runtimes';
+import { HOME_PLACEHOLDER_PROMPTS } from '../../../shared/home-placeholder-prompts';
 import { SUPER_AGENT_API } from '../../../shared/super-agent';
 import { resetAccountSummaryCacheForTest } from './AccountSettings';
 import { AUTH_PENDING_DRAFT_KEY, readAuthPendingDraft, saveAuthPendingDraft } from './authRecoveryStore';
@@ -365,13 +366,19 @@ it('rotates cross-modality examples on hosted Home and opens the selected exampl
   await mountApp();
   const input = host.querySelector<HTMLTextAreaElement>('.om-home-agent-input')!;
   const first = input.placeholder;
-  expect(first).toBe('Make a Mario-style 2D platformer');
+  expect(first).toBe(HOME_PLACEHOLDER_PROMPTS[0]);
   await act(async () => { vi.advanceTimersByTime(2800); });
   const second = input.placeholder;
-  expect(second).toBe('A 15-second launch video for my product');
+  expect(second).toBe(HOME_PLACEHOLDER_PROMPTS[1]);
+  await act(async () => { vi.advanceTimersByTime(2800); });
+  const third = input.placeholder;
+  expect(third).toBe(HOME_PLACEHOLDER_PROMPTS[2]);
+  await act(async () => { vi.advanceTimersByTime(2800); });
+  const fourth = input.placeholder;
+  expect(fourth).toBe(HOME_PLACEHOLDER_PROMPTS[3]);
   await act(async () => host.querySelector<HTMLButtonElement>('.om-home-agent button')!.click());
   await settle(() => Boolean(host.querySelector('.om-sa-stream[data-mode="motion"] .om-sa-composer-editor')?.textContent));
-  expect(host.querySelector('.om-sa-composer-editor')?.textContent).toBe(second);
+  expect(host.querySelector('.om-sa-stream[data-mode="motion"] .om-sa-composer-editor')?.textContent).toBe(fourth);
   expect(writes).toEqual([]);
 });
 
@@ -498,23 +505,19 @@ it('creates exactly one template project after a guest signs in from Open and ed
   expect(location.pathname).toBe(`/editor/${CREATED}`);
 });
 
-it('creates exactly one blank project after a guest signs in from New project, retrying a transient 503', async () => {
-  history.replaceState(null, '', '/motion');
-  stubGuestApi();
-  await mountApp();
+it('creates exactly one blank project after a guest signs in from legacy /motion, retrying a transient 503 on canonical /studios/motion', async () => {
+  const intent = saveAuthPendingDraft({
+    action: 'create_project',
+    returnTo: '/motion',
+    autoResume: true,
+  });
 
-  const returnTo = await signInFrom(() =>
-    host.querySelector<HTMLButtonElement>('.om-studio-new-project-button') ?? undefined);
-  expect(returnTo).toBe('/motion');
-  const intent = readAuthPendingDraft();
-  expect(intent).toMatchObject({ action: 'create_project', autoResume: true });
-
-  const api = await returnFromLogin(returnTo);
+  const api = await returnFromLogin('/studios/motion');
   await settle(() => api.createdProjects().length > 0 && location.pathname.startsWith('/editor/'), 3_000);
 
   const projectPosts = api.calls.filter(call => call.method === 'POST' && call.path === '/motion-api/projects');
   expect(projectPosts.length).toBe(2);
-  expect(projectPosts.every(call => call.body.requestId === intent!.idempotencyKey)).toBe(true);
+  expect(projectPosts.every(call => call.body.requestId === intent.idempotencyKey)).toBe(true);
   expect(api.createdProjects()).toEqual([CREATED]);
   expect(api.catalog.projects.map(project => project.id)).toEqual([SAMPLE, CREATED]);
   expect(readAuthPendingDraft()).toBeNull();
@@ -566,7 +569,7 @@ it('cancels scheduled automatic retries when the user leaves the saved route', a
   expect(readAuthPendingDraft()).toMatchObject({ idempotencyKey: intent.idempotencyKey, returnTo: intent.returnTo });
   expect(readAuthPendingDraft()?.autoResume).toBeUndefined();
   expect(host.querySelector('[data-kind="pending_draft"]')).toBeNull();
-  expect(location.pathname).toBe('/motion');
+  expect(location.pathname).toBe('/studios/motion');
 });
 
 it('closes the template detail and offers a usable Continue prompt once automatic retries are exhausted', async () => {
@@ -649,6 +652,27 @@ it('retains an empty NB3 hub intent across sign-in before a prompt has been ente
   } finally {
     clearPersistedStudioDraft(key);
   }
+});
+
+it('auto-resumes a pending game_reaction draft saved on legacy /agent?mode=game when returning to canonical /studios/game', async () => {
+  const gameId = 'community-omw-castle-valley';
+  setCloudFeatureOverridesForTest({ gameStudio: true });
+  setCloudAuthHint('authenticated');
+  history.replaceState(null, '', `/agent?mode=game&game=${gameId}`);
+  saveAuthPendingDraft({
+    action: 'game_reaction',
+    gameId,
+    reactionValue: 1,
+    gameSource: 'community',
+    autoResume: true,
+  });
+  history.replaceState(null, '', `/studios/game?game=${gameId}#comments`);
+  const { calls } = stubSignedInApi();
+  await mountApp();
+  await settle(() => calls.some(call => call.method === 'POST' && call.path.endsWith(`/games/${gameId}/reaction`)), 2_000);
+  const writes = calls.filter(call => call.method === 'POST' && call.path.endsWith(`/games/${gameId}/reaction`));
+  expect(writes).toHaveLength(1);
+  expect(readAuthPendingDraft()).toBeNull();
 });
 
 it('clears guest send and auth pending drafts when switching away from an authenticated account', async () => {

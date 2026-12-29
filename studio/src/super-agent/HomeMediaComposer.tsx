@@ -1,7 +1,7 @@
 import type { GenerationJob } from '../../../shared/gateway';
 import type { MediaTool } from '../composer/mediaThreads';
 import { asFramePair } from '../motion/homeMediaDraft';
-import { Button } from 'open-design-ui-studio/button';
+import { Button } from 'open-design-ui/button';
 import { type RefObject, useMemo, useRef, useState } from 'react';
 import { Menu, MenuGroup, MenuItem } from '../components/ui/Menu';
 import { useI18n } from '../i18n/I18n';

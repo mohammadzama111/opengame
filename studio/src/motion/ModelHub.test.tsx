@@ -128,7 +128,7 @@ it('renders curated Seedance 2.5 and GPT Image 2.0 showcase galleries with light
     const kindBadge = cards[0].querySelector<HTMLElement>('.om-hub-showcase-kind')!;
     expect(kindBadge).not.toBeNull();
     expect(kindBadge.dataset.kind).toBe(expectedKind);
-    expect(kindBadge.querySelector('svg')?.getAttribute('data-remix-icon')).toBe(expectedKind === 'video' ? 'movie-line' : 'image-line');
+    expect(kindBadge.querySelector('svg')?.getAttribute('data-odui-icon')).toBe(expectedKind === 'video' ? 'movie-line' : 'image-line');
 
     const remix = cards[0].querySelector<HTMLButtonElement>('.om-hub-showcase-cta')!;
     const key = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
@@ -746,6 +746,7 @@ it('resolves the hub against live authorization and keeps scoped grants in the r
   }, 'image', null, destination, 0, 'hub:nano-banana-3');
   expect(resolve([flagship, other, lite]).selected?.id).toBe(lite.id);
   expect(resolve([flagship, other]).selected).toBeUndefined();
+  expect(resolve([lite, flagship], { ...free, hasWalletBalance: true }).selected?.id).toBe(flagship.id);
   expect(isModelRunnableOnProvider(preview, [free])).toBe(false);
   expect(isModelRunnableOnProvider(lite, [{ ...free, plan: undefined, mediaEntitlement: 'unknown', signupGrantState: undefined, entitledModelIds: undefined }])).toBe(false);
   expect(isModelRunnableOnProvider(flagship, [free])).toBe(false);
@@ -772,14 +773,18 @@ it('resolves the hub against live authorization and keeps scoped grants in the r
   expect(resolve([lite, flagship], { ...free, plan: 'plus', mediaEntitlement: 'included' }).selected?.id).toBe(flagship.id);
 });
 
-it.each(['missing', 'failed', 'none', 'active'] as const)('shows signup gift copy only for a known signed-in account gift (%s)', async state => {
+it.each(['missing', 'failed', 'none', 'active', 'wallet'] as const)('shows signup gift copy only for a known signed-in account gift (%s)', async state => {
   const { setCachedCloudDisklessMode } = await import('../utils/cloudRuntime');
   setCachedCloudDisklessMode(true);
   try {
     account.state = 'signed-in';
     account.plan = 'free';
     account.error = state === 'failed';
-    account.signupGrant = state === 'none' ? null : state === 'missing' ? undefined : {
+    if (state === 'wallet') catalogState.catalog = { ...defaultCatalog, status: { ...defaultCatalog.status, providers: [{
+      id: 'opendesign', credentialSource: 'environment', available: true, plan: 'free',
+      mediaEntitlement: 'not-included', hasWalletBalance: true,
+    }] } };
+    account.signupGrant = state === 'none' || state === 'wallet' ? null : state === 'missing' ? undefined : {
       status: 'active', remainingUsd: '0.08', expiresAt: new Date(Date.now() + 3600_000).toISOString(),
       allowedModels: ['nano-banana-3-lite'],
     };

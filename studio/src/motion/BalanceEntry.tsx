@@ -7,12 +7,9 @@ import type { AccountSummary } from '../../../shared/provider-directory';
 import type { EntitlementHookId } from '../../../shared/entitlement-hooks';
 import type { V2OptionValue } from '../../../tracking/v2/enums.ts';
 import { useAccountSummary } from './AccountSettings';
-import { getHostedSubscriptionAccount, type HostedSubscriptionAccount } from './accountOffer';
 import { markExternalCheckoutPending, useCloudWebMode } from './entitlementModalBus';
 import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
-import { isDesktopApp } from '../utils/platformHost';
 import {
-  campaignPricingHref,
   campaignPricingUrl,
   campaignRechargeUrl,
   newCampaignEntryId,
@@ -32,12 +29,11 @@ import {
 import { mapCreativePageToV2Page } from '../router/routeRegistry';
 import { useV2RouteContext } from '../router/V2RouteContext';
 import { openPlansDialogWith, routeUpgradeClick, type UpgradeDestination } from './upgradeRouting';
-import { isUltraPlanTier } from './yearEndFlagships';
+import { formatPlanDisplayName, isUltraPlanTier } from './yearEndFlagships';
 import {
   ACCOUNT_MENU_PROMO_PLACEMENT_ID,
   ACCOUNT_MENU_ULTRA_TOPUP_PLACEMENT_ID,
   accountMenuLowQuotaPlacementId,
-  BALANCE_METER_DOTS,
   LOW_QUOTA_THRESHOLD,
   resolveHeaderBalanceStatus,
   resolveTierUpgradeOffer,
@@ -53,16 +49,15 @@ import {
 } from './yearEndTracking';
 import styles from './BalanceEntry.module.css';
 import { formatBalance } from './balanceFormat';
+import { RiArrowRightSLine, RiFlashlightFill } from 'open-design-ui/icons';
 
 export { formatBalance, resolveHeaderBalanceStatus };
 
-const DOT_INDICES = Array.from({ length: BALANCE_METER_DOTS }, (_, index) => index);
-
-/** The plan's display name: `free` becomes the Free plan; other tiers are capitalised, as the account service names them. */
+/** The plan's display name: `free` becomes the Free plan; other tiers are capitalised, with slug separators cleaned up. */
 export function planLabel(plan: string, t: (message: string, values?: Record<string, string | number>) => string) {
   const name = plan.trim();
   if (!name || name.toLowerCase() === 'free') return t('Free plan');
-  return t('{plan} plan', { plan: name.charAt(0).toUpperCase() + name.slice(1) });
+  return t('{plan} plan', { plan: formatPlanDisplayName(name) });
 }
 
 /** Share of the Design Plan quota left, 0–1, from the account's tightest quota window; null when there is none. */
@@ -76,12 +71,12 @@ const OUTLINE = 'M15 1.5 A13.5 13.5 0 1 1 14.999 1.5';
 /** Maximum visual arc length so rounded stroke caps leave a crisp 12 o'clock track notch instead of welding shut. */
 const MAX_VISUAL_ARC = 94;
 
-/** Remaining credits/quota as a full-circle progress ring round the avatar; switches to red danger tone when low/depleted. */
+/** Remaining credits/quota as a full-circle slim 2px progress ring round the avatar; switches to red danger tone when low/depleted. */
 export function BalanceRing({ share, low: lowOverride, depleted }: { share: number; low?: boolean; depleted?: boolean }) {
   const percent = Math.round(share * 100);
   const low = lowOverride ?? share <= LOW_QUOTA_THRESHOLD;
   const isDepleted = depleted ?? percent <= 0;
-  const visualArc = isDepleted ? 0 : Math.min(Math.max(percent, 6), MAX_VISUAL_ARC);
+  const visualArc = isDepleted ? 0 : Math.min(Math.max(percent, 4), MAX_VISUAL_ARC);
   const dashOffset = percent > MAX_VISUAL_ARC ? -(100 - MAX_VISUAL_ARC) / 2 : undefined;
   return (
     <svg
@@ -107,35 +102,38 @@ export function BalanceRing({ share, low: lowOverride, depleted }: { share: numb
   );
 }
 
-/** Signed-in header avatar: a round initial concentrically framed by the remaining-credits ring. */
+/** Signed-in header avatar (D1): calm neutral disc + initial concentrically framed by the slim 2px remaining-credits ring. */
 export function AccountAvatar({
   initial,
+  seed,
   share,
   low,
   depleted,
 }: {
   initial?: string;
+  seed?: string | null;
+  avatarUrl?: string | null;
   share: number | null;
   low?: boolean;
   depleted?: boolean;
 }) {
+  const raw = (initial?.trim() || seed?.trim() || '').trim();
+  const glyph = raw ? Array.from(raw)[0]!.toUpperCase() : '';
   return (
     <>
       {share !== null && <BalanceRing share={share} low={low} depleted={depleted} />}
-      <span className={styles.face}>{initial}</span>
+      <span className={styles.face}>{glyph}</span>
     </>
   );
 }
 
 /**
- * E26 upgraded dropdown balance card (Higgsfield-inspired):
- * Rounded tonal card with numeric balance/quota, 20-dot segmented progress meter (green -> red on low/empty),
- * explicit red low-balance urgency copy, and team non-Owner notice when applicable.
+ * Account menu row (D2 kept from cloud/opendesign): with a Design Plan quota, shows remaining percentage and a
+ * clean single solid progress bar plus wallet balance below; without one, shows wallet balance left. Opens Subscription & usage.
  */
 export function BalanceMenuItem({
   balance,
   quota,
-  plan,
   trackingPage,
   openUsage,
 }: {
@@ -146,130 +144,34 @@ export function BalanceMenuItem({
   openUsage: () => void;
 }) {
   const { t } = useI18n();
-  const { account } = useAccountSummary({ eager: false });
-  const isTeamNonOwner = resolveWorkspaceBillingNotice(account).isTeamNonOwner;
   const routeCtx = useV2RouteContext({ page: mapCreativePageToV2Page(trackingPage) });
-  const routeCtxRef = useRef(routeCtx);
-  routeCtxRef.current = routeCtx;
-  const status = resolveHeaderBalanceStatus({ balance, quota, plan });
-  const [entryId, setEntryId] = useState<string>(newCampaignEntryId);
-  const entryIdRef = useRef(entryId);
-  entryIdRef.current = entryId;
-  const v2ViewedKeyRef = useRef<string | null>(null);
-  const balanceState: 'depleted' | 'low' | 'healthy' = status?.depleted ? 'depleted' : status?.low ? 'low' : 'healthy';
-  const isLowBalance = Boolean(status?.low);
-
-  useEffect(() => {
-    if (!status || !trackingPage || routeCtx.suppressed) return;
-    const dedupKey = `user_menu_balance_card:${balanceState}`;
-    const emitView = () => {
-      const currentRoute = routeCtxRef.current;
-      if (currentRoute.suppressed || v2ViewedKeyRef.current === dedupKey) return;
-      if (typeof trackV2ElementViewedWithEntryId !== 'function') return;
-      const result = trackV2ElementViewedWithEntryId(
-        {
-          page: currentRoute.page,
-          ...(currentRoute.scene ? { scene: currentRoute.scene } : {}),
-          area: 'user_menu',
-          element: 'balance_card',
-          ...(isLowBalance ? { hook_id: 'insufficient_balance_gate' as const, entry_id: entryIdRef.current } : {}),
-          ...templateTrackingIds(),
-        },
-        { viewKey: dedupKey },
-      );
-      if (result?.status === 'queued' || result?.status === 'duplicate') {
-        v2ViewedKeyRef.current = dedupKey;
-        if (isLowBalance && result.status === 'duplicate' && result.entryId && result.entryId !== entryIdRef.current) {
-          entryIdRef.current = result.entryId;
-          setEntryId(result.entryId);
-        }
-      }
-    };
-    if (typeof isTrackingV2Active !== 'function' || isTrackingV2Active()) {
-      emitView();
-      return;
-    }
-    return typeof onTrackingV2Activated === 'function' ? onTrackingV2Activated(emitView) : undefined;
-  }, [balanceState, isLowBalance, routeCtx.page, routeCtx.scene, routeCtx.suppressed, status, trackingPage]);
-
-  if (!status) return null;
-
-  const { percentText, walletText, low, depleted, filledDots } = status;
-  const label = percentText ? t('Plan quota') : t('Available balance');
-  const primaryValue = percentText ?? walletText!;
-
+  const share = quotaShare(quota), wallet = balance === null ? null : formatBalance(balance);
+  if (share === null && wallet === null) return null;
+  const lowQuota = share !== null && share <= LOW_QUOTA_THRESHOLD;
+  const percent = share === null ? null : `${Math.round(share * 100)}%`;
+  const label = percent ? t('Plan quota') : t('Available balance'), left = percent ?? wallet!;
   function open(event: MouseEvent) {
     if (trackingPage) {
-      void trackMotion('ui_click', {
-        page_name: trackingPage,
-        area: 'header',
-        element: 'open_balance',
-        interaction_method: event.detail === 0 ? 'keyboard' : 'pointer',
-      });
+      void trackMotion('ui_click', { page_name: trackingPage, area: 'header', element: 'open_balance', interaction_method: event.detail === 0 ? 'keyboard' : 'pointer' });
       trackV2ElementClicked({
         page: routeCtx.page,
         ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
-        area: 'user_menu',
-        element: 'balance_card',
-        option_value: balanceState,
+        area: 'header',
+        element: 'manage_subscription',
         nav_target: 'account',
-        ...(low ? { hook_id: 'insufficient_balance_gate' as const, entry_id: entryIdRef.current } : {}),
         ...templateTrackingIds(),
       });
     }
     openUsage();
   }
-
-  return (
-    <MenuItem
-      className={styles.balanceCard}
-      data-testid="account-balance-card"
-      data-low={low ? 'true' : undefined}
-      data-depleted={depleted ? 'true' : undefined}
-      onClick={open}
-      aria-label={`${label} · ${t('Remaining')} ${primaryValue}${percentText && walletText ? ` · ${t('Available balance')} ${walletText}` : ''}`}
-    >
-      <span className={styles.row}>
-        <span className={styles.cardLabel}>{label}</span>
-        <span className={styles.left} data-low={low ? 'true' : undefined}>
-          {t('Remaining')} {primaryValue}
-          <RemixIcon name="arrow-right-s-line" size={14} />
-        </span>
-      </span>
-      <span
-        className={styles.dotMeter}
-        aria-hidden="true"
-        data-filled={filledDots}
-        data-low={low ? 'true' : undefined}
-      >
-        {DOT_INDICES.map(index => (
-          <span
-            key={index}
-            className={styles.dot}
-            data-active={index < filledDots ? 'true' : undefined}
-            data-low={low ? 'true' : undefined}
-          />
-        ))}
-      </span>
-      {percentText && walletText && (
-        <span className={styles.wallet}>
-          {t('Available balance')} {walletText}
-        </span>
-      )}
-      {low && (
-        <span className={styles.urgencyNote} data-testid="account-balance-urgency">
-          <RemixIcon name="error-warning-fill" size={13} aria-hidden="true" />
-          <span>
-            {isTeamNonOwner
-              ? t('Low balance · Contact workspace owner to top up')
-              : depleted
-                ? t('Balance depleted · Top up or upgrade to keep creating')
-                : t('Balance running low · Top up or upgrade before your next run')}
-          </span>
-        </span>
-      )}
-    </MenuItem>
-  );
+  return <MenuItem className={styles.item} onClick={open} aria-label={`${label} · ${t('Remaining')} ${left}${percent && wallet ? ` · ${t('Available balance')} ${wallet}` : ''}`}>
+    <span className={styles.row}>
+      <span>{label}</span>
+      <span className={styles.left} data-low={lowQuota || undefined}>{t('Remaining')} {left}<RiArrowRightSLine size={14} /></span>
+    </span>
+    {share !== null && <span className={styles.meter} aria-hidden="true"><span className={styles.fill} data-low={lowQuota || undefined} style={{ width: `${Math.round(share * 100)}%` }} /></span>}
+    {percent && wallet && <span className={styles.wallet}>{t('Available balance')} {wallet}</span>}
+  </MenuItem>;
 }
 
 /** Pure top-up menu row for Ultra subscribers when balance is low/depleted (never mixes upgrade wording). */
@@ -398,7 +300,7 @@ export function UltraLowBalanceTopUpMenuItem({
   );
 }
 
-/** Account menu Year-End promo / E26 low-balance tiered upgrade card (suppressed for Ultra & Team non-Owner). */
+/** Account menu Year-End promo / E26 low-balance tiered upgrade card (D3, suppressed for Ultra & Team non-Owner). */
 export function YearEndAccountMenuItem({
   plan,
   billingInterval,
@@ -511,43 +413,20 @@ export function YearEndAccountMenuItem({
 
   if (!shown) return null;
   const source = productCampaignSource('header_pricing');
-  const resolveBinding = (targetAccount: HostedSubscriptionAccount | null) =>
-    targetAccount?.state === 'signed-in'
-      ? {
-          requireAuth: true,
-          expectedAppUserId: targetAccount.appUserId,
-          expectedExternalWorkspaceId: targetAccount.activeWorkspace?.externalWorkspaceId,
-        }
-      : {};
-  const buildUpgradeHref = (id: string, targetAccount: HostedSubscriptionAccount | null, persistAuthContext = false) => {
-    const handoff = cloudWeb && !isDesktopApp() && targetAccount?.authMode !== 'dev';
-    if (handoff) {
-      return campaignPricingHref(locale, source, id, true, {
-        ...resolveBinding(targetAccount),
-        hookId: checkoutHookId,
-        studioId: 'account_menu',
-        placementId,
-        ...(lowQuota ? { recommendedPlan: lowBalanceTargetTier, billingCycle: 'yearly' as const } : {}),
-        ...(persistAuthContext ? { persistAuthContext: true } : {}),
-      });
-    }
-    return campaignPricingUrl(locale, source, id, {
+  const buildUpgradeHref = (id: string, persistAuthContext = false) =>
+    campaignPricingUrl(locale, source, id, {
       hookId: checkoutHookId,
       studioId: 'account_menu',
       modality: 'all',
       placementId,
       ...(lowQuota ? { recommendedPlan: lowBalanceTargetTier, billingCycle: 'yearly' as const } : {}),
-      account: targetAccount,
+      account,
       ...(persistAuthContext ? { persistAuthContext: true } : {}),
     });
-  };
-  const resolvedAccount = (account as HostedSubscriptionAccount | null) ?? getHostedSubscriptionAccount();
-  const href = buildUpgradeHref(entryId, resolvedAccount);
+  const href = buildUpgradeHref(entryId);
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     const clickedId = entryIdRef.current;
     const method = interactionMethod(event);
-    const liveAccount = (account as HostedSubscriptionAccount | null) ?? getHostedSubscriptionAccount();
-    // Cloud Web has no local account refresh: the hosted checkout return is followed through markExternalCheckoutPending.
     if (cloudWeb) markExternalCheckoutPending(checkoutHookId, clickedId, { studioId: 'account_menu' });
     else onCheckout?.(clickedId);
     if (trackingPage) {
@@ -563,7 +442,7 @@ export function YearEndAccountMenuItem({
         ...templateTrackingIds(),
       });
     }
-    event.currentTarget.href = buildUpgradeHref(clickedId, liveAccount, true);
+    event.currentTarget.href = buildUpgradeHref(clickedId, true);
     const report = (destination: UpgradeDestination) => {
       if (trackingPage) {
         reportYearEndClick(trackingPage, 'account_menu', 'open_pricing', {
@@ -622,7 +501,7 @@ export function YearEndAccountMenuItem({
     >
       <span className={styles.yearEndRow}>
         <span className={styles.yearEndMain}>
-          <RemixIcon name="flashlight-fill" size={16} className={styles.yearEndIcon} />
+          <RiFlashlightFill size={16} className={styles.yearEndIcon} />
           <span className={styles.yearEndCopy}>
             <strong>{titleText}</strong>
             <span>{subtitleText}</span>

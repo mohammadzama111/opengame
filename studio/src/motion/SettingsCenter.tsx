@@ -2,8 +2,11 @@ import { BrandLogo } from '../../../packages/design-system/react/BrandLogo';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { readTrackingRuntimeConfigFromDocument } from '../../../shared/tracking-runtime-config';
+import '../../../packages/design-system/studio/mcp.css';
 import '../../../packages/design-system/studio/discovery.css';
 import { Button } from 'open-design-ui/button';
+import { Divider } from 'open-design-ui/divider';
+import { Input } from 'open-design-ui/input';
 import * as tracking from './pageTracking';
 import type { McpEntry } from './pageTracking';
 import { trackV2ElementClicked } from './trackingV2';
@@ -32,13 +35,15 @@ import { openDesignLocalizedUrl } from './navigationUrls';
 import { SettingsSurfaceBoundary } from './SettingsSurfaceBoundary';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useToast } from '../hooks/useToast';
-import { getDesktopBridge, isDesktopApp, useDesktopUpdateState } from '../utils/platformHost';
+import { getDesktopBridge, getDesktopHostBridge, isDesktopApp, loadHostRuntimeInfo, useDesktopUpdateState } from '../utils/platformHost';
 import { useAutoMultimodalGeneration, useFollowUpBehavior } from '../utils/superAgentPreferences';
 import type { SuperAgentFollowUpMode } from '../../../shared/super-agent';
 
 import type { SettingsSection } from './workspacePageRouting';
 export type { SettingsSection } from './workspacePageRouting';
 import { visibleSettingsCenterSections, settingsSectionLabel } from './settingsMeta';
+import { ChannelSettings } from './ChannelSettings';
+import { RiArrowLeftLine, RiArrowRightLine, RiDownload2Line, RiExternalLinkLine, RiFolderOpenLine, RiPlugLine, RiRefreshLine, RiSearchLine } from 'open-design-ui/icons';
 
 const cloudModelKinds = ['image', 'video', 'audio'] as const;
 
@@ -57,22 +62,48 @@ export function SettingsCenter({ openFreeImages, section: requestedSection, onSe
     aliases: [item.label, item.group],
   })).map(r => r.item);
   // One view per section shown; the section is remounted for each route.
-  useEffect(() => { tracking.reportSettingsPageView(section, hasProject); }, [section]);
-  const onSection = (next: SettingsSection) => { if (next !== section) tracking.reportSettingsClick('settings_nav', 'section_select', { settings_section: next }); onSectionRaw(next); };
+  useEffect(() => { tracking.reportSettingsPageView(section === 'channels' ? 'general' : section, hasProject); }, [section]);
+  const onSection = (next: SettingsSection) => {
+    if (next !== section) {
+      if (next === 'channels') {
+        trackV2ElementClicked(
+          {
+            page: 'settings',
+            area: 'sidebar',
+            element: 'nav_channels',
+            nav_target: 'settings',
+            option_value: 'channels',
+          },
+          { studio: 'none', workType: 'none' },
+        );
+      } else {
+        tracking.reportSettingsClick('settings_nav', 'section_select', { settings_section: next });
+      }
+    }
+    onSectionRaw(next);
+  };
   return <div className="om-settings-center" onKeyDown={event => event.stopPropagation()}>
     <div className="om-settings-navigation-slot"><div className="om-settings-navigation-clip"><aside className="om-settings-navigation">
       <div className="om-settings-heading">
         {onBack
-          ? <Button variant="plain" type="button" className="om-nav-item" onClick={onBack}><RemixIcon name="arrow-left-line" size={16} />{t('Go back')}</Button>
+          ? <Button variant="plain" type="button" className="om-nav-item" onClick={onBack}><RiArrowLeftLine size={16} />{t('Go back')}</Button>
           : <h1 className="om-navigation-title">{t('Settings')}</h1>}
         <div className="om-settings-mobile-navigation"><Select label={t('Settings')} value={section} onCommit={value => onSection(value as SettingsSection)} options={sections.map(item => ({ value: item.id, label: t(item.label), icon: <RemixIcon name={item.icon} size={16} /> }))} /></div>
       </div>
-      <label className="om-field"><RemixIcon name="search-line" size={16} /><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={t('Search settings…')} aria-label={t('Search settings')} /></label>
-      <nav aria-label={t('Settings')} className="om-settings-sections">{filtered.map((item, index) => <div key={item.id}>{filtered[index - 1]?.group !== item.group && <p className="om-eyebrow">{t(item.group)}</p>}<Button variant="plain" className="om-nav-item" aria-current={section === item.id ? 'page' : undefined} onClick={event => { if (item.id === 'privacy' && section !== 'privacy') trackStudioClick('settings', 'privacy_settings', undefined, clickMethod(event)); onSection(item.id); }}><RemixIcon name={item.icon} size={16} /><span>{t(item.label)}</span></Button></div>)}{!filtered.length && <p className="om-muted">{t('No matching settings')}</p>}</nav>
+      <Input
+        size="default"
+        type="search"
+        prefix={<RiSearchLine size={15} className="text-text-muted" />}
+        value={search}
+        onValueChange={setSearch}
+        placeholder={t('Search settings…')}
+        aria-label={t('Search settings')}
+      />
+      <nav aria-label={t('Settings')} className="om-settings-sections">{filtered.map((item, index) => <div key={item.id}>{index > 0 && filtered[index - 1]?.group !== item.group && <Divider hairline="faint" className="my-1" />}{filtered[index - 1]?.group !== item.group && <p className="om-eyebrow">{t(item.group)}</p>}<Button variant="plain" className="om-nav-item" aria-current={section === item.id ? 'page' : undefined} onClick={event => { if (item.id === 'privacy' && section !== 'privacy') trackStudioClick('settings', 'privacy_settings', undefined, clickMethod(event)); onSection(item.id); }}><RemixIcon name={item.icon} size={16} /><span>{t(item.label)}</span></Button></div>)}{!filtered.length && <p className="om-muted">{t('No matching settings')}</p>}</nav>
     </aside></div></div>
     <main key={section} className="om-settings-main" aria-label={t(settingsSectionLabel(section, localAgentsEnabled, modelProvidersEnabled, cloudDiskless))}>
-      <SettingsSurfaceBoundary>
-      {section === 'mcp' ? mcp : section === 'local' ? <AgentSettings /> : section === 'providers' ? <ModelSettings key={section} openAccount={() => onSection('account')} providerId={providerId} onProviderChange={onProviderChange} />
+      <SettingsSurfaceBoundary surface={`settings:${section}`}>
+      {section === 'channels' ? <ChannelSettings /> : section === 'mcp' ? mcp : section === 'local' ? <AgentSettings /> : section === 'providers' ? <ModelSettings key={section} openAccount={() => onSection('account')} providerId={providerId} onProviderChange={onProviderChange} />
         : section === 'account' || section === 'subscription' ? <AccountSettings openFreeImages={openFreeImages} key={section} subscription={section === 'subscription'} openProviders={() => onSection('providers')} onHome={onHome} />
         : section === 'models' && !localAgentsEnabled ? <CloudDefaultModels openProviders={modelProvidersEnabled ? () => onSection('providers') : undefined} openAccount={() => onSection('subscription')} openSignIn={() => onSection('account')} />
         : section === 'models' ? <DefaultModels openProviders={modelProvidersEnabled ? () => onSection('providers') : undefined} />
@@ -105,7 +136,7 @@ function CloudDefaultModels({ openProviders, openAccount, openSignIn }: { openPr
                 {t('Your OpenDesign workspace currently has no available image, video or audio models. Upgrade to Plus to unlock multimodal generation, then sync models.')}
               </p>
               <div className="om-settings-actions">
-                <Button variant="ghost" className="om-button h-auto" data-primary onClick={() => {
+                <Button size="sm" variant="ghost" className="om-button h-auto" data-primary onClick={() => {
                   trackV2ElementClicked(
                     {
                       page: 'settings',
@@ -121,7 +152,7 @@ function CloudDefaultModels({ openProviders, openAccount, openSignIn }: { openPr
                   {t('Check account & plan')}
                 </Button>
                 {openProviders && (
-                  <Button variant="ghost" className="om-button h-auto" onClick={() => {
+                  <Button size="sm" variant="ghost" className="om-button h-auto" onClick={() => {
                     trackV2ElementClicked(
                       {
                         page: 'settings',
@@ -211,7 +242,7 @@ function GeneralSettings({ openConnections }: { openConnections?: () => void }) 
       );
     }
     setLocale(value as Locale);
-  }} options={languages.map(item => ({ value: item.locale, label: item.label }))} /></div></div>{openConnections && <div className="om-preference-row"><div><h2 className="om-subtitle">{t('Connect Agent')}</h2><p className="om-muted">{t('Connect your preferred Agent to this workspace.')}</p></div><Button variant="ghost" className="om-button h-auto" onClick={openConnections}>{t('Set up connection')}</Button></div>}</div><section className="om-card om-card-stack"><h2 className="om-subtitle">{t('Follow-ups')}</h2><div className="om-preference-row"><div><h3 className="om-subtitle">{t('Follow-up behavior')}</h3><p className="om-muted">{t('Queue follow-ups while the agent runs or steer the current run. Press ⌘ / Ctrl + Enter to do the opposite for one message.')}</p></div><div className="om-preference-control"><Select label={t('Follow-up behavior')} value={followUpBehavior} onCommit={value => {
+  }} options={languages.map(item => ({ value: item.locale, label: item.label }))} /></div></div>{openConnections && <div className="om-preference-row"><div><h2 className="om-subtitle">{t('Connect Agent')}</h2><p className="om-muted">{t('Connect your preferred Agent to this workspace.')}</p></div><Button size="sm" variant="ghost" className="om-button h-auto" onClick={openConnections}>{t('Set up connection')}</Button></div>}</div><section className="om-card om-card-stack"><h2 className="om-subtitle">{t('Follow-ups')}</h2><div className="om-preference-row"><div><h3 className="om-subtitle">{t('Follow-up behavior')}</h3><p className="om-muted">{t('Queue follow-ups while the agent runs or steer the current run. Press ⌘ / Ctrl + Enter to do the opposite for one message.')}</p></div><div className="om-preference-control"><Select label={t('Follow-up behavior')} value={followUpBehavior} onCommit={value => {
     if (value !== followUpBehavior) {
       trackV2ElementClicked(
         {
@@ -234,12 +265,19 @@ function readBootstrapAppVersion(): string | undefined {
   return commit && !/^0+$/.test(commit) ? `${base} (${commit})` : base;
 }
 
+async function readDesktopVersion() {
+  const host = getDesktopHostBridge();
+  const version = host && (await loadHostRuntimeInfo(host))?.shellVersion?.trim();
+  return version || (await getDesktopBridge()?.getAppInfo())?.appVersion?.trim();
+}
+
 function ResourceSettings({ about, openConnections }: { about: boolean; openConnections?: () => void }) {
   const { t, locale } = useI18n();
   const desktopApp = isDesktopApp();
   const cloud = useCloudDisklessMode();
   const updater = useDesktopUpdateState();
   const communityLinks = locale === 'zh-CN' ? [feishu, discord] : [discord, feishu];
+  const [desktopVersion, setDesktopVersion] = useState<string>();
   const [version, setVersion] = useState<string | undefined>(() => readBootstrapAppVersion());
   const [versionLoaded, setVersionLoaded] = useState<boolean>(() => Boolean(readBootstrapAppVersion()));
   useEffect(() => {
@@ -247,8 +285,8 @@ function ResourceSettings({ about, openConnections }: { about: boolean; openConn
     const tasks: Promise<unknown>[] = [];
     if (desktopApp) {
       tasks.push(
-        Promise.resolve(getDesktopBridge()?.getAppInfo())
-          .then(info => { if (active && info?.appVersion) setVersion(info.appVersion); })
+        readDesktopVersion()
+          .then(value => { if (active) setDesktopVersion(value); })
           .catch(() => {}),
       );
     }
@@ -310,7 +348,11 @@ function ResourceSettings({ about, openConnections }: { about: boolean; openConn
             <p className="om-muted">{t('An editable workspace for AI video and motion.')}</p>
           </>
         )}
-        {version ? <span className="om-badge">{`${t('Version')} ${version}`}</span> : !cloud && versionLoaded ? <span className="om-badge">{t('Version unavailable')}</span> : null}
+        {desktopVersion && <span className="om-badge">{t('Desktop version {version}', { version: desktopVersion })}</span>}
+        {version && (cloud || !desktopVersion) && <span className="om-badge">
+          {desktopApp ? t('Web Studio build {version}', { version }) : `${t('Version')} ${version}`}
+        </span>}
+        {!desktopVersion && !version && !cloud && versionLoaded && <span className="om-badge">{t('Version unavailable')}</span>}
       </section>
     )}
     {about && desktopApp && (
@@ -319,28 +361,28 @@ function ResourceSettings({ about, openConnections }: { about: boolean; openConn
           <h2 className="om-subtitle">{t('Desktop updates')}</h2>
           <div className="om-runtime-row-actions">
             {updater.state?.status === 'available' && (
-              <Button variant="ghost" className="om-button h-auto" data-primary disabled={updater.busy} onClick={() => void updater.downloadUpdate()}>
-                <RemixIcon name="download-2-line" size={14} />{t('Download update')}
+              <Button size="sm" variant="ghost" className="om-button h-auto" data-primary disabled={updater.busy} onClick={() => void updater.downloadUpdate()}>
+                <RiDownload2Line size={14} />{t('Download update')}
               </Button>
             )}
             {updater.state?.status === 'downloaded' && (
-              <Button variant="ghost" className="om-button h-auto" data-primary disabled={updater.busy} onClick={() => void updater.installUpdateNow()}>
-                <RemixIcon name="refresh-line" size={14} />{t('Restart to update')}
+              <Button size="sm" variant="ghost" className="om-button h-auto" data-primary disabled={updater.busy} onClick={() => void updater.installUpdateNow()}>
+                <RiRefreshLine size={14} />{t('Restart to update')}
               </Button>
             )}
-            <Button variant="ghost" className="om-button h-auto" disabled={updater.busy} onClick={() => void updater.checkForUpdates()}>
-              <RemixIcon name="refresh-line" size={14} />{t('Check for updates')}
+            <Button size="sm" variant="ghost" className="om-button h-auto" disabled={updater.busy} onClick={() => void updater.checkForUpdates()}>
+              <RiRefreshLine size={14} />{t('Check for updates')}
             </Button>
           </div>
         </div>
         <p className="om-muted">{updateStatusLabel}</p>
       </section>
     )}
-    <div className="om-card om-resource-links">{links.map((link, index) => <a className="om-nav-item om-resource-link" key={link.href} href={link.href} target="_blank" rel="noopener noreferrer" onClick={() => tracking.reportSettingsClick('help_resources', 'open_resource', { position: index + 1 })}><span className="om-menu-label"><RemixIcon name={link.icon} size={16} />{t(link.label)}</span><RemixIcon name="external-link-line" size={16} /></a>)}{openConnections && <Button variant="plain" className="om-nav-item om-resource-link" onClick={openConnections}><span className="om-menu-label"><RemixIcon name="plug-line" size={16} />{t('Connect Agent')}</span><RemixIcon name="arrow-right-line" size={16} /></Button>}</div>
+    <div className="om-card om-resource-links">{links.map((link, index) => <a className="om-nav-item om-resource-link" key={link.href} href={link.href} target="_blank" rel="noopener noreferrer" onClick={() => tracking.reportSettingsClick('help_resources', 'open_resource', { position: index + 1 })}><span className="om-menu-label"><RemixIcon name={link.icon} size={16} />{t(link.label)}</span><RiExternalLinkLine size={16} /></a>)}{openConnections && <Button variant="plain" className="om-nav-item om-resource-link" onClick={openConnections}><span className="om-menu-label"><RiPlugLine size={16} />{t('Connect Agent')}</span><RiArrowRightLine size={16} /></Button>}</div>
     {!about && <section className="om-card om-resource-links" aria-labelledby="om-community-heading">
       <h2 id="om-community-heading" className="om-subtitle">{t('Community')}</h2>
       {communityLinks.map((link, index) => <a key={link.href} className="om-nav-item om-resource-link" href={link.href} target="_blank" rel="noopener noreferrer" onClick={() => tracking.reportSettingsClick('help_resources', 'community', { position: index + 1 })}>
-        <span>{link === feishu ? t('Feishu group') : link.platform}</span><RemixIcon name="external-link-line" size={16} />
+        <span>{link === feishu ? t('Feishu group') : link.platform}</span><RiExternalLinkLine size={16} />
       </a>)}
     </section>}
     {!about && (
@@ -348,8 +390,8 @@ function ResourceSettings({ about, openConnections }: { about: boolean; openConn
         <div className="om-runtime-card-head">
           <h2 className="om-subtitle">{t('Diagnostics & logs')}</h2>
           {desktopApp && (
-            <Button variant="ghost" className="om-button h-auto" onClick={() => void getDesktopBridge()?.openLogsFolder()}>
-              <RemixIcon name="folder-open-line" size={15} />
+            <Button size="sm" variant="ghost" className="om-button h-auto" onClick={() => void getDesktopBridge()?.openLogsFolder()}>
+              <RiFolderOpenLine size={15} />
               {t('Open logs folder')}
             </Button>
           )}

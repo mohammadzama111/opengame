@@ -1,4 +1,5 @@
 import { Button } from 'open-design-ui/button';
+import { Input } from 'open-design-ui/input';
 import { createPortal } from 'react-dom';
 import {
   memo,
@@ -15,7 +16,6 @@ import {
 } from 'react';
 import { currentProductId, type ProductId } from '../../../shared/product-identity';
 import { useI18n, type Translate } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
 import styles from './ExploreYearEndArcadeHero.module.css';
 import arcadeCleanPlate from './scene-art/yearend-arcade-clean-plate.webp';
 import arcadeLeftRig from './scene-art/yearend-arcade-left-rig.webp';
@@ -44,6 +44,7 @@ import { clearAuthPendingDraft, isHomeBriefDraftAction, matchesAuthReturnPath, r
 import { readInitialPendingBrief, usePendingBriefAutoResume } from './usePendingBriefAutoResume';
 import { homeBriefHandoff } from './superAgentHandoff';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
+import { RiCloseLine } from 'open-design-ui/icons';
 
 const FLOATING_PROMPT_DISMISSED_KEY = 'opengame.explore.floating-prompt.dismissed';
 
@@ -1601,9 +1602,10 @@ export function ExploreYearEndArcadeHero({
               data-ideas-open={dockIdeasOpen ? 'true' : undefined}
               onSubmit={handleDockPromptSubmit}
             >
-              <input
+              <Input
                 ref={dockInputRef}
-                className={styles.arcadePromptInput}
+                className="h-full min-w-0 flex-1 rounded-none border-0 bg-transparent shadow-none ring-0 focus-within:ring-0"
+                inputClassName={`${styles.arcadePromptInput} px-0`}
                 type="text"
                 tabIndex={floatingDockVisible ? 0 : -1}
                 value={promptValue}
@@ -1632,7 +1634,7 @@ export function ExploreYearEndArcadeHero({
             aria-label={t('Dismiss floating game prompt')}
             onClick={handleDismissFloatingDock}
           >
-            <RemixIcon name="close-line" size={14} />
+            <RiCloseLine size={14} />
           </Button>
         </div>
       </div>
@@ -2055,9 +2057,10 @@ export function ExploreYearEndArcadeHero({
               data-ideas-open={ideasOpen ? 'true' : undefined}
               onSubmit={handlePromptSubmit}
             >
-              <input
+              <Input
                 ref={promptInputRef}
-                className={styles.arcadePromptInput}
+                className="h-full min-w-0 flex-1 rounded-none border-0 bg-transparent shadow-none ring-0 focus-within:ring-0"
+                inputClassName={`${styles.arcadePromptInput} px-0`}
                 type="text"
                 value={promptValue}
                 onChange={handlePromptEdit}

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, type ComponentProps } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import type { Model } from '../../../shared/gateway';
@@ -17,10 +17,14 @@ vi.mock('./trackingV2', async importOriginal => ({
   trackV2ElementClicked: v2.clicked,
 }));
 // A popover whose content stays mounted after it closes, as it does during the real closing transition.
-vi.mock('open-design-ui-studio/popover', async importOriginal => {
-  const api = await importOriginal<typeof import('open-design-ui-studio/popover')>();
-  return { ...api, PopoverContent: (props: ComponentProps<typeof api.PopoverContent>) => <api.PopoverContent {...props} keepMounted /> };
-});
+vi.mock('../components/ui/Popover', () => ({
+  Popover: ({ trigger, children, open, onOpenChange }: { trigger: ReactNode; children: ReactNode; open?: boolean; onOpenChange?: (next: boolean) => void }) => (
+    <>
+      <span data-popover-trigger onClick={() => onOpenChange?.(!open)}>{trigger}</span>
+      <div data-popover-open={open ? 'true' : 'false'}>{children}</div>
+    </>
+  ),
+}));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const model: Model = (() => {
@@ -50,14 +54,14 @@ it('reports the resolution hint only while its popover is open, so the closing h
         isLockedResolution={value => value === '2k'} onLockedResolutionClick={onLocked} onChange={vi.fn()} />,
     ));
     await flush();
-    const hint = document.querySelector<HTMLButtonElement>('.om-resolution-yearend-hint');
+    const hint = container.querySelector<HTMLButtonElement>('.om-resolution-yearend-hint');
     expect(hint).not.toBeNull();
     // Mounted inside a closed popover: not shown, not an exposure.
     expect(views()).toHaveLength(0);
 
     // Open the generation settings popover holding the resolution control and its hint.
-    const trigger = container.querySelector<HTMLElement>('.om-generation-summary')!;
-    expect(trigger).not.toBeNull();
+    const trigger = container.querySelector<HTMLElement>('[data-popover-trigger]')!;
+    expect(trigger.querySelector('.om-generation-summary')).not.toBeNull();
     await act(async () => trigger.click());
     await flush();
     expect(views()).toHaveLength(1);

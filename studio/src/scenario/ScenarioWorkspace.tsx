@@ -10,7 +10,6 @@ import {
   type ReactNode,
 } from 'react';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { localizedScenarioMediaLabel } from '../../../shared/scenario-media-names';
 import {
   scenarioConcisePrompt,
@@ -33,6 +32,7 @@ import { useToast } from '../hooks/useToast';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { useIntegrationInfo } from '../motion/useIntegrationInfo';
+import { FirstExportUpsellBar } from '../motion/monetization/FirstExportUpsellBar';
 import { handleScenarioRetryGateError } from './steps/MediaStepMonetization';
 import { useOptionalWorkspaceChrome } from '../motion/WorkspaceChromeContext';
 import { handleMonetizationGateError } from '../motion/monetization/monetizationGateBus';
@@ -71,6 +71,7 @@ import {
   type StepOutputToolbarState,
 } from './scenarioWorkspaceHelpers';
 import './scenarioStyles';
+import { RiArrowLeftLine, RiArrowRightLine, RiDownload2Line, RiErrorWarningLine, RiHistoryLine, RiRobotLine, RiRouteLine, RiStackLine, RiTimeLine } from 'open-design-ui/icons';
 
 export type { ScenarioWorkspaceProps };
 
@@ -1012,25 +1013,25 @@ export function ScenarioWorkspace({
 
   const errorStateNode = deferred ? (
     <div className="om-scenario-error-panel" role="status" data-deferred-p2="true">
-      <RemixIcon name="route-line" size={28} />
+      <RiRouteLine size={28} />
       <h2 className="om-subtitle">{t('Workflows are coming in Phase 2.')}</h2>
       <p className="om-muted">{t('Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.')}</p>
       <div className="om-scenario-error-actions">
-        <Button variant="secondary" size="sm" onClick={onExplore}>
+        <Button variant="secondary" size="xs" onClick={onExplore}>
           {t('Explore')}
         </Button>
       </div>
     </div>
   ) : error ? (
     <div className="om-scenario-error-panel" role="alert">
-      <RemixIcon name="error-warning-line" size={28} />
+      <RiErrorWarningLine size={28} />
       <h2 className="om-subtitle">{t('Could not load workflow')}</h2>
       <p className="om-muted">{error}</p>
       <div className="om-scenario-error-actions">
-        <Button variant="primary" size="sm" onClick={reload}>
+        <Button variant="primary" size="xs" onClick={reload}>
           {t('Retry')}
         </Button>
-        <Button variant="secondary" size="sm" onClick={() => void handleNewRun()}>
+        <Button variant="secondary" size="xs" onClick={() => void handleNewRun()}>
           {t('New draft')}
         </Button>
       </div>
@@ -1110,6 +1111,10 @@ export function ScenarioWorkspace({
           exportReport={exportReport}
           onOpenStep={handleOpenStepInManual}
         />
+      )}
+
+      {scopedExportState?.status === 'ready' && (
+        <FirstExportUpsellBar studioId={scenarioStudioId} pageName="creative_studio" />
       )}
 
       <div
@@ -1309,12 +1314,12 @@ export function ScenarioWorkspace({
                     }
                     className="om-scenario-card-popover om-scenario-output-popover"
                     trigger={
-                      <IconButton
+                      <Button
                         variant={outputPopoverOpen ? 'secondary' : 'ghost'}
-                        size="sm"
+                        size="xs"
                         type="button"
                         hidden={!outputMeta.mounted}
-                        className="om-scenario-card-tool-btn"
+                        className="om-scenario-card-tool-btn size-ctl-sm"
                         data-card-tool="output"
                         data-tool-status={outputMeta.status}
                         aria-label={
@@ -1357,28 +1362,28 @@ export function ScenarioWorkspace({
                       stepVersionsCount > 0 ? (
                         <Button
                           variant={historyPopoverOpen ? 'secondary' : 'ghost'}
-                          size="sm"
+                          size="xs"
                           type="button"
                           className="om-scenario-card-tool-btn om-scenario-card-tool-btn--count"
                           data-card-tool="history"
                           aria-label={t('Version history')}
                           aria-pressed={historyPopoverOpen}
-                          icon={<RemixIcon name="history-line" size={14} />}
+                          icon={<RiHistoryLine size={14} />}
                         >
                           <span className="om-scenario-card-tool-count">
                             {stepVersionsCount > 99 ? '99+' : stepVersionsCount}
                           </span>
                         </Button>
                       ) : (
-                        <IconButton
+                        <Button
                           variant={historyPopoverOpen ? 'secondary' : 'ghost'}
-                          size="sm"
+                          size="xs"
                           type="button"
-                          className="om-scenario-card-tool-btn"
+                          className="om-scenario-card-tool-btn size-ctl-sm"
                           data-card-tool="history"
                           aria-label={t('Version history')}
                           aria-pressed={historyPopoverOpen}
-                          icon={<RemixIcon name="history-line" size={15} />}
+                          icon={<RiHistoryLine size={15} />}
                         />
                       )
                     }
@@ -1402,7 +1407,7 @@ export function ScenarioWorkspace({
                         />
                       ) : (
                         <div className="om-scenario-card-popover-empty">
-                          <RemixIcon name="history-line" size={18} />
+                          <RiHistoryLine size={18} />
                           <strong>{t('Version history')}</strong>
                           <p className="om-muted">{t('No outputs')}</p>
                         </div>
@@ -1419,17 +1424,17 @@ export function ScenarioWorkspace({
                     tooltip={t('Agent tools')}
                     className="om-scenario-card-popover om-scenario-capability-popover"
                     trigger={
-                      <IconButton
+                      <Button
                         variant={capabilityPopoverOpen ? 'secondary' : 'ghost'}
-                        size="sm"
+                        size="xs"
                         type="button"
                         hidden={!capabilityMounted}
-                        className="om-scenario-card-tool-btn"
+                        className="om-scenario-card-tool-btn size-ctl-sm"
                         data-card-tool="agent"
                         data-tool-status={stepPendingJobs > 0 ? 'running' : undefined}
                         aria-label={t('Agent tools')}
                         aria-pressed={capabilityPopoverOpen}
-                        icon={<RemixIcon name="robot-line" size={15} />}
+                        icon={<RiRobotLine size={15} />}
                       />
                     }
                   >
@@ -1485,7 +1490,7 @@ export function ScenarioWorkspace({
               <div className="om-scenario-card-meta">
                 <div className="om-scenario-card-meta-group">
                   <span className="om-scenario-card-meta-item">
-                    <RemixIcon name="time-line" size={14} />
+                    <RiTimeLine size={14} />
                     <span>
                       {t('Step {current} / {total}', {
                         current: activeStepIndex + 1,
@@ -1509,28 +1514,28 @@ export function ScenarioWorkspace({
                   className="om-scenario-card-meta-item om-scenario-card-meta-btn"
                   onClick={handleOpenAssets}
                 >
-                  <RemixIcon name="stack-line" size={14} />
+                  <RiStackLine size={14} />
                   <span>{t('Assets ({count})', { count: poolItems.length })}</span>
                 </Button>
               </div>
 
               <footer className="om-scenario-step-footer">
                 {prevStep && (
-                  <IconButton
+                  <Button
                     variant="secondary"
-                    size="lg"
+                    size="sm"
                     type="button"
                     className="om-scenario-prev-cta"
                     aria-label={t('Previous: {step}', { step: t(prevStep.title) })}
                     title={t('Previous: {step}', { step: t(prevStep.title) })}
-                    icon={<RemixIcon name="arrow-left-line" size={16} />}
+                    icon={<RiArrowLeftLine size={16} />}
                     onClick={() => selectStep(prevStep.id)}
                   />
                 )}
                 {nextStep ? (
                   <Button
                     variant="primary"
-                    size="lg"
+                    size="md"
                     type="button"
                     className="om-scenario-primary-cta"
                     icon={<RemixIcon name={nextStep.icon} size={15} />}
@@ -1539,16 +1544,16 @@ export function ScenarioWorkspace({
                     }}
                   >
                     <span>{t('Next: {step}', { step: t(nextStep.title) })}</span>
-                    <RemixIcon name="arrow-right-line" size={15} />
+                    <RiArrowRightLine size={15} />
                   </Button>
                 ) : (
                   <Button
                     variant="primary"
-                    size="lg"
+                    size="md"
                     type="button"
                     className="om-scenario-primary-cta"
                     loading={exportingBundle}
-                    icon={<RemixIcon name="download-2-line" size={15} />}
+                    icon={<RiDownload2Line size={15} />}
                     onClick={() => void handleExportBundle()}
                   >
                     {t('Export all')}

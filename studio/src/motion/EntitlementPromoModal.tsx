@@ -7,7 +7,7 @@ import { useV2RouteContext } from '../router/V2RouteContext';
 import { isEmbeddedAuthEnabled } from '../utils/cloudRuntime';
 import { hostedPopupApi } from '../utils/hostedPopup';
 import { isDesktopApp } from '../utils/platformHost';
-import type { AuthPendingDraft } from './authRecoveryStore';
+import { clearAuthReturnExpectation, type AuthPendingDraft } from './authRecoveryStore';
 import { newCampaignEntryId } from './campaignAttribution';
 import {
   delegateUpgradeToMonetizationGate,
@@ -177,6 +177,7 @@ function DirectEntitlementHandoff({
     mountedRef.current = true;
     const restore = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
+      clearAuthReturnExpectation();
       cancelAndClose();
     };
     window.addEventListener('pageshow', restore);

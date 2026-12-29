@@ -3,11 +3,9 @@ import { Activity, Suspense, useEffect, type ComponentProps, type ReactNode, typ
 import { Button } from 'open-design-ui/button';
 import type { SuperAgentDesignModuleId } from '../../../shared/super-agent';
 import { useI18n } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
 import type { ModeComposerOptions } from './ModeComposerControls';
 import type { SuperAgentCreationModeId } from './ModeResourceShowcase';
 import { trackV2ElementClicked, trackV2ElementViewed } from '../motion/trackingV2';
-import { ReturningUserUpsellBar } from '../motion/monetization/ReturningUserUpsellBar';
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract';
 import designArt from './art/home-design.webp';
 import prototypeArt from './art/home-prototype.webp';
@@ -24,6 +22,7 @@ import type { CreationType } from './CreationTypeMenu';
 import { useGuestAction } from '../motion/useStudioDraftBoundary';
 import { hasPendingGuestStudioAutoSubmit, readPersistedStudioDrafts } from '../motion/authRecoveryStore';
 import './creationHome.css';
+import { RiArrowRightUpLine } from 'open-design-ui/icons';
 
 // Only the creation home uses asset studios. The standalone Game host supplies its own home.
 const HomeMediaComposer = preloadableLazyWithChunkReload(async () => {
@@ -73,7 +72,7 @@ export function CreationHome(props: ComponentProps<typeof CreationLanding> | { c
   return <CreationLanding {...props} />;
 }
 
-function CreationLanding({ active, composer, media, examples, templates, historyCount = 0, onHomePrompt, onEnterMode, onOpenModelHub }: {
+function CreationLanding({ active, composer, media, examples, templates, onHomePrompt, onEnterMode, onOpenModelHub }: {
   active: boolean;
   composer: ReactNode;
   media?: {
@@ -87,7 +86,6 @@ function CreationLanding({ active, composer, media, examples, templates, history
   };
   examples: ReactNode;
   templates: ReactNode;
-  historyCount?: number;
   onHomePrompt: (prompt: string) => void;
   onOpenModelHub?: (id: string) => void;
   onEnterMode: (mode: SuperAgentCreationModeId, designModule?: SuperAgentDesignModuleId, patch?: Partial<ModeComposerOptions>) => void;
@@ -133,7 +131,7 @@ function CreationLanding({ active, composer, media, examples, templates, history
   };
   return (
     <div className="om-sa-home">
-      <h2 className="om-sa-home-hero">{t('What would you like to create today?')}</h2>
+      <h1 className="om-sa-home-hero">{t('What would you like to create today?')}</h1>
       <Suspense fallback={composer}>
         {(!media || media.type === 'agent') && composer}
         {media?.visited.map(kind => (
@@ -144,13 +142,12 @@ function CreationLanding({ active, composer, media, examples, templates, history
         ))}
       </Suspense>
       {examples}
-      <ReturningUserUpsellBar historyCount={historyCount} studioId="super_agent" />
       <div className="om-sa-starter-grid">
         <Button type="button" variant="plain" className="om-sa-starter-card om-sa-game-feature" aria-label={t(GAME_STARTER.title)} onClick={() => openStarter(GAME_STARTER, 1)}>
           <span className="om-sa-starter-surface">
             <span className="om-sa-game-copy">
               <strong>{gameTitleStart}<span className="om-sa-game-title-accent">{gameTitleAccent}</span>{gameTitleEnd}</strong>
-              <span className="om-sa-game-cta">{t(GAME_STARTER.title)} <RemixIcon name="arrow-right-up-line" size={14} /></span>
+              <span className="om-sa-game-cta">{t(GAME_STARTER.title)} <RiArrowRightUpLine size={14} /></span>
             </span>
           </span>
         </Button>
@@ -176,7 +173,7 @@ function CreationLanding({ active, composer, media, examples, templates, history
                   <strong>{card.hub ? card.title : t(card.title)}</strong>
                   <small>{t(card.description)}</small>
                 </span>
-                <RemixIcon className="om-sa-tile-arrow" name="arrow-right-up-line" size={18} />
+                <RiArrowRightUpLine className="om-sa-tile-arrow" size={18} />
               </span>
             )}
           </Button>

@@ -9,6 +9,7 @@ import { asInsert, asUpdate } from '../db/helpers.ts';
 import { jobs } from '../db/schema/jobs.ts';
 import type { QueueService } from '../infra/queues.ts';
 import { cancelChannel, jobChannel } from '../infra/redis.ts';
+import { findWorkspaceMediaRequest } from '../services/media-job-lookup.ts';
 import { emitUnclaimedMediaJobTelemetry } from '../services/media-job-telemetry.ts';
 import { settleLibraryQuotaReservation } from '../services/library-quota-ledger.ts';
 import { serializeJob } from './media-job-response.ts';
@@ -62,28 +63,19 @@ function buildRecoveredAttemptPayload(rawPayload: unknown): Record<string, unkno
     typeof existingInput.attemptNo === 'number' && Number.isInteger(existingInput.attemptNo) && existingInput.attemptNo >= 1
       ? existingInput.attemptNo
       : 1;
-  return {
+  const nextPayload: Record<string, unknown> = {
     ...existingInput,
     attemptNo: currentAttemptNo + 1,
     __attemptQueuedAtMs: Date.now(),
     __pollAttempts: 0,
     __transientPollErrors: 0,
+    __savePendingRetryCount: 0,
   };
+  delete nextPayload.__savePendingRetryToken;
+  return nextPayload;
 }
 
-export async function findWorkspaceMediaRequest(
-  db: Pick<Database, 'select'>,
-  workspaceId: string,
-  requestId: string,
-): Promise<typeof jobs.$inferSelect | undefined> {
-  const query = db.select().from(jobs).where(and(
-    eq(jobs.workspaceId, workspaceId),
-    eq(jobs.kind, 'media_generate'),
-    eq(jobs.idempotencyKey, requestId),
-  ));
-  const rows = typeof query?.limit === 'function' ? await query.limit(1) : await query;
-  return Array.isArray(rows) ? rows[0] : undefined;
-}
+export { findWorkspaceMediaRequest };
 
 export async function admitWorkspaceMediaGeneration(params: {
   db: Database;

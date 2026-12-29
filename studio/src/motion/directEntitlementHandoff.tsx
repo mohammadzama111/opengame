@@ -6,7 +6,15 @@ import { motionLaneEnabled } from '../utils/motionLane';
 import { isDesktopApp } from '../utils/platformHost';
 import { publicUrl } from '../utils/publicBase';
 import { buildLoginUrl, probeHostedAccountAfterSignIn, syncHostedAccountAfterSignIn } from './AccountSettings';
-import { clearAuthPendingDraft, isHomeBriefDraftAction, readAuthPendingDraft, saveAuthPendingDraft, type AuthPendingDraft } from './authRecoveryStore';
+import {
+  clearAuthPendingDraft,
+  clearAuthReturnExpectation,
+  isHomeBriefDraftAction,
+  readAuthPendingDraft,
+  recordAuthReturnExpectation,
+  saveAuthPendingDraft,
+  type AuthPendingDraft,
+} from './authRecoveryStore';
 import { templateTrackingIds } from './entitlementAttribution';
 import {
   entitlementAttributionFields,
@@ -160,9 +168,11 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
   const controller = new AbortController();
   const redirectForSignIn = (url: string, invokedFromEffect: boolean) => {
     showRedirectingOverlay(invokedFromEffect);
+    recordAuthReturnExpectation({ returnTo, hookId, action: pendingRedirectDraft?.action });
     try {
       window.location.assign(publicUrl(url));
     } catch {
+      clearAuthReturnExpectation();
       hideRedirectingOverlay();
       onFailure(SIGN_IN_FAILED_MESSAGE);
     }
@@ -179,6 +189,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
     const announceSession = (keepBriefAutoResume = false) => {
       if (sessionAnnounced) return;
       sessionAnnounced = true;
+      clearAuthReturnExpectation();
       const pending = readAuthPendingDraft();
       if (pending) {
         if (isHomeBriefDraftAction(pending.action) || pending.action === 'remix_game') {
@@ -242,7 +253,8 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
           return;
         }
         // A close/focus probe can see an unrelated tab's first session.
-        const autoResume = pendingRedirectDraft?.action === 'create_brief' || pendingRedirectDraft?.action === 'remix_game' || hookId === 'studio_generate';
+        const autoResume = pendingRedirectDraft?.action === 'create_brief' || pendingRedirectDraft?.action === 'remix_game'
+          || pendingRedirectDraft?.action === 'use_template' || hookId === 'studio_generate';
         const confirmed = ownsIntent && isCurrent() && !(autoResume && outcome.verifiedViaSession);
         announceSession(confirmed);
         if (confirmed) {

@@ -12,9 +12,9 @@ export default [
   { from: "studio/src/motion/upgradeIntent.ts", to: "./upgrade.ts", exports: ["clearUpgradeIntent"] },
   { from: "studio/src/motion/BalanceEntry.tsx", to: "./balance.ts", exports: ["formatBalance", "quotaShare"] },
   { from: "studio/src/motion/monetization/monetizationGateBus.ts", to: "./gates.ts",
-    exports: ["openMonetizationGate", "openBalanceGate", "openConcurrencyGate", "openResolutionGate", "failureCardHookId", "handleMonetizationGateError", "detectMonetizationGateFromError", "resolveWorkspaceBillingNotice"] },
+    exports: ["openMonetizationGate", "openBalanceGate", "openConcurrencyGate", "openResolutionGate", "requiredPlanForResolution", "failureCardHookId", "handleMonetizationGateError", "detectMonetizationGateFromError", "resolveWorkspaceBillingNotice", "closeMonetizationGate", "notifyEntitlementStateChanged", "buildCloudSubscriptionUrl", "getHostedSubscriptionAccount"] },
+  { from: "studio/src/motion/monetization/FirstExportUpsellBar.tsx", to: "./FirstExportUpsellBar.tsx",
+    exports: ["FirstExportUpsellBar", "isFirstExportUpsellVisible"] },
   { from: "studio/src/motion/monetization/SignupGrantRescueHint.tsx", to: "./SignupGrantRescueHint.tsx",
     exports: ["SignupGrantRescueHint"] },
-  { from: "studio/src/motion/monetization/MonthlyToAnnualNudgeBar.tsx", to: "./MonthlyToAnnualNudgeBar.tsx",
-    exports: ["MonthlyToAnnualNudgeBar"] },
 ] as const satisfies readonly HostMapping[];

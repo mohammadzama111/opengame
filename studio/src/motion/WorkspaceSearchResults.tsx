@@ -1,7 +1,7 @@
 import { useCloudFeatureEnabled, useExternalAgentSetupAvailable } from '../utils/cloudFeatures';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
+import { Input } from 'open-design-ui/input';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { type LibraryAsset } from '../../../shared/asset-library';
 import { buildSuperAgentHandoff } from '../../../shared/capability-hub';
@@ -154,6 +154,7 @@ function buildSemanticSearchPrompt(rawQuery: string, locale: string): string {
 }
 
 import type { WorkspaceSearchProps } from './WorkspaceSearch';
+import { RiCloseLine, RiLoader4Line, RiSearchLine, RiSparklingLine } from 'open-design-ui/icons';
 
 export default function WorkspaceSearchResults({
   open, setOpen, sidebarQuery,
@@ -405,7 +406,7 @@ export default function WorkspaceSearchResults({
       tone: 'image',
       searchAliases: ['Design Studio', 'Website', 'App', 'Deck', 'Prototype', '设计工作室', '网页', '原型', 'PPT'],
       icon: searchIcon('layout-line', 'image'),
-      open: () => onOpenDesignScene ? onOpenDesignScene('prototype') : onStudio(designStudio),
+      open: () => onStudio(designStudio),
     },
     {
       key: 'action:game-studio',
@@ -526,7 +527,6 @@ export default function WorkspaceSearchResults({
     t,
     openNewSuperAgentChat,
     chrome,
-    onOpenDesignScene,
     onStudio,
     designStudio,
     gameStudioEntry,
@@ -750,8 +750,15 @@ export default function WorkspaceSearchResults({
     [coveredTemplates, t],
   );
 
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
   const openAdsEnabled = useCloudFeatureEnabled('openAds');
-  const studioSearch = useMemo(() => prepareStudioSearchCatalog(t, { openAdsEnabled }), [openAdsEnabled, t]);
+  const studioSearch = useMemo(
+    () => prepareStudioSearchCatalog(t, {
+      openAdsEnabled,
+      studios: creativeStudios.filter(studio => opentvCloudEnabled || studio.id !== 'tv'),
+    }),
+    [openAdsEnabled, opentvCloudEnabled, t],
+  );
 
   const indexedCommunities = useMemo(
     () => exploreCommunities.map(feed => ({
@@ -1401,12 +1408,12 @@ export default function WorkspaceSearchResults({
       {query && (catalog.failed || (assets.result && !assets.result.assets)) && (
         <div className="om-command-retry-bar">
           {catalog.failed && (
-            <Button type="button" variant="ghost" className="om-button" onClick={catalog.retry}>
+            <Button size="sm" type="button" variant="ghost" className="om-button" onClick={catalog.retry}>
               {t('Retry loading models')}
             </Button>
           )}
           {assets.result && !assets.result.assets && (
-            <Button type="button" variant="ghost" className="om-button" onClick={assets.retry}>
+            <Button size="sm" type="button" variant="ghost" className="om-button" onClick={assets.retry}>
               {t('Retry loading assets')}
             </Button>
           )}
@@ -1415,7 +1422,7 @@ export default function WorkspaceSearchResults({
 
       {query && (offset > 0 || assets.result?.nextOffset != null) && (
         <div className="om-asset-pagination">
-          <Button
+          <Button size="sm"
             type="button"
             variant="ghost"
             className="om-button h-auto"
@@ -1425,7 +1432,7 @@ export default function WorkspaceSearchResults({
             {t('Previous')}
           </Button>
           <span className="om-muted">{Math.floor(offset / assetPageSize) + 1}</span>
-          <Button
+          <Button size="sm"
             type="button"
             variant="ghost"
             className="om-button h-auto"
@@ -1451,7 +1458,7 @@ export default function WorkspaceSearchResults({
                     key={skill.id}
                     type="button"
                     variant="secondary"
-                    size="sm"
+                    size="xs"
                     className="om-command-topic-chip"
                     onClick={() => {
                       tracking.reportCommandPaletteSelect({ kind: 'skill', id: skill.id }, index + 1, scope, searchIdRef.current, 'open', 'pointer');
@@ -1472,7 +1479,7 @@ export default function WorkspaceSearchResults({
                   key={topic}
                   type="button"
                   variant="secondary"
-                  size="sm"
+                  size="xs"
                   className="om-command-topic-chip"
                   onClick={() => {
                     tracking.reportCommandPaletteTopic(searchIdRef.current);
@@ -1490,13 +1497,13 @@ export default function WorkspaceSearchResults({
             <Button
               type="button"
               variant="primary"
-              size="sm"
+              size="xs"
               onClick={() => {
                 tracking.reportCommandPaletteAskAgent(searchIdRef.current);
                 choose(() => openNewSuperAgentChat(query));
               }}
             >
-              <RemixIcon name="sparkling-line" size={14} />
+              <RiSparklingLine size={14} />
               <span>{t('Ask Super Agent to create "{query}"', { query })}</span>
             </Button>
           )}
@@ -1522,12 +1529,8 @@ export default function WorkspaceSearchResults({
             onKeyDown={handlePaletteKeyDown}
           >
             <div className="om-command-header" data-searching={isSearching || undefined}>
-              <RemixIcon
-                className={isSearching ? 'om-command-search-icon om-command-spin' : 'om-command-search-icon'}
-                name={isSearching ? 'loader-4-line' : 'search-line'}
-                size={18}
-              />
-              <input
+              {isSearching ? <RiLoader4Line className={isSearching ? 'om-command-search-icon om-command-spin' : 'om-command-search-icon'} size={18} /> : <RiSearchLine className={isSearching ? 'om-command-search-icon om-command-spin' : 'om-command-search-icon'} size={18} />}
+              <Input
                 ref={inputRef}
                 autoFocus
                 type="search"
@@ -1557,20 +1560,21 @@ export default function WorkspaceSearchResults({
                 }}
                 placeholder={t('Search templates, Super Agent chats, actions, files…')}
                 aria-label={t('Search workspace')}
-                className="om-command-input"
+                className="h-auto min-w-0 flex-1 rounded-none border-0 bg-transparent shadow-none ring-0 focus-within:ring-0"
+                inputClassName="om-command-input px-0"
               />
               <div className="om-command-header-actions">
                 {input && (
-                  <IconButton
+                  <Button
                     type="button"
                     variant="ghost"
-                    size="sm"
+                    size="xs" className="size-ctl-sm"
                     aria-label={t('Clear query')}
                     onClick={() => {
                       applyInputImmediate('');
                       inputRef.current?.focus();
                     }}
-                    icon={<RemixIcon name="close-line" size={14} />}
+                    icon={<RiCloseLine size={14} />}
                   />
                 )}
                 {canAskSuperAgent && (

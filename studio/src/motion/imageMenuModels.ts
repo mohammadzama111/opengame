@@ -1,6 +1,6 @@
 import { isCloudWebMode } from './entitlementModalBus';
 import { generationOptions } from '../../../shared/generation-options';
-import { isModelRunnableOnProvider, type Model, type ProviderState } from '../../../shared/gateway';
+import { hasFreeWalletMediaAccess, isModelRunnableOnProvider, requiresImageSignupGrant, type Model, type ProviderState } from '../../../shared/gateway';
 import { providerRegistry, registeredProvider } from '../../../shared/provider-registry';
 import { openDesignImageReferenceCap, openDesignModelLabel, openDesignModels } from '../../../shared/opendesign-models';
 import { openDesignVideoModels, videoModelBadge, videoModelLabel } from '../../../shared/video-features';
@@ -54,7 +54,7 @@ export function isUnifiedCloudGateway(providers: readonly ProviderState[] | unde
 }
 export function hasIncludedMediaAccess(providers: readonly ProviderState[] | undefined): boolean {
   return Boolean(providers?.some(provider => provider.id === 'opendesign' && provider.credentialSource === 'environment'
-    && provider.available && provider.mediaEntitlement === 'included'));
+    && provider.available && (provider.mediaEntitlement === 'included' || hasFreeWalletMediaAccess(provider))));
 }
 export function needsUnifiedCloudMediaUpgrade(providers: readonly ProviderState[] | undefined): boolean {
   const provider = providers?.[0];
@@ -88,12 +88,16 @@ export function generationAccountPrompt(providers: ProviderState[]): 'sign-in' |
 /** The same model served by several providers is one choice; providers are picked after the model. */
 export type ModelFamily = { key: string; label: string; variants: Model[]; representative: Model; ready: boolean };
 export const modelFamilyLabel = (model: Model) => {
+  const label = model.label.trim();
+  const knownFromLabel = label ? openDesignModelLabel(label) : undefined;
+  if (knownFromLabel) return knownFromLabel;
   if (isOpenDesignProvider(model.provider)) {
-    const label = model.label.trim();
     if (label && label !== model.modelId.trim()) return label;
     const known = openDesignModelLabel(model.modelId);
     if (known) return known;
   }
+  const knownFromId = openDesignModelLabel(model.modelId);
+  if (knownFromId && (!label || label === model.modelId.trim())) return knownFromId;
   return model.modality === 'image' ? imageModelLabel(model) : model.modality === 'video' ? videoModelLabel(model) : model.label;
 };
 export const modelFamilyKey = (model: Model) => model.modality + ':' + normalize(
@@ -101,6 +105,28 @@ export const modelFamilyKey = (model: Model) => model.modality + ':' + normalize
     ? imageModelLabel(model)
     : modelFamilyLabel(model),
 );
+
+/** Preset OpenDesign image models highlighted as free-available after sign-in. */
+export function isFreeAfterSignInImageModel(model: Pick<Model, 'modality' | 'provider' | 'modelId' | 'label'>): boolean {
+  if (model.modality !== 'image' || !isOpenDesignProvider(model.provider)) return false;
+  const id = normalize(model.modelId);
+  if (id === 'gpt-image-2.6-flare' || id === 'seedream-5.0-flash') return true;
+  const label = modelFamilyLabel(model as Model);
+  return /gpt image 2\.6 flare/i.test(label) || /seedream 5\.0 flash/i.test(label);
+}
+
+export type ImageModelTier = 'free' | 'plus' | 'pro';
+
+/** Entitlement tier for OpenDesign image models: free trial models, Plus-covered models, and Pro-only models. */
+export function openDesignImageModelTier(model: Pick<Model, 'modality' | 'provider' | 'modelId' | 'label'>): ImageModelTier | null {
+  if (model.modality !== 'image' || !isOpenDesignProvider(model.provider)) return null;
+  if (isFreeAfterSignInImageModel(model)) return 'free';
+  const id = normalize(model.modelId);
+  if (id === 'seedream-5.5') return 'pro';
+  const label = modelFamilyLabel(model as Model);
+  if (/seedream 5\.5/i.test(label)) return 'pro';
+  return 'plus';
+}
 
 /** Choose a provider variant: keep the current provider when it is ready, otherwise the first ready one in provider order. */
 export function preferredVariant(variants: Model[], providers: ProviderState[], providerId?: string) {
@@ -199,4 +225,20 @@ export function generationMenuModels(models: Model[], providers: ProviderState[]
     const ready = family.variants.find(model => isModelRunnableOnProvider(model, providers));
     return { ...family, representative: ready ?? account, ready: Boolean(ready) };
   });
+}
+
+export function isModelFreeEntitled(model: Model, providers: readonly ProviderState[]): boolean {
+  if (!isModelRunnableOnProvider(model, providers)) return false;
+  const provider = providers.find(item => item.id === model.provider);
+  return provider?.mediaEntitlement === 'included' || Boolean(provider?.entitledModelIds?.includes(model.id));
+}
+
+// Scenario and timeline cannot pin grant funding. Only fall back to plan badges for legacy catalogs.
+export function scopedImageAccess(model: Model, providers: readonly ProviderState[]): boolean | undefined {
+  if (model.modality !== 'image' || model.provider !== 'opendesign' || model.source !== 'live') return undefined;
+  const provider = providers.find(item => item.id === model.provider);
+  if (provider?.mediaEntitlement !== 'included' && provider?.mediaEntitlement !== 'not-included') return undefined;
+  if (provider.signupGrantOnlyModelIds === undefined && model.imageAccess === undefined
+    && !provider.entitledModelIds?.includes(model.id)) return undefined;
+  return isModelRunnableOnProvider(model, providers) && !requiresImageSignupGrant(model, provider);
 }

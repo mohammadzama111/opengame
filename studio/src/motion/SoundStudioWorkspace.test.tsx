@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryAsset } from '../../../shared/asset-library';
 import type { GenerationJob, Model } from '../../../shared/gateway';
+import { defaultCapabilities } from '../../../shared/capability-registry';
 import { findMediaStudio } from '../../../shared/studio-catalog';
 import { I18nProvider, translate } from '../i18n/I18n';
 import { languages } from '../i18n/messages';
@@ -254,6 +255,8 @@ describe('SoundStudioWorkspace', () => {
       active?: boolean;
       assets?: LibraryAsset[];
       jobs?: GenerationJob[];
+      authRequired?: boolean;
+      dataUndefined?: boolean;
       initialPrompt?: string;
       initialParameters?: Record<string, unknown>;
       locale?: 'en' | 'zh-CN';
@@ -275,6 +278,8 @@ describe('SoundStudioWorkspace', () => {
     let currentJobs: GenerationJob[] = options.jobs ?? [];
     let currentBrowser = {
       ...makeBrowser(options.assets ?? []),
+      ...(options.authRequired !== undefined ? { authRequired: options.authRequired } : {}),
+      ...(options.dataUndefined ? { data: undefined } : {}),
       ...(options.source !== undefined ? { source: options.source } : {}),
       ...(options.query !== undefined ? { query: options.query } : {}),
       ...(options.page !== undefined ? { page: options.page } : {}),
@@ -1047,6 +1052,15 @@ describe('SoundStudioWorkspace', () => {
       model: customByokSpeech.id,
       parameters: {},
     }));
+  });
+
+  it('translates every speech control label and option in each locale', () => {
+    const labels = defaultCapabilities.find(item => item.id === 'speech')!.input.controls!
+      .flatMap(control => [control.label, ...control.choices.map(choice => choice.label)]);
+    expect(labels).toContain('Delivery emotion');
+    for (const [locale, entries] of Object.entries(soundStudioUi)) {
+      for (const label of labels) expect(entries, `${locale}: ${label}`).toHaveProperty([label]);
+    }
   });
 
   it('localizes the built-in audio parameters and voice descriptions in Chinese', () => {
@@ -1875,5 +1889,44 @@ describe('SoundStudioWorkspace', () => {
     setCloudFeatureOverridesForTest({ customVoiceId: true });
     await renderSound(cloudSpeechStudio(cloudEleven.id), { assets: [], initialPrompt: 'Restore check.', locale: 'en' });
     expect(host.querySelector('.om-sound-custom-voice-toggle')).not.toBeNull();
+  });
+
+  it('shows playable audio starters for signed-out cloud guests instead of a login wall, while gating upload', async () => {
+    setCachedCloudDisklessMode(true);
+    setCloudAuthHint('guest');
+    const modals: Array<{ mode: string; hookId: string }> = [];
+    const unsub = subscribeEntitlementModal(req => {
+      if (req) modals.push({ mode: req.mode, hookId: req.hookId });
+    });
+    try {
+      const guestStudio: StudioCreation = { ...makeStudio('music'), guestPreview: true };
+      const { getDraft } = await renderSound(guestStudio, {
+        assets: [],
+        authRequired: true,
+        dataUndefined: true,
+      });
+
+      // Right pane shows starter sample waveforms rather than the guest sign-in wall.
+      expect(host.querySelector('.om-assets-guest-empty')).toBeNull();
+      expect(host.querySelector('.om-sound-starters')).not.toBeNull();
+      const useButtons = [...host.querySelectorAll<HTMLButtonElement>('.om-sound-use-btn')];
+      expect(useButtons.length).toBeGreaterThanOrEqual(2);
+
+      // Clicking Use fills the composer prompt without requiring sign-in.
+      await act(async () => { useButtons[0].click(); });
+      expect(getDraft().prompt.length).toBeGreaterThan(0);
+      expect(modals).toHaveLength(0);
+
+      // Clicking Upload triggers the guest sign-in modal.
+      const uploadBtn = [...host.querySelectorAll<HTMLButtonElement>('.om-sound-toolbar button')]
+        .find(btn => btn.textContent?.includes('Upload'))!;
+      expect(uploadBtn).toBeTruthy();
+      await act(async () => { uploadBtn.click(); });
+      expect(modals).toContainEqual({ mode: 'guest', hookId: 'assets_empty' });
+    } finally {
+      unsub();
+      setCloudAuthHint(null);
+      setCachedCloudDisklessMode(null);
+    }
   });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { Button } from 'open-design-ui-studio/button';
-import { RiExternalLinkLine, RiFlashlightLine } from 'open-design-ui-studio/icons';
+import { Button } from 'open-design-ui/button';
+import { RiExternalLinkLine, RiFlashlightLine } from 'open-design-ui/icons';
 import { useI18n } from '../i18n/I18n';
 import * as tracking from './pageTracking';
 import { clearActiveTemplateAttribution, setPendingAttribution, type EntryAttribution } from './entitlementAttribution';
@@ -166,8 +166,8 @@ export function McpAccountRecoveryBanner({
       data-mcp-hook={landing.hookId}
       data-placement-id={landing.placementId}
     >
-      <div className="om-account-models-copy flex-1 min-w-[220px]">
-        <h2 className="text-[length:var(--od-text-heading)] font-medium text-(--od-strong)">
+      <div className="om-account-models-copy flex-1 min-w-55">
+        <h2 className="text-(length:--od-text-heading) font-medium text-(--od-strong)">
           {landing.hookId === 'mcp_balance_low'
             ? t('Top up credits to continue MCP generation')
             : t('Upgrade to Plus or above for multimodal MCP')}

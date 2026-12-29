@@ -1,3 +1,4 @@
+import { RemixIcon } from '../icons/RemixIcons';
 import { DockableModeComposer } from '../composer/DockableModeComposer';
 import { HomeMediaPrompt } from '../composer/HomeMediaPrompt';
 import { HomePromptInput, HomeSendButton } from '../composer/HomePromptInput';
@@ -11,30 +12,30 @@ import { StudioFreeGateCard } from './monetization/StudioFreeGateCard';
 import { needsUnifiedCloudMediaUpgrade } from './imageMenuModels';
 import { getStudioRandomInspirations, pickNextRandomInspiration, resolvePromptStarterStudio } from '../super-agent/studioPromptStarters';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { useEffect, useId, useRef, useState, type ComponentProps, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import {
-  buildCapabilityParameters, buildCapabilityPrompt,
+  buildCapabilityParameters,
+  buildCapabilityPrompt,
   capabilitySupportsModel,
-  defaultCapabilities, defaultCapabilityControlChoice,
+  defaultCapabilities,
+  defaultCapabilityControlChoice,
   findCapability,
   resolveCapabilityOptions,
 } from '../../../shared/capability-registry';
-import { type GenerationJob, type Model } from '../../../shared/gateway';
+import { hasFreeWalletMediaAccess, type GenerationJob, type Model } from '../../../shared/gateway';
 import { generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../../../shared/generation-options';
 import { Select } from '../components/ui/Select';
 import { Skeleton } from '../components/ui/Skeleton';
 import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
-import { chosenParameterKeys, withCapabilityChoice } from './studioDraftChoices';
 import type { AssetDraft } from './AssetComposer';
 import { assetRequest } from './assetClient';
 import type { StudioCreation } from './CreativeWorkspace';
 import { GenerationModelPickers, CreationModelPicker } from './GenerationModelPickers';
 import { emptyParameters, requestParameters, type ParameterDraft } from './GenerationParameters';
 import { setPendingAttribution } from './entitlementAttribution';
-import { handleMonetizationGateError, openBalanceGate } from './monetization/monetizationGateBus';
+import { handleMonetizationGateError } from './monetization/monetizationGateBus';
+import { openModelPickerPricing } from './ModelPickerMenu';
 import * as tracking from './pageTracking';
 import { send } from './reporting';
 import { trackV2ElementClicked, trackV2ElementViewed, trackV2ElementViewedWithEntryId } from './trackingV2';
@@ -52,6 +53,7 @@ import { type SoundLiveTabId, type SoundTabId } from './soundTabs';
 import { type VoicePreviewController } from './voicePreviews';
 import { useWorkspaceChrome } from './WorkspaceFrame';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
+import { RiLoader4Line, RiSettings3Line, RiSparklingFill } from 'open-design-ui/icons';
 
 import { INPUT_LABEL, INPUT_PLACEHOLDER, SUBMIT_LABEL, resolveSoundModels } from './soundComposerOptions';
 import { SoundPromptMeta } from './SoundPromptMeta';
@@ -124,10 +126,9 @@ export function SoundComposer({
   const cloudProvider = unifiedCloudOnly ? gateway?.status.providers[0] : undefined;
   const cloudMediaLocked = needsUnifiedCloudMediaUpgrade(gateway?.status.providers);
   const cloudUpgradeNeeded = cloudMediaLocked && !failed && !studio.guestPreview && !cloudGuestSubmit;
-  const hostedPlanUpgrade = cloudWeb && cloudProvider && !selected && !cloudMediaLocked && cloudProvider.mediaEntitlement !== 'included'
+  const hostedPlanUpgrade = cloudWeb && cloudProvider && !selected && !cloudMediaLocked && !hasFreeWalletMediaAccess(cloudProvider) && cloudProvider.mediaEntitlement !== 'included'
     ? upgradePlan(account)
     : undefined;
-  const cloudFreeUpgradeSubmit = Boolean(hostedPlanUpgrade && compatible.length > 0);
   const entitlementGate = hostedPlanUpgrade
     ? (
       <StudioFreeGateCard
@@ -208,8 +209,7 @@ export function SoundComposer({
   const promptTooLong = draft.prompt.length > promptMaxLength;
   const promptReady = Boolean(draft.prompt.trim()) || !promptRequired;
   const referencesReady = draft.references.length >= minReferences && (maxReferences === 0 || draft.references.length <= maxReferences);
-  const canSubmit = !busy && (!home || (promptReady && referencesReady && !promptTooLong))
-    && (cloudGuestSubmit || cloudFreeUpgradeSubmit || Boolean(selected && promptReady && referencesReady));
+  const canSubmit = !busy && (!home || (promptReady && referencesReady && !promptTooLong)) && (cloudGuestSubmit || Boolean(selected && !accountNotIncluded && promptReady && referencesReady));
 
   const cjkLocale = locale === 'zh-CN' || locale === 'ja';
   const tags = tabId === 'sfx' ? SOUND_SFX_TAGS : SOUND_MUSIC_TAGS;
@@ -284,7 +284,7 @@ export function SoundComposer({
   const soundDraftKey = studio.draftKey ?? `sound/${effectiveTab}`;
   useGuestStudioAutoSubmit({
     draftKey: soundDraftKey, snapshot: JSON.stringify([draft, effectiveTab, modelId]),
-    ready: Boolean(active && !cloudGuestSubmit && !cloudFreeUpgradeSubmit && canSubmit && selected),
+    ready: Boolean(active && !cloudGuestSubmit && canSubmit && selected),
     modelId: selected?.id,
     onTrack: (key, selectedId) => {
       trackV2ElementViewed({
@@ -299,12 +299,7 @@ export function SoundComposer({
   });
 
   const submitOrSignIn = async () => {
-    if (!cloudGuestSubmit) {
-      if (cloudFreeUpgradeSubmit) {
-        openBalanceGate({ reason: 'plan_not_included', pageName: 'creative_studio', studioId: studio.destination.studio.id, modality: 'audio', hookId: 'studio_free_gate' });
-      } else await submit();
-      return;
-    }
+    if (!cloudGuestSubmit) return submit();
     if (signInInFlightRef.current || busy) return;
     savePersistedStudioDraft(soundDraftKey, home && modelId ? { ...draft, model: modelId } : draft);
     const hookId = 'studio_generate';
@@ -349,7 +344,7 @@ export function SoundComposer({
     setParameterDrafts(current => ({ ...current, [model.id]: value }));
     try {
       const parsed = requestParameters(value, model, false);
-      setDraft(current => ({ ...current, model: model.id, parameters: parsed, chosenParameterKeys: chosenParameterKeys(requestParameters(value), model) }));
+      setDraft(current => ({ ...current, model: model.id, parameters: parsed }));
     } catch {
       /* Retain incomplete parameters in the local editor until corrected. */
     }
@@ -358,14 +353,15 @@ export function SoundComposer({
   const modelProvidersEnabled = useCloudFeatureEnabled('modelProviders');
   const settingsButton = modelProvidersEnabled ? (
     <Tooltip label={t('Model providers')}>
-      <IconButton
+      <Button
         type="button"
         variant="plain"
         className="om-nav-item om-sound-reset-icon"
         aria-label={t('Model providers')}
         onClick={openModelSettings}
-        icon={<RemixIcon name="settings-3-line" size={14} />}
-      />
+      >
+        <RiSettings3Line size={14} />
+      </Button>
     </Tooltip>
   ) : null;
 
@@ -436,7 +432,7 @@ export function SoundComposer({
               label={t(control.label)}
               value={capabilityOptions[control.key] ?? defaultCapabilityControlChoice(control).value}
               options={control.choices.map(choice => ({ value: choice.value, label: t(choice.label) }))}
-              onCommit={value => setDraft(current => withCapabilityChoice(current, control.key, value))}
+              onCommit={value => setDraft(current => ({ ...current, capabilityOptions: { ...current.capabilityOptions, [control.key]: value } }))}
             />
           </div>
         ))}
@@ -595,14 +591,7 @@ export function SoundComposer({
             },
             v2SoundCtx,
           );
-          openBalanceGate({
-            reason: 'plan_not_included',
-            pageName: 'creative_studio',
-            studioId,
-            modality: 'audio',
-            entryId,
-            hookId: 'model_picker_upgrade',
-          });
+          openModelPickerPricing({ locale, entryId, studioId, modality: 'audio', account });
         }}
         onManageProviders={modelProvidersEnabled ? openModelSettings : undefined}
         onConfigureProvider={providerId => providerId === 'account'
@@ -900,11 +889,7 @@ export function SoundComposer({
           disabled={!canSubmit}
           onClick={() => void submitOrSignIn()}
         >
-          <RemixIcon
-            name={busy ? 'loader-4-line' : 'sparkling-fill'}
-            size={17}
-            className={busy ? 'om-busy-icon' : undefined}
-          />
+          {busy ? <RiLoader4Line size={17} className={busy ? 'om-busy-icon' : undefined} /> : <RiSparklingFill size={17} className={busy ? 'om-busy-icon' : undefined} />}
           <span>{t(SUBMIT_LABEL[effectiveTab])}</span>
           {!busy && <kbd className="om-sound-kbd" aria-hidden="true">⌘↵</kbd>}
         </Button>

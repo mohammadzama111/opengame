@@ -1,11 +1,11 @@
 import type { useComposerUploads } from './useComposerUploads';
-import { Button } from 'open-design-ui-studio/button';
-import { Tooltip, TooltipTrigger, TooltipContent } from 'open-design-ui-studio/tooltip';
+import { Button } from 'open-design-ui/button';
+import { Tooltip, TooltipTrigger, TooltipContent } from 'open-design-ui/tooltip';
 import { type ComponentProps } from 'react';
 import { assetMediaUrl } from '../../../shared/asset-library';
 import { useI18n } from '../i18n/I18n';
-import { RiAddLine, RiCloseLine, RiLoader4Line, RiRepeatLine } from 'open-design-ui-studio/icons';
-import { IconButton } from 'open-design-ui-studio/icon-button';
+import { RiAddLine, RiCloseLine, RiLoader4Line, RiRepeatLine } from 'open-design-ui/icons';
+import { IconButton } from 'open-design-ui/icon-button';
 
 import type { AssetComposer, AssetDraft } from './AssetComposer';
 type ReferenceProps = Pick<ComponentProps<typeof AssetComposer>,
@@ -55,10 +55,10 @@ export function VideoReferencePanel({
 
       <div className="om-video-media-card">
         <div className="om-scene-source-header">
-          <h3 className="om-asset-caption om-video-card-title">{t(videoMediaMode === 'frames' ? 'First & end frames' : 'Reference media')}</h3>
+          <h3 className="om-eyebrow om-video-card-title">{t(videoMediaMode === 'frames' ? 'First & end frames' : 'Reference media')}</h3>
           <div className="om-video-card-actions">
             {attachableReferences > 1 && videoMediaMode === 'reference' && (
-              <span className="om-asset-caption om-scene-source-count">{draft.references.length} / {attachableReferences}</span>
+              <span className="om-eyebrow om-scene-source-count">{draft.references.length} / {attachableReferences}</span>
             )}
             {draft.references.length > 0 ? (
               <Button variant="plain" className="om-video-card-reset" onClick={clearReferences}>{t('Reset')}</Button>

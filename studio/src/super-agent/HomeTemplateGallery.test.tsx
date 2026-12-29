@@ -12,7 +12,7 @@ import nanoCatalog from '../motion/model-hubs/nano-banana-3/catalog.json';
 import { mediaEditorDestination } from '../motion/studioDestinations';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { bundledGames, coverUrl, gameApi } from '../motion/game/gameCatalog';
-import { clearFeaturedGameCacheForTest, featuredGameIds, HomeTemplateGallery } from './HomeTemplateGallery';
+import { clearFeaturedGameCacheForTest, featuredGameIds, HomeTemplateGallery, selectRecommendedGames } from './HomeTemplateGallery';
 
 const catalog = Array.from({ length: 12 }, (_, i) => ({
   id: 'motion-' + i, title: 'Film ' + i, tags: [], description: '', previewUrl: '/film-' + i + '.mp4',
@@ -24,8 +24,9 @@ const onOpenGame = vi.fn();
 const onOpenProject = vi.fn();
 const onNavigate = vi.fn();
 
+let mockMotionState: { catalog?: typeof catalog; failed: boolean; retry?: ReturnType<typeof vi.fn> } = { catalog, failed: false };
 vi.mock('../motion/WorkspaceChromeContext', () => ({ useWorkspaceChrome: () => ({ openLibrary }) }));
-vi.mock('../motion/useCoveredTemplates', () => ({ useCoveredTemplates: () => ({ catalog, failed: false }) }));
+vi.mock('../motion/useCoveredTemplates', () => ({ useCoveredTemplates: () => mockMotionState }));
 vi.mock('../motion/game/useGameGallery', () => ({
   useGameGallery: (_enabled: boolean, _category: string, query: string) => ({ page: { games: query ? [] : [game] } }),
 }));
@@ -72,6 +73,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  mockMotionState = { catalog, failed: false };
   act(() => root.unmount());
   host.remove();
   clearFeaturedGameCacheForTest();
@@ -147,7 +149,7 @@ test('Motion previews stop when a focused card leaves the message scroller', asy
   });
   expect(card.querySelector('video')?.getAttribute('src')).toBe('/film-0.mp4');
   await act(async () => visibility(false));
-  expect(card.querySelector('video')?.hasAttribute('src')).toBe(false);
+  expect(card.querySelector('video')).toBeNull();
 });
 
 test('recommendations group previews in category order and More removes the two-row cap', async () => {
@@ -212,6 +214,27 @@ test('image picks balance both community collections and remix the original temp
         guideExample: expect.objectContaining({ poster, posterAspect: item!.aspectRatio }),
       }),
     );
+  }
+});
+
+test('Chinese featured image picks keep the original IDs and hand off the localized community prompt', async () => {
+  await act(async () => root.render(
+    <I18nProvider key="zh-CN" initialLocale="zh-CN">
+      <HomeTemplateGallery active onOpenGame={onOpenGame} onOpenProject={onOpenProject} onNavigate={onNavigate} />
+    </I18nProvider>,
+  ));
+  const { default: prompts } = await import('../motion/model-hubs/nano-banana-3/prompts.zh-CN.json');
+  const cards = group('image').querySelectorAll<HTMLButtonElement>('.om-home-template-card');
+  const picks = [...cards].filter(card => card.querySelector('.om-hub-showcase-model-tag')?.textContent === 'Nano Banana 3');
+  expect(picks).toHaveLength(4);
+  for (const card of picks) {
+    const poster = card.querySelector('img')!.getAttribute('src');
+    const { id } = nanoCatalog.aestheticTemplates.find(item => item.imageUrl === poster)!;
+    const prompt = prompts[id as keyof typeof prompts];
+    await act(async () => card.click());
+    expect(onNavigate.mock.lastCall?.[1]).toMatchObject({
+      prompt, guideExample: { prompt, poster }, source: { templateId: id, initialPrompt: prompt, promptEdited: false },
+    });
   }
 });
 
@@ -416,6 +439,77 @@ test('PromptCard stops playing when a focused video card leaves the message scro
   expect(card.querySelector('video')).not.toBeNull();
   await act(async () => visibility(false));
   expect(card.querySelector('video')).toBeNull();
+});
+
+test('selectRecommendedGames backfills 8 cloud games when bundled templates are stripped in Docker builds (OPEND-8529)', () => {
+  const makeGame = (id: string) => ({
+    id,
+    title: id,
+    description: '',
+    genre: 'casual' as const,
+    orientation: 'landscape' as const,
+    multiplayer: false,
+    maxPlayers: 1,
+    status: 'published' as const,
+    source: 'template' as const,
+    playUrl: `/motion-api/games/${id}/play/index.html`,
+    cover: `/motion-api/games/${id}/play/cover.webp`,
+    plays: 0,
+    likes: 0,
+    dislikes: 0,
+    reaction: 0,
+    favorite: false,
+    remixOf: null,
+    createdAt: '',
+    updatedAt: '',
+  });
+  const liveGames = [
+    makeGame('live-1'),
+    makeGame('billiards-3d-pro'),
+    makeGame('live-2'),
+    makeGame('plants-vs-zombies'),
+    makeGame('live-3'),
+    makeGame('live-4'),
+    makeGame('live-5'),
+    makeGame('live-6'),
+    makeGame('live-7'),
+  ];
+  const picks = selectRecommendedGames([], liveGames, true, 8);
+  expect(picks).toHaveLength(8);
+  expect(picks.slice(0, 2).map(g => g.id)).toEqual(['plants-vs-zombies', 'billiards-3d-pro']);
+  // Even when only 1 bundled game survives, cloud mode still fills all 8 slots without duplicates.
+  const partialPicks = selectRecommendedGames([makeGame('billiards-3d-pro')], liveGames, true, 8);
+  expect(partialPicks).toHaveLength(8);
+  expect(new Set(partialPicks.map(g => g.id)).size).toBe(8);
+});
+
+test('zero-result search hides failed Motion retry shelf and offers Clear search + Create with AI (OPEND-8956)', async () => {
+  mockMotionState = { catalog: undefined, failed: true, retry: vi.fn() };
+  const onTryPrompt = vi.fn();
+  await act(async () => root.render(
+    <I18nProvider initialLocale="en">
+      <HomeTemplateGallery active onOpenGame={onOpenGame} onOpenProject={onOpenProject} onNavigate={onNavigate} onTryPrompt={onTryPrompt} />
+    </I18nProvider>,
+  ));
+  const input = host.querySelector<HTMLInputElement>('input[type="search"], input[aria-label="Search templates"]')!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  await act(async () => {
+    setter.call(input, '海报pppt');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(host.querySelector('[data-category="motion"]')).toBeNull();
+  const empty = host.querySelector('.om-home-template-empty');
+  expect(empty?.textContent).toContain('No matching templates.');
+  const buttons = Array.from(empty!.querySelectorAll('button'));
+  const aiBtn = buttons.find(b => b.textContent?.includes('Create with AI'))!;
+  expect(aiBtn).toBeTruthy();
+  await act(async () => aiBtn.click());
+  expect(onTryPrompt).toHaveBeenCalledWith('海报pppt');
+  const clearBtn = buttons.find(b => b.textContent?.includes('Clear search'))!;
+  expect(clearBtn).toBeTruthy();
+  await act(async () => clearBtn.click());
+  expect(input.value).toBe('');
 });
 
 test('hydrates missing featured games via cloudCard when cloud builds prune bundledGames', async () => {

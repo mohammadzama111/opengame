@@ -1,10 +1,10 @@
 import { Button } from 'open-design-ui/button';
 import { useI18n } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
 import { mediaEditorDestination, type StudioDestination } from '../motion/creativeStudios';
 import { reportAdsClick } from './adsTracking';
 import type { CinemaLightboxState } from './AdsCinemaLightbox';
 import type { AgentTask } from './useScenarioAgentTask';
+import { RiEditLine, RiFullscreenLine, RiMovieLine, RiPlayFill } from 'open-design-ui/icons';
 
 export type OutputFilterTab = 'all' | 'video' | 'page' | 'image' | 'social';
 
@@ -216,12 +216,12 @@ export function AdsEditorialBlueprint({
                       openRefineInMediaStudio('video', slot.channel, slot.size, slot.id);
                     }}
                   >
-                    <RemixIcon name="movie-line" size={12} />
+                    <RiMovieLine size={12} />
                     <span>{t('Edit video')}</span>
                   </Button>
                 )}
                 <span className="om-ads-ed-hover-action" aria-hidden="true">
-                  <RemixIcon name="play-fill" size={13} />
+                  <RiPlayFill size={13} />
                 </span>
               </div>
             </>
@@ -240,12 +240,12 @@ export function AdsEditorialBlueprint({
                       openRefineInMediaStudio('image', slot.channel, slot.size, slot.id);
                     }}
                   >
-                    <RemixIcon name="edit-line" size={12} />
+                    <RiEditLine size={12} />
                     <span>{t('Edit image')}</span>
                   </Button>
                 )}
                 <span className="om-ads-ed-hover-action" aria-hidden="true">
-                  <RemixIcon name="fullscreen-line" size={13} />
+                  <RiFullscreenLine size={13} />
                 </span>
               </div>
             </>

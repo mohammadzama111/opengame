@@ -1,7 +1,7 @@
-import { Button } from 'open-design-ui-studio/button';
-import { RiArrowUpLine } from 'open-design-ui-studio/icons';
-import { Tooltip, TooltipContent, TooltipTrigger } from 'open-design-ui-studio/tooltip';
-import { PromptInput } from 'open-design-ui-studio/prompt-input';
+import { Button } from 'open-design-ui/button';
+import { RiArrowUpLine } from 'open-design-ui/icons';
+import { Tooltip, TooltipContent, TooltipTrigger } from 'open-design-ui/tooltip';
+import { PromptInput } from 'open-design-ui/prompt-input';
 import type { ReactNode } from 'react';
 import './homePromptInput.css';
 

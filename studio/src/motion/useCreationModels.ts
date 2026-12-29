@@ -1,3 +1,4 @@
+import { hasFreeWalletMediaAccess } from '../../../shared/gateway';
 import { usesHostedStudioAccount } from '../utils/cloudFeatures';
 import { activeSignupGrant, defaultSignupGrantImageModel, signupGrantImageModel, signupGrantSupportsImage } from '../../../shared/signup-grant';
 import type { useAccountSummary } from './AccountSettings';
@@ -35,9 +36,10 @@ export function useCreationModels(
   const provider = catalog?.status.providers[0];
   const previewCatalog = usesHostedStudioAccount(cloudWeb) && !hostedGuest
     && catalog?.mode === 'opendesign' && isUnifiedCloudGateway(catalog.status.providers)
-    && provider?.mediaEntitlement === 'not-included'
-    && ((destination?.studio.id === 'design' && draft.modality === 'image' && Boolean(provider.plan))
-      || (destination?.studio.id === 'cinema' && draft.modality === 'video' && (provider.plan === 'free' || provider.plan === 'go')));
+    && provider?.mediaEntitlement === 'not-included' && !hasFreeWalletMediaAccess(provider)
+    && (provider.plan === 'free' || provider.plan === 'go')
+    && ((destination?.studio.id === 'design' && draft.modality === 'image')
+      || (destination?.studio.id === 'cinema' && draft.modality === 'video'));
   let gateway = catalog;
   if (catalog && guestGrantSignup) {
     gateway = { ...catalog, models: withGuestSignupGrantModels(catalog.models, guestOffer) };

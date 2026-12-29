@@ -164,7 +164,7 @@ it('does not claim cancellation when the server still returns a running job', as
 
 
 it.each(['catalog', 'grant', 'missing'] as const)('uses scoped image access in the timeline picker (%s)', async access => {
-  const image = { ...model, id: 'opendesign:scoped', provider: 'opendesign', source: 'live' as const };
+  const image = { ...model, id: 'opendesign:scoped', modelId: 'scoped', provider: 'opendesign', source: 'live' as const };
   const provider = {
     id: image.provider, available: true, credentialSource: 'environment', mediaEntitlement: 'not-included',
     entitledModelIds: access === 'missing' ? [] : [image.id], signupGrantState: 'active',

@@ -1,5 +1,4 @@
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { activeSignupGrant } from '../../../shared/signup-grant';
 import { PILOT_RUNTIME_ID, type AgentRuntimeInfo } from '../../../shared/agent-runtimes';
@@ -15,20 +14,22 @@ import { formatReasoningLabel, matchSupportedReasoning, resolveReasoningForModel
 import { LockedChatModels } from './LockedChatModels';
 import { chatModelPreviews, matchesChatModel } from './chatModelPreviews';
 import './chatModelPreviews.css';
-import { openBalanceGate, resolveWorkspaceBillingNotice } from '../motion/monetization/monetizationGateBus';
 import { trackV2ElementClicked } from '../motion/trackingV2';
 import { useV2RouteContext } from '../router/V2RouteContext';
 import { useCloudPickerReturns } from '../motion/useAgentRuntimes';
-import { useAccountSummary, type CloudAccountSummary } from '../motion/AccountSettings';
+import { useAccountSummary } from '../motion/AccountSettings';
 import { newCampaignEntryId, pricingLinkTargetProps, productCampaignSource, useBlackFridayActive } from '../motion/campaignAttribution';
 import { markExternalCheckoutPending, useCloudWebMode } from '../motion/entitlementModalBus';
 import { useCheckoutReturnRefresh } from '../motion/entitlementAttribution';
 import { pickerPricingHref } from './pickerPricingHref';
 import { routeUpgradeClick } from '../motion/upgradeRouting';
 import { isUltraPlanTier } from '../motion/yearEndFlagships';
-import { YearEndExposure, interactionMethod, reportYearEndClick, reportYearEndClickV2, reportYearEndView, reportYearEndViewV2, yearEndExposureKey, yearEndFields } from '../motion/yearEndTracking';
+import { resolveWorkspaceBillingNotice } from '../motion/monetization/monetizationGateBus';
+import type { HostedSubscriptionAccount } from '../motion/accountOffer';
+import { ModelPickerSearch, ModelPickerYearEndBar, openModelPickerPricing } from '../motion/ModelPickerMenu';
 import { ModelAvatar, ProviderAvatar } from '../motion/settingsPrimitives';
 import type { AgentSelection } from './ConversationStream';
+import { RiArrowDownSLine, RiArrowRightUpLine, RiBookmarkFill, RiBookmarkLine, RiCheckLine, RiCloudLine, RiComputerLine, RiFlashlightFill, RiInformationFill, RiLink, RiLoader4Line, RiPlugLine, RiRefreshLine, RiRobotLine, RiSparklingFill } from 'open-design-ui/icons';
 
 export type EngineChoice = {
   id: SuperAgentEngine;
@@ -125,7 +126,7 @@ export function AgentModelPicker({
   compact = false,
   side = 'top',
 }: {
-  studioId?: 'super_agent' | 'game' | 'motion' | 'design';
+  studioId?: 'super_agent' | 'game' | 'motion' | 'design' | 'tv';
   open: boolean;
   onOpenChange: (next: boolean) => void;
   disabled?: boolean;
@@ -164,10 +165,8 @@ export function AgentModelPicker({
   const trialModels = new Set(trial?.models.filter(rule => rule.requestKind === 'chat_completions').map(rule => rule.modelId));
   const cloudWeb = useCloudWebMode();
   const isUltra = account?.state === 'signed-in' && !account.billingUnavailable && isUltraPlanTier(account.plan);
-  const isTeamNonOwner = resolveWorkspaceBillingNotice(account as CloudAccountSummary | null).isTeamNonOwner;
+  const isTeamNonOwner = resolveWorkspaceBillingNotice(account as HostedSubscriptionAccount | null).isTeamNonOwner;
   const [campaignEntryId, setCampaignEntryId] = useState(newCampaignEntryId);
-  // Touchpoint 05 (Agent model picker): the Year-End upgrade bar.
-  const yearEndAgent = yearEndFields('ye_05', { account, campaign });
   const [activeTab, setActiveTab] = useState<string>(() => browsingEngine);
   const [search, setSearch] = useState('');
   const [favorites, setFavorites] = useState<FavoriteModelEntry[]>(() => readFavoriteModels());
@@ -202,7 +201,7 @@ export function AgentModelPicker({
   // The cloud offers one runtime with one Agent, so only its models are shown (OPEND-5964).
   const externalAgentSetup = useExternalAgentSetupAvailable();
   const cloud = activeRuntime?.id === PILOT_RUNTIME_ID || !externalAgentSetup;
-  const route = useV2RouteContext({ page: 'chat', studio: studioId });
+  const route = useV2RouteContext({ page: 'chat', studio: studioId === 'tv' ? 'super_agent' : studioId });
   const locked = activeRuntime?.id === PILOT_RUNTIME_ID ? chatModelPreviews(activeAgent) : [];
   const trackGate = (entryId: string) => {
     trackV2ElementClicked({
@@ -216,9 +215,14 @@ export function AgentModelPicker({
     onOpenChange(false);
     if (onGuestPick) return onGuestPick(entryId);
     if (!plan) return;
-    openBalanceGate({
-      reason: 'plan_not_included', requiredPlan: plan, hookId: 'model_picker_upgrade',
-      studioId, entryId, modality: 'all', onRecovered: onRefreshRuntimes,
+    openModelPickerPricing({
+      locale,
+      entryId,
+      studioId,
+      modality: 'all',
+      recommendedPlan: plan === 'pro' ? 'pro' : 'plus',
+      account,
+      cloudWeb,
     });
   };
   const cloudHasResolvedModel = Boolean(selectedModelMeta || (selection.model && selection.model !== 'default'));
@@ -327,8 +331,7 @@ export function AgentModelPicker({
   const footerPlan = previews[0]?.minPlan;
   const mixedPlans = !onGuestPick && previews.some(model => model.minPlan !== footerPlan);
   const showYearEnd = campaign && !locked.length && !query && runtimeOnline && activeRailChoice?.ready;
-  const showPricing = mixedPlans || showYearEnd;
-  const markYearEndCheckoutReturn = useCheckoutReturnRefresh('creative_studio', 'header_pricing', { studioId, modality: 'all' }, { enabled: showPricing && !isUltra && !isTeamNonOwner && !cloudWeb });
+  const markMixedPlanCheckoutReturn = useCheckoutReturnRefresh('creative_studio', 'model_picker_upgrade', { studioId, modality: 'all' }, { enabled: mixedPlans && !isUltra && !isTeamNonOwner && !cloudWeb });
   const canBookmarkCurrent = Boolean(!query && currentEngineChoice?.ready && selectedModelMeta);
 
   // Favorites / Cross-agent model entries when viewing Favorites tab
@@ -412,10 +415,10 @@ export function AgentModelPicker({
         >
           {compactTrigger && <span className="om-sa-status-dot" data-ready={ready || undefined} aria-hidden="true" />}
           {noRunnableAgent ? (
-            <span className="om-sa-model-avatar" aria-hidden="true"><RemixIcon name="plug-line" size={14} /></span>
+            <span className="om-sa-model-avatar" aria-hidden="true"><RiPlugLine size={14} /></span>
           ) : cloud && !cloudHasResolvedModel ? (
             <span className="om-sa-model-avatar" data-engine={selection.engine} aria-hidden="true">
-              <RemixIcon name={runtimesLoading ? 'loader-4-line' : 'cloud-line'} size={14} className={runtimesLoading ? 'om-sa-spin' : undefined} />
+              {runtimesLoading ? <RiLoader4Line size={14} className={runtimesLoading ? 'om-sa-spin' : undefined} /> : <RiCloudLine size={14} className={runtimesLoading ? 'om-sa-spin' : undefined} />}
             </span>
           ) : <span className="om-sa-model-avatar" data-engine={selection.engine} aria-hidden="true">
             {selection.model !== 'default' ? (
@@ -432,11 +435,11 @@ export function AgentModelPicker({
           )}
           {!compactTrigger && activeRuntime && activeRuntime.kind !== 'local-direct' && !cloud && (
             <span className="om-sa-runtime-chip">
-              <RemixIcon name={activeRuntime.kind === 'local-bridge' ? 'link' : 'plug-line'} size={11} />
+              {activeRuntime.kind === 'local-bridge' ? <RiLink size={11} /> : <RiPlugLine size={11} />}
               <span>{t(activeRuntime.name)}</span>
             </span>
           )}
-          {!compactTrigger && <RemixIcon name="arrow-down-s-line" size={15} />}
+          {!compactTrigger && <RiArrowDownSLine size={15} />}
         </Button>
       }
     >
@@ -499,7 +502,7 @@ export function AgentModelPicker({
                 setSearch('');
               }}
             >
-              <RemixIcon name={isFavoritesTab ? 'bookmark-fill' : 'bookmark-line'} size={16} />
+              {isFavoritesTab ? <RiBookmarkFill size={16} /> : <RiBookmarkLine size={16} />}
             </Button>
 
             <span className="om-sa-model-rail-sep" aria-hidden="true" />
@@ -551,29 +554,11 @@ export function AgentModelPicker({
 
           {/* Middle column: Search + Model list */}
           <div className="om-sa-model-col">
-            <div className="om-sa-model-search">
-              <RemixIcon name="search-line" size={14} />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={search}
-                aria-label={t('Search models…')}
-                placeholder={t('Search models…')}
-                onChange={event => setSearch(event.target.value)}
-              />
-              {search && (
-                <IconButton
-                  variant="plain"
-                  className="om-sa-model-search-clear"
-                  aria-label={t('Clear')}
-                  onClick={() => {
-                    setSearch('');
-                    searchInputRef.current?.focus();
-                  }}
-                  icon={<RemixIcon name="close-line" size={12} />}
-                />
-              )}
-            </div>
+            <ModelPickerSearch
+              value={search}
+              onChange={setSearch}
+              inputRef={searchInputRef}
+            />
 
             {isFavoritesTab ? (
               <div className="om-sa-model-list" role="listbox" aria-label={t('Favorites')}>
@@ -591,7 +576,7 @@ export function AgentModelPicker({
                         className="om-sa-model-empty-cta"
                         onClick={() => toggleFavorite(selection.engine, selectedModelMeta.id)}
                       >
-                        <RemixIcon name="bookmark-line" size={13} />
+                        <RiBookmarkLine size={13} />
                         <span>{t('Bookmark {model}', { model: selectedModelMeta.label })}</span>
                       </Button>
                     )}
@@ -624,13 +609,13 @@ export function AgentModelPicker({
                             {!cloud && <span className="om-sa-model-tag" data-tone={choice.id}>{choice.label}</span>}
                             {hasReasoning && (
                               <span className="om-sa-model-tag" data-tone="reasoning" aria-hidden="true">
-                                <RemixIcon name="sparkling-fill" size={10} />
+                                <RiSparklingFill size={10} />
                               </span>
                             )}
                           </span>
                         </Button>
                         <div className="om-sa-model-row-end">
-                          <IconButton
+                          <Button
                             variant="plain"
                             className="om-sa-model-fav-btn"
                             data-favorited={isFav || undefined}
@@ -641,9 +626,10 @@ export function AgentModelPicker({
                               event.stopPropagation();
                               toggleFavorite(choice.id, model.id);
                             }}
-                            icon={<RemixIcon name={isFav ? 'bookmark-fill' : 'bookmark-line'} size={13} />}
-                          />
-                          {isSelected && <RemixIcon name="check-line" size={14} className="om-sa-model-check" />}
+                          >
+                            {isFav ? <RiBookmarkFill size={13} /> : <RiBookmarkLine size={13} />}
+                          </Button>
+                          {isSelected && <RiCheckLine size={14} className="om-sa-model-check" />}
                         </div>
                       </div>
                     );
@@ -693,7 +679,7 @@ export function AgentModelPicker({
                             className="om-sa-model-empty-cta"
                             onClick={() => onRefreshRuntimes()}
                           >
-                            <RemixIcon name="refresh-line" size={13} />
+                            <RiRefreshLine size={13} />
                             <span>{t('Retry')}</span>
                           </Button>
                         )}
@@ -706,7 +692,7 @@ export function AgentModelPicker({
                             (!runtimeOnline && onOpenRuntimeSettings ? onOpenRuntimeSettings : onOpenAgentSettings)();
                           }}
                         >
-                          <RemixIcon name="plug-line" size={13} />
+                          <RiPlugLine size={13} />
                           <span>{t('Connect Agent')}</span>
                         </Button>}
                       </div>
@@ -715,7 +701,7 @@ export function AgentModelPicker({
                     <>
                       {mediaToolsExpected && !agentSupportsOpenMotionTools(choice.agent ?? { id: choice.id }) && (
                         <div className="om-sa-model-capability-note" data-agent-capability="no-media-tools">
-                          <RemixIcon name="information-fill" size={14} aria-hidden="true" />
+                          <RiInformationFill size={14} aria-hidden="true" />
                           <span>
                             {mediaReadyChoice
                               ? t('This Agent can’t generate AI images, video or audio here. Switch to {agent} to create media.', { agent: mediaReadyChoice.label })
@@ -754,7 +740,7 @@ export function AgentModelPicker({
                           </Button>
                           {isDefaultSelected && (
                             <div className="om-sa-model-row-end">
-                              <RemixIcon name="check-line" size={14} className="om-sa-model-check" />
+                              <RiCheckLine size={14} className="om-sa-model-check" />
                             </div>
                           )}
                         </div>
@@ -779,7 +765,7 @@ export function AgentModelPicker({
                             </span>
                           </Button>
                           <div className="om-sa-model-row-end">
-                            <RemixIcon name="check-line" size={14} className="om-sa-model-check" />
+                            <RiCheckLine size={14} className="om-sa-model-check" />
                           </div>
                         </div>
                       )}
@@ -822,13 +808,13 @@ export function AgentModelPicker({
                                   )}
                                   {hasReasoning && (
                                     <span className="om-sa-model-tag" data-tone="reasoning" aria-hidden="true">
-                                      <RemixIcon name="sparkling-fill" size={10} />
+                                      <RiSparklingFill size={10} />
                                     </span>
                                   )}
                                 </span>
                               </Button>
                               <div className="om-sa-model-row-end">
-                                <IconButton
+                                <Button
                                   variant="plain"
                                   className="om-sa-model-fav-btn"
                                   data-favorited={isFav || undefined}
@@ -839,9 +825,10 @@ export function AgentModelPicker({
                                     event.stopPropagation();
                                     toggleFavorite(choice.id, model.id);
                                   }}
-                                  icon={<RemixIcon name={isFav ? 'bookmark-fill' : 'bookmark-line'} size={13} />}
-                                />
-                                {isSelected && <RemixIcon name="check-line" size={14} className="om-sa-model-check" />}
+                                >
+                                  {isFav ? <RiBookmarkFill size={13} /> : <RiBookmarkLine size={13} />}
+                                </Button>
+                                {isSelected && <RiCheckLine size={14} className="om-sa-model-check" />}
                               </div>
                             </div>
                           </Fragment>
@@ -886,7 +873,7 @@ export function AgentModelPicker({
                       onClick={() => selectThinkingLevel(thinkingTarget.engine, thinkingTarget.model.id, level)}
                     >
                       <span>{formatReasoningLabel(level, t)}</span>
-                      {isLevelActive && <RemixIcon name="check-line" size={14} />}
+                      {isLevelActive && <RiCheckLine size={14} />}
                     </Button>
                   );
                 })}
@@ -897,32 +884,25 @@ export function AgentModelPicker({
 
         {!isUltra && !isTeamNonOwner && footerPlan && !mixedPlans ? (
           <Button variant="plain" className="om-sa-model-yearend-bar" onClick={() => openGate(footerPlan)}>
-            <RemixIcon name="flashlight-fill" size={11} />
+            <RiFlashlightFill size={11} />
             <span className="om-sa-model-yearend-copy">{t('Upgrade plan for this model')}</span>
             <span className="om-sa-model-yearend-cta">{t('Upgrade')}</span>
           </Button>
         ) : null}
-        {showPricing && !isUltra && !isTeamNonOwner && (() => {
+        {!isUltra && !isTeamNonOwner && mixedPlans && (() => {
           const yearEndSource = productCampaignSource('header_pricing');
           const pricingHref = (persistAuthContext = false) => pickerPricingHref({
-            locale, source: yearEndSource, entryId: campaignEntryId, studioId, account, cloudWeb, persistAuthContext,
+            locale, source: yearEndSource, hookId: 'model_picker_upgrade', entryId: campaignEntryId, studioId, account, cloudWeb, persistAuthContext,
           });
           const openPricingBar = (event: MouseEvent<HTMLAnchorElement>) => {
-            if (isTeamNonOwner) { event.preventDefault(); return; }
             const clickedId = campaignEntryId;
-            if (mixedPlans) trackGate(clickedId);
-            else if (showYearEnd) reportYearEndClickV2('agent_picker_bar', 'chat', clickedId, { studio: studioId });
-            const method = interactionMethod(event);
+            trackGate(clickedId);
             event.currentTarget.href = pricingHref(cloudWeb);
             // Cloud Web has no local account refresh: the hosted checkout return is followed through markExternalCheckoutPending.
-            if (cloudWeb) markExternalCheckoutPending('header_pricing', clickedId, { studioId });
-            else markYearEndCheckoutReturn(clickedId);
-            const report = showYearEnd ? (destination: 'amr_plans' | 'landing_pricing' | 'sign_in') => reportYearEndClick('creative_studio', 'model_picker', 'open_pricing', {
-              ...yearEndAgent, hook_id: 'header_pricing', entry_id: clickedId, destination, interaction_method: method, studio_id: studioId,
-            }) : undefined;
+            if (cloudWeb) markExternalCheckoutPending('model_picker_upgrade', clickedId, { studioId });
+            else markMixedPlanCheckoutReturn(clickedId);
             // Cloud Web opens Pricing in a new tab from the link itself.
-            if (cloudWeb) report?.('landing_pricing');
-            else routeUpgradeClick(event, yearEndSource, clickedId, { context: { studioId, modality: 'all' }, report });
+            if (!cloudWeb) routeUpgradeClick(event, yearEndSource, clickedId, { context: { hookId: 'model_picker_upgrade', studioId, modality: 'all' } });
             onOpenChange(false);
             window.setTimeout(() => setCampaignEntryId(newCampaignEntryId()), 0);
           };
@@ -932,19 +912,26 @@ export function AgentModelPicker({
               href={pricingHref()}
               {...(cloudWeb ? { target: '_blank', rel: 'noopener noreferrer' } : pricingLinkTargetProps())}
               onClick={openPricingBar}
-              onAuxClick={(event: MouseEvent<HTMLAnchorElement>) => { if (event.button === 1) openPricingBar(event); }}
+              onAuxClick={(event: MouseEvent<HTMLAnchorElement>) => {
+                if (event.button !== 1) return;
+                openPricingBar(event);
+              }}
             >
-              {/* Only while open: the closing popover keeps its content mounted while the entry already rotates. */}
-              {open && showYearEnd && <YearEndExposure exposureKey={yearEndExposureKey(yearEndAgent, `agent_picker|${campaignEntryId}`)} report={() => {
-                reportYearEndView('creative_studio', 'model_picker', 'upgrade', { ...yearEndAgent, hook_id: 'header_pricing', entry_id: campaignEntryId, studio_id: studioId });
-                reportYearEndViewV2('agent_picker_bar', 'chat', campaignEntryId, { studio: studioId });
-              }} />}
-              <RemixIcon name="flashlight-fill" size={11} />
-              <span className="om-sa-model-yearend-copy">{t(mixedPlans ? 'Upgrade plan for this model' : 'Year-End: 10 flagships up to 365d unlimited · Up to 60% off')}</span>
+              <RiFlashlightFill size={11} />
+              <span className="om-sa-model-yearend-copy">{t('Upgrade plan for this model')}</span>
               <span className="om-sa-model-yearend-cta">{t('Upgrade')}</span>
             </a>
           );
         })()}
+        {showYearEnd && (
+          <ModelPickerYearEndBar
+            open={open}
+            surface="agent"
+            studioId={studioId}
+            account={account}
+            onClose={() => onOpenChange(false)}
+          />
+        )}
 
         {!cloud && <div className="om-sa-model-menu-foot">
           <Button
@@ -956,9 +943,9 @@ export function AgentModelPicker({
               (onOpenRuntimeSettings ?? onOpenAgentSettings)();
             }}
           >
-            <RemixIcon name="computer-line" size={14} />
+            <RiComputerLine size={14} />
             <span>{t('Connected Computers')}</span>
-            <RemixIcon name="arrow-right-up-line" size={13} />
+            <RiArrowRightUpLine size={13} />
           </Button>
           <Button
             variant="plain"
@@ -969,9 +956,9 @@ export function AgentModelPicker({
               onOpenAgentSettings();
             }}
           >
-            <RemixIcon name="robot-line" size={14} />
+            <RiRobotLine size={14} />
             <span>{t('Manage Local Agents')}</span>
-            <RemixIcon name="arrow-right-up-line" size={13} />
+            <RiArrowRightUpLine size={13} />
           </Button>
         </div>}
       </div>

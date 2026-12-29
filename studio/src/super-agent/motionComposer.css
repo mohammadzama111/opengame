@@ -155,7 +155,7 @@
 }
 
 .om-sa-design-deck + .om-sa-dock-slot[data-position='inline'] .om-sa-composer[data-design-integrated]:focus-within {
-  border-color: light-dark(color-mix(in srgb, black 14%, transparent), color-mix(in srgb, white 14%, transparent));
+  border-color: color-mix(in srgb, var(--od-strong) 14%, transparent);
   box-shadow: none;
 }
 
@@ -180,7 +180,7 @@
 
 .om-sa-motion-tabs + .om-sa-dock-slot[data-position='inline'] .om-sa-motion-prompt:focus-within {
   --tw-ring-color: transparent;
-  border-color: light-dark(color-mix(in srgb, black 14%, transparent), color-mix(in srgb, white 14%, transparent));
+  border-color: color-mix(in srgb, var(--od-strong) 14%, transparent);
 }
 
 .om-sa-motion-tabs + .om-sa-dock-slot[data-position='inline'] .om-sa-motion-prompt::before {
@@ -241,7 +241,7 @@
   background: transparent;
   box-shadow: none;
   border-radius: var(--motion-radius-sm);
-  color: color-mix(in srgb, var(--motion-text) 62%, transparent);
+  color: var(--motion-muted);
   font-size: 13px;
   font-weight: var(--motion-weight-regular);
   white-space: nowrap;
@@ -332,9 +332,9 @@
   }
   .om-sa-motion-tabs .om-sa-motion-tab,
   .om-sa-design-module-strip.om-sa-design-deck .om-sa-design-deck-card {
-    padding-inline: 8px;
+    padding-inline: var(--od-space-8);
     font-size: 12px;
-    gap: 5px;
+    gap: var(--od-space-5);
   }
 }
 
@@ -345,7 +345,7 @@
   border-radius: var(--motion-radius-sm);
   background: transparent;
   box-shadow: none;
-  color: color-mix(in srgb, var(--motion-strong) 68%, transparent);
+  color: var(--motion-muted);
 }
 
 .om-sa-composer[data-motion-integrated] .om-sa-mode-param-trigger[data-motion-params] > svg {
@@ -414,7 +414,7 @@
 
   &:enabled:is(:hover, :focus-visible) {
     transform: translateY(-1px);
-    box-shadow: 0 10px 24px -10px color-mix(in srgb, var(--motion-strong) 45%, transparent);
+    box-shadow: 0 10px 24px -10px color-mix(in srgb, var(--motion-strong) 20%, transparent);
 
     & .om-sa-send-arrow {
       transform: translateY(-1.5px);
@@ -459,7 +459,7 @@
     width: min(600px, calc(100% - var(--motion-space-32)));
     border: 0;
     border-radius: var(--r6);
-    background: var(--od-outline-border);
+    background: var(--od-bg);
   }
 }
 

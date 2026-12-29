@@ -1,26 +1,27 @@
-import { Checkbox } from 'open-design-ui-studio/checkbox';
 import { applyImageProfileDefaults, defaultProfileResolution } from './generationDefaults';
 import { applyVideoDisplayedDefaults, isValidDraftOptionValue } from './videoSubmissionDefaults';
 import { RatioGlyph } from './RatioGlyph';
-import { Button } from 'open-design-ui-studio/button';
-import { IconButton } from 'open-design-ui-studio/icon-button';
-import { Slider } from 'open-design-ui-studio/slider';
+import { Button } from 'open-design-ui/button';
+import { Input } from 'open-design-ui/input';
+import { InputNumber } from 'open-design-ui/input-number';
+import { Slider } from 'open-design-ui/slider';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { modelReferenceLimit, type Model } from '../../../shared/gateway';
 import { compatibleImageResolutions, formatResolutionLabel, generationOptions, hasGenerationImage, type GenerationImageInput, resolveGenerationParameters, resolveSpeechVoice, usesInputImageRatio, validateGenerationOptions, videoAudioAlwaysOn, type GenerationOption } from '../../../shared/generation-options';
 import type { ImageDockSettings } from './MediaModelPopover';
+import { isResolutionParameterField, ModelPickerRow, ModelPickerTierTag, ModelPickerUpgradeBar, resolutionLockedTier } from './ModelPickerMenu';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
-import { cn } from 'open-design-ui-studio/cn';
-import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui-studio/popover';
-import { AssetChoice } from './AssetChoice';
-import { Input } from 'open-design-ui-studio/input';
-import { RiAddLine, RiArrowDownSLine, RiArrowRightSLine, RiCheckLine, RiEqualizerLine, RiFlashlightFill, RiLockLine, RiRefreshLine, RiRulerLine, RiStackLine, RiTimeLine, RiVolumeMuteLine, RiVolumeUpLine } from 'open-design-ui-studio/icons';
+import { cn } from '../components/ui/cn';
+import { FieldTrigger } from '../components/ui/FormField';
+import { Popover } from '../components/ui/Popover';
+import { Select } from '../components/ui/Select';
+import { SelectArrow } from '../components/ui/SelectArrow';
+import { LockedTierBadge } from './ResolutionLockBadge';
 import { useI18n } from '../i18n/I18n';
-import { useAccountSummary, type CloudAccountSummary } from './AccountSettings';
-import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import { newCampaignEntryId, useBlackFridayActive } from './campaignAttribution';
 import { peekCachedGateway } from './gatewayCache';
 import { YearEndExposure, interactionMethod, reportYearEndClick, reportYearEndClickV2, reportYearEndView, reportYearEndViewV2, yearEndExposureKey, yearEndFields } from './yearEndTracking';
+import { RiAddLine, RiArrowDownSLine, RiArrowRightSLine, RiCheckLine, RiEqualizerLine, RiLockLine, RiRefreshLine, RiRulerLine, RiStackLine, RiTimeLine, RiVolumeMuteLine, RiVolumeUpLine } from 'open-design-ui/icons';
 
 import { DurationControl } from './DurationControl';
 export { DurationControl, durationTicks } from './DurationControl';
@@ -148,9 +149,8 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
   onChange: (draft: ParameterDraft) => void;
 }) {
   const { t } = useI18n();
-  const isTeamNonOwner = resolveWorkspaceBillingNotice(useAccountSummary({ eager: false }).account as CloudAccountSummary | null).isTeamNonOwner;
   const customVoiceIdEnabled = useCloudFeatureEnabled('customVoiceId');
-  const campaign = useBlackFridayActive() && !suppressCampaign && !isTeamNonOwner;
+  const campaign = useBlackFridayActive() && !suppressCampaign;
   // Touchpoint 08 entry: shared by the hint's exposure, its click and the resolution gate it opens (which reports the outcome).
   const [resolutionHintEntryId, setResolutionHintEntryId] = useState(newCampaignEntryId);
   const settingsLabelId = useId();
@@ -192,8 +192,8 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
   };
   const planLocked = (field: GenerationOption, value: unknown) =>
     modelLocked || (typeof value === 'string' && isLockedParameter?.(field.key, value));
-  const isResolutionField = (key: string) => key === 'resolution' || (model.modality === 'image' && key === 'size');
-  const lockedChoice = (field: GenerationOption, value: unknown) => planLocked(field, value) || (isResolutionField(field.key) && typeof value === 'string' && isLockedResolution?.(value));
+  const lockedChoice = (field: GenerationOption, value: unknown) => planLocked(field, value)
+    || (isResolutionParameterField(field) && typeof value === 'string' && isLockedResolution?.(value));
   const choicesFor = (field: GenerationOption) => {
     const choices = field.choices ?? [];
     if (field.key !== 'resolution' || !allowedResolutions) return choices;
@@ -228,7 +228,7 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
       onLockedParameterClick?.();
       return;
     }
-    if (isResolutionField(field.key) && typeof value === 'string' && isLockedResolution?.(value)) {
+    if (isResolutionParameterField(field) && typeof value === 'string' && isLockedResolution?.(value)) {
       const option = field.choices?.find(c => c.value === value);
       setOpenPopover(null);
       onLockedResolutionClick?.(value, formatResolutionLabel(option?.label ?? value));
@@ -295,9 +295,9 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
         const match = option.label.match(/(\d+):(\d+)/);
         return (
           <Button
-            variant={!locked && value(field) === option.value ? 'secondary' : 'ghost'} size="sm"
+            variant="plain"
             key={String(option.value)}
-            className={combined ? 'om-sa-popover-pill' : 'min-w-0'}
+            className={combined ? 'om-sa-popover-pill' : 'om-option-tile'}
             disabled={constraints[field.key] !== undefined && constraints[field.key] !== option.value}
             aria-pressed={!locked && value(field) === option.value}
             data-locked={locked || undefined}
@@ -312,82 +312,87 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
   );
 
   const renderLockedResolutionHint = (field: GenerationOption, options: ReadonlyArray<{ value: string | number | boolean; label: string }>) => {
-    if (!campaign || field.key !== 'resolution' || !onLockedResolutionClick) return null;
+    if (!campaign || !isResolutionParameterField(field) || !onLockedResolutionClick) return null;
     const lockedResolutions = options.filter(option => typeof option.value === 'string' && Boolean(isLockedResolution?.(option.value)));
-    const highestLocked = lockedResolutions[lockedResolutions.length - 1];
-    if (!highestLocked || typeof highestLocked.value !== 'string') return null;
+    const firstLocked = lockedResolutions[0];
+    if (!firstLocked || typeof firstLocked.value !== 'string') return null;
     const lockedLabels = [...new Set(lockedResolutions.map(option => formatResolutionLabel(option.label)))];
     // Touchpoint 08: the hint opens the resolution gate (touchpoint 11), which reports its own view and Pricing click.
     const yearEnd = yearEndFields('ye_08', { campaign, targetTier: 'pro', fallbackPlan: peekCachedGateway()?.status.providers.find(provider => provider.id === 'account')?.plan });
     const modality = model.modality === 'image' || model.modality === 'video' || model.modality === 'audio' ? { modality: model.modality } : {};
     return (
-      <Button variant="plain" type="button" className="om-resolution-yearend-hint" onClick={event => {
+      <ModelPickerUpgradeBar
+        className="om-sa-resolution-yearend-wrap"
+        buttonClassName="om-resolution-yearend-hint"
+        copy={t('Year-End 60% off · Unlock {resolutions}', { resolutions: lockedLabels.join(' / ') })}
+        exposure={openPopover !== null ? (
+          <YearEndExposure exposureKey={yearEndExposureKey(yearEnd, `resolution_hint|${resolutionHintEntryId}`)} report={() => {
+            reportYearEndView('creative_studio', 'generation_params', 'upgrade', { ...yearEnd, hook_id: 'studio_res_gate', entry_id: resolutionHintEntryId, ...modality });
+            reportYearEndViewV2('resolution_hint', 'studio', resolutionHintEntryId);
+          }} />
+        ) : undefined}
+        onClick={event => {
           reportYearEndClick('creative_studio', 'generation_params', 'open_upgrade', { ...yearEnd, hook_id: 'studio_res_gate', entry_id: resolutionHintEntryId, interaction_method: interactionMethod(event), ...modality });
           reportYearEndClickV2('resolution_hint', 'studio', resolutionHintEntryId);
           setOpenPopover(null);
-          onLockedResolutionClick(String(highestLocked.value), formatResolutionLabel(highestLocked.label), resolutionHintEntryId);
+          onLockedResolutionClick(String(firstLocked.value), formatResolutionLabel(firstLocked.label), resolutionHintEntryId);
           window.setTimeout(() => setResolutionHintEntryId(newCampaignEntryId()), 0);
         }}
-      >
-        {/* Only while its popover is open: during the closing transition the hint stays mounted while the entry rotates. */}
-        {openPopover !== null && <YearEndExposure exposureKey={yearEndExposureKey(yearEnd, `resolution_hint|${resolutionHintEntryId}`)} report={() => {
-          reportYearEndView('creative_studio', 'generation_params', 'upgrade', { ...yearEnd, hook_id: 'studio_res_gate', entry_id: resolutionHintEntryId, ...modality });
-          reportYearEndViewV2('resolution_hint', 'studio', resolutionHintEntryId);
-        }} />}
-        <RiFlashlightFill size={11} />
-        <span className="om-resolution-yearend-hint-text">
-          {t('Year-End 60% off · Unlock {resolutions}', { resolutions: lockedLabels.join(' / ') })}
-        </span>
-        <span className="om-resolution-yearend-hint-cta">{t('Upgrade')}</span>
-      </Button>
+      />
     );
   };
 
-  const renderVerticalChoices = (field: GenerationOption) => {
+  const renderResolutionList = (field: GenerationOption, options: ReadonlyArray<{ value: string | number | boolean; label: string }>, closeOnPick = false) => {
     const current = value(field);
-    const list = choicesFor(field);
     return (
       <>
-        <div className="om-vertical-menu" role="group" aria-label={t(field.label)}>
-          {list.map(option => {
+        <div className="om-sa-model-list om-sa-resolution-list om-parameter-choices" role="listbox" aria-label={t(field.label)}>
+          {options.map(option => {
             const locked = lockedChoice(field, option.value);
             const active = !locked && current === option.value;
-            const displayLabel = t(field.key === 'resolution' ? formatResolutionLabel(option.label) : option.label);
+            const displayLabel = t(formatResolutionLabel(option.label));
+            const lockedTier = locked ? resolutionLockedTier(String(option.value)) : null;
             return (
-              <Button
-                variant="plain"
+              <ModelPickerRow
                 key={String(option.value)}
-                className="om-vertical-option"
+                active={active}
+                selected={active}
+                locked={locked}
                 disabled={constraints[field.key] !== undefined && constraints[field.key] !== option.value}
-                aria-pressed={active}
-                data-locked={locked || undefined}
-                onClick={() => set(field, option.value, true)}
-              >
-                <span className="om-vertical-option-label">{displayLabel}</span>
-                {locked ? <RiLockLine size={13} /> : active ? <RiCheckLine size={14} /> : null}
-              </Button>
+                label={displayLabel}
+                trailing={lockedTier ? (
+                  <ModelPickerTierTag
+                    tone="locked"
+                    tier={lockedTier.tier}
+                    label={lockedTier.label}
+                    className="om-picker-lock-badge"
+                  />
+                ) : undefined}
+                onSelect={() => set(field, option.value, closeOnPick)}
+              />
             );
           })}
         </div>
-        {renderLockedResolutionHint(field, list)}
+        {renderLockedResolutionHint(field, options)}
       </>
     );
   };
 
   const renderChoicePills = (field: GenerationOption, closeOnPick = false) => {
     const options = choicesFor(field);
+    if (isResolutionParameterField(field) && !combined) return renderResolutionList(field, options, closeOnPick);
     return (
       <>
         <div className={pillGroupClass} role="group" aria-label={t(field.label)}>
           {field.key === 'background' && !options.some(option => option.value === 'auto') && (
-            <Button variant={!modelLocked && value(field) === undefined ? 'secondary' : 'ghost'} size="sm" className={pillClass} data-locked={modelLocked || undefined} aria-pressed={!modelLocked && value(field) === undefined}
+            <Button variant="plain" className={pillClass} data-locked={modelLocked || undefined} aria-pressed={!modelLocked && value(field) === undefined}
               onClick={() => set(field, undefined)}>{t(combined ? 'Smart' : 'Auto')}{modelLocked && <RiLockLine size={12} />}</Button>
           )}
           {options.map(option => {
             const locked = lockedChoice(field, option.value);
             return (
               <Button
-                variant={!locked && value(field) === option.value ? 'secondary' : 'ghost'} size="sm"
+                variant="plain"
                 key={String(option.value)}
                 className={pillClass}
                 disabled={constraints[field.key] !== undefined && constraints[field.key] !== option.value}
@@ -395,8 +400,8 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
                 data-locked={locked || undefined}
                 onClick={() => set(field, option.value, closeOnPick)}
               >
-                {t(combined && field.key === 'background' && option.value === 'auto' ? 'Smart' : field.key === 'resolution' ? formatResolutionLabel(option.label) : option.label)}
-                {locked && <RiLockLine size={12} />}
+                {t(combined && field.key === 'background' && option.value === 'auto' ? 'Smart' : isResolutionParameterField(field) ? formatResolutionLabel(option.label) : option.label)}
+                {locked && <LockedTierBadge fieldKey={field.key} value={option.value} iconSize={11} />}
               </Button>
             );
           })}
@@ -417,13 +422,14 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
     const autoOption = !hasDefault || current === '__auto' ? [{ value: '__auto', label: t('Model default') }] : [];
     return (
       <>
-        <AssetChoice label={t(field.label)} value={current} popupClassName={popupClassName} onCommit={next => set(field, choices.find(choice => String(choice.value) === next)?.value)}
+        <Select appearance={appearance} label={t(field.label)} value={current} popupClassName={popupClassName} onCommit={next => set(field, choices.find(choice => String(choice.value) === next)?.value)}
           options={[...autoOption, ...choices.map(choice => {
             const baseLabel = choiceLabel(field, choice.label);
             const locked = lockedChoice(field, choice.value);
             return {
               value: String(choice.value),
               label: locked ? `${baseLabel} · ${planLocked(field, choice.value) ? t('View plans') : 'Pro'}` : baseLabel,
+              allowReselect: locked || undefined,
               disabled: constraints[field.key] !== undefined && constraints[field.key] !== choice.value,
             };
           })]} />
@@ -435,9 +441,9 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
     const name = t(title);
     const popoverKey = `quick:${field.key}`;
     const trigger = boxed
-      ? <Button variant="secondary" className="om-picker-trigger" aria-label={name}>
-        <span className="om-picker-trigger-label">{label(field)}</span><RiArrowDownSLine size={14} />
-      </Button>
+      ? <FieldTrigger className="om-picker-trigger" aria-label={name}>
+        <span className="om-picker-trigger-label">{label(field)}</span><SelectArrow />
+      </FieldTrigger>
       : <Button variant="plain" className="om-param-card" aria-label={name}>
         <span className="om-param-card-copy">
           <span className="om-param-card-label">{name}</span>
@@ -445,16 +451,15 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
         </span>
         <RiArrowRightSLine size={15} />
       </Button>;
-    const picker = <Popover open={openPopover === popoverKey} onOpenChange={popoverOpenChange(popoverKey)}>
-    <PopoverTrigger render={trigger} />
-    <PopoverContent data-odui-surface="studio" positionerClassName="z-200" side="right" align="start" aria-label={name} className={cn(popupClass, popupClassName)}>
+    const picker = <Popover side="right" align="start" aria-label={name} className={cn(popupClass, popupClassName)}
+      open={openPopover === popoverKey} onOpenChange={popoverOpenChange(popoverKey)} trigger={trigger}>
       <div className="om-creation-row">
         <strong>{name}</strong>
-        {Object.hasOwn(draft.values, field.key) && <Button variant="ghost" onClick={() => set(field, undefined)}>{t('Reset')}</Button>}
+        {Object.hasOwn(draft.values, field.key) && <Button variant="plain" className="om-nav-item" onClick={() => set(field, undefined)}>{t('Reset')}</Button>}
       </div>
       {content}
-    </PopoverContent></Popover>;
-    return boxed ? <div className="om-asset-field-group"><span className="om-asset-caption">{name}</span>{picker}</div> : picker;
+    </Popover>;
+    return boxed ? <div className="om-label"><span className="om-eyebrow">{name}</span>{picker}</div> : picker;
   };
   const settingsLabel = t('Generation settings');
   const renderNumberField = (field: GenerationOption) => {
@@ -464,9 +469,19 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
     const max = field.max === undefined ? undefined : field.max / unit;
     const step = field.step === undefined ? undefined : field.step / unit;
     return <div className="om-generation-number">
-      <Input id={`generation-${field.key}`} aria-label={t(field.label)} type="number"
-          min={min} max={max} step={step} placeholder={t('Auto')} value={typeof current === 'number' ? current / unit : ''}
-          onChange={e => set(field, e.target.value === '' ? undefined : Number(e.target.value) * unit)} />
+      <InputNumber
+        size="default"
+        controls={false}
+        id={`generation-${field.key}`}
+        aria-label={t(field.label)}
+        min={min}
+        max={max}
+        step={step}
+        precision={step === undefined ? 4 : undefined}
+        placeholder={t('Auto')}
+        value={typeof current === 'number' && Number.isFinite(current) ? current / unit : null}
+        onValueChange={next => set(field, next === null ? undefined : next * unit)}
+      />
       {min !== undefined && max !== undefined && <Slider label={t(field.label)} min={min} max={max} step={step}
         value={typeof current === 'number' ? current / unit : min} onCommit={next => set(field, next * unit)} />}
     </div>;
@@ -482,20 +497,19 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
           {!durationField && !ratioField && !inputImageRatio && !resolutionField && <span>{settingsLabel}</span>}
         </span>
       </Button>
-    : boxed ? <Button variant="secondary" className="om-picker-trigger om-generation-summary"
+    : boxed ? <FieldTrigger className="om-picker-trigger om-generation-summary"
         aria-labelledby={settingsLabelId} aria-describedby={settingsSummaryId}>
-        <RiEqualizerLine size={17} /><span id={settingsSummaryId}>{settingsSummary}</span><RiArrowDownSLine size={14} />
-      </Button> : <Button variant="ghost" className="om-generation-summary">
+        <RiEqualizerLine size={17} /><span id={settingsSummaryId}>{settingsSummary}</span><SelectArrow />
+      </FieldTrigger> : <Button variant="plain" className="om-nav-item om-generation-summary">
         <RiEqualizerLine size={17} /><span>{settingsSummary}</span><RiArrowDownSLine size={15} />
       </Button>;
 
   const renderSettingsField = (field: GenerationOption) => {
     const inlineDuration = isVideoStrip && field.key === 'duration' && field.kind === 'number';
     const heading = <>
-      <label className="om-asset-field-group" htmlFor={`generation-${field.key}`}>{t(field.label)}{field.required ? ' *' : ''}</label>
-      {Object.hasOwn(draft.values, field.key) && <IconButton variant="ghost"
-        aria-label={t('Reset {name}', { name: t(field.label) })} onClick={() => set(field, undefined)}
-        icon={<RiRefreshLine size={14} />} />}
+      <label className="om-label" htmlFor={`generation-${field.key}`}>{t(field.label)}{field.required ? ' *' : ''}</label>
+      {Object.hasOwn(draft.values, field.key) && <Button variant="plain" className="om-nav-item"
+        aria-label={t('Reset {name}', { name: t(field.label) })} onClick={() => set(field, undefined)}><RiRefreshLine size={14} /></Button>}
     </>;
     return <div className="om-generation-field" key={field.key}>
       {!inlineDuration && <div className="om-creation-row">{heading}</div>}
@@ -505,28 +519,31 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
             inputId={`generation-${field.key}`} onCommit={v => set(field, v)} />
         : <>
             {field.kind === 'choice' && ((field.presentation === 'ratio' || (isVideoStrip && field === ratioField)) ? renderRatioTiles(field) : isVideo && field.key === 'resolution' && (isVideoStrip || (field.choices?.length ?? 0) <= 4) ? renderChoicePills(field) : fieldSelect(field))}
-            {field.kind === 'boolean' && <Checkbox role="switch" aria-label={t(field.label)} aria-checked={Boolean(value(field))} checked={Boolean(value(field))} onChange={event => set(field, event.currentTarget.checked)} />}
+            {field.kind === 'boolean' && <button className="om-switch" role="switch" aria-label={t(field.label)} aria-checked={Boolean(value(field))} onClick={() => set(field, !value(field))}><span /></button>}
             {field.kind === 'number' && renderNumberField(field)}
-            {field.kind === 'text' && <Input id={`generation-${field.key}`}
-                aria-label={t(field.label)} value={String(value(field) ?? '')} onChange={e => set(field, e.target.value || undefined)} />}
+            {field.kind === 'text' && <Input
+              id={`generation-${field.key}`}
+              aria-label={t(field.label)}
+              value={String(value(field) ?? '')}
+              onChange={e => set(field, e.target.value || undefined)}
+            />}
           </>}
     </div>;
   };
   const settingsFields = <>
-    {!isImageDock && inputImageRatio && <p className="text-(--od-muted)">{t('Aspect ratio follows the first frame.')}</p>}
-    {activeOptions?.delivery === 'prompt' && <p className="text-(--od-muted)">{t('Creative preferences sent to Codex. The Agent chooses the final output settings.')}</p>}
+    {!isImageDock && inputImageRatio && <p className="om-muted">{t('Aspect ratio follows the first frame.')}</p>}
+    {activeOptions?.delivery === 'prompt' && <p className="om-muted">{t('Creative preferences sent to Codex. The Agent chooses the final output settings.')}</p>}
     {popoverFields.length > 0 && <div className="om-generation-fields">{popoverFields.map(renderSettingsField)}</div>}
   </>;
-  const settingsPopoverNode = !isImageDock && showSettingsPopover && <Popover open={openPopover === 'settings'} onOpenChange={popoverOpenChange('settings')}>
-    <PopoverTrigger render={settingsTrigger} />
-    <PopoverContent data-odui-surface="studio" positionerClassName="z-200" side="top" align="start" aria-label={settingsLabel} className={cn('om-generation-popover', isVideoStrip && 'om-video-settings-popover om-asset-parameters', popupClassName)}>
+  const settingsPopoverNode = !isImageDock && showSettingsPopover && <Popover side="top" align="start" aria-label={settingsLabel} className={cn('om-generation-popover', isVideoStrip && 'om-video-settings-popover om-parameter-popover', popupClassName)}
+    open={openPopover === 'settings'} onOpenChange={popoverOpenChange('settings')} trigger={settingsTrigger}>
     <div className="om-creation-row">
-      <strong className={isVideoStrip ? 'text-[length:var(--od-text-heading)] font-medium text-(--od-strong)' : undefined}>{settingsLabel}</strong>
-      <Button variant="ghost" onClick={reset}>{t('Reset')}</Button>
+      <strong className={isVideoStrip ? 'om-subtitle' : undefined}>{settingsLabel}</strong>
+      <Button variant="plain" className="om-nav-item" onClick={reset}>{t('Reset')}</Button>
     </div>
-    {!isVideoStrip && <p className="om-asset-caption">{model.label}</p>}
+    {!isVideoStrip && <p className="om-eyebrow">{model.label}</p>}
     {settingsFields}
-  </PopoverContent></Popover>;
+  </Popover>;
 
   if (isVideoStrip) {
     const hasVideoBatch = Boolean(count || onBatchCountChange);
@@ -572,11 +589,11 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
               {modelLocked && <RiLockLine className="shrink-0" size={12} />}
             </span>
             <div className="om-video-batch-stepper shrink-0">
-              <IconButton variant="plain" className="om-dock-stepper-btn" aria-label={t('Previous')} disabled={videoBatchVal <= 1}
-                onClick={() => setVideoBatch(videoBatchVal - 1)} icon={<span aria-hidden="true">−</span>} />
+              <Button variant="plain" className="om-dock-stepper-btn" aria-label={t('Previous')} disabled={videoBatchVal <= 1}
+                onClick={() => setVideoBatch(videoBatchVal - 1)}><span aria-hidden="true">−</span></Button>
               <span className="om-dock-stepper-val">{videoBatchVal}/{videoBatchMax}</span>
-              <IconButton variant="plain" className="om-dock-stepper-btn" aria-label={t('Next')} disabled={videoBatchVal >= videoBatchMax}
-                onClick={() => setVideoBatch(videoBatchVal + 1)} icon={<RiAddLine size={12} />} />
+              <Button variant="plain" className="om-dock-stepper-btn" aria-label={t('Next')} disabled={videoBatchVal >= videoBatchMax}
+                onClick={() => setVideoBatch(videoBatchVal + 1)}><RiAddLine size={12} /></Button>
             </div>
           </div>
         )}
@@ -602,7 +619,7 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
         <div className={combined ? 'om-sa-param-field-head' : 'om-image-setting-head'}>
           <span className="om-sa-popover-label">{title}</span>
           {field && Object.hasOwn(draft.values, field.key) && (
-            <Button type="button" variant="ghost" size="xxs" aria-label={t('Reset {name}', { name: title })}
+            <Button type="button" variant="plain" className="om-sa-param-clear-btn" aria-label={t('Reset {name}', { name: title })}
               onClick={() => set(field, undefined)}>{t('Reset')}</Button>
           )}
         </div>
@@ -615,14 +632,14 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
       <div key={model.id} className={combined ? 'om-sa-mode-menu' : 'contents'}>
         {combined && <div className="om-sa-mode-menu-head">
           <span className="om-sa-popover-label">{parametersTitle ?? t('Parameters')}</span>
-          {changed && <Button type="button" variant="ghost" size="xxs" onClick={() => {
+          {changed && <Button type="button" variant="plain" className="om-sa-param-clear-btn" onClick={() => {
             if (modelLocked) return onLockedParameterClick?.();
             onChange(emptyParameters);
             if (!count) onBatchCountChange?.(countMin);
           }}>{t('Reset to defaults')}</Button>}
         </div>}
-        {!hasControls && <span className="text-(--od-muted)">{t('Default parameters')}</span>}
-        {inputImageRatio && <p className="text-(--od-muted)">{t('Aspect ratio follows the first frame.')}</p>}
+        {!hasControls && <span className="om-muted">{t('Default parameters')}</span>}
+        {inputImageRatio && <p className="om-muted">{t('Aspect ratio follows the first frame.')}</p>}
         {dockRatioField && renderSection(t('Aspect ratio'), renderRatioTiles(dockRatioField), dockRatioField)}
         {dockResolutionField && renderSection(t('Resolution'), renderChoicePills(dockResolutionField), dockResolutionField)}
         {durationField && renderSection(t('Duration'), (
@@ -643,12 +660,12 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
         {alwaysOnAudio && renderSection(t('Generate audio'), <span className="text-(--od-muted)">{t('On')}</span>)}
         {dockQualityField && renderSection(t('Quality'), renderChoicePills(dockQualityField), dockQualityField)}
         {dockBackgroundField && renderSection(t('Background'), renderChoicePills(dockBackgroundField))}
-        {dockLockedTransparent && renderSection(t('Background'), <span className="text-(--od-muted)">{t('Transparent')}</span>)}
+        {dockLockedTransparent && renderSection(t('Background'), <span className="om-muted">{t('Transparent')}</span>)}
         {hasDockBatch && renderSection(t('Output count'),
           <div className={pillGroupClass} role="group" aria-label={t('Output count')}>
             {Array.from({ length: countMax - countMin + 1 }, (_, i) => {
               const n = countMin + i;
-              return <Button type="button" variant={countVal === n ? 'secondary' : 'ghost'} size="sm" key={n} className={pillClass} aria-pressed={countVal === n}
+              return <Button type="button" variant="plain" key={n} className={pillClass} aria-pressed={countVal === n}
                 data-locked={modelLocked || undefined}
                 onClick={() => {
                   if (modelLocked) return onLockedParameterClick?.();
@@ -658,9 +675,9 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
             })}
           </div>)}
         {onlyDuration ? settingsFields : showSettingsPopover && <details className="om-image-settings-more">
-          <summary>{t('More')}<RiArrowDownSLine size={14} /></summary>
+          <summary>{t('More')}<SelectArrow /></summary>
           {settingsFields}
-          {!combined && <Button variant="ghost" onClick={reset}>{t('Reset')}</Button>}
+          {!combined && <Button variant="plain" className="om-nav-item" onClick={reset}>{t('Reset')}</Button>}
         </details>}
       </div>
     );
@@ -673,18 +690,18 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
     }
     const labels = [ratioLabel, resolutionLabel, qualityLabel, countLabel].filter(Boolean);
     return <div className="om-dock-params">
-      <Popover open={open} onOpenChange={onOpenChange}>
-        <PopoverTrigger render={<Button variant="plain" className="om-image-settings-trigger" aria-label={[settingsLabel, ...labels].join(', ')}>
-          <span>{labels.join(' · ') || settingsLabel}</span><RiArrowDownSLine size={14} />
-        </Button>} />
-        <PopoverContent data-odui-surface="studio" positionerClassName="z-200" side="top" align="start" aria-label={settingsLabel} className={cn('om-image-settings-popover', popupClassName)}>
+      <Popover side="top" align="start" aria-label={settingsLabel} className={cn('om-image-settings-popover', popupClassName)}
+        open={open} onOpenChange={onOpenChange}
+        trigger={<Button variant="plain" className="om-image-settings-trigger" aria-label={[settingsLabel, ...labels].join(', ')}>
+          <span>{labels.join(' · ') || settingsLabel}</span><SelectArrow />
+        </Button>}>
         {panel}
-      </PopoverContent></Popover>
+      </Popover>
     </div>;
   }
   if (!hasQuickCards && !showSettingsPopover && !count) return null;
-  return <div className={boxed ? 'om-asset-field-group' : 'om-generation-settings'}>
-    {boxed && <span id={settingsLabelId} className="om-asset-caption">{settingsLabel}</span>}
+  return <div className={boxed ? 'om-label' : 'om-generation-settings'}>
+    {boxed && <span id={settingsLabelId} className="om-eyebrow">{settingsLabel}</span>}
     {hasQuickCards && (
       <div className="om-param-cards">
         {durationField && quickPicker(durationField, 'Duration', 'om-duration-popover',
@@ -722,14 +739,22 @@ export function GenerationParameters({ modelLocked, isLockedParameter, onLockedP
     )}
     {(showSettingsPopover || count) && <div className="om-generation-summary-row" data-compact={compactSummary || undefined}>
       {settingsPopoverNode}
-      {count && <Popover open={openPopover === 'count'} onOpenChange={popoverOpenChange('count')}>
-    <PopoverTrigger render={<Button variant="ghost"><RiStackLine size={16} />×{label(count)}</Button>} />
-    <PopoverContent data-odui-surface="studio" positionerClassName="z-200" side="top" align="end" aria-label={t('Output count')} className={popupClassName}>
-        <label className="om-asset-field-group">{t('Output count')}
-          <Input aria-label={t('Output count')} type="number" min={1} max={count.max} step={1}
-              value={Number(value(count) ?? 1)} onChange={e => set(count, e.target.value === '' ? undefined : Number(e.target.value))} />
+      {count && <Popover side="top" align="end" aria-label={t('Output count')} className={popupClassName}
+        open={openPopover === 'count'} onOpenChange={popoverOpenChange('count')}
+        trigger={<Button variant="plain" className="om-nav-item"><RiStackLine size={16} />×{label(count)}</Button>}>
+        <label className="om-label">{t('Output count')}
+          <InputNumber
+            size="default"
+            controls={false}
+            aria-label={t('Output count')}
+            min={1}
+            max={count.max}
+            step={1}
+            value={typeof value(count) === 'number' && Number.isFinite(value(count) as number) ? value(count) as number : 1}
+            onValueChange={next => set(count, next === null ? undefined : next)}
+          />
         </label>
-      </PopoverContent></Popover>}
+      </Popover>}
     </div>}
   </div>;
 }

@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import type { Model } from '../../../shared/gateway';
+import type { AssetDraft } from './AssetComposer';
 import type { useCreationModels } from './useCreationModels';
 import type { useAccountSummary } from './AccountSettings';
 import type { useI18n } from '../i18n/I18n';
 import { markExternalCheckoutPending } from './entitlementModalBus';
+import { buildCloudSubscriptionUrl } from './accountOffer';
 import { campaignPricingUrl, studioFreeGateSource } from './campaignAttribution';
 import { openExternalUrl } from '../utils/platformHost';
 import * as tracking from './pageTracking';
@@ -13,11 +15,27 @@ import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import type { V2Page, V2PageScene, V2Studio, V2WorkType } from '../../../tracking/v2/enums.ts';
 import { signupUsageState, signupGrantImageModel, signupGrantSupportsImage, signupImageParameterAllowed, SIGNUP_GRANT_LOW_BALANCE_USD } from '../../../shared/signup-grant';
 
+export function applySubmittedDraft(
+  current: AssetDraft,
+  draft: AssetDraft,
+  submitted: { model: string; parameters: Record<string, unknown> },
+  clearPrompt: boolean,
+): AssetDraft {
+  if (current === draft) {
+    return { ...current, ...(clearPrompt ? { prompt: '' } : {}), model: submitted.model, parameters: submitted.parameters, source: undefined };
+  }
+  if (clearPrompt && current.prompt === draft.prompt) {
+    return { ...current, prompt: '' };
+  }
+  return current;
+}
+
 type ComposerGrantOptions = Pick<ReturnType<typeof useCreationModels>, 'grant' | 'activeGrant'> & {
   account: ReturnType<typeof useAccountSummary>['account'];
   model?: Model;
   referenceCount: number;
   available: readonly Model[];
+  gatewayReady?: boolean;
   locale: ReturnType<typeof useI18n>['locale'];
   trackingPage: 'creative_studio' | 'assets';
   effectiveStudioId: string;
@@ -31,7 +49,7 @@ type ComposerGrantOptions = Pick<ReturnType<typeof useCreationModels>, 'grant' |
 };
 
 export function useComposerGrant({
-  grant, activeGrant, account, model, referenceCount, available, locale, trackingPage, effectiveStudioId, onError,
+  grant, activeGrant, account, model, referenceCount, available, gatewayReady = true, locale, trackingPage, effectiveStudioId, onError,
   freeGenerateVisible, selectedModelKey, v2Page, v2Scene, v2Studio, v2WorkType,
 }: ComposerGrantOptions) {
   const eligibleGrantModel = (model?: Model) => model?.provider === 'opendesign' && model.source === 'live'
@@ -39,11 +57,15 @@ export function useComposerGrant({
   const currentGrantModel = eligibleGrantModel(model);
   const hasGrantModel = available.some(model => Boolean(eligibleGrantModel(model)));
   const imageGrantState = grant && signupUsageState(grant);
-  // Ineligible workspaces have an empty grant catalog. Only a runnable model
-  // can replace the upgrade action, even when the API wallet has funds.
+  // Ineligible workspaces without spendable wallet funds have an empty catalog once
+  // the gateway resolves. Wait for gatewayReady and respect positive Free wallet balance
+  // so unlocked Free workspaces never flash Upgrade to Plus or fire exhausted telemetry.
   const exhaustedGrant = Boolean(grant?.enabled
     && (imageGrantState === 'exhausted' || imageGrantState === 'expired' || imageGrantState === 'none')
-    && account?.plan?.trim().toLowerCase() === 'free' && available.length === 0);
+    && account?.plan?.trim().toLowerCase() === 'free'
+    && account?.hasWalletBalance !== true
+    && gatewayReady
+    && available.length === 0);
   const [grantWarningEntryId] = useState(tracking.newTrackingId);
   const [grantExhaustedEntryId] = useState(tracking.newTrackingId);
   const openGrantPricing = (reason: 'insufficient_credits' | 'quota_exhausted' | 'plan_locked') => {
@@ -59,6 +81,21 @@ export function useComposerGrant({
     const url = campaignPricingUrl(locale, studioFreeGateSource, entryId, { studioId: effectiveStudioId, modality: 'image' });
     markExternalCheckoutPending(hookId, entryId, {
       studioId: effectiveStudioId, modality: 'image', userPlan: account?.plan, gateReason: reason,
+    });
+    void openExternalUrl(url).catch(error => onError((error as Error).message));
+  };
+  const openGrantTopUp = () => {
+    const entryId = grantExhaustedEntryId;
+    send('ui_click', {
+      page_name: trackingPage, area: 'entitlement_gate', element: 'open_pricing',
+      hook_id: 'balance_gate_topup', entry_id: entryId, studio_id: effectiveStudioId,
+      modality: 'image', destination: 'amr_plans', gate_reason: 'quota_exhausted',
+    });
+    const url = buildCloudSubscriptionUrl({ hookId: 'balance_gate_topup', entryId }, account, {
+      requireAuth: true, billing: 'recharge',
+    });
+    markExternalCheckoutPending('signup_grant_exhausted', entryId, {
+      studioId: effectiveStudioId, modality: 'image', userPlan: account?.plan, gateReason: 'quota_exhausted',
     });
     void openExternalUrl(url).catch(error => onError((error as Error).message));
   };
@@ -121,6 +158,6 @@ export function useComposerGrant({
   };
 
   return {
-    currentGrantModel, hasGrantModel, imageGrantState, exhaustedGrant, openGrantPricing, isLockedGrantParameter, showGrantWarning, trackFreeGenerateClick,
+    currentGrantModel, hasGrantModel, imageGrantState, exhaustedGrant, openGrantPricing, openGrantTopUp, isLockedGrantParameter, showGrantWarning, trackFreeGenerateClick,
   };
 }

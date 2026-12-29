@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { planMediaEntitlement } from '../../../shared/account-plan';
 import { isModelRunnableOnProvider, requiresImageSignupGrant, type GatewayStatus, type Modality, type Model } from '../../../shared/gateway';
+import { exceedsResolutionCap, imageResolutionCapForModel, isResolutionLockedForComposer } from '../../../shared/image-resolution-cap';
 import { isUnifiedCloudGateway } from '../../../shared/monetization-gate';
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
-import { RemixIcon } from '../icons/RemixIcons';
 import { useAccountSummary } from '../motion/AccountSettings';
 import { newCampaignEntryId } from '../motion/campaignAttribution';
 import { openEntitlementModal } from '../motion/entitlementModalBus';
 import { isOpenDesignProvider } from '../motion/imageMenuModels';
-import { exceedsResolutionCap, imageResolutionCapForModel } from '../../../shared/image-resolution-cap';
+import { ModelPickerTierTag } from '../motion/ModelPickerMenu';
 import { activeSignupGrant, signupGrantImageModel, signupImageSizeAllowed } from '../../../shared/signup-grant';
 import { useI18n } from '../i18n/I18n';
-import { openBalanceGate, openResolutionGate } from '../motion/monetization/monetizationGateBus';
+import { openBalanceGate, openResolutionGate, requiredPlanForResolution } from '../motion/monetization/monetizationGateBus';
 import {
   isTrackingV2Protocol,
   trackV2ElementClicked,
@@ -45,7 +45,7 @@ export function useComposerMonetizationGates({
   const { account } = useAccountSummary({ eager: false });
   const cloudGuest = useIsKnownCloudGuest();
   const pickerStudioId = resolvePickerStudioId(modeId);
-  const routeCtx = useV2RouteContext({ page: 'studio', studio: pickerStudioId });
+  const routeCtx = useV2RouteContext({ page: 'studio', studio: pickerStudioId === 'tv' ? 'super_agent' : pickerStudioId });
   const [pickerTierEntryId, setPickerTierEntryId] = useState<string>(newCampaignEntryId);
   const pickerTierEntryIdRef = useRef(pickerTierEntryId);
   pickerTierEntryIdRef.current = pickerTierEntryId;
@@ -172,14 +172,17 @@ export function useComposerMonetizationGates({
 
   const renderModelTierBadge = (tier: ComposerModelTierState) => {
     if (tier.kind === 'free') {
-      return <span className="om-picker-free-badge" data-testid="sa-model-picker-free-badge">{tier.label}</span>;
+      return <ModelPickerTierTag tone="free" label={tier.label} className="om-picker-free-badge" testId="sa-model-picker-free-badge" />;
     }
     if (tier.locked) {
       return (
-        <span className="om-picker-lock-badge" data-tier={tier.kind} data-testid={`sa-model-picker-lock-${tier.kind}`}>
-          <RemixIcon name="lock-line" size={11} />
-          <span>{tier.label}</span>
-        </span>
+        <ModelPickerTierTag
+          tone="locked"
+          tier={tier.kind === 'plus' ? 'plus' : undefined}
+          label={tier.label}
+          className="om-picker-lock-badge"
+          testId={`sa-model-picker-lock-${tier.kind}`}
+        />
       );
     }
     return undefined;
@@ -260,10 +263,20 @@ export function useComposerMonetizationGates({
       const cap = imageResolutionCapForModel(limits, model.modelId);
       return exceedsResolutionCap(value, cap);
     }
-    const lockedByPlan = cloudGuest
-      || (signedInAccount && !isProOrAbove && (isFreePlanUser || isPlusPlanUser));
-    if (!lockedByPlan) return false;
-    return /^(2k|4k|8k|2160p|1440p)$/i.test(value.trim());
+    if (!cloudGuest && !planAuthorityResolved) return false;
+    const rawPlan = resolvedPlan?.trim().toLowerCase();
+    const isTeamOrEnterprise = rawPlan === 'team' || rawPlan === 'enterprise';
+    const highResLockedForPlan = cloudGuest
+      || (signedInAccount && !isProOrAbove && !isTeamOrEnterprise && (isFreePlanUser || isPlusPlanUser));
+    return isResolutionLockedForComposer(
+      value,
+      model.modality,
+      account,
+      model.modelId ?? model.id,
+      rawPlan,
+      isFreePlanUser,
+      highResLockedForPlan,
+    );
   };
 
   const handleLockedResolutionClick = (modality: Modality) => (value: string, labelText: string, entryId?: string) => {
@@ -297,6 +310,7 @@ export function useComposerMonetizationGates({
     }
     openResolutionGate({
       resolutionLabel: labelText,
+      requiredPlan: requiredPlanForResolution([value, labelText].filter(Boolean).join(' / ')),
       pageName: 'creative_studio',
       studioId: pickerStudioId,
       modality: modality === 'image' || modality === 'video' || modality === 'audio' ? modality : 'all',

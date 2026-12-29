@@ -14,7 +14,8 @@ import { StudioPromptBox } from './HomePromptBox';
 import { queueSuperAgentHandoff } from './superAgentHandoff';
 import { releaseMediaElement } from '../utils/releaseMediaElement';
 import { isKnownCloudGuest, useIsKnownCloudGuest } from '../utils/cloudRuntime';
-import { currentReturnToPath, saveAuthPendingDraft } from './authRecoveryStore';
+import { claimAutoResumePendingDraft, clearAuthPendingDraft, currentReturnToPath, matchesAuthReturnPath, readAuthPendingDraft, saveAuthPendingDraft } from './authRecoveryStore';
+import { beginGuestAction } from './guestAction';
 import { hasEntitlementModalListeners, openEntitlementModal } from './entitlementModalBus';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
 import './homeLanding.css';
@@ -137,9 +138,9 @@ export function MotionStudioPage({ active, editorDisabled, onOpenEditor, onBackT
               const scenePrompt = t(scene.prompt);
               if (cloudGuest || chrome?.guestMode || isKnownCloudGuest()) {
                 const returnTo = currentReturnToPath();
-                const pendingRedirectDraft = { action: 'create_brief' as const, instruction: scenePrompt };
+                const entryId = crypto.randomUUID();
                 const persistDraft = () => saveAuthPendingDraft({
-                  ...pendingRedirectDraft,
+                  action: 'create_brief', instruction: scenePrompt, idempotencyKey: entryId,
                   returnTo,
                   autoResume: true,
                 });
@@ -148,14 +149,24 @@ export function MotionStudioPage({ active, editorDisabled, onOpenEditor, onBackT
                   return;
                 }
                 persistDraft();
+                const confirm = beginGuestAction(entryId, entryId);
                 openEntitlementModal({
                   mode: 'guest',
                   hookId: 'studio_generate',
+                  entryId,
                   returnTo,
                   preferPopup: true,
-                  pendingRedirectDraft,
                   attribution: { studioId: 'motion' },
                   onBeforeAuthRedirect: persistDraft,
+                  onAuthSuccess: () => {
+                    const pending = readAuthPendingDraft();
+                    if (!pending?.autoResume || pending.idempotencyKey !== entryId || !matchesAuthReturnPath(returnTo)) return;
+                    // The scene owns in-place navigation. Redirects still resume through StudioPromptBox.
+                    const autoSend = confirm() && Boolean(claimAutoResumePendingDraft(item => item.idempotencyKey === entryId));
+                    if (!autoSend) clearAuthPendingDraft();
+                    queueSuperAgentHandoff({ prompt: scenePrompt, mode: 'motion', newChat: true, autoSend });
+                    onOpenAgent();
+                  },
                 });
                 return;
               }

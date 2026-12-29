@@ -1,8 +1,15 @@
-import { useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import type { WorkflowAppBootstrapInfo } from '../../../shared/workflow-apps';
+import type { useToast } from '../hooks/useToast';
+import { useI18n } from '../i18n/I18n';
 import type { CloudAccountSummary } from '../motion/AccountSettings';
+import { workflowRequestErrorMessage } from './workflowAppErrors';
 import type { DraftScriptItem } from './dramaAdHelpers';
-import type { WorkflowAppSessionOwner } from './workflowAppsClient';
+import {
+  getWorkflowAppSessionMismatch,
+  WorkflowAppSessionUnavailable,
+  type WorkflowAppSessionOwner,
+} from './workflowAppsClient';
 
 interface SessionOwnerOptions {
   bootstrap: WorkflowAppBootstrapInfo | null;
@@ -37,7 +44,9 @@ export function useWorkflowAppSessionOwners({
   // to the new account.
   const hasAuthoredDramaDraft = useMemo(
     () =>
-      drafts.some((draft) => draft.title.trim().length > 0 || draft.script.trim().length > 0) ||
+      drafts.some((draft) => draft.title.trim().length > 0 || draft.script.trim().length > 0 ||
+        draft.productPhoto?.status === 'ready' || draft.productPhoto?.status === 'uploading' ||
+        Boolean(draft.sceneJob || draft.scenePhoto)) ||
       adaptationNote.trim().length > 0,
     [drafts, adaptationNote],
   );
@@ -72,4 +81,27 @@ export function useWorkflowAppSessionOwners({
     runActionSessionOwner: stageSessionOwnerRef.current ?? queueSessionOwnerRef.current ?? liveSessionOwner,
     queueActionSessionOwner: queueSessionOwnerRef.current ?? liveSessionOwner,
   };
+}
+
+export function useWorkflowAppActionError(showToast: ReturnType<typeof useToast>['showToast']) {
+  const { t } = useI18n();
+  return useCallback((error: unknown) => {
+    if (error instanceof WorkflowAppSessionUnavailable) {
+      showToast(t('Could not verify the account and workspace. Please try again.'), 'error', 'feedback');
+      return;
+    }
+    const mismatch = getWorkflowAppSessionMismatch(error);
+    if (!mismatch) {
+      showToast(workflowRequestErrorMessage(error, t));
+      return;
+    }
+    const message = mismatch.kind === 'workspace'
+      ? t('Your workspace changed. Refresh the page before submitting; your scripts have been kept.')
+      : mismatch.label
+        ? t('Account switched to {account}. Refresh the page before submitting; your scripts have been kept.', {
+            account: mismatch.label,
+          })
+        : t('The signed-in account changed. Refresh the page before submitting; your scripts have been kept.');
+    showToast(message, 'error', 'feedback');
+  }, [showToast, t]);
 }

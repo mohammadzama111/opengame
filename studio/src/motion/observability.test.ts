@@ -8,6 +8,7 @@ import {
   type BrowserObservabilityConfig,
 } from '@openmotion/observability/config';
 import {
+  DEFAULT_MAX_ERRORS_PER_SESSION,
   addObservabilityBreadcrumb,
   captureBrowserException,
   captureReactBoundaryError,
@@ -16,13 +17,18 @@ import {
   flushBrowserObservability,
   initBrowserObservability,
   isBrowserObservabilityEnabled,
+  normalizeObservabilityRoute,
   recordPerformanceMetric,
   rememberStudioCrashFrame,
   resetBrowserObservabilityForTests,
+  resolveProductDomain,
   setObservabilityContext,
   waitForBrowserObservabilityReady,
   type SentryBrowserSdkLike,
 } from '@openmotion/observability/browser';
+import { browserRequest } from './diagnosticRequests';
+import { readWorkspacePage } from './workspacePageRouting';
+import { resolveWorkspaceRouteDomain, workspaceRouteRegistry } from '../router/routeRegistry';
 
 const TEST_DSN = 'https://publickey@sentry.example.invalid/42';
 
@@ -284,6 +290,95 @@ describe('@openmotion/observability/browser', () => {
     expect(sdk.captureReactException).not.toHaveBeenCalled();
   });
 
+  it('captures fatal captureStudioRenderCrash at 100% when enabled while honoring 0 kill-switch and privacy isolation', async () => {
+    const sampleCases = [
+      { errorSampleRate: 0, random: 0, expectedSends: 0 },
+      { errorSampleRate: 1, random: 0.9999, expectedSends: 1 },
+      { errorSampleRate: 0.25, random: 0.5, expectedSends: 1 },
+      { errorSampleRate: 0.25, random: 0.1, expectedSends: 1 },
+    ];
+    for (const testCase of sampleCases) {
+      resetBrowserObservabilityForTests();
+      const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(testCase.random);
+      const { sdk } = createFakeSdk();
+      const sendEvent = vi.fn();
+      const beforeSend = vi.fn((event: unknown) => event);
+      vi.mocked(sdk.init).mockReturnValue({
+        sendEvent,
+        getOptions: () => ({ beforeSend, sampleRate: testCase.errorSampleRate }),
+      } as unknown as ReturnType<typeof sdk.init>);
+      try {
+        initBrowserObservability({
+          sdk,
+          config: {
+            dsn: TEST_DSN,
+            environment: 'production',
+            tracesSampleRate: 0.02,
+            errorSampleRate: testCase.errorSampleRate,
+          },
+        });
+        const secretError = new Error('super-secret-user-text');
+        captureStudioRenderCrash(secretError, 'RouteErrorBoundary');
+        await Promise.resolve();
+        expect(beforeSend).toHaveBeenCalledTimes(testCase.expectedSends);
+        expect(sendEvent).toHaveBeenCalledTimes(testCase.expectedSends);
+        expect(JSON.stringify([beforeSend.mock.calls, sendEvent.mock.calls])).not.toContain('super-secret-user-text');
+      } finally {
+        randomSpy.mockRestore();
+      }
+    }
+  });
+
+  it('samples non-fatal errors before Lens session quota so dropped events never starve fatal render crashes', async () => {
+    const { sdk } = createFakeSdk();
+    const sendEvent = vi.fn();
+    let capturedOptions: Record<string, unknown> | undefined;
+    vi.mocked(sdk.init).mockImplementation((opts) => {
+      capturedOptions = opts as Record<string, unknown>;
+      return {
+        sendEvent,
+        getOptions: () => opts,
+      } as unknown as ReturnType<typeof sdk.init>;
+    });
+    expect(
+      initBrowserObservability({
+        sdk,
+        config: {
+          dsn: TEST_DSN,
+          environment: 'production',
+          tracesSampleRate: 0,
+          errorSampleRate: 0.1,
+        },
+      }),
+    ).toBe(true);
+
+    const options = capturedOptions!;
+    expect(options.sampleRate).toBe(1);
+    const beforeSend = options.beforeSend as (event: Record<string, unknown>, hint?: unknown) => unknown;
+
+    // 20 sampled-out non-fatal errors (Math.random >= 0.1) drop BEFORE charging Lens's 15-error quota
+    const highRandom = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      for (let i = 0; i < 20; i += 1) {
+        expect(beforeSend({ message: `dropped-non-fatal-${i}` }, {})).toBeNull();
+      }
+      // Fatal render crash still captures at 100% even when Math.random >= 0.1 and after 20 sampled-out errors
+      captureStudioRenderCrash(new Error('fatal'), 'RouteErrorBoundary');
+      await Promise.resolve();
+      expect(sendEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      highRandom.mockRestore();
+    }
+
+    // Surviving non-fatal error (Math.random < 0.1) still passes and gets scrubbed
+    const lowRandom = vi.spyOn(Math, 'random').mockReturnValue(0.05);
+    try {
+      expect(beforeSend({ message: 'kept-non-fatal' }, {})).not.toBeNull();
+    } finally {
+      lowRandom.mockRestore();
+    }
+  });
+
   it('fails closed cleanly if the lazy Sentry SDK chunk fails to load', async () => {
     (window as unknown as Record<string, unknown>)[RUNTIME_CONFIG_GLOBAL_KEY] = {
       dsn: TEST_DSN,
@@ -304,7 +399,8 @@ describe('@openmotion/observability/browser', () => {
       dsn: TEST_DSN,
       environment: 'production',
       release: 'openmotion@1.0.0',
-      tracesSampleRate: 0.25,
+      tracesSampleRate: 0.02,
+      errorSampleRate: 0.25,
       previewOrigin: 'https://preview.openmotion.example.com',
       appVersion: '1.0.0',
       deploymentMode: 'cloud-container',
@@ -324,7 +420,10 @@ describe('@openmotion/observability/browser', () => {
     expect(options.release).toBe('openmotion@1.0.0');
     expect(options.sendDefaultPii).toBe(false);
     expect(options.propagateTraceparent).toBe(true);
-    expect(options.tracesSampleRate).toBe(0.25);
+    expect(options.tracesSampleRate).toBe(0.02);
+    // SDK sampleRate stays 1 when errorSampleRate > 0 because sampling runs in beforeSend
+    // ahead of Lens's per-session quota check (preventing Sentry v11 quota burn and double-sampling).
+    expect(options.sampleRate).toBe(1);
     expect(sdk.browserTracingIntegration).toHaveBeenCalledWith(
       expect.objectContaining({
         shouldCreateSpanForRequest: expect.any(Function),
@@ -338,12 +437,22 @@ describe('@openmotion/observability/browser', () => {
       targets.some((t) => t instanceof RegExp && t.test('https://s3.example.com/bucket/object')),
     ).toBe(false);
 
-    // beforeSend filters noise & preview origin, sanitizes URLs, and caps session error volume at 50
+    // beforeSend filters stackless/offline noise & preview origin while keeping first-party crashes and wrapped chains.
     const beforeSend = options.beforeSend as (
       event: Record<string, unknown>,
       hint?: Record<string, unknown>,
     ) => Record<string, unknown> | null;
     expect(beforeSend({ message: 'ResizeObserver loop limit exceeded' })).toBeNull();
+    expect(beforeSend({ message: 'Script error.' })).toBeNull();
+    expect(beforeSend({ message: 'Non-Error promise rejection captured with value: undefined' })).toBeNull();
+    expect(beforeSend({ exception: { values: [{ type: 'TypeError', value: 'Failed to fetch' }] } })).toBeNull();
+    expect(beforeSend({ exception: { values: [{ type: 'QuotaExceededError', value: 'Quota exceeded' }] } })).toBeNull();
+    expect(beforeSend({ exception: { values: [{ type: 'NotAllowedError', value: "play() failed because the user didn't interact" }] } })).toBeNull();
+    expect(beforeSend({
+      exception: { values: [{ type: 'Error', value: 'safari ext', stacktrace: { frames: [{ filename: 'webkit-masked-url://hidden/' }] } }] },
+    })).toBeNull();
+    expect(beforeSend({ tags: { error_source: 'http_client', http_status: '501' } })).toBeNull();
+    expect(beforeSend({ tags: { error_source: 'http_client', http_status: '402' } })).toBeNull();
     expect(
       beforeSend({
         exception: {
@@ -360,19 +469,81 @@ describe('@openmotion/observability/browser', () => {
       }),
     ).toBeNull();
 
-    const sanitized = beforeSend({
+    // First-party Studio stacks, ErrorBoundary failures, and wrapped exception chains must never be dropped as noise.
+    const studioFrame = { filename: 'https://apps.open-design.ai/editor-assets/index-abc12345.js', lineno: 42, colno: 17 };
+    const onLineSpy = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+    const samplePassSpy = vi.spyOn(Math, 'random').mockReturnValue(0.05);
+    let keptCount = 0;
+    try {
+      expect(beforeSend({
+        exception: { values: [{ type: 'TypeError', value: 'Failed to fetch', stacktrace: { frames: [studioFrame] } }] },
+      })).not.toBeNull();
+      keptCount++;
+      expect(beforeSend({
+        exception: { values: [{ type: 'QuotaExceededError', value: 'Quota exceeded', stacktrace: { frames: [studioFrame] } }] },
+      })).not.toBeNull();
+      keptCount++;
+      expect(beforeSend({
+        exception: {
+          values: [
+            { type: 'TypeError', value: 'Failed to fetch' },
+            { type: 'Error', value: 'Studio boot failed', stacktrace: { frames: [studioFrame] } },
+          ],
+        },
+      })).not.toBeNull();
+      keptCount++;
+
+      onLineSpy.mockReturnValue(false);
+      // Offline browser drops raw unwrapped fetch TypeError even with a frame, unless it hit an ErrorBoundary.
+      expect(beforeSend({
+        exception: { values: [{ type: 'TypeError', value: 'Failed to fetch', stacktrace: { frames: [studioFrame] } }] },
+      })).toBeNull();
+      expect(beforeSend({
+        tags: { error_boundary: 'StudioErrorBoundary' },
+        exception: { values: [{ type: 'TypeError', value: 'Failed to fetch', stacktrace: { frames: [studioFrame] } }] },
+      })).not.toBeNull();
+      keptCount++;
+    } finally {
+      onLineSpy.mockRestore();
+    }
+
+    // beforeSendTransaction drops transactions from previewOrigin (options passed as 3rd argument).
+    const beforeSendTransaction = options.beforeSendTransaction as (
+      event: Record<string, unknown>,
+      hint?: Record<string, unknown>,
+    ) => Record<string, unknown> | null;
+    expect(
+      beforeSendTransaction({ request: { url: 'https://preview.openmotion.example.com/api/projects/p1/preview' } }),
+    ).toBeNull();
+
+    // Real first-party errors preserve line/column numbers for OPEND-7606 sourcemap resolution.
+    const realCrash = beforeSend({
       message: 'Failed fetch https://motion.example.com/api/projects/p1/preview?preview_token=secret999',
+      exception: {
+        values: [{
+          type: 'TypeError',
+          value: 'Cannot read properties of undefined',
+          stacktrace: { frames: [studioFrame] },
+        }],
+      },
       request: { cookies: { om_session: 'secret' }, data: { body: 'private' } },
     });
-    expect(sanitized).not.toBeNull();
-    expect(String(sanitized?.message)).not.toContain('secret999');
-    expect((sanitized?.request as Record<string, unknown>)?.cookies).toBeUndefined();
+    expect(realCrash).not.toBeNull();
+    keptCount++;
+    expect(String(realCrash?.message)).not.toContain('secret999');
+    expect((realCrash?.request as Record<string, unknown>)?.cookies).toBeUndefined();
+    const preservedFrame = (realCrash?.exception as { values?: Array<{ stacktrace?: { frames?: Array<{ lineno?: number; colno?: number }> } }> })?.values?.[0]?.stacktrace?.frames?.[0];
+    expect(preservedFrame).toMatchObject({ lineno: 42, colno: 17 });
 
-    // 49 more allowed events hit the 50-event session cap; 51st is dropped
-    for (let i = 0; i < 49; i++) {
-      expect(beforeSend({ message: `err-${i}` })).not.toBeNull();
+    // Remaining allowed events hit the tightened 15-event per-session cap; next event is dropped.
+    try {
+      for (let i = 0; i < DEFAULT_MAX_ERRORS_PER_SESSION - keptCount; i++) {
+        expect(beforeSend({ message: `err-${i}` })).not.toBeNull();
+      }
+      expect(beforeSend({ message: 'err-over-cap' })).toBeNull();
+    } finally {
+      samplePassSpy.mockRestore();
     }
-    expect(beforeSend({ message: 'err-over-cap' })).toBeNull();
 
     // beforeBreadcrumb drops Sentry ingest URLs
     const beforeBreadcrumb = options.beforeBreadcrumb as (
@@ -388,11 +559,12 @@ describe('@openmotion/observability/browser', () => {
     expect(typeof rootHandlers.onRecoverableError).toBe('function');
     expect('onCaughtError' in rootHandlers).toBe(false);
 
-    // Boundary capture and non-PII context tagging
+    // Boundary capture and non-PII context tagging (scoped so error_boundary never leaks globally)
     expect(
       captureReactBoundaryError(new Error('crash'), { componentStack: '\n in Timeline' }, 'StudioErrorBoundary'),
     ).toBe('react-evt-1');
     expect(sdk.setTag).toHaveBeenCalledWith('error_boundary', 'StudioErrorBoundary');
+    expect(sdk.setTag).toHaveBeenCalledWith('error_boundary', undefined);
     expect(sdk.captureReactException).toHaveBeenCalledWith(expect.any(Error), {
       componentStack: '\n in Timeline',
     });
@@ -480,7 +652,7 @@ describe('@openmotion/observability/browser', () => {
     }
   });
 
-  it('captures first-party HTTP 4xx/5xx and Studio bundles while skipping storage redirects and previewOrigin', async () => {
+  it('captures unexpected 5xx HTTP errors (excluding 4xx/501) and Studio bundles while skipping storage redirects and previewOrigin', async () => {
     const happyDomCtrl = (globalThis as unknown as { happyDOM?: { setURL: (url: string) => void } }).happyDOM;
     const prevHref = window.location.href;
     happyDomCtrl?.setURL('https://app.open-design.ai/studio');
@@ -533,20 +705,28 @@ describe('@openmotion/observability/browser', () => {
       return `evt-${captured.length}`;
     }) as unknown as SentryBrowserSdkLike['captureException'];
 
+    const motionApiBase = '/motion-api';
+    const motionPath = (suffix: string) => `${motionApiBase}${suffix}`;
     const origFetch = window.fetch;
     window.fetch = (async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes('/motion-api/projects/broken')) {
+      if (url.endsWith('/projects/broken')) {
         return new Response('Bad Gateway', {
           status: 502,
           statusText: 'Bad Gateway',
           headers: { 'x-request-id': 'req-502-abc' },
         });
       }
-      if (url.includes('/motion-api/projects/missing')) {
+      if (url.endsWith('/projects/missing')) {
         return new Response('Not Found', { status: 404, statusText: 'Not Found' });
       }
-      if (url.includes('/motion-api/assets/a1/versions/v1/file')) {
+      if (url.endsWith('/projects/not-implemented')) {
+        return new Response('Not Implemented', { status: 501, statusText: 'Not Implemented' });
+      }
+      if (url.endsWith('/billing/insufficient')) {
+        return new Response('Payment Required', { status: 402, statusText: 'Payment Required' });
+      }
+      if (url.endsWith('/assets/a1/versions/v1/file')) {
         return new Response('Forbidden', { status: 403 });
       }
       if (url.includes('preview.openmotion.example.com')) {
@@ -578,12 +758,18 @@ describe('@openmotion/observability/browser', () => {
         }),
       ).toBe(true);
 
-      // 1. HTTP error capture (5xx -> error, 4xx -> warning; skips storage redirects, previewOrigin, /t/events)
-      await window.fetch('/motion-api/projects/broken');
-      await window.fetch('/motion-api/projects/missing');
-      await window.fetch('/motion-api/assets/a1/versions/v1/file');
-      await window.fetch('https://preview.openmotion.example.com/api/render');
-      await window.fetch('/t/events');
+      // 1. HTTP error capture (unexpected 5xx only; skips 4xx, 501, storage redirects, previewOrigin, /t/events)
+      for (const probeUrl of [
+        motionPath('/projects/broken'),
+        motionPath('/projects/missing'),
+        motionPath('/projects/not-implemented'),
+        motionPath('/billing/insufficient'),
+        motionPath('/assets/a1/versions/v1/file'),
+        'https://preview.openmotion.example.com/api/render',
+        '/t/events',
+      ]) {
+        await browserRequest(probeUrl);
+      }
 
       // 2. Only Studio bundle URLs should reach the SDK.
       const cdnImg = document.createElement('img');
@@ -608,7 +794,7 @@ describe('@openmotion/observability/browser', () => {
       dispatchResourceError(thirdPartyImg);
 
       const httpCaptures = captured.filter((c) => c.tags.error_source === 'http_client');
-      expect(httpCaptures).toHaveLength(2);
+      expect(httpCaptures).toHaveLength(1);
       expect(httpCaptures[0]).toMatchObject({
         level: 'error',
         tags: {
@@ -619,15 +805,6 @@ describe('@openmotion/observability/browser', () => {
           request_id: 'req-502-abc',
         },
         fingerprint: ['http-client-error', 'GET', '502', '/motion-api/projects/broken'],
-      });
-      expect(httpCaptures[1]).toMatchObject({
-        level: 'warning',
-        tags: {
-          error_source: 'http_client',
-          http_method: 'GET',
-          http_status: '404',
-          http_status_class: '4xx',
-        },
       });
 
       const resourceCaptures = captured.filter((c) => c.tags.error_source === 'resource_load');
@@ -644,6 +821,370 @@ describe('@openmotion/observability/browser', () => {
       window.fetch = origFetch;
       resetBrowserObservabilityForTests();
       if (prevHref) happyDomCtrl?.setURL(prevHref);
+    }
+  });
+
+  it('scopes error_boundary to the boundary capture so subsequent stackless noise is still dropped', () => {
+    const { sdk, getOptions } = createFakeSdk();
+    const globalTags: Record<string, string | undefined> = {};
+    let activeScopeTags: Record<string, string | undefined> | null = null;
+    const emitted: Array<Record<string, unknown>> = [];
+
+    sdk.setTag = vi.fn((key: string, value: unknown) => {
+      globalTags[key] = value === undefined ? undefined : String(value);
+    }) as unknown as SentryBrowserSdkLike['setTag'];
+    sdk.withScope = vi.fn((cb: (scope: { setTag: (k: string, v: unknown) => void }) => void) => {
+      const localTags: Record<string, string | undefined> = { ...globalTags };
+      activeScopeTags = localTags;
+      try {
+        cb({
+          setTag: (k: string, v: unknown) => {
+            localTags[k] = v === undefined ? undefined : String(v);
+          },
+        });
+      } finally {
+        activeScopeTags = null;
+      }
+    }) as unknown as SentryBrowserSdkLike['withScope'];
+
+    const sendThroughBeforeSend = (event: Record<string, unknown>) => {
+      const mergedTags: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(activeScopeTags ?? globalTags)) {
+        if (v !== undefined) mergedTags[k] = v;
+      }
+      const beforeSend = getOptions()!.beforeSend as (ev: Record<string, unknown>) => Record<string, unknown> | null;
+      const eventTags = event.tags as Record<string, unknown> | undefined;
+      const result = beforeSend({ ...event, tags: eventTags ? { ...mergedTags, ...eventTags } : mergedTags });
+      if (result) emitted.push(result);
+      return result;
+    };
+
+    sdk.captureReactException = vi.fn((error: Error) => {
+      sendThroughBeforeSend({ exception: { values: [{ type: error.name, value: error.message }] } });
+      return 'react-scoped-1';
+    }) as unknown as SentryBrowserSdkLike['captureReactException'];
+
+    expect(
+      initBrowserObservability({
+        sdk,
+        config: { dsn: TEST_DSN, environment: 'production', tracesSampleRate: 0.02, errorSampleRate: 1 },
+      }),
+    ).toBe(true);
+
+    // 1. Fire a React boundary error: its scoped event carries error_boundary and is kept.
+    expect(
+      captureReactBoundaryError(new TypeError('Failed to fetch'), { componentStack: '\n in Studio' }, 'StudioErrorBoundary'),
+    ).toBe('react-scoped-1');
+    expect(emitted).toHaveLength(1);
+    expect((emitted[0]?.tags as Record<string, unknown>)?.error_boundary).toBe('StudioErrorBoundary');
+    expect(globalTags.error_boundary).toBeUndefined();
+
+    // 2. Subsequent unrelated stackless noise must NOT inherit error_boundary and must be dropped.
+    expect(sendThroughBeforeSend({ message: 'Script error.' })).toBeNull();
+    expect(sendThroughBeforeSend({ message: 'Non-Error promise rejection captured with value: undefined' })).toBeNull();
+    expect(sendThroughBeforeSend({ exception: { values: [{ type: 'TypeError', value: 'Failed to fetch' }] } })).toBeNull();
+    expect(sendThroughBeforeSend({ exception: { values: [{ type: 'QuotaExceededError', value: 'Quota exceeded' }] } })).toBeNull();
+    expect(emitted).toHaveLength(1);
+  });
+
+  it('resolves product_domain across unified open-design-web routes and pages with safe route normalization', () => {
+    expect(normalizeObservabilityRoute('/studio/agent/00f65aa7-ef4d-4c62-aaa4-921fa3d117dc?foo=bar')).toBe('/studio/agent/:id');
+    expect(normalizeObservabilityRoute('/models/gemini-4')).toBe('/models/:id');
+    expect(normalizeObservabilityRoute('/models/hub/demo-client')).toBe('/models/hub/:id');
+    expect(normalizeObservabilityRoute('/models/hub')).toBe('/models/hub');
+    expect(normalizeObservabilityRoute('/studio/models/demo-model')).toBe('/studio/models/:id');
+    expect(normalizeObservabilityRoute('/studio/models/hub')).toBe('/studio/models/hub');
+    expect(normalizeObservabilityRoute('/studio/models/hub/demo-client')).toBe('/studio/models/hub/:id');
+    expect(normalizeObservabilityRoute('/studio/studios/secret-user-input')).toBe('/studio/studios/:id');
+    expect(normalizeObservabilityRoute('/studio/studios/secret-user-input/canvas/abc')).toBe('/studio/studios/:id');
+    expect(normalizeObservabilityRoute('/studios/shorts')).toBe('/studios/shorts');
+    expect(normalizeObservabilityRoute('/studios/marketing')).toBe('/studios/marketing');
+    expect(normalizeObservabilityRoute('/studios/explainer')).toBe('/studios/explainer');
+    expect(normalizeObservabilityRoute('/studios/3d')).toBe('/studios/3d');
+    expect(normalizeObservabilityRoute('/studio/design/secret-user-input')).toBe('/studio/design/:id');
+    expect(normalizeObservabilityRoute('/design/prototype')).toBe('/design/prototype');
+    expect(normalizeObservabilityRoute('/design/mobile-app')).toBe('/design/mobile-app');
+    expect(normalizeObservabilityRoute('/design/webgl')).toBe('/design/webgl');
+    expect(normalizeObservabilityRoute('/studio/design/projects/secret-project')).toBe('/studio/design/projects/:id');
+    expect(normalizeObservabilityRoute('/studio/design/raw/secret-project')).toBe('/studio/design/raw/:id');
+    expect(normalizeObservabilityRoute('/studio/design/editor/secret-project')).toBe('/studio/design/editor/:id');
+    expect(normalizeObservabilityRoute('/studio/studios/tv/projects/secret-project')).toBe('/studio/studios/tv/projects/:id');
+    expect(normalizeObservabilityRoute('/studio/studios/game/play/secret-slug')).toBe('/studio/studios/game/play/:id');
+    expect(normalizeObservabilityRoute('/apps/drama-ad/runs/run-123')).toBe('/apps/drama-ad/runs/:id');
+    expect(normalizeObservabilityRoute('/editor/my-private-project/versions/v9')).toBe('/editor/:id/versions/:id');
+    expect(normalizeObservabilityRoute('/studios/game/play/secret-slug')).toBe('/studios/game/play/:id');
+    expect(normalizeObservabilityRoute('/studios/game/editor/alice%40example.com')).toBe('/studios/game/editor/:id');
+    expect(normalizeObservabilityRoute('/r/om_pt_abc.def')).toBe('/r/:id');
+    expect(normalizeObservabilityRoute('/totally/random/404-user-path')).toBe('/:unknown');
+    expect(normalizeObservabilityRoute('/studio/totally-random-404/secret-user-input')).toBe('/:unknown');
+    expect(normalizeObservabilityRoute('//arbitrary/secret-path')).toBe('/:unknown');
+    expect(normalizeObservabilityRoute('/explore/community')).toBe('/explore/community');
+    expect(normalizeObservabilityRoute('/explore/secret-user-search')).toBe('/explore/:id');
+    expect(normalizeObservabilityRoute('/settings/mcp')).toBe('/settings/mcp');
+    expect(normalizeObservabilityRoute('/settings/channels')).toBe('/settings/channels');
+    expect(normalizeObservabilityRoute('/studio/settings/channels')).toBe('/studio/settings/channels');
+    expect(normalizeObservabilityRoute('/odi')).toBe('/odi');
+    expect(normalizeObservabilityRoute('/studio/odi')).toBe('/studio/odi');
+    expect(normalizeObservabilityRoute('/channels')).toBe('/channels');
+    expect(normalizeObservabilityRoute('/studio/channels')).toBe('/studio/channels');
+    expect(normalizeObservabilityRoute('/settings/secret-tab')).toBe('/settings/:id');
+    expect(normalizeObservabilityRoute('/plugins/my-private-plugin')).toBe('/plugins/:id');
+    expect(normalizeObservabilityRoute('/studio/anything', { surface: 'not_found' })).toBe('/404');
+    expect(resolveProductDomain({ pathname: '/apps/drama-ad' })).toBe('opentv');
+    expect(resolveProductDomain({ pathname: '/studio/tv/projects/abc' })).toBe('opentv');
+    expect(resolveProductDomain({ pathname: '/opentv-app/projects/abc/canvas' })).toBe('opentv');
+    expect(resolveProductDomain({ pathname: '/studio/game/' })).toBe('game');
+    expect(resolveProductDomain({ pathname: '/studios/design' })).toBe('design');
+    expect(resolveProductDomain({ pathname: '/create/text-to-image' })).toBe('design');
+    expect(resolveProductDomain({ page: 'settings:brand-kit' })).toBe('design');
+    expect(resolveProductDomain({ pathname: '/studio/agent/00f65aa7-ef4d-4c62-aaa4-921fa3d117dc' })).toBe('agent');
+    expect(resolveProductDomain({ pathname: '/odi' })).toBe('agent');
+    expect(resolveProductDomain({ pathname: '/studio/odi' })).toBe('agent');
+    expect(resolveProductDomain({ page: 'odi' })).toBe('agent');
+    expect(resolveProductDomain({ surface: 'odi', pathname: '/explore' })).toBe('agent');
+    expect(resolveProductDomain({ pathname: '/channels' })).toBe('platform');
+    expect(resolveProductDomain({ pathname: '/studio/channels' })).toBe('platform');
+    expect(resolveProductDomain({ pathname: '/settings/channels' })).toBe('platform');
+    expect(resolveProductDomain({ pathname: '/studio/create/text-to-video' })).toBe('media');
+    expect(resolveProductDomain({ pathname: '/sound' })).toBe('media');
+    expect(resolveProductDomain({ pathname: '/studio/motion' })).toBe('motion');
+    expect(resolveProductDomain({ pathname: '/editor/my-project' })).toBe('motion');
+    expect(resolveProductDomain({ page: 'editor' })).toBe('motion');
+    expect(resolveProductDomain({ pathname: '/settings/mcp' })).toBe('platform');
+    // KeepAlive background slot owns its domain even after user navigates elsewhere.
+    expect(resolveProductDomain({ page: 'game', surface: 'tv', pathname: '/studios/game' })).toBe('opentv');
+    // Shared chrome (overlay/model-switcher) inherits the live route's domain instead of stale page state.
+    expect(resolveProductDomain({ page: 'tv', surface: 'overlay', pathname: '/studios/game' })).toBe('game');
+    expect(resolveProductDomain({ page: 'tv', surface: 'explore', pathname: '/explore' })).toBe('platform');
+
+    // Declarative workspaceRouteRegistry assigns a valid productDomain to every route.
+    for (const route of workspaceRouteRegistry) {
+      expect(['opentv', 'game', 'design', 'motion', 'agent', 'media', 'platform']).toContain(route.productDomain);
+    }
+    const domainFor = (pathname: string, search = '') =>
+      resolveWorkspaceRouteDomain(readWorkspacePage(search, '', pathname), {
+        templatesPage: pathname === '/templates',
+        standaloneMcp: pathname === '/mcp',
+        pathname,
+      });
+    expect(domainFor('/studios/tv')).toBe('opentv');
+    expect(domainFor('/short-drama')).toBe('opentv');
+    expect(domainFor('/studios/game')).toBe('game');
+    expect(domainFor('/design')).toBe('design');
+    expect(domainFor('/brand-kit')).toBe('design');
+    expect(domainFor('/settings')).toBe('platform');
+    expect(domainFor('/settings/channels')).toBe('platform');
+    expect(domainFor('/channels')).toBe('platform');
+    expect(domainFor('/agent')).toBe('agent');
+    expect(domainFor('/odi')).toBe('agent');
+    expect(domainFor('/motion')).toBe('motion');
+    expect(domainFor('/editor/proj-1')).toBe('motion');
+    expect(domainFor('/cinema')).toBe('media');
+    expect(domainFor('/sound')).toBe('media');
+    expect(domainFor('/explore')).toBe('platform');
+  });
+
+  it('preserves the literal hub segment on Studio model hub routes in outgoing crash events', async () => {
+    const { sdk } = createFakeSdk();
+    const sendEvent = vi.fn();
+    const beforeSend = vi.fn((event: unknown) => event);
+    vi.mocked(sdk.init).mockReturnValue({
+      sendEvent,
+      getOptions: () => ({ beforeSend, sampleRate: 1 }),
+    } as unknown as ReturnType<typeof sdk.init>);
+    vi.stubGlobal('location', new URL('https://open-design.ai/studio/models/hub/demo-client'));
+    try {
+      initBrowserObservability({
+        sdk,
+        config: {
+          dsn: TEST_DSN,
+          environment: 'production',
+          release: 'openmotion@1.0.0',
+          tracesSampleRate: 0,
+          errorSampleRate: 1,
+        },
+      });
+      expect(captureStudioRenderCrash(new Error('hub model crash'), 'RouteErrorBoundary')).toBe('unknown');
+      await Promise.resolve();
+      expect(sendEvent).toHaveBeenCalledTimes(1);
+      const sent = sendEvent.mock.calls[0]?.[0] as {
+        transaction?: string;
+        tags?: Record<string, unknown>;
+      };
+      expect(sent.transaction).toBe('/studio/models/hub/:id');
+      expect(sent.tags?.route_template).toBe('/studio/models/hub/:id');
+      expect(JSON.stringify(sent)).not.toContain('demo-client');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('overrides stale transition scope product_domain in beforeSend using live pathname and tracks lazy-boot context', () => {
+    const { sdk, getOptions } = createFakeSdk();
+    vi.stubGlobal('location', new URL('https://open-design.ai/studios/game'));
+    try {
+      initBrowserObservability({
+        sdk,
+        config: { dsn: TEST_DSN, environment: 'production', tracesSampleRate: 0 },
+      });
+      // Simulate stale scope tag from previous route during startRouteTransition chunk load.
+      const beforeSend = getOptions()!.beforeSend as (event: Record<string, unknown>) => Record<string, unknown> | null;
+      const chunkErr = beforeSend({
+        message: 'ChunkLoadError',
+        tags: { product_domain: 'opentv' },
+      });
+      expect((chunkErr?.tags as Record<string, unknown>)?.product_domain).toBe('game');
+
+      // Explicit boundary event (e.g. KeepAlive background tv crash) keeps its boundary-derived domain.
+      const bgCrash = beforeSend({
+        message: 'StudioRenderError',
+        tags: { error_boundary: 'RouteErrorBoundary', product_domain: 'opentv' },
+      });
+      expect((bgCrash?.tags as Record<string, unknown>)?.product_domain).toBe('opentv');
+
+      // Navigating from a domain route to an explicit platform route clears stale domain tags too.
+      vi.stubGlobal('location', new URL('https://open-design.ai/explore'));
+      const exploreTransition = beforeSend({
+        message: 'ChunkLoadError',
+        tags: { product_domain: 'game' },
+      });
+      expect((exploreTransition?.tags as Record<string, unknown>)?.product_domain).toBe('platform');
+      vi.stubGlobal('location', new URL('https://open-design.ai/settings/mcp'));
+      const settingsTransition = beforeSend({
+        message: 'ChunkLoadError',
+        tags: { product_domain: 'game' },
+      });
+      expect((settingsTransition?.tags as Record<string, unknown>)?.product_domain).toBe('platform');
+      vi.stubGlobal('location', new URL('https://open-design.ai/odi'));
+      const odiTransition = beforeSend({
+        message: 'ChunkLoadError',
+        tags: { product_domain: 'game' },
+      });
+      expect((odiTransition?.tags as Record<string, unknown>)?.product_domain).toBe('agent');
+      vi.stubGlobal('location', new URL('https://open-design.ai/channels'));
+      const channelsTransition = beforeSend({
+        message: 'ChunkLoadError',
+        tags: { product_domain: 'game' },
+      });
+      expect((channelsTransition?.tags as Record<string, unknown>)?.product_domain).toBe('platform');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('captures /studio/editor-assets and split-prefix frames with canonical ~/ paths, debug_meta, and zero-PII metadata', async () => {
+    const { runInThisContext } = await import('node:vm');
+    const prevDebugIds = (globalThis as { _sentryDebugIds?: Record<string, string> })._sentryDebugIds;
+    const { sdk } = createFakeSdk();
+    const sendEvent = vi.fn();
+    const beforeSend = vi.fn((event: unknown) => event);
+    vi.mocked(sdk.init).mockReturnValue({
+      sendEvent,
+      getOptions: () => ({ beforeSend, sampleRate: 1 }),
+    } as unknown as ReturnType<typeof sdk.init>);
+
+    const chunk1 = 'https://open-design.ai/studio/editor-assets/SettingsModal-AbC123xy.js';
+    const chunk2 = 'https://open-design.ai/studio-assets/game/build-42/editor-assets/Select-DTq-bTu7.js';
+    const chunk3 = 'https://open-design.ai/studio/opentv-app/assets/CanvasBar-ZyX987wv.js';
+    vi.stubGlobal('location', new URL('https://open-design.ai/studio/agent/00f65aa7-ef4d-4c62-aaa4-921fa3d117dc?token=secret'));
+    vi.stubGlobal('performance', {
+      getEntriesByName: (url: string) =>
+        url === chunk1 || url === chunk2 || url === chunk3 ? [{ initiatorType: 'script', responseStatus: 200 }] : [],
+    });
+    (globalThis as { _sentryDebugIds?: Record<string, string> })._sentryDebugIds = {
+      [`Error\n    at ${chunk1}:1:1\n    at ${chunk2}:9:9`]: '11111111-2222-4333-8444-555555555555',
+      [`Error\n    at ${chunk2}:1:1`]: '22222222-3333-4444-8555-666666666666',
+      [`Error\n    at ${chunk3}:1:1`]: '33333333-4444-4555-8666-777777777777',
+    };
+
+    const prevPrepareStackTrace = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace');
+    try {
+      // Vitest installs its own Error.prepareStackTrace; clear it to simulate a browser V8 runtime.
+      Reflect.deleteProperty(Error, 'prepareStackTrace');
+      initBrowserObservability({
+        sdk,
+        config: {
+          dsn: TEST_DSN,
+          environment: 'production',
+          release: 'opengame@abcdef123456',
+          tracesSampleRate: 0.02,
+          errorSampleRate: 1,
+        },
+      });
+
+      // Produce a real V8 Error with native CallSites across /studio, split-prefix, and merged OpenTV chunks.
+      const inner = runInThisContext(
+        "(() => function innerCrash() { return new TypeError('Minified React error #185; secret-user-prompt-text'); })()",
+        { filename: chunk1, lineOffset: 11, columnOffset: 0 },
+      ) as () => Error;
+      const mid = runInThisContext(
+        '((fn) => function midCall() { return fn(); })',
+        { filename: chunk2, lineOffset: 1, columnOffset: 0 },
+      ) as (fn: () => Error) => () => Error;
+      const outer = runInThisContext(
+        '((fn) => function outerCall() { return fn(); })',
+        { filename: chunk3, lineOffset: 4, columnOffset: 0 },
+      ) as (fn: () => Error) => () => Error;
+      const err = outer(mid(inner))();
+
+      rememberStudioCrashFrame(err);
+      const site = captureStudioRenderCrash(err, 'SettingsSurfaceBoundary', {
+        surface: 'settings:mcp',
+        keepAlive: false,
+        componentStack: '\n    at McpSettingsPanel (https://open-design.ai/studio/secret)\n    at SettingsCenter\n    at div\n    at RouteViewport',
+      });
+      await Promise.resolve();
+
+      expect(site).toMatch(/^SettingsModal-AbC123xy\.js:12:\d+$/);
+      expect(sendEvent).toHaveBeenCalledTimes(1);
+      const sent = sendEvent.mock.calls[0][0] as Record<string, unknown>;
+      const serialized = JSON.stringify(sent);
+      expect(serialized).not.toContain('secret-user-prompt-text');
+      expect(serialized).not.toContain('token=secret');
+      expect(serialized).not.toContain('00f65aa7-ef4d-4c62-aaa4-921fa3d117dc');
+      expect(sent.transaction).toBe('/studio/agent/:id');
+      expect(sent.tags).toMatchObject({
+        error_boundary: 'SettingsSurfaceBoundary',
+        boundary_surface: 'settings:mcp',
+        error_name: 'TypeError',
+        react_error_code: '185',
+        route_template: '/studio/agent/:id',
+        product_domain: 'agent',
+        keep_alive: 'false',
+      });
+      expect(sent.fingerprint).toEqual([
+        'StudioRenderError',
+        'SettingsSurfaceBoundary',
+        'settings:mcp',
+        'TypeError',
+        'react-185',
+        site,
+      ]);
+      expect(sent.contexts).toEqual({
+        react_boundary: {
+          component_names: ['McpSettingsPanel', 'SettingsCenter', 'RouteViewport'],
+        },
+      });
+      expect(sent.debug_meta).toEqual({
+        images: [
+          { type: 'sourcemap', code_file: '~/opentv-app/assets/CanvasBar-ZyX987wv.js', debug_id: '33333333-4444-4555-8666-777777777777' },
+          { type: 'sourcemap', code_file: '~/editor-assets/Select-DTq-bTu7.js', debug_id: '22222222-3333-4444-8555-666666666666' },
+          { type: 'sourcemap', code_file: '~/editor-assets/SettingsModal-AbC123xy.js', debug_id: '11111111-2222-4333-8444-555555555555' },
+        ],
+      });
+      const ex = (sent.exception as { values: Array<{ value: string; stacktrace: { frames: Array<Record<string, unknown>> } }> }).values[0];
+      expect(ex.value).toBe('SettingsSurfaceBoundary:settings:mcp (TypeError #185)');
+      expect(ex.stacktrace.frames).toEqual([
+        expect.objectContaining({ filename: '~/opentv-app/assets/CanvasBar-ZyX987wv.js', abs_path: '~/opentv-app/assets/CanvasBar-ZyX987wv.js', lineno: 5, in_app: true }),
+        expect.objectContaining({ filename: '~/editor-assets/Select-DTq-bTu7.js', abs_path: '~/editor-assets/Select-DTq-bTu7.js', lineno: 2, in_app: true }),
+        expect.objectContaining({ filename: '~/editor-assets/SettingsModal-AbC123xy.js', abs_path: '~/editor-assets/SettingsModal-AbC123xy.js', lineno: 12, in_app: true }),
+      ]);
+    } finally {
+      if (prevPrepareStackTrace) Object.defineProperty(Error, 'prepareStackTrace', prevPrepareStackTrace);
+      else Reflect.deleteProperty(Error, 'prepareStackTrace');
+      if (prevDebugIds === undefined) delete (globalThis as { _sentryDebugIds?: Record<string, string> })._sentryDebugIds;
+      else (globalThis as { _sentryDebugIds?: Record<string, string> })._sentryDebugIds = prevDebugIds;
+      vi.unstubAllGlobals();
     }
   });
 });

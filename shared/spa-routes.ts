@@ -21,6 +21,7 @@ export const RESERVED_BACKEND_PREFIXES = [
   '/guide-assets',
   '/design-system',
   '/web',
+  '/opentv-app',
   '/.well-known',
   '/__hyperframes_config',
 ] as const;
@@ -55,9 +56,12 @@ export const SPA_ROUTE_PREFIXES = [
   '/account',
   '/settings',
   '/mcp-setup',
+  '/pricing',
   '/templates',
   '/editor',
   '/agent',
+  '/odi',
+  '/channels',
   '/404',
 ] as const;
 
@@ -75,6 +79,32 @@ const WORKFLOW_APP_LOCALE_SEGMENTS = new Set([
   ...MODEL_HUB_LOCALES.map(locale => locale.toLowerCase()),
   'zh',
 ]);
+const LOCALIZED_REDIRECT_PREFIXES = new Set([
+  ...MODEL_HUB_LOCALES,
+  'zh',
+  'zh-cn',
+  'pt-br',
+]);
+
+export function isPricingRedirectPath(pathname: string): boolean {
+  const normalized = normalizePathname(pathname);
+  if (normalized === '/pricing') return true;
+  const parts = normalized.slice(1).split('/');
+  return parts.length === 2 && LOCALIZED_REDIRECT_PREFIXES.has(parts[0]) && parts[1] === 'pricing';
+}
+
+function stripLocalizedStudioPrefix(pathname: string): string | null {
+  const normalized = normalizePathname(pathname);
+  const parts = normalized.slice(1).split('/');
+  if (parts.length < 2 || !LOCALIZED_REDIRECT_PREFIXES.has(parts[0]) || parts[1] !== 'studios') {
+    return null;
+  }
+  return '/' + parts.slice(1).join('/');
+}
+
+export function isLocalizedStudioRedirectPath(pathname: string): boolean {
+  return stripLocalizedStudioPrefix(pathname) !== null;
+}
 
 function isWorkflowAppsSpaPath(normalized: string): boolean {
   if (normalized === '/apps') return true;
@@ -99,6 +129,7 @@ function decodeSegment(segment: string): string {
 }
 
 const gameHome = '/studios/game';
+const motionHome = '/studios/motion';
 
 export function openTemplateTarget(search: string) {
   const query = new URLSearchParams(search);
@@ -113,7 +144,7 @@ export function openTemplateTarget(search: string) {
   copyPresentationParams(params, query);
   return {
     slug,
-    href: `${motion ? '/motion' : gameHome}?${params}`,
+    href: `${motion ? motionHome : gameHome}?${params}`,
     detail: motion ? `/templates/${slug}` : `/games/${slug}/card`,
   };
 }
@@ -214,7 +245,9 @@ export function isSpaRoutePath(pathname: string): boolean {
   if (normalized === '/') return true;
   if (isReservedBackendPath(normalized)) return false;
   if (NON_SPA_FILE_EXTENSION.test(normalized)) return false;
+  if (normalized.startsWith('/pricing/')) return false;
   if (parseLocalizedModelHubPath(pathname)) return true;
+  if (isPricingRedirectPath(normalized) || isLocalizedStudioRedirectPath(normalized)) return true;
   if (isWorkflowAppsSpaPath(normalized)) return true;
   return SPA_ROUTE_PREFIXES.some(prefix => prefix !== '/' && matchesPrefix(normalized, prefix));
 }
@@ -231,7 +264,14 @@ export function isStandaloneSpaPath(
 ): boolean {
   const normalized = normalizePathname(pathname);
   if (normalized === '/') return isWorkspaceSettingsPage(search, hash, capabilities);
+  if (NON_SPA_FILE_EXTENSION.test(normalized)) return false;
   if (parseLocalizedModelHubPath(pathname)) return true;
+  if (isPricingRedirectPath(normalized)) return true;
+  const localizedStudioPath = stripLocalizedStudioPrefix(normalized);
+  if (localizedStudioPath) {
+    return isStandaloneSpaPath(localizedStudioPath, search, hash, capabilities)
+      || isEditorSpaPath(localizedStudioPath, search, hash);
+  }
   if (isWorkflowAppsSpaPath(normalized)) return true;
   if (matchesPrefix(normalized, '/editor')) return false;
   const bookmark = gameBookmark(pathname);
@@ -240,8 +280,10 @@ export function isStandaloneSpaPath(
     const scene = /^\/studios\/game\/([^/]+)$/.exec(normalized)?.[1];
     return Boolean(scene && findTechniqueStudio('game')?.scenes.some(id => id === scene));
   }
+  if (normalized === '/studios/tv' || normalized.startsWith('/studios/tv/')) return true;
   if (!STANDALONE_SPA_PREFIXES.some(prefix => matchesPrefix(normalized, prefix))) return false;
   if (matchesPrefix(normalized, '/open')) return normalized === '/open' && Boolean(openTemplateTarget(search));
+  if (normalized.startsWith('/pricing/')) return false;
   if (normalized === '/templates') return true;
   if (normalized.startsWith('/templates/')) return false;
   if (normalized === '/404') return true;
@@ -300,6 +342,8 @@ export function spaPathnameToSearch(pathname: string, search = ''): string {
   const bookmark = gameBookmark(pathname);
   const normalized = bookmark?.path ?? normalizePathname(pathname);
   if (normalized === '/' || !isSpaRoutePath(normalized)) return search;
+  const localizedStudioPath = stripLocalizedStudioPrefix(normalized);
+  if (localizedStudioPath) return spaPathnameToSearch(localizedStudioPath, search);
 
   const query = new URLSearchParams(search);
   if (bookmark) {
@@ -357,13 +401,48 @@ export function spaPathnameToSearch(pathname: string, search = ''): string {
         if (second && !query.has('scene')) query.set('scene', second);
         break;
       case 'studios':
+        if (second === 'motion') {
+          if (!third) {
+            query.set('page', 'agent');
+            query.set('mode', 'motion');
+          } else {
+            query.set('page', 'studios');
+          }
+          break;
+        }
+        if (second === 'design') {
+          query.set('page', 'design');
+          if (third === 'projects' && parts[3]) {
+            if (!query.has('scene')) query.set('scene', 'projects');
+            if (!query.has('designProject')) query.set('designProject', parts[3]);
+          } else if (third && !query.has('scene')) {
+            query.set('scene', third);
+          }
+          break;
+        }
         query.set('page', second || 'studios');
         if (second === 'game') {
           const legacyGameId = query.get('id');
           if (!query.get('game') && legacyGameId) query.set('game', legacyGameId);
           query.delete('id');
         }
-        if (second && third && !query.has('scene')) query.set('scene', third);
+        if (second === 'tv') {
+          const isTvScene = parts.length === 3 && Boolean(third && findTechniqueStudio('tv')?.scenes.some(id => id === third));
+          if (isTvScene && !query.has('scene')) query.set('scene', third);
+          else if (parts.length > 2 && !query.has('tvPath')) {
+            let tvPath = normalized.slice('/studios/tv'.length);
+            if (parts[2] === 'projects' && parts[4] === 'interactive') {
+              const subQuery = new URLSearchParams();
+              const story = query.get('story')?.trim();
+              const mode = query.get('mode')?.trim().toLowerCase();
+              if (story && /^[a-zA-Z0-9_-]{3,80}$/.test(story)) subQuery.set('story', story);
+              if (mode === 'edit' || mode === 'split' || mode === 'play') subQuery.set('mode', mode);
+              const subSearch = subQuery.toString();
+              if (subSearch) tvPath += `?${subSearch}`;
+            }
+            query.set('tvPath', tvPath);
+          }
+        } else if (second && third && !query.has('scene')) query.set('scene', third);
         else if (second === 'sound' && !third && !query.has('scene') && !query.has('home')) query.set('home', '1');
         break;
       case 'scenarios':
@@ -438,6 +517,13 @@ export function spaPathnameToSearch(pathname: string, search = ''): string {
       case 'agent':
         query.set('page', 'agent');
         if (second && !query.has('chat')) query.set('chat', second);
+        break;
+      case 'odi':
+        query.set('page', 'odi');
+        break;
+      case 'channels':
+        query.set('page', 'settings');
+        if (!query.has('section')) query.set('section', 'channels');
         break;
       case '404':
         query.set('page', '404');

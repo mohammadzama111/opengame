@@ -2,7 +2,14 @@ import { isEntitlementHookId } from '../../../shared/entitlement-hooks';
 import type { AccountSummary } from '../../../shared/provider-directory';
 import { resolvePendingCloudDisklessMode } from '../utils/cloudRuntime';
 import { isDesktopApp, startDesktopBrowserLogin } from '../utils/platformHost';
-import { clearGuestStudioAutoSubmit, currentReturnToPath } from './authRecoveryStore';
+import {
+  clearAuthReturnExpectation,
+  clearGuestStudioAutoSubmit,
+  currentReturnToPath,
+  recordAuthReturnExpectation,
+  type AuthPendingDraft,
+  type AuthReturnEntryType,
+} from './authRecoveryStore';
 import type { EntryAttribution } from './entitlementAttribution';
 import { newTrackingId, send, type Fields } from './reporting';
 import { gatewayRequest } from './gatewayClient';
@@ -45,11 +52,55 @@ export function buildLoginUrl(
     workType: attribution?.workType,
   });
   // Under the merged-site prefix the sign-in route lives below the auth prefix; returnTo stays an internal path.
-  const url = publicUrl(`/auth/login?${params.toString()}`);
-  if (attribution?.popup) return url;
-  const manual = ['header_signin', 'other_hook', 'explore_grant_float_card'].includes(attribution?.hookId ?? '') && !isDesktopApp();
-  const receipt = params.get('tracking') === 'off' || ['other_hook', 'onboarding_signin'].includes(params.get('hook_id') ?? '');
-  return url + guestLoginFragment(attribution?.entryId, manual ? (receipt ? 'receipt' : 'redirect') : undefined);
+  return publicUrl(`/auth/login?${params.toString()}`) + (attribution?.popup ? '' : guestLoginFragment(attribution?.entryId));
+}
+
+export function navigateToHostedLogin(
+  loginUrl: string,
+  options: {
+    returnTo?: string;
+    hookId?: string;
+    entryType?: AuthReturnEntryType;
+    action?: AuthPendingDraft['action'];
+    onNavigate?: (url: string) => void;
+  } = {},
+): Promise<boolean> {
+  const returnTo = options.returnTo ?? currentReturnToPath();
+  recordAuthReturnExpectation({
+    returnTo,
+    hookId: options.hookId,
+    entryType: options.entryType,
+    action: options.action,
+  });
+  if (options.onNavigate) {
+    try {
+      options.onNavigate(loginUrl);
+      return Promise.resolve(true);
+    } catch (error) {
+      clearAuthReturnExpectation();
+      throw error;
+    }
+  }
+  if (isDesktopApp()) {
+    return startDesktopBrowserLogin({ loginUrl, returnTo }).then(
+      (result) => {
+        if (!result.ok) clearAuthReturnExpectation();
+        return result.ok;
+      },
+      () => {
+        // fail-open: clear expectation if desktop browser login throws
+        clearAuthReturnExpectation();
+        return false;
+      },
+    );
+  }
+  try {
+    window.location.assign(publicUrl(loginUrl));
+    return Promise.resolve(true);
+  } catch (error) {
+    clearAuthReturnExpectation();
+    throw error;
+  }
 }
 
 export async function startAccountLogin(attribution: EntryAttribution & { workType?: string; onAuthCancel?: () => void; onAuthSuccess?: () => void }): Promise<AccountSummary | undefined> {
@@ -60,8 +111,12 @@ export async function startAccountLogin(attribution: EntryAttribution & { workTy
   }
   if (isDesktopApp()) {
     const loginUrl = buildLoginUrl(returnTo, attribution);
+    recordAuthReturnExpectation({ returnTo, hookId: attribution.hookId });
     const result = await startDesktopBrowserLogin({ loginUrl, returnTo });
-    if (!result.ok) throw new Error(result.error || 'Could not start sign-in');
+    if (!result.ok) {
+      clearAuthReturnExpectation();
+      throw new Error(result.error || 'Could not start sign-in');
+    }
     return;
   }
   if (hostedPopupApi && hasEntitlementModalListeners()) {
@@ -74,7 +129,14 @@ export async function startAccountLogin(attribution: EntryAttribution & { workTy
     }, { signInClickReported: true });
     return;
   }
-  window.location.assign(publicUrl(buildLoginUrl(returnTo, attribution)));
+  const loginUrl = buildLoginUrl(returnTo, attribution);
+  recordAuthReturnExpectation({ returnTo, hookId: attribution.hookId });
+  try {
+    window.location.assign(publicUrl(loginUrl));
+  } catch (error) {
+    clearAuthReturnExpectation();
+    throw error;
+  }
 }
 
 /** Create is the default workspace. Keep the offer off existing chats and editor modes. */

@@ -1,10 +1,10 @@
-import { RiArrowLeftLine, RiArrowRightLine, RiFileCopyLine } from 'open-design-ui-studio/icons';
-import { Button } from 'open-design-ui-studio/button';
+import { Button } from 'open-design-ui/button';
 import { useEffect, useRef, useState } from 'react';
-import { Tab, TabPanel, Tabs, TabsIndicator, TabsList } from 'open-design-ui-studio/tabs';
+import { Tab, TabPanel, Tabs, TabsIndicator, TabsList } from '../components/ui/Tabs';
 import { useI18n } from '../i18n/I18n';
 import { McpCopyFallback } from './McpCopyFallback';
 import { formatMcpAgentPrompt, localizedMcpExample, mcpShowcaseModules, type McpShowcaseModule, type McpShowcaseSlide } from './mcpShowcaseData';
+import { RiArrowLeftLine, RiArrowRightLine, RiFileCopyLine } from 'open-design-ui/icons';
 
 function FeatureModuleCarousel({
   module,
@@ -73,7 +73,7 @@ function FeatureModuleCarousel({
   }
 
   return (
-    <Tabs variant="sliding"
+    <Tabs
       value={current.id}
       onValueChange={value => {
         const next = slides.findIndex(slide => slide.id === value);
@@ -90,13 +90,13 @@ function FeatureModuleCarousel({
         <h2>{moduleTitle}</h2>
       </div>
 
-      <TabsList activateOnFocus className="om-mcp-carousel-tabs" aria-label={moduleTitle}>
+      <TabsList className="om-mcp-carousel-tabs bg-transparent p-0" aria-label={moduleTitle}>
         {slides.map(slide => (
-          <Tab key={slide.id} value={slide.id}>
+          <Tab key={slide.id} value={slide.id} className="om-mcp-carousel-tab">
             <span>{t(slide.content.tabLabel)}</span>
           </Tab>
         ))}
-        <TabsIndicator aria-hidden="true" />
+        <TabsIndicator className="om-mcp-tab-indicator" aria-hidden="true" />
       </TabsList>
 
       <TabPanel value={current.id} className="om-mcp-carousel-viewport">
@@ -111,11 +111,13 @@ function FeatureModuleCarousel({
 
         <div className="om-mcp-carousel-shell">
           <Button
-            variant="secondary" size="lg" icon={<RiArrowLeftLine size={18} />}
+            variant="plain"
             className="om-mcp-carousel-nav om-mcp-carousel-nav-prev"
             aria-label={t('Previous showcase')}
             onClick={() => step(-1)}
-          />
+          >
+            <RiArrowLeftLine size={18} />
+          </Button>
 
           <article className="om-mcp-carousel-card">
             {playVideo ? (
@@ -147,8 +149,8 @@ function FeatureModuleCarousel({
               <div className="om-mcp-carousel-bottom">
                 <div className="om-mcp-carousel-actions">
                   <Button
-                    variant="primary" size="lg"
-                    data-copy-instruction=""
+                    variant="plain"
+                    className="om-mcp-carousel-primary"
                     data-copied={copiedId === current.id || undefined}
                     onClick={() => void handleCopy()}
                   >
@@ -169,11 +171,13 @@ function FeatureModuleCarousel({
           </article>
 
           <Button
-            variant="secondary" size="lg" icon={<RiArrowRightLine size={18} />}
+            variant="plain"
             className="om-mcp-carousel-nav om-mcp-carousel-nav-next"
             aria-label={t('Next showcase')}
             onClick={() => step(1)}
-          />
+          >
+            <RiArrowRightLine size={18} />
+          </Button>
         </div>
 
         <Button

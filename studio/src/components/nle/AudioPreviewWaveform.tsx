@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useI18n } from "../../i18n/I18n";
-import { RiMusic2Line } from "open-design-ui-studio/icons";
-import "./audioPreviewWaveform.css";
 import { acquireAudioPreviewAnalyser, AUDIO_PREVIEW_BARS } from "./audioPreviewAnalyser";
+import { RiMusic2Line } from "open-design-ui/icons";
 
 /** Mirrored live spectrum from the preview's media, with no duplicate download or playback clock. */
 export function AudioPreviewWaveform({ media, playing }: {

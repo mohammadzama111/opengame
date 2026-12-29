@@ -1,8 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { Menu, MenuItem } from '../components/ui/Menu';
-import { RemixIcon } from '../icons/RemixIcons';
 import { useI18n } from '../i18n/I18n';
 import { isDesktopApp, openExternalUrl } from '../utils/platformHost';
 import { mapCreativePageToV2Page } from '../router/routeRegistry';
@@ -16,6 +14,7 @@ import { PricingEntry } from './PricingEntry';
 import { trackV2ElementClicked } from './trackingV2';
 import { openDesignLocalizedUrl, routerUrl } from './navigationUrls';
 import styles from './AppsCornerEntries.module.css';
+import { RiBookOpenLine, RiChat1Line, RiExternalLinkLine, RiQuestionLine, RiBuildingLine } from 'open-design-ui/icons';
 
 export function TopBarRouterLink({ trackingPage }: { trackingPage: CreativePage }) {
   const { locale, t } = useI18n();
@@ -47,6 +46,7 @@ export function TopBarRouterLink({ trackingPage }: { trackingPage: CreativePage 
         }
       }}
     >
+      <RiBuildingLine size={14} aria-hidden="true" />
       <span>{t('Router')}</span>
     </a>
   );
@@ -83,8 +83,8 @@ export function StageTopRightBar({
   );
 }
 
-/** Bottom-left permanent sidebar utility button for downloading the Mac/Windows desktop app. */
-export function HelpMenu({ inDrawer = false }: { inDrawer?: boolean }) {
+/** Bottom-left permanent sidebar utility button, inline header trigger, or floating corner menu. */
+export function HelpMenu({ inDrawer = false, inline = false }: { inDrawer?: boolean; inline?: boolean }) {
   const { locale, t } = useI18n();
   const community = useCommunityLink();
   const [feedbackOpen, setFeedbackOpen] = useState(false);
@@ -100,22 +100,30 @@ export function HelpMenu({ inDrawer = false }: { inDrawer?: boolean }) {
       <Menu
         tooltip={inDrawer ? undefined : t('Help')}
         modal={false}
-        side="top"
+        side={inline ? 'bottom' : 'top'}
         align={inDrawer ? 'start' : 'end'}
         aria-label={t('Help')}
         className="om-selection-panel om-menu-panel"
         trigger={inDrawer ? (
           <Button variant="plain" type="button" className="om-app-sidebar-item">
-            <RemixIcon name="question-line" size={18} />
+            <RiQuestionLine size={18} />
             <span className="om-app-sidebar-item-label">{t('Help')}</span>
           </Button>
+        ) : inline ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            type="button"
+            icon={<RiQuestionLine size={15} />}
+            aria-label={t('Help')}
+          />
         ) : (
-          <IconButton
+          <Button size="xs"
             variant="ghost"
             type="button"
             className={styles.floatingHelpFab}
             aria-label={t('Help')}
-            icon={<RemixIcon name="question-line" size={18} />}
+            icon={<RiQuestionLine size={18} />}
           />
         )}
       >
@@ -129,9 +137,9 @@ export function HelpMenu({ inDrawer = false }: { inDrawer?: boolean }) {
           }}
         >
           <span className="om-menu-label">
-            <RemixIcon name="book-open-line" size={15} />
+            <RiBookOpenLine size={15} />
             {t('Help Center')}
-            <RemixIcon className="om-menu-external" name="external-link-line" size={13} />
+            <RiExternalLinkLine className="om-menu-external" size={13} />
           </span>
         </MenuItem>
         <MenuItem
@@ -146,7 +154,7 @@ export function HelpMenu({ inDrawer = false }: { inDrawer?: boolean }) {
           <span className="om-menu-label">
             <img src={community.icon} width={15} height={15} alt="" />
             {communityLabel}
-            <RemixIcon className="om-menu-external" name="external-link-line" size={13} />
+            <RiExternalLinkLine className="om-menu-external" size={13} />
           </span>
         </MenuItem>
         <MenuItem
@@ -160,7 +168,7 @@ export function HelpMenu({ inDrawer = false }: { inDrawer?: boolean }) {
           }}
         >
           <span className="om-menu-label">
-            <RemixIcon name="chat-1-line" size={15} />
+            <RiChat1Line size={15} />
             {supportLabel}
           </span>
         </MenuItem>
@@ -168,7 +176,7 @@ export function HelpMenu({ inDrawer = false }: { inDrawer?: boolean }) {
       <FeedbackPopover open={feedbackOpen} onOpenChange={setFeedbackOpen} hideTrigger />
     </>
   );
-  return inDrawer ? menu : (
+  return inDrawer || inline ? menu : (
     <div className={styles.floatingHelpRoot} data-testid="floating-help-widget">{menu}</div>
   );
 }

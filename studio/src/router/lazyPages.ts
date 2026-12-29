@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import { ensureActiveLocaleNamespaces, type I18nNamespace } from '../i18n/messages';
 import { readWorkspacePage } from '../motion/workspacePageRouting';
+import { isPricingRedirectPath } from '../../../shared/spa-routes';
 import { lazyWithChunkReload } from '../utils/chunkReload';
 import { cachedPageImport, loadExplorePage, loadSuperAgentPage } from './pageImports';
 import { resolveActiveWorkspaceRoute } from './routeRegistry';
@@ -18,16 +19,19 @@ export const LAZY_PAGE_MODULE_PATHS = [
   'motion/CreativeWorkspace.tsx',
   'design/scenes/DesignScenePage.tsx',
   'design/DesignProjectEditor.tsx',
+  'opendesign/OpenDesignStudioSurface.tsx',
   'scenario/ScenarioHub.tsx',
   'scenario/ScenarioWorkspace.tsx',
   'apps/WorkflowAppPage.tsx',
   'motion/game/GameStudio.tsx',
+  'motion/TvStudioPage.tsx',
   'motion/AssetsPage.tsx',
   'motion/SkillsPage.tsx',
   'motion/PluginsPage.tsx',
   'motion/ModelOverview.tsx',
   'motion/ModelHub.tsx',
   'motion/SettingsCenter.tsx',
+  'motion/ChannelSettings.tsx',
   'motion/McpConnectionPage.tsx',
   'motion/BrandKitPage.tsx',
   'motion/ConnectionDialog.tsx',
@@ -44,16 +48,19 @@ export const LAZY_PAGE_I18N_MANIFEST: Record<typeof LAZY_PAGE_MODULE_PATHS[numbe
   'motion/CreativeWorkspace.tsx': ['assets', 'game', 'super-agent'],
   'design/scenes/DesignScenePage.tsx': ['design'],
   'design/DesignProjectEditor.tsx': ['design', 'super-agent'],
+  'opendesign/OpenDesignStudioSurface.tsx': ['design', 'super-agent'],
   'scenario/ScenarioHub.tsx': ['scenario'],
   'scenario/ScenarioWorkspace.tsx': ['scenario', 'assets'],
-  'apps/WorkflowAppPage.tsx': ['assets', 'super-agent'],
+  'apps/WorkflowAppPage.tsx': ['assets'],
   'motion/game/GameStudio.tsx': ['game', 'super-agent'],
+  'motion/TvStudioPage.tsx': [],
   'motion/AssetsPage.tsx': ['assets', 'game', 'super-agent'],
   'motion/SkillsPage.tsx': ['skills', 'assets'],
   'motion/PluginsPage.tsx': ['mcp', 'skills', 'settings', 'assets'],
   'motion/ModelOverview.tsx': ['model-hub'],
   'motion/ModelHub.tsx': ['model-hub', 'game'],
   'motion/SettingsCenter.tsx': ['settings', 'super-agent'],
+  'motion/ChannelSettings.tsx': ['settings', 'super-agent'],
   'motion/McpConnectionPage.tsx': ['mcp', 'settings'],
   'motion/BrandKitPage.tsx': ['settings'],
   'motion/NotFoundPage.tsx': [],
@@ -70,16 +77,19 @@ export type LazyPageKey =
   | 'creative'
   | 'design'
   | 'designEditor'
+  | 'opendesignCloud'
   | 'scenarioHub'
   | 'scenario'
   | 'workflowApps'
   | 'game'
+  | 'tv'
   | 'assets'
   | 'skills'
   | 'plugins'
   | 'modelOverview'
   | 'modelHub'
   | 'settings'
+  | 'channels'
   | 'mcp'
   | 'brandKit'
   | 'connectionDialog'
@@ -135,7 +145,7 @@ export function preloadWorkspacePage(key: LazyPageKey): void {
  */
 export function resolveInitialRoutePreloadKey(pathname: string, search: string, hash = ''): LazyPageKey | null {
   const query = new URLSearchParams(search);
-  if (query.get('hostChrome') === '1') return null;
+  if (query.get('hostChrome') === '1' || isPricingRedirectPath(pathname)) return null;
   const page = readWorkspacePage(search, hash, pathname);
   const route = resolveActiveWorkspaceRoute(page, {
     templatesPage: page.templates,
@@ -148,6 +158,7 @@ export function resolveInitialRoutePreloadKey(pathname: string, search: string, 
     case 'game':
       // RouteViewport mounts LazySuperAgentWorkspace for both agent and game routes.
       return 'agent';
+    case 'tv': return 'tv';
     case 'assets': return 'assets';
     case 'skills':
       // RouteViewport renders LazyScenarioHub for the ads specialty and LazySkillsPage otherwise.
@@ -155,6 +166,7 @@ export function resolveInitialRoutePreloadKey(pathname: string, search: string, 
     case 'plugins': return 'plugins';
     case 'design': return page.designProject ? 'designEditor' : 'design';
     case 'brand-kit': return 'brandKit';
+    case 'odi': return 'channels';
     case 'settings': return 'settings';
     case 'mcp': return 'mcp';
     case 'motion': return 'motion';
@@ -180,6 +192,7 @@ export const EDITOR_I18N_NAMESPACES: readonly I18nNamespace[] = ['editor', 'sett
  * namespace chunks instead of every feature dictionary across Studio.
  */
 export function resolveInitialI18nNamespaces(pathname: string, search: string, hash = ''): readonly I18nNamespace[] {
+  if (isPricingRedirectPath(pathname)) return [];
   const key = resolveInitialRoutePreloadKey(pathname, search, hash);
   if (key) return pageI18nNamespaces.get(key) ?? [];
   const page = readWorkspacePage(search, hash, pathname);
@@ -205,16 +218,17 @@ export function preloadInitialRouteForLocation(pathname: string, search: string,
 /** Map a top-bar studio or navigation id to its lazy chunk(s) and warm them. */
 export function preloadStudioRoute(target: string): void {
   if (target === 'explore') { preloadWorkspacePage('explore'); return; }
-  if (target === 'design') { preloadWorkspacePage('design'); return; }
-  if (target === 'motion') { preloadWorkspacePage('motion'); return; }
+  if (target === 'design') { preloadWorkspacePage('design'); preloadWorkspacePage('agent'); return; }
   if (target === 'cinema') { preloadWorkspacePage('cinema'); return; }
-  if (target === 'agent' || target === 'game') { preloadWorkspacePage('agent'); return; }
+  if (target === 'agent' || target === 'game' || target === 'motion') { preloadWorkspacePage('agent'); return; }
+  if (target === 'tv') { preloadWorkspacePage('tv'); return; }
   if (target === 'workflows') { preloadWorkspacePage('scenarioHub'); preloadWorkspacePage('scenario'); return; }
   if (target === 'apps') { preloadWorkspacePage('workflowApps'); return; }
   if (target === 'mcp') { preloadWorkspacePage('mcp'); return; }
   if (target === 'assets') { preloadWorkspacePage('assets'); return; }
   if (target === 'brand-kit') { preloadWorkspacePage('brandKit'); return; }
   if (target === 'settings') { preloadWorkspacePage('settings'); return; }
+  if (target === 'odi' || target === 'channels') { preloadWorkspacePage('channels'); return; }
   if (target === 'skills') { preloadWorkspacePage('skills'); return; }
   if (target === 'plugins') { preloadWorkspacePage('plugins'); return; }
   preloadWorkspacePage('creative');
@@ -249,6 +263,10 @@ export const LazyDesignProjectEditor = lazyPage('designEditor', () =>
   import('../design/DesignProjectEditor').then(module => ({ default: module.DesignProjectEditor })),
 LAZY_PAGE_I18N_MANIFEST['design/DesignProjectEditor.tsx']);
 
+export const LazyOpenDesignStudioSurface = lazyPage('opendesignCloud', () =>
+  import('../opendesign/OpenDesignStudioSurface'),
+LAZY_PAGE_I18N_MANIFEST['opendesign/OpenDesignStudioSurface.tsx']);
+
 export const LazyScenarioHub = lazyPage('scenarioHub', () =>
   import('../scenario/ScenarioHub').then(module => ({ default: module.ScenarioHub })),
 LAZY_PAGE_I18N_MANIFEST['scenario/ScenarioHub.tsx']);
@@ -264,6 +282,10 @@ LAZY_PAGE_I18N_MANIFEST['apps/WorkflowAppPage.tsx']);
 export const LazyGameStudio = lazyPage('game', () =>
   import('../motion/game/GameStudio').then(module => ({ default: module.GameStudio })),
 LAZY_PAGE_I18N_MANIFEST['motion/game/GameStudio.tsx']);
+
+export const LazyTvStudioPage = lazyPage('tv', () =>
+  import('../motion/TvStudioPage').then(module => ({ default: module.TvStudioPage })),
+LAZY_PAGE_I18N_MANIFEST['motion/TvStudioPage.tsx']);
 
 export const LazyAssetsPage = lazyPage('assets', () =>
   import('../motion/AssetsPage').then(module => ({ default: module.AssetsPage })),
@@ -288,6 +310,10 @@ LAZY_PAGE_I18N_MANIFEST['motion/ModelHub.tsx']);
 export const LazySettingsCenter = lazyPage('settings', () =>
   import('../motion/SettingsCenter').then(module => ({ default: module.SettingsCenter })),
 LAZY_PAGE_I18N_MANIFEST['motion/SettingsCenter.tsx']);
+
+export const LazyChannelSettings = lazyPage('channels', () =>
+  import('../motion/ChannelSettings').then(module => ({ default: module.ChannelSettings })),
+LAZY_PAGE_I18N_MANIFEST['motion/ChannelSettings.tsx']);
 
 export const LazyMcpConnectionPage = lazyPage('mcp', () =>
   import('../motion/McpConnectionPage').then(module => ({ default: module.McpConnectionPage })),

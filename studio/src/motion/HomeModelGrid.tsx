@@ -13,7 +13,7 @@ import { useMediaCatalog } from './useMediaCatalog';
 import { modelFamilyLabel, providerReady } from './imageMenuModels';
 import { modelFields, send } from './reporting';
 import {
-  BLACK_FRIDAY_STARTS_AT,
+  COUNTDOWN_CYCLE_ANCHOR_AT,
   YEAR_END_CAMPAIGN,
   campaignPricingUrl,
   newCampaignEntryId,
@@ -100,7 +100,7 @@ function CampaignCard({ active, promoConfig, onExpire, onMarkCheckoutReturn }: {
   const hasCountdown = promoConfig ? endsAtMs !== undefined : true;
   const [time, setTime] = useState(() =>
     endsAtMs !== undefined
-      ? readRollingCountdown(endsAtMs, Date.now(), startsAtMs ?? BLACK_FRIDAY_STARTS_AT)
+      ? readRollingCountdown(endsAtMs, Date.now(), startsAtMs ?? COUNTDOWN_CYCLE_ANCHOR_AT)
       : readYearEndCountdown(),
   );
   const [entryId, setEntryId] = useState(newCampaignEntryId);
@@ -140,7 +140,7 @@ function CampaignCard({ active, promoConfig, onExpire, onMarkCheckoutReturn }: {
       }
       setTime(
         endsAtMs !== undefined
-          ? readRollingCountdown(endsAtMs, Date.now(), startsAtMs ?? BLACK_FRIDAY_STARTS_AT)
+          ? readRollingCountdown(endsAtMs, Date.now(), startsAtMs ?? COUNTDOWN_CYCLE_ANCHOR_AT)
           : readYearEndCountdown(),
       );
     };

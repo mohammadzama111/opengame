@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { internalStudioPath, mergedStudioPath } from '../../../shared/merged-studio-path';
 import { createPublicBase, renderPublicBaseMeta, resetPublicBaseCache } from '../../../shared/public-base';
 import { installPublicBaseRouting, publicUrl, registerStudioRoutes, studioHref, studioPathname, studioRouterBasename } from './publicBase';
 import { isSpaRoutePath } from '../../../shared/spa-routes';
@@ -87,7 +88,7 @@ describe('with the public base element', () => {
 
   it('keeps merged landing URLs stable across links, history and workspace reads', () => {
     uninstall = installPublicBaseRouting(host);
-    for (const id of ['game', 'motion', 'cinema', 'design', 'audio', 'sound', '3d', 'marketing', 'explainer', 'ads', 'shorts']) {
+    for (const id of ['game', 'tv', 'motion', 'cinema', 'design', 'audio', 'sound', '3d', 'marketing', 'explainer', 'ads', 'shorts']) {
       const target = '/studio/' + id + '/?src=a%20b&src=c#demo';
       expect(publicUrl('/studios/' + id + '?src=a%20b&src=c#demo')).toBe(target);
       expect(publicUrl(target)).toBe(target);
@@ -95,9 +96,33 @@ describe('with the public base element', () => {
       expect(location.href).toBe(origin + target);
       expect(publicUrl(studioHref(target))).toBe(target);
     }
+    expect(publicUrl('/studios/tv/projects/p1/canvas/c1?mode=edit#sec')).toBe('/studio/tv/projects/p1/canvas/c1?mode=edit#sec');
+    expect(studioHref('/studio/tv/projects/p1/canvas/c1?mode=edit#sec')).toBe('/studios/tv/projects/p1/canvas/c1?mode=edit#sec');
     expect(publicUrl('/mcp-setup?client=cursor')).toBe('/studio/mcp/?client=cursor');
     expect(studioHref('/studio/mcp/?client=cursor')).toBe('/mcp-setup?client=cursor');
     expect(publicUrl('/mcp')).toBe('/studio/_api/site/mcp');
+
+    // Canonical Motion and Design Studio homes round-trip to /studios/* while preserving /design/projects/:id and legacy studios.
+    expect(mergedStudioPath('/studios/motion?template=promo')).toBe('/motion/?template=promo');
+    expect(internalStudioPath('/motion/?template=promo')).toBe('/studios/motion?template=promo');
+    expect(studioHref('/studio/motion/?template=promo')).toBe('/studios/motion?template=promo');
+    expect(publicUrl('/studios/design?scene=deck')).toBe('/studio/design/?scene=deck');
+    expect(internalStudioPath('/design/?scene=deck')).toBe('/studios/design?scene=deck');
+    expect(studioHref('/studio/design/?scene=deck')).toBe('/studios/design?scene=deck');
+    expect(publicUrl('/design/projects/proj-123')).toBe('/studio/design/projects/proj-123');
+    expect(internalStudioPath('/design/projects/proj-123')).toBe('/design/projects/proj-123');
+    expect(studioHref('/studio/design/projects/proj-123')).toBe('/design/projects/proj-123');
+    expect(mergedStudioPath('/studios/design/projects/proj-123')).toBe('/design/projects/proj-123');
+    for (const [merged, expected] of [
+      ['/3d/', '/studios/3d'],
+      ['/shorts/', '/studios/shorts'],
+      ['/marketing/', '/studios/marketing'],
+      ['/explainer/', '/studios/explainer'],
+      ['/cinema/', '/cinema/'],
+      ['/sound/', '/sound/'],
+    ] as const) {
+      expect(internalStudioPath(merged)).toBe(expected);
+    }
   });
 
   it('classifies internal URLs by destination', () => {
@@ -114,7 +139,7 @@ describe('with the public base element', () => {
   });
 
   it('leaves same-origin public-site pages outside the Studio routes at the root', () => {
-    for (const value of ['/pricing/', '/about/', '/terms', '/privacy', '/zh/pricing', '/careers?team=design', `${origin}/pricing/`, `${origin}/about/`]) {
+    for (const value of ['/pricing', '/pricing/', '/pricing/team', '/about/', '/terms', '/privacy', '/zh/pricing', '/zh-cn/pricing', '/zh-cn/pricing/team', '/ja/pricing/', '/pt-br/pricing', '/careers?team=design', `${origin}/pricing/`, `${origin}/pricing/team`, `${origin}/ja/pricing/`, `${origin}/about/`]) {
       expect(publicUrl(value)).toBe(value);
     }
     expect(publicUrl(`${origin}/explore`)).toBe(`${origin}/studio/explore`);

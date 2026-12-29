@@ -35,7 +35,7 @@ function parseAmrSession(raw: unknown, binding: boolean): AmrSessionTarget | nul
 }
 
 export async function resolveAmrSession(
-  fetcher: typeof fetch, origin: string, mode: 'binding' | 'recheck' = 'recheck', signal?: AbortSignal,
+  fetcher: typeof fetch, origin: string, mode: 'binding' | 'recheck' = 'recheck',
 ): Promise<{ target: AmrSessionTarget | null; failed: boolean; absent?: boolean }> {
   const binding = mode === 'binding';
   try {
@@ -50,7 +50,7 @@ export async function resolveAmrSession(
         // fail-open: An unreadable body has no target for legacy rechecks. Binding still fails below.
         return { response, raw: null };
       }
-    }, AMR_RESOLVE_TIMEOUT_MS, signal);
+    }, AMR_RESOLVE_TIMEOUT_MS);
     if (response.status === 401) return { target: null, failed: false, ...(binding && { absent: true }) };
     if (response.status === 404) return { target: null, failed: binding };
     if (!response.ok) throw new Error(`AMR account resolve failed (${response.status})`);
@@ -61,7 +61,7 @@ export async function resolveAmrSession(
     const target = parseAmrSession(raw, binding);
     return { target, failed: binding && !target };
   } catch (error) {
-    if (!signal?.aborted) console.warn('[auth] Failed to resolve AMR session', error);
+    console.warn('[auth] Failed to resolve AMR session during merged-site logout', error);
     return { target: null, failed: true };
   }
 }

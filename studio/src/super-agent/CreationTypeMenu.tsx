@@ -1,4 +1,4 @@
-import { Button } from 'open-design-ui-studio/button';
+import { Button } from 'open-design-ui/button';
 import { Menu, MenuGroup, MenuItem } from '../components/ui/Menu';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';

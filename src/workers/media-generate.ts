@@ -6,19 +6,39 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import { MAX_MEDIA_BYTES, ProviderError, mediaType } from '../../gateway/network.ts';
 import { DEFAULT_GALLERY_THUMBNAIL_SPEC, type AssetReference } from '../../shared/asset-library.ts';
-import type { Model } from '../../shared/gateway.ts';
 import { normalizeClientApp, normalizeStudio, normalizeWorkType, normalizeWorkspaceType, sanitizeV2EntityId, sanitizeV2UpstreamErrorCode } from '../../tracking/v2/contract.ts';
 import type { V2FailureCategory, V2GenerationFailureCode, V2GenerationFailureStage, V2Modality } from '../../tracking/v2/enums.ts';
 import type { CloudTrackingHandle } from '../cloud-tracking.ts';
-import { clearMediaBalanceCircuit, tripMediaBalanceCircuit, type MediaBalanceCircuitRedis } from '../services/media-balance-circuit.ts';
+import { defaultVisibilityForWorkspace } from '../auth/resource-visibility.ts';
+import {
+  GatewayError,
+  hasSpendableWalletBalance,
+  type GatewayTaskOutput,
+  type GatewayTaskPollResult,
+  type GatewayUploadedInput,
+} from '../services/model-gateway.ts';
+import {
+  clearMediaBalanceCircuit,
+  isWalletInsufficientBalanceCode,
+  tripMediaBalanceCircuit,
+  type MediaBalanceCircuitRedis,
+} from '../services/media-balance-circuit.ts';
 import { extractInvalidInputTrackingFields } from '../services/media-preflight-guidance.ts';
+import type { McpRecoveryReporter } from '../services/mcp-recovery-reporter.ts';
 import { CloudError, isCloudError } from '../contracts/errors.ts';
 import type { JobProgressEvent } from '../contracts/events.ts';
 import { readRetrySaveRequestId, type MediaGenerateJobName, type MediaGeneratePayloadMap } from '../contracts/jobs.ts';
 import type { StoragePort } from '../contracts/storage.ts';
+import {
+  applyWorkspaceBlobRefDeltas,
+  normalizeBlobRefDeltas,
+  registerUnreferencedWorkspaceBlobs,
+  withBlobGcRetry,
+  type BlobRefDelta,
+} from '../db/cas.ts';
 import type { Database, DbExecutor } from '../db/client.ts';
 import { DEFAULT_LIBRARY_QUOTA_SETTINGS } from '../services/library-quota-config.ts';
 import { hasLibraryCopyReservation, lockWorkspaceLibraryQuota, refreshLibraryCopyReservation, refreshWorkerQuotaReservation, resolveWorkerLibraryQuotaLimit, settleLibraryQuotaReservation, type LibraryQuotaGuard } from '../services/library-quota-ledger.ts';
@@ -26,15 +46,23 @@ import { asInsert, asUpdate } from '../db/helpers.ts';
 import { workspaces } from '../db/schema/auth.ts';
 import { assets, assetVersions, type AssetModality } from '../db/schema/blobs-assets.ts';
 import { jobs } from '../db/schema/jobs.ts';
-import type { Logger } from '../infra/logger.ts';
+import { extractRejectedField, sanitizeLogErrorMessage, type Logger } from '../infra/logger.ts';
+import { currentProductId } from '../../shared/product-identity.ts';
+import {
+  normalizeProductLabel,
+  recordMediaAssetPersist,
+  recordMediaSavePendingRetry,
+} from '../observability/metrics.ts';
 import { cancelChannel, jobChannel, type RedisEventBus } from '../infra/redis.ts';
 import { thumbnailKey, workspaceBlobKey } from '../infra/storage.ts';
 import type { ThumbnailFormat } from '../services/image-thumbnail.ts';
-import { GatewayError } from '../services/model-gateway.ts';
 import {
   deterministicUuid,
+  isShelfFileBytesLimit,
   locationColumns,
   readLibraryBuffer,
+  SHELF_MAX_FILE_BYTES,
+  uploadLocalFileToWorkspaceBlob,
   type LibraryFileLocation,
   type LibraryFileStore,
 } from '../services/shelf-asset-store.ts';
@@ -47,6 +75,11 @@ import {
   type ParsedGenerationInput,
 } from './media-claim-lifecycle.ts';
 import { classifyMediaGenerationFailure } from './media-generate-failure.ts';
+import type { GatewayCallContext, PlatformModelGateway } from './media-worker-gateway.ts';
+import {
+  computeCloudPerReferenceBudget,
+  prepareCloudMediaReferenceForUpload,
+} from './media-reference-upload.ts';
 import {
   defaultGenerateThumbnailBuffer,
   normalizeSdrPngFileIfApplicable,
@@ -69,13 +102,22 @@ import {
   type MediaQueueCoordinationStore,
 } from './media-queue-coordination.ts';
 import {
+  buildSavePendingRetryJobId,
+  buildSavePendingRetryMatchWhere,
   classifyBalanceCircuitTrigger,
   classifyPreSubmitBusyError,
   classifyRemoteTerminalBusyError,
   isExpiredCachedReferenceSubmitError,
   resolveRunningCapPerWorkspace,
   type CloudBusyClassification,
+  type ExpectedSavePendingRetryMatch,
 } from './media-queue-policy.ts';
+import {
+  attemptSavePendingRetryRequeue,
+  cleanupUncommittedShelfLocations,
+  ensurePersistedSavePendingRetryDelivery,
+} from './media-save-pending.ts';
+export { buildSavePendingRetryJobId };
 export { classifyMediaGenerationFailure } from './media-generate-failure.ts';
 export {
   CLOUD_MEDIA_MODALITY_POLL_TIMEOUT_MS,
@@ -88,70 +130,8 @@ export {
   type MediaDownloadSemaphore,
   type MediaQueueCoordinationStore,
 } from './media-queue-coordination.ts';
-export interface GatewayCallContext {
-  readonly workspaceId: string;
-  readonly externalWorkspaceId?: string;
-  readonly externalUserId?: string;
-  readonly appUserId?: string;
-  readonly amrWorkspaceMemberId?: string;
-  readonly amrWorkspaceRole?: 'owner' | 'admin' | 'member';
-  readonly amrWorkspaceLifecycleState?: string;
-  readonly signal: AbortSignal;
-  readonly idempotencyKey?: string;
-}
-export interface GatewayUploadedInput {
-  readonly remoteAssetId: string;
-  readonly role?: 'first_frame' | 'last_frame' | 'reference';
-}
-export interface GatewaySubmitInput {
-  readonly requireSignupGrant?: boolean;
-  readonly jobId: string;
-  readonly modality: AssetModality;
-  readonly mode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
-  readonly modelId: string;
-  readonly prompt: string;
-  readonly parameters: Record<string, unknown>;
-  readonly inputs: readonly GatewayUploadedInput[];
-}
-export interface GatewayTaskOutput {
-  readonly remoteAssetId?: string;
-  readonly downloadUrl?: string;
-  readonly contentPath?: string;
-  readonly inlineBytes?: Buffer;
-  readonly mimeType?: string;
-  readonly sizeBytes?: number;
-}
-export interface GatewayTaskPollResult {
-  readonly remoteTaskId: string;
-  readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-  readonly outputs?: readonly GatewayTaskOutput[];
-  readonly metadata?: Record<string, unknown>;
-  readonly error?: {
-    readonly code: string;
-    readonly message: string;
-    readonly retryable?: boolean;
-    readonly outcomeUnknown?: boolean;
-    readonly upstreamCode?: string;
-    readonly retryAfterMs?: number;
-  };
-}
-export interface PlatformModelGateway {
-  readonly providerId: 'opendesign';
-  listMediaModels(ctx: GatewayCallContext): Promise<Model[]>;
-  uploadReference(
-    ctx: GatewayCallContext,
-    input: { bytes: Buffer; mimeType: string; idempotencyKey: string },
-  ): Promise<{ remoteAssetId: string }>;
-  submitTask(ctx: GatewayCallContext, input: GatewaySubmitInput): Promise<{ remoteTaskId: string }>;
-  pollTask(
-    ctx: GatewayCallContext,
-    input: { modality: AssetModality; remoteTaskId: string },
-  ): Promise<GatewayTaskPollResult>;
-  downloadOutput(
-    ctx: GatewayCallContext,
-    output: GatewayTaskOutput,
-  ): Promise<ReadableStream<Uint8Array>>;
-}
+export type { GatewayCallContext, GatewaySubmitInput, PlatformModelGateway } from './media-worker-gateway.ts';
+export type { GatewayTaskOutput, GatewayTaskPollResult, GatewayUploadedInput } from '../services/model-gateway.ts';
 export interface MediaGenerateDeps {
   readonly db: Database;
   readonly storage: StoragePort;
@@ -166,6 +146,7 @@ export interface MediaGenerateDeps {
   readonly libraryQuotaFailOpen?: boolean;
   readonly cloudTracking?: CloudTrackingHandle;
   readonly balanceCircuitRedis?: MediaBalanceCircuitRedis;
+  readonly mcpRecovery?: McpRecoveryReporter;
   readonly pollIntervalMs?: number;
   readonly maxPollMs?: number;
   readonly tmpBaseDir?: string;
@@ -176,6 +157,8 @@ export interface MediaGenerateDeps {
     options: { width: number; format?: ThumbnailFormat },
   ) => Promise<Buffer | null>;
   readonly library?: LibraryFileStore | null;
+  readonly applyBlobDeltas?: typeof applyWorkspaceBlobRefDeltas;
+  readonly registerUnreferencedBlobs?: typeof registerUnreferencedWorkspaceBlobs;
   readonly delayJob?: (delayMs: number) => Promise<void>;
   readonly promoteToInFlightPriority?: () => Promise<void>;
   readonly coordination?: MediaQueueCoordinationStore;
@@ -184,6 +167,23 @@ export interface MediaGenerateDeps {
   readonly maxConcurrencyQueueWindowMs?: number;
   readonly concurrencyCooldownMs?: number;
   readonly balanceCircuitTtlMs?: number;
+  /**
+   * Schedules a delayed `retry_save_generation` job for automatic background `savePending`
+   * persistence recovery without re-invoking upstream generation. Falls back to `delayJob`
+   * when omitted.
+   */
+  readonly scheduleSavePendingRetry?: (params: {
+    jobId: string;
+    workspaceId: string;
+    saveRetryCount: number;
+    saveRetryCycle?: number;
+    saveRetryToken?: string;
+    delayMs: number;
+    claimToken: string;
+  }) => Promise<void>;
+  readonly savePendingRetryDelaysMs?: readonly number[];
+  readonly product?: string;
+  readonly surface?: string;
   readonly maxBusyRequeues?: number;
   readonly maxBusyQueueWindowMs?: number;
   readonly videoBusyQueueWindowMs?: number;
@@ -193,6 +193,7 @@ export interface MediaGenerateDeps {
 }
 const defaultProcessDownloadSemaphore = createMediaDownloadSemaphore(DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY);
 const MAX_TRANSIENT_POLL_ERRORS = 5;
+const MAX_UNKNOWN_VIDEO_RECHECKS = 2;
 async function writeGeneratedThumbnail(
   storage: StoragePort,
   key: string,
@@ -216,6 +217,40 @@ function requireLibrary(deps: Pick<MediaGenerateDeps, 'library'>): LibraryFileSt
     });
   }
   return deps.library;
+}
+
+export const DEFAULT_SAVE_PENDING_RETRY_DELAYS_MS: readonly number[] = [2_000, 10_000, 30_000];
+
+class ClaimTokenLostError extends Error {
+  constructor() {
+    super('CLAIM_TOKEN_LOST');
+    this.name = 'ClaimTokenLostError';
+  }
+}
+
+/**
+ * Determines whether a Step 5 (`savePending`) asset persistence failure is eligible for
+ * automatic background retry. User cancellations, lost fencing tokens, and deterministic
+ * client/validation 4xx errors (other than 408/429) are non-retryable.
+ */
+export function isRetryableSavePendingError(error: unknown): boolean {
+  if (isMediaJobCancelledError(error)) return false;
+  if (error instanceof ClaimTokenLostError) return false;
+  if (isCloudError(error)) {
+    const status = error.status;
+    if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      return false;
+    }
+    return true;
+  }
+  if (error instanceof GatewayError || error instanceof ProviderError) {
+    const status = error.status;
+    if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      return false;
+    }
+    return true;
+  }
+  return true;
 }
 async function delayWithSignal(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) throw new MediaJobCancelledError();
@@ -311,11 +346,31 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
   let pollTimedOut = false;
   let parsedModality: AssetModality | null = null;
   let parsedSpec: ParsedGenerationInput | null = null;
+  let rawInputRecord: Record<string, unknown> = {};
+  let remoteId: string | null = null;
+  let currentSaveRetryCount = 0;
+  let pollFailureResultJson: Record<string, unknown> | null = null;
+  let pollFailedNonRetryable = false;
+  let pgCommitted = false;
+  let claimTokenLost = false;
+  let placements: Array<{ assetId: string; versionId: string }> = [];
+  const locations: Array<LibraryFileLocation | null> = [];
+  const s3FallbackOutputs: Array<{ localPath: string; delta: BlobRefDelta }> = [];
+  let resolvedLibrary: LibraryFileStore | null = null;
   let actorUserId: string | undefined;
   let resolvedExternalWorkspaceId: string | null = null;
   let resolvedWorkspaceType: 'personal' | 'team' | 'none' = 'personal';
   let terminalResultTracked = false;
   const startedRunMs = Date.now();
+  const savePendingRetryDelays = deps.savePendingRetryDelaysMs ?? DEFAULT_SAVE_PENDING_RETRY_DELAYS_MS;
+  const resolveMetricContext = () => ({
+    product: deps.product ?? currentProductId(),
+    surface: deps.surface ?? parsedSpec?.surface,
+    isSynthetic: parsedSpec?.isSynthetic ?? false,
+    isInternal: parsedSpec?.isInternal ?? false,
+  });
+
+  // Set when AMR refused the synchronous submit call, so a policy refusal there is an input rejection.
   let submitRefused = false;
   const classifyGenerationFailure = (
     rawCode?: string,
@@ -325,17 +380,62 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     failureStage: V2GenerationFailureStage;
     failureCode: V2GenerationFailureCode;
     failureCategory: V2FailureCategory;
-  } =>
-    classifyMediaGenerationFailure(rawCode, stage, savePending, {
-      upstreamCode,
-      policyPhase: submitRefused ? 'submit' : 'result',
-    });
+  } => classifyMediaGenerationFailure(rawCode, stage, savePending, { upstreamCode, policyPhase: submitRefused ? 'submit' : 'result' });
+
+  const handleConfirmedBalanceFailure = async (
+    rawCode: string | undefined,
+    upstreamCode: string | undefined,
+    options: { outcomeUnknown?: boolean; retryable?: boolean; callCtx?: GatewayCallContext },
+  ): Promise<void> => {
+    // Exclude resumed/stale jobs, signup-grant-only jobs, uncertain outcomes, transient retryable failures,
+    // and non-wallet failures (quota, past-due, entitlement restrictions).
+    if (name === 'resume_generation' || !parsedSpec || parsedSpec.requireSignupGrant || options.outcomeUnknown || options.retryable) {
+      return;
+    }
+    if (!isWalletInsufficientBalanceCode(rawCode) && !isWalletInsufficientBalanceCode(upstreamCode)) return;
+
+    const jobCreatedAtMs = claimedJob?.createdAt?.getTime() ?? 0;
+    const isExternalMcpJob = parsedSpec.caller === 'external_client';
+    if (resolvedExternalWorkspaceId && deps.mcpRecovery && jobCreatedAtMs > 0) {
+      // fail-open: keep the confirmed balance refusal effective if the recovery history is unavailable.
+      const stale = await deps.mcpRecovery.isStaleJobForRound(resolvedExternalWorkspaceId, jobCreatedAtMs).catch(() => false);
+      if (stale) return;
+    }
+
+    await tripMediaBalanceCircuit(workspaceId, { redis: deps.balanceCircuitRedis });
+    if (!isExternalMcpJob || !resolvedExternalWorkspaceId || !deps.mcpRecovery) return;
+
+    const observedAtMs = Date.now();
+    // fail-open: an unreadable round cannot establish a repeated refusal. Use the first-refusal path.
+    const alreadyBlocked = await deps.mcpRecovery.hasActiveBlockedRound(resolvedExternalWorkspaceId).catch(() => false);
+    if (!alreadyBlocked) {
+      // fail-open: recovery notifications must not replace the original failure after the circuit trips.
+      await deps.mcpRecovery.reportBlocked(resolvedExternalWorkspaceId, observedAtMs, { jobCreatedAtMs }).catch(() => {});
+      return;
+    }
+    // Only report `still_402` after verifying positive post-debt wallet balance for the same workspace and pool.
+    if (options.callCtx && deps.gateway.getBillingSummary) {
+      // fail-open: skip the repeated refusal report unless the refreshed balance is available.
+      const billing = await deps.gateway.getBillingSummary(options.callCtx, { refresh: true }).catch(() => null);
+      if (hasSpendableWalletBalance(billing)) {
+        // fail-open: a failed follow-up notification must not obscure the original balance refusal.
+        await deps.mcpRecovery.reportStill402(resolvedExternalWorkspaceId, observedAtMs, { jobCreatedAtMs }).catch(() => {});
+      }
+    }
+  };
+
   const emitMediaResult = (
     jobState: 'completed' | 'failed' | 'cancelled',
     _assetCount: number,
-    failure?: { errorCode?: string; errorMessage?: string; stage?: string; upstreamErrorCode?: string },
+    failure?: {
+      errorCode?: string;
+      stage?: string;
+      upstreamErrorCode?: string;
+      errorMessage?: string;
+      error?: unknown;
+    },
   ) => {
-    if (terminalResultTracked || !parsedModality || !deps.cloudTracking) return;
+    if (terminalResultTracked || !parsedModality) return;
     terminalResultTracked = true;
     const spec = parsedSpec;
     const outcome = jobState === 'completed' ? 'success' : jobState === 'cancelled' ? 'cancelled' : 'failure';
@@ -355,7 +455,28 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     const queueMs = Math.max(0, Math.round(effectiveStartMs - queuedAtMs));
     const durationMs = Math.max(0, Math.round(Date.now() - queuedAtMs));
     const caller = spec?.caller ?? 'user';
-    const clientApp = caller === 'external_client' ? normalizeClientApp(spec?.clientApp).clientApp : undefined;
+    if (outcome === 'failure' && failInfo?.failureCode === 'invalid_input') {
+      const rejectedField = extractRejectedField(failure?.error);
+      const mcpCallerSource =
+        caller === 'external_client' ? 'external_mcp' : caller === 'own_agent' ? 'internal_pilot' : undefined;
+      deps.logger.warn('media_generation_invalid_input', {
+        event: 'invalid_input',
+        product: normalizeProductLabel(currentProductId()),
+        caller,
+        ...(mcpCallerSource ? { caller_source: mcpCallerSource } : {}),
+        route: caller === 'external_client' ? '/mcp' : '/worker/media-generate',
+        job_id: jobId, model_id: spec?.modelId ?? 'unknown', modality: parsedModality,
+        failure_code: 'invalid_input',
+        ...(rejectedField ? { rejected_field: rejectedField } : {}),
+        error_message: sanitizeLogErrorMessage(failure?.error ?? failure?.errorMessage ?? failure?.errorCode ?? 'invalid_input'),
+        duration_ms: durationMs,
+        ...(spec?.traceId ? { trace_id: spec.traceId } : {}),
+      });
+    }
+
+    if (!deps.cloudTracking) return;
+    const clientApp =
+      caller === 'external_client' ? normalizeClientApp(spec?.clientApp).clientApp : undefined;
     const attemptNo = Math.max(1, spec?.attemptNo ?? 1);
     const workId = sanitizeV2EntityId(claimedJob?.projectId ?? spec?.workId ?? undefined);
     const chatId = sanitizeV2EntityId(spec?.chatId);
@@ -372,6 +493,11 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         workType: normalizeWorkType(spec?.workType ?? (workId ? 'motion' : 'none')),
         surface: caller === 'external_client' ? 'external_mcp' : 'cloud_web',
         traceId: spec?.traceId ?? claimedJob?.requestId ?? jobId,
+        // Worker job payloads intentionally do not persist user email; internal matching uses the
+        // stored appUserId/accountId/externalUserId plus the non-PII `isInternal` marker decided at submit.
+        // Synthetic probes are marked in the payload.
+        ...(spec?.isSynthetic ? { isSynthetic: true } : {}),
+        ...(spec?.isInternal ? { isInternal: true } : {}),
       },
       {
         generation_id: jobId,
@@ -424,6 +550,47 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       // fail-open: best-effort SSE progress broadcast.
     });
   };
+  const registerUncommittedS3FallbackBlobs = async (): Promise<void> => {
+    if (pgCommitted || s3FallbackOutputs.length === 0) return;
+    const blobs = s3FallbackOutputs.splice(0, s3FallbackOutputs.length).map((entry) => entry.delta);
+    const register = deps.registerUnreferencedBlobs ?? registerUnreferencedWorkspaceBlobs;
+    await register(deps.db, workspaceId, blobs).catch(() => {
+      // fail-open: best-effort zero-ref CAS registration so blob GC can reclaim uncommitted fallback uploads.
+    });
+  };
+  const cleanupUncommittedLibraryLocations = async (): Promise<void> => {
+    await registerUncommittedS3FallbackBlobs();
+    if (pgCommitted || claimTokenLost || locations.length === 0 || !resolvedLibrary) return;
+    await cleanupUncommittedShelfLocations({
+      db: deps.db,
+      library: resolvedLibrary,
+      workspaceId,
+      claimToken,
+      placements,
+      locations,
+    });
+  };
+  const expectedSaveRetry: ExpectedSavePendingRetryMatch | undefined = retrySave
+    ? (() => {
+        const retryPayload = payload as MediaGeneratePayloadMap['retry_save_generation'];
+        return {
+          expectedSaveRetryCount:
+            typeof retryPayload.saveRetryCount === 'number'
+            && Number.isInteger(retryPayload.saveRetryCount)
+            && retryPayload.saveRetryCount >= 0
+              ? retryPayload.saveRetryCount
+              : 0,
+          ...(typeof retryPayload.saveRetryCycle === 'number'
+          && Number.isInteger(retryPayload.saveRetryCycle)
+          && retryPayload.saveRetryCycle >= 1
+            ? { expectedSaveRetryCycle: retryPayload.saveRetryCycle }
+            : {}),
+          ...(typeof retryPayload.saveRetryToken === 'string' && retryPayload.saveRetryToken.trim().length > 0
+            ? { expectedSaveRetryToken: retryPayload.saveRetryToken.trim() }
+            : {}),
+        };
+      })()
+    : undefined;
   try {
     const claimOutcome = await claimOrTakeOverMediaJob({
       db: deps.db,
@@ -434,12 +601,23 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       claimToken,
       runningCap,
       staleClaimTimeoutMs,
+      expectedSaveRetry,
+      rejectSavePendingQueued: Boolean(deps.scheduleSavePendingRetry),
       canDeferPollWakeup: Boolean(deps.delayJob) && !retrySave,
     });
     if (claimOutcome.kind === 'skipped') {
-      deps.logger.info('Skipping ineligible media-generate job', { jobId, workspaceId, name });
+      const recoveredToFailed = claimOutcome.pendingSaveRetry && deps.scheduleSavePendingRetry
+        ? await ensurePersistedSavePendingRetryDelivery({
+            db: deps.db, scheduleSavePendingRetry: deps.scheduleSavePendingRetry, logger: deps.logger,
+            jobId, workspaceId, pending: claimOutcome.pendingSaveRetry, savePendingRetryDelays,
+            defaultDelayMs: DEFAULT_SAVE_PENDING_RETRY_DELAYS_MS[0],
+            publishFailed: (errorCode, errorMessage) =>
+              publishProgress('failed', 'failed', 0, { errorCode, errorMessage, remoteTerminal: false }),
+          })
+        : false;
+      deps.logger.info('Skipping ineligible media-generate job', { jobId, workspaceId, name, recoveredToFailed });
       // fail-open: skip handling must not fail because cleanup could not reach the ledger.
-      if (claimOutcome.terminal === true) await settleGenerationReservation(deps.db, 'released').catch(() => {});
+      if (claimOutcome.terminal === true || recoveredToFailed) await settleGenerationReservation(deps.db, 'released').catch(() => {});
       return { skipped: true, jobId };
     }
     if (claimOutcome.kind === 'poll_cap_exceeded') {
@@ -479,6 +657,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     }
     claimedJob = claimOutcome.row;
     claimedFromRunning = claimOutcome.kind === 'claimed';
+    savePending = retrySave || Boolean(claimedJob.savePending);
     const retrySaveRequestId = retrySave ? readRetrySaveRequestId(claimedJob.resultJson) : null;
     unsubscribeCancel = await deps.eventBus.subscribe(cancelChannel(jobId), () => {
       abortController.abort(new MediaJobCancelledError());
@@ -486,10 +665,11 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     const spec = parseMediaGenerationInput((claimedJob.inputPayload ?? {}) as Record<string, unknown>);
     parsedSpec = spec;
     parsedModality = spec.modality;
+    currentSaveRetryCount = spec.savePendingRetryCount;
     actorUserId = spec.appUserId ?? spec.accountId ?? spec.externalUserId;
     resolvedExternalWorkspaceId = spec.externalWorkspaceId ?? null;
     resolvedWorkspaceType = normalizeWorkspaceType(spec.workspaceType ?? 'personal');
-    if (!resolvedExternalWorkspaceId && deps.cloudTracking?.isEnabled()) {
+    if (!resolvedExternalWorkspaceId && (deps.cloudTracking?.isEnabled() || deps.mcpRecovery)) {
       try {
         const query = deps.db
           .select({
@@ -505,13 +685,13 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
           resolvedWorkspaceType = normalizeWorkspaceType(ws.workspaceType);
         }
       } catch {
-        // fail-open: best-effort workspace lookup for telemetry enrichment.
+        // fail-open: best-effort workspace lookup for telemetry and recovery enrichment.
       }
     }
     let activeSubmitIdempotencyKey = spec.submitIdempotencyKey ?? jobId;
     const callCtx: GatewayCallContext = {
       workspaceId,
-      externalWorkspaceId: spec.externalWorkspaceId,
+      externalWorkspaceId: resolvedExternalWorkspaceId ?? undefined,
       externalUserId: spec.externalUserId,
       appUserId: spec.appUserId,
       amrWorkspaceMemberId: spec.amrWorkspaceMemberId,
@@ -560,7 +740,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       });
       await deps.coordination.clearConcurrencyCooldown(workspaceId, spec.modality);
     };
-    const rawInputRecord: Record<string, unknown> =
+    rawInputRecord =
       claimedJob.inputPayload && typeof claimedJob.inputPayload === 'object' && !Array.isArray(claimedJob.inputPayload)
         ? { ...(claimedJob.inputPayload as Record<string, unknown>) }
         : {};
@@ -618,7 +798,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         { status: 429, retryable: false },
       );
     }
-    let remoteId: string | null =
+    remoteId =
       claimedJob.remoteId
       ?? (name === 'resume_generation' ? (payload as MediaGeneratePayloadMap['resume_generation']).remoteId : null);
     if (name === 'generate_media' && !savePending && !remoteId) {
@@ -705,9 +885,16 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
               currentStage = 'upstream';
               const uploadKey =
                 uploadGeneration > 0 ? `${jobId}-upload-g${uploadGeneration}-${index}` : `${jobId}-upload-${index}`;
-              const uploaded = await deps.gateway.uploadReference(callCtx, {
+              const preparedRef = await prepareCloudMediaReferenceForUpload({
                 bytes,
                 mimeType: ref.mimeType,
+                softBudgetBytes: computeCloudPerReferenceBudget(spec.references.length),
+                logger: deps.logger,
+                jobId,
+              });
+              const uploaded = await deps.gateway.uploadReference(callCtx, {
+                bytes: preparedRef.bytes,
+                mimeType: preparedRef.mimeType,
                 idempotencyKey: uploadKey,
               });
               const entry: GatewayUploadedInput = {
@@ -731,6 +918,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             prompt: spec.prompt,
             parameters: spec.parameters,
             ...(spec.requireSignupGrant ? { requireSignupGrant: true } : {}),
+            ...(spec.preserveVideoParameters ? { preserveVideoParameters: true } : {}),
             inputs: uploadedInputs,
           }).catch((error: unknown) => {
             submitRefused = error instanceof GatewayError && !error.outcomeUnknown;
@@ -790,7 +978,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         .where(and(eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId), eq(jobs.claimToken, claimToken)))
         .returning({ id: jobs.id });
       if (persisted.length === 0) {
-        throw new Error('CLAIM_TOKEN_LOST');
+        throw new ClaimTokenLostError();
       }
       claimedJob = { ...claimedJob, remoteId, deadlineAt: persistedDeadline };
       await deps.promoteToInFlightPriority?.().catch(() => {
@@ -817,6 +1005,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
     const useCooperativePollYield = Boolean(deps.delayJob) && !retrySave;
     let pollResult: GatewayTaskPollResult | null = null;
     let transientErrors = spec.transientPollErrors;
+    let unknownVideoRechecks = spec.modality === 'video' ? spec.pollAttempts : 0;
     let localPollTicks = 0;
     while (Date.now() < pollDeadline) {
       if (abortController.signal.aborted) {
@@ -824,6 +1013,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       }
       if (!useCooperativePollYield && localPollTicks > 0) {
         await delayWithSignal(pollIntervalMs, abortController.signal);
+        if (Date.now() >= pollDeadline) break;
       }
       localPollTicks += 1;
       try {
@@ -831,13 +1021,21 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
           modality: spec.modality,
           remoteTaskId: remoteId,
         });
-        transientErrors = 0;
       } catch (pollErr) {
         if (abortController.signal.aborted) throw new MediaJobCancelledError();
+        if (transientErrors + 1 >= MAX_TRANSIENT_POLL_ERRORS) throw pollErr;
+        pollResult = null;
+      }
+      // The video may already be paid for. Recheck only this remote task,
+      // keeping the deadline and the read budget across worker wakeups.
+      const recheck = !retrySave && spec.modality === 'video' && Boolean(remoteId) && pollResult?.remoteTaskId === remoteId
+        && pollResult.status === 'failed' && pollResult.error?.outcomeUnknown
+        && (pollResult.error.code === 'request_state_unknown' || pollResult.error.code === 'media_execution_unknown')
+        && unknownVideoRechecks < MAX_UNKNOWN_VIDEO_RECHECKS
+        && Date.now() + Math.max(10, pollIntervalMs) < pollDeadline;
+      if (!pollResult || recheck) {
+        if (recheck) rawInputRecord.__pollAttempts = ++unknownVideoRechecks;
         transientErrors += 1;
-        if (transientErrors >= MAX_TRANSIENT_POLL_ERRORS) {
-          throw pollErr;
-        }
         const reconnectProgress = Math.min(80, Math.max(Number(claimedJob.progress ?? 25), 25) + 3);
         if (useCooperativePollYield) {
           const remainingMs = pollDeadline - Date.now();
@@ -870,6 +1068,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         await publishProgress('running', 'reconnecting', reconnectProgress);
         continue;
       }
+      transientErrors = 0;
       if (pollResult.status === 'succeeded') {
         await deps.coordination?.clearConcurrencyCooldown(workspaceId, spec.modality);
         break;
@@ -927,7 +1126,24 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             errorCode,
             stage: 'upstream',
             upstreamErrorCode: pollResult.error?.upstreamCode,
+            errorMessage,
           });
+          if (savePending) {
+            const metricCtx = resolveMetricContext();
+            const persistFailInfo = classifyGenerationFailure(errorCode, 'upstream', pollResult.error?.upstreamCode);
+            if (currentSaveRetryCount >= 1) {
+              recordMediaSavePendingRetry({
+                attempt: currentSaveRetryCount,
+                outcome: 'failed',
+                ...metricCtx,
+              });
+            }
+            recordMediaAssetPersist({
+              outcome: 'failed_exhausted',
+              failureCode: persistFailInfo.failureCode,
+              ...metricCtx,
+            });
+          }
         }
         await settleGenerationReservation(deps.db, 'released').catch(() => { /* fail-open: terminal cleanup is best effort. */ });
         terminalHandled = true;
@@ -935,7 +1151,8 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       }
 
       if (pollResult.status === 'failed') {
-        if (pollResult.error) {
+        // A later busy response cannot prove the earlier ambiguous attempt was unbilled.
+        if (pollResult.error && unknownVideoRechecks === 0) {
           const requeued = await tryCooperativeBusyRequeue(classifyRemoteTerminalBusyError(pollResult.error));
           if (requeued) return releaseCancelledResult(requeued);
         }
@@ -943,12 +1160,19 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         const outcomeUnknown = Boolean(pollResult.error?.outcomeUnknown);
         const errorCode = pollResult.error?.code ?? 'REMOTE_TASK_FAILED';
         const errorMessage = pollResult.error?.message ?? `Upstream generation task failed (${errorCode})`;
-        await recordBalanceCircuitIfApplicable(
-          new GatewayError(errorCode, errorMessage, {
-            upstreamCode: pollResult.error?.upstreamCode,
-            outcomeUnknown,
-          }),
-        );
+        const pollFailedError = new GatewayError(errorCode, errorMessage, {
+          retryable: pollResult.error?.retryable,
+          outcomeUnknown,
+          upstreamCode: pollResult.error?.upstreamCode,
+        });
+        await recordBalanceCircuitIfApplicable(pollFailedError);
+        if (savePending) {
+          // Generation already succeeded and entered savePending recovery: preserve manual save recovery
+          // semantics and account for retry/persist metrics via the unified catch path (respecting cancel races).
+          pollFailureResultJson = pollResult.error ? { error: pollResult.error } : null;
+          pollFailedNonRetryable = !pollResult.error?.retryable && !outcomeUnknown;
+          throw pollFailedError;
+        }
         const terminalNow = new Date();
         const updatedFailed = await deps.db
           .update(jobs)
@@ -1022,6 +1246,11 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             stage: 'upstream',
             upstreamErrorCode: pollResult.error?.upstreamCode,
           });
+          await handleConfirmedBalanceFailure(errorCode, pollResult.error?.upstreamCode, {
+            outcomeUnknown,
+            retryable: pollResult.error?.retryable,
+            callCtx,
+          });
         }
         await settleGenerationReservation(deps.db, 'released').catch(() => { /* fail-open: terminal cleanup is best effort. */ });
         terminalHandled = true;
@@ -1032,8 +1261,13 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         });
       }
 
+      // A submitted video can have a receipt before the provider confirms acceptance.
+      // Keep polling that ID without presenting reconciliation as rendering progress.
+      const awaitingConfirmation = spec.modality === 'video' && pollResult.awaitingConfirmation === true
+        && (pollResult.status === 'pending' || pollResult.status === 'running');
+      const nextStage = awaitingConfirmation ? 'awaiting_confirmation' : 'generating';
       const baseProgress = Math.max(Number(claimedJob.progress ?? 25), 25);
-      const estimatedProgress = Math.min(80, Math.max(30, baseProgress + 5));
+      const nextProgress = awaitingConfirmation ? baseProgress : Math.min(80, Math.max(30, baseProgress + 5));
       if (useCooperativePollYield) {
         const remainingMs = pollDeadline - Date.now();
         if (remainingMs <= 0) break;
@@ -1046,8 +1280,8 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
           claimToken,
           remoteId,
           pollDeadline,
-          nextStage: 'generating',
-          nextProgress: estimatedProgress,
+          nextStage,
+          nextProgress,
           prevTransientErrors: spec.transientPollErrors,
           nextTransientErrors: 0,
           delayMs: Math.max(10, Math.min(pollIntervalMs, remainingMs)),
@@ -1062,8 +1296,22 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         });
         if (yielded) return releaseCancelledResult(yielded);
       }
-      claimedJob = { ...claimedJob, progress: estimatedProgress };
-      await publishProgress('running', 'generating', estimatedProgress);
+      // Inline polling normally emits only SSE. Persist confirmation transitions too
+      // so workflow runs reading the job row see the same stage as live subscribers.
+      if (!useCooperativePollYield && spec.modality === 'video' &&
+          awaitingConfirmation !== (claimedJob.stage === 'awaiting_confirmation')) {
+        try {
+          await deps.db.update(jobs)
+            .set(asUpdate(jobs, { stage: nextStage, progress: nextProgress, updatedAt: new Date() }))
+            .where(and(eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId),
+              eq(jobs.claimToken, claimToken), eq(jobs.state, 'running')));
+        } catch (error) {
+          // A progress-only write must not abandon a potentially paid remote task.
+          deps.logger.warn('Could not persist video confirmation stage', { jobId, stage: nextStage, error });
+        }
+      }
+      claimedJob = { ...claimedJob, stage: nextStage, progress: nextProgress };
+      await publishProgress('running', nextStage, nextProgress);
     }
 
     if (!pollResult || pollResult.status !== 'succeeded') {
@@ -1084,13 +1332,11 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       });
     }
 
-    const placements = outputs.map((_item, index) => ({
+    placements = outputs.map((_item, index) => ({
       assetId: index === 0 && spec.assetId ? spec.assetId : deterministicUuid(`${jobId}:asset:${index}`),
       versionId: deterministicUuid(`${jobId}:version:${index}`),
     }));
     const preparedOutputs: Array<{ sha256: string; sizeBytes: number; probed: ProbedMediaInfo }> = [];
-    const locations: LibraryFileLocation[] = [];
-    let resolvedLibrary: LibraryFileStore | null = null;
 
     await downloadSemaphore.run(async () => {
       currentStage = 'download';
@@ -1140,26 +1386,81 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       await publishProgress('running', 'saving', 92);
 
       // Files go to the workspace's Shelf library project (with shard rollover, OPEND-7848) before the PG transaction.
+      // Single files exceeding Shelf's per-file blob cap fall back to the workspace S3 CAS store so paid large videos
+      // (e.g. 45s 1080p outputs > 100 MiB, OPEND-9284) are preserved and streamed cleanly without data loss.
       const library = requireLibrary(deps);
       resolvedLibrary = library;
-      for (const [index, item] of downloadedFiles.entries()) {
-        locations.push(
-          await commitLocalFileToLibrary({
-            library,
-            workspaceId,
-            assetId: placements[index].assetId,
-            versionId: placements[index].versionId,
-            filename: `media.${item.probed.extension}`,
-            filePath: item.localPath,
-            sha256: item.sha256,
-            sizeBytes: item.sizeBytes,
-            contentType: item.probed.mimeType,
-          }),
+      const persistOutputToS3Fallback = async (
+        item: (typeof downloadedFiles)[number],
+        index: number,
+        reason: 'exceeds_shelf_max_file_bytes' | 'shelf_file_bytes_limit',
+      ) => {
+        const blobKey = workspaceBlobKey(workspaceId, item.sha256);
+        await uploadLocalFileToWorkspaceBlob(
+          deps.storage,
+          blobKey,
+          item.localPath,
+          item.sizeBytes,
+          item.probed.mimeType,
         );
+        locations.push(null);
+        s3FallbackOutputs.push({
+          localPath: item.localPath,
+          delta: {
+            sha256: item.sha256,
+            delta: 1,
+            sizeBytes: item.sizeBytes,
+            mimeType: item.probed.mimeType,
+            s3Key: blobKey,
+            metadata: {
+              modality: item.probed.modality,
+              mimeType: item.probed.mimeType,
+              ...(item.probed.width !== undefined ? { width: item.probed.width } : {}),
+              ...(item.probed.height !== undefined ? { height: item.probed.height } : {}),
+              ...(item.probed.durationSec !== undefined ? { durationSec: item.probed.durationSec } : {}),
+              ...(item.probed.fps !== undefined ? { fps: item.probed.fps } : {}),
+              ...(item.probed.codec ? { codec: item.probed.codec } : {}),
+              ...(item.probed.audioCodec ? { audioCodec: item.probed.audioCodec } : {}),
+              ...(item.probed.hasAudio !== undefined ? { hasAudio: item.probed.hasAudio } : {}),
+              ...(item.probed.hasVideo !== undefined ? { hasVideo: item.probed.hasVideo } : {}),
+            },
+          },
+        });
+        deps.logger.info('media_generate_library_s3_fallback', {
+          jobId,
+          workspaceId,
+          versionId: placements[index].versionId,
+          sizeBytes: item.sizeBytes,
+          reason,
+        });
+      };
+      for (const [index, item] of downloadedFiles.entries()) {
+        if (item.sizeBytes > SHELF_MAX_FILE_BYTES) {
+          await persistOutputToS3Fallback(item, index, 'exceeds_shelf_max_file_bytes');
+        } else {
+          try {
+            locations.push(
+              await commitLocalFileToLibrary({
+                library,
+                workspaceId,
+                assetId: placements[index].assetId,
+                versionId: placements[index].versionId,
+                filename: `media.${item.probed.extension}`,
+                filePath: item.localPath,
+                sha256: item.sha256,
+                sizeBytes: item.sizeBytes,
+                contentType: item.probed.mimeType,
+                requestId: `og-library-put:${placements[index].versionId}:${claimToken}`,
+              }),
+            );
+          } catch (saveError) {
+            if (!isShelfFileBytesLimit(saveError)) throw saveError;
+            await persistOutputToS3Fallback(item, index, 'shelf_file_bytes_limit');
+          }
+        }
         preparedOutputs.push({ sha256: item.sha256, sizeBytes: item.sizeBytes, probed: item.probed });
       }
     });
-    const library = resolvedLibrary ?? requireLibrary(deps);
     const totalOutputBytes = preparedOutputs.reduce((sum, item) => sum + item.sizeBytes, 0);
     let generationCommitLimit = deps.libraryQuotaLimitBytes;
     const generationRequestId = `generation:${jobId}`;
@@ -1173,10 +1474,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       ...(r.role ? { role: r.role } : {}),
     }));
 
-    const committedResult: {
-      cancelled: boolean;
-      libraryAssets: Array<{ assetId: string; versionId: string; sha256: string }>;
-    } = await deps.db.transaction(async (tx) => {
+    const commitOnce = () => deps.db.transaction(async (tx) => {
       const currentRows = await tx
         .select({ state: jobs.state, claimToken: jobs.claimToken })
         .from(jobs)
@@ -1185,7 +1483,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         .limit(1);
 
       if (currentRows.length === 0 || currentRows[0].claimToken !== claimToken) {
-        throw new Error('CLAIM_TOKEN_LOST');
+        throw new ClaimTokenLostError();
       }
       if (currentRows[0].state === 'cancelling' || currentRows[0].state === 'cancelled' || abortController.signal.aborted) {
         const cancelNow = new Date();
@@ -1207,11 +1505,25 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       }
 
       const commitNow = new Date();
+      const [wsMeta] = await tx
+        .select({ workspaceType: workspaces.workspaceType, ownerUserId: workspaces.ownerUserId })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId))
+        .limit(1);
+      const defaultVisibility = defaultVisibilityForWorkspace(
+        wsMeta?.workspaceType === 'team' ? 'team' : 'personal',
+      );
+      const resolvedOwnerUserId =
+        spec.ownerUserId ?? (wsMeta?.workspaceType !== 'team' ? wsMeta?.ownerUserId ?? null : null);
       const libraryAssets: Array<{ assetId: string; versionId: string; sha256: string }> = [];
       if (deps.libraryQuotaHardBlockEnabled) {
         await lockWorkspaceLibraryQuota(tx, workspaceId);
         const generationAllowed = await refreshLibraryCopyReservation(tx, workspaceId, jobId, totalOutputBytes, deps.libraryQuotaReservationTtlSec, generationCommitLimit, true, deps.libraryQuotaFailOpen, generationRequestId);
         if (!generationAllowed) throw new CloudError('LIBRARY_QUOTA_EXCEEDED', 'Generation library quota is full', { status: 413 });
+      }
+      if (s3FallbackOutputs.length > 0) {
+        const applyDeltas = deps.applyBlobDeltas ?? applyWorkspaceBlobRefDeltas;
+        await applyDeltas(tx, workspaceId, normalizeBlobRefDeltas(s3FallbackOutputs.map((entry) => entry.delta)));
       }
 
       for (const [index, item] of preparedOutputs.entries()) {
@@ -1228,6 +1540,9 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             asInsert(assets, {
               id: assetId,
               workspaceId,
+              ownerUserId: resolvedOwnerUserId,
+              ownerMemberId: spec.amrWorkspaceMemberId ?? null,
+              visibility: defaultVisibility,
               name: preparedOutputs.length > 1 ? `${spec.assetName} (${index + 1})` : spec.assetName,
               modality: item.probed.modality,
               trashed: false,
@@ -1239,6 +1554,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         }
 
         const versionId = placements[index].versionId;
+        const shelfLocation = locations[index];
         await tx.insert(assetVersions).values(
           asInsert(assetVersions, {
             id: versionId,
@@ -1260,7 +1576,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
             parentVersionId: index === 0 ? spec.parentVersionId ?? null : null,
             jobId,
             providerResult: pollResult?.metadata ?? null,
-            ...locationColumns(locations[index]),
+            ...(shelfLocation ? locationColumns(shelfLocation) : {}),
             createdAt: commitNow,
           }),
         );
@@ -1304,24 +1620,63 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
       return { cancelled: false, libraryAssets };
     });
 
+    let commitAttempt = 0;
+    const committedResult: {
+      cancelled: boolean;
+      libraryAssets: Array<{ assetId: string; versionId: string; sha256: string }>;
+    } = s3FallbackOutputs.length > 0
+      ? await withBlobGcRetry(async () => {
+          if (commitAttempt > 0) {
+            for (const entry of s3FallbackOutputs) {
+              await uploadLocalFileToWorkspaceBlob(
+                deps.storage,
+                entry.delta.s3Key!,
+                entry.localPath,
+                entry.delta.sizeBytes!,
+                entry.delta.mimeType!,
+              );
+            }
+          }
+          commitAttempt += 1;
+          return commitOnce();
+        })
+      : await commitOnce();
+
     if (committedResult.cancelled) {
       await settleGenerationReservation(deps.db, 'released');
-      for (const [index, location] of locations.entries()) {
-        await library.remove(workspaceId, location, placements[index].versionId).catch(() => {});
-      }
+      await cleanupUncommittedLibraryLocations();
       await publishProgress('cancelled', 'cancelled', 0);
       emitMediaResult('cancelled', 0);
       return { jobId, state: 'cancelled' };
     }
+    pgCommitted = true;
 
     const finalPayload = { remoteId, libraryAssets: committedResult.libraryAssets };
+    const metricCtx = resolveMetricContext();
+    if (currentSaveRetryCount >= 1) {
+      recordMediaSavePendingRetry({
+        attempt: currentSaveRetryCount,
+        outcome: 'recovered',
+        ...metricCtx,
+      });
+    }
+    recordMediaAssetPersist({
+      outcome: retrySave || currentSaveRetryCount >= 1 ? 'retry_recovered' : 'succeeded',
+      failureCode: 'none',
+      ...metricCtx,
+    });
     if (!spec.requireSignupGrant) await clearMediaBalanceCircuit(workspaceId, { redis: deps.balanceCircuitRedis });
     await publishProgress('completed', 'completed', 100, { resultJson: finalPayload });
     emitMediaResult('completed', committedResult.libraryAssets.length);
     return { jobId, state: 'completed', ...finalPayload };
   } catch (error) {
+    if (error instanceof ClaimTokenLostError) {
+      claimTokenLost = true;
+    }
     let persistedRejection: TerminalMediaJobError | undefined;
     if (claimedJob && !terminalHandled) {
+      // Finish partial uncommitted Shelf cleanup while holding `claimToken` (before cancelled/queued/failed transitions).
+      await cleanupUncommittedLibraryLocations();
       const isCancelled = abortController.signal.aborted || isMediaJobCancelledError(error);
       const now = new Date();
       if (isCancelled) {
@@ -1355,10 +1710,77 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
         await publishProgress('cancelled', 'cancelled', 0);
         emitMediaResult('cancelled', 0);
       } else {
+        const stageAtFailure = currentStage as V2GenerationFailureStage;
+        const isSavePersistenceStage = savePending && (stageAtFailure === 'save' || retrySave);
+        const canScheduleSavePendingRetry =
+          isSavePersistenceStage
+          && !pollFailedNonRetryable
+          && Boolean(remoteId)
+          && isRetryableSavePendingError(error)
+          && Boolean(deps.scheduleSavePendingRetry || deps.delayJob)
+          && currentSaveRetryCount < savePendingRetryDelays.length;
+
+        let failedScheduleExpectedRetry: ExpectedSavePendingRetryMatch | null = null;
+        let failedScheduleRestoredInputPayload: Record<string, unknown> | null = null;
+
+        if (canScheduleSavePendingRetry) {
+          const requeueResult = await attemptSavePendingRetryRequeue({
+            db: deps.db,
+            logger: deps.logger,
+            workerId: deps.workerId,
+            jobId,
+            workspaceId,
+            claimToken,
+            now,
+            rawInputRecord,
+            currentSaveRetryCount,
+            retryCycle: parsedSpec?.attemptNo ?? 1,
+            savePendingRetryDelays,
+            defaultDelayMs: DEFAULT_SAVE_PENDING_RETRY_DELAYS_MS[0],
+            scheduleSavePendingRetry: deps.scheduleSavePendingRetry,
+            delayJob: deps.delayJob,
+            metricCtx: resolveMetricContext(),
+          });
+          if (requeueResult.kind === 'cancelled') {
+            // fail-open: cancellation must not fail because cleanup could not reach the ledger.
+            await settleGenerationReservation(deps.db, 'released').catch(() => {});
+            await publishProgress('cancelled', 'cancelled', 0);
+            emitMediaResult('cancelled', 0);
+            terminalHandled = true;
+            return { jobId, state: 'cancelled' };
+          }
+          if (requeueResult.kind === 'requeued') {
+            await publishProgress('queued', 'saving', 92, { nextAttemptAt: requeueResult.nextAttemptAt });
+            terminalHandled = true;
+            return {
+              jobId,
+              state: 'requeued',
+              stage: 'saving',
+              savePending: true,
+              saveRetryCount: requeueResult.nextSaveRetryCount,
+              delayMs: requeueResult.delayMs,
+            };
+          }
+          failedScheduleExpectedRetry = requeueResult.failedScheduleExpectedRetry;
+          failedScheduleRestoredInputPayload = requeueResult.failedScheduleRestoredInputPayload;
+        }
+
         const errorCode = generationFailureCode(error);
         const errorMessage = error instanceof Error ? error.message : 'Media generation failed';
         let finalizedState: 'failed' | 'cancelled' | null = null;
         try {
+          const terminalFailureCondition = claimedFromRunning
+            ? failedScheduleExpectedRetry
+              ? or(
+                  and(eq(jobs.claimToken, claimToken), eq(jobs.state, 'running')),
+                  and(
+                    eq(jobs.state, 'queued'),
+                    isNull(jobs.claimToken),
+                    buildSavePendingRetryMatchWhere(failedScheduleExpectedRetry),
+                  ),
+                )
+              : and(eq(jobs.claimToken, claimToken), eq(jobs.state, 'running'))
+            : eq(jobs.state, 'queued');
           const updatedFailed = await deps.db
             .update(jobs)
             .set(
@@ -1370,6 +1792,8 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
                 errorCode,
                 errorMessage,
                 ...(savePending ? {} : { workerId: null, claimToken: null }),
+                ...(failedScheduleRestoredInputPayload ? { inputPayload: failedScheduleRestoredInputPayload } : {}),
+                ...(pollFailureResultJson ? { resultJson: pollFailureResultJson } : {}),
                 terminalAt: now,
                 updatedAt: now,
               }),
@@ -1378,9 +1802,7 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
               and(
                 eq(jobs.id, jobId),
                 eq(jobs.workspaceId, workspaceId),
-                claimedFromRunning
-                  ? and(eq(jobs.claimToken, claimToken), eq(jobs.state, 'running'))
-                  : eq(jobs.state, 'queued'),
+                terminalFailureCondition,
               ),
             )
             .returning();
@@ -1440,15 +1862,52 @@ export async function processMediaGenerateJob<K extends MediaGenerateJobName>(
                 ? (error.upstreamCode ?? (typeof error.status === 'number' ? `http_${error.status}` : undefined))
                 : undefined;
           const finalCode = pollTimedOut ? 'UPSTREAM_TIMEOUT' : errorCode;
-          if (!parsedSpec?.requireSignupGrant && classifyGenerationFailure(finalCode, currentStage, rawUpstreamCode).failureCode === 'insufficient_balance') {
-            await tripMediaBalanceCircuit(workspaceId, { redis: deps.balanceCircuitRedis });
+          await handleConfirmedBalanceFailure(finalCode, rawUpstreamCode, {
+            outcomeUnknown: error instanceof GatewayError ? Boolean(error.outcomeUnknown) : false,
+            retryable: error instanceof GatewayError ? Boolean(error.retryable) : false,
+            callCtx: parsedSpec
+              ? {
+                  workspaceId,
+                  externalWorkspaceId: resolvedExternalWorkspaceId ?? undefined,
+                  externalUserId: parsedSpec.externalUserId,
+                  appUserId: parsedSpec.appUserId,
+                  amrWorkspaceMemberId: parsedSpec.amrWorkspaceMemberId,
+                  amrWorkspaceRole: parsedSpec.amrWorkspaceRole,
+                  amrWorkspaceLifecycleState: parsedSpec.amrWorkspaceLifecycleState,
+                  signal: abortController.signal,
+                }
+              : undefined,
+          });
+          emitMediaResult('failed', 0, {
+            errorCode: finalCode,
+            stage: currentStage,
+            upstreamErrorCode: rawUpstreamCode,
+            errorMessage,
+            error,
+          });
+          if (isSavePersistenceStage) {
+            const metricCtx = resolveMetricContext();
+            const persistFailInfo = classifyGenerationFailure(finalCode, currentStage, rawUpstreamCode);
+            if (currentSaveRetryCount >= 1) {
+              recordMediaSavePendingRetry({
+                attempt: currentSaveRetryCount,
+                outcome: 'failed',
+                ...metricCtx,
+              });
+            }
+            recordMediaAssetPersist({
+              outcome: 'failed_exhausted',
+              failureCode: persistFailInfo.failureCode,
+              ...metricCtx,
+            });
           }
-          emitMediaResult('failed', 0, { errorCode: finalCode, errorMessage, stage: currentStage, upstreamErrorCode: rawUpstreamCode });
         }
       }
     }
     throw persistedRejection ?? error;
   } finally {
+    await cleanupUncommittedLibraryLocations();
+    // fail-open: best-effort listener cleanup must not interrupt removal of the worker's temporary files.
     if (unsubscribeCancel) await unsubscribeCancel().catch(() => {});
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   }

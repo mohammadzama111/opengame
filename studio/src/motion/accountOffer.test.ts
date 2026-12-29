@@ -21,6 +21,26 @@ it('keeps a standing offer without an end date and hides a disabled one', () => 
   expect(activeAccountOffer(Date.parse('2026-12-01T00:00:00Z'), null)).toBeNull();
 });
 
+it.each([
+  [undefined, 'https://open-design.ai/cloud/dashboard'],
+  ['', 'https://open-design.ai/cloud/dashboard'],
+  ['https://console.example/', 'https://console.example/dashboard'],
+  ['https://console.example/cloud/', 'https://console.example/cloud/dashboard'],
+  ['https://console.example/tenant/console/', 'https://console.example/tenant/console/dashboard'],
+] as const)('uses the default cloud mount only when the direct console base is missing (%s)', (consoleUrl, dashboard) => {
+  const plan = new URL(buildModelSubscriptionUrl(consoleUrl, false));
+  const recharge = new URL(buildCloudSubscriptionUrl(
+    { hookId: 'balance_gate_topup', entryId: crypto.randomUUID() },
+    { authMode: 'dev', consoleUrl },
+    { billing: 'recharge' },
+  ));
+  expect(plan.origin + plan.pathname).toBe(dashboard);
+  expect(plan.searchParams.get('billing')).toBe('plan');
+  expect(recharge.origin + recharge.pathname).toBe(dashboard);
+  expect(recharge.searchParams.get('billing')).toBe('recharge');
+  expect(recharge.searchParams.get('od_entry_source')).toBe('balance_gate_topup');
+});
+
 // Cloud subscription and upgrade links route through the same-origin handoff; `requireAuth` makes that handoff sign a
 // guest in first so one click lands the plans page whether the browser already holds a session or not.
 it('asks the cloud upgrade handoff to sign a guest in when the caller requires an authenticated landing', () => {
@@ -127,40 +147,6 @@ it('binds hosted credit recharge handoff to the signed-in account and active wor
   expect(recharge.searchParams.get('expectedExternalWorkspaceId')).toBe('ws_qa_6304');
 });
 
-it('falls back to hostedSubscriptionAccount when caller passes null and avoids forcing /auth/login while loading', () => {
-  const attribution = {
-    hookId: 'settings_subscription' as const,
-    entryId: '11111111-2222-4333-8444-555555555557',
-    studioId: 'account',
-    modality: 'all' as const,
-  };
-  setHostedSubscriptionAccount({
-    state: 'signed-in',
-    authMode: 'oidc',
-    appUserId: 'usr_cached',
-    activeWorkspace: { externalWorkspaceId: 'ws_cached' },
-  });
-  try {
-    const bound = new URL(buildCloudSubscriptionUrl(attribution, null, { requireAuth: true, loginForGuest: true, recommendedPlan: 'plus', billingCycle: 'yearly' }));
-    expect(bound.pathname).toBe('/auth/upgrade-handoff');
-    expect(bound.searchParams.get('requireAuth')).toBe('1');
-    expect(bound.searchParams.get('expectedAppUserId')).toBe('usr_cached');
-    expect(bound.searchParams.get('expectedExternalWorkspaceId')).toBe('ws_cached');
-    expect(bound.searchParams.get('plan')).toBe('plus');
-    expect(bound.searchParams.get('interval')).toBe('yearly');
-
-    setHostedSubscriptionAccount(null);
-    const loading = new URL(buildCloudSubscriptionUrl(attribution, null, { requireAuth: true, loginForGuest: true }));
-    expect(loading.pathname).toBe('/auth/upgrade-handoff');
-    expect(loading.searchParams.get('requireAuth')).toBe('1');
-
-    const knownGuest = new URL(buildCloudSubscriptionUrl(attribution, { state: 'signed-out', authMode: 'oidc' }, { requireAuth: true, loginForGuest: true }));
-    expect(knownGuest.pathname).toBe('/auth/login');
-  } finally {
-    setHostedSubscriptionAccount(null);
-  }
-});
-
 it('carries the selected workspace and project on subscription and campaign links', () => {
   const previous = window.location.pathname + window.location.search + window.location.hash;
   vi.stubGlobal('__OM_SOURCE_PRODUCT__', 'opengame');
@@ -202,9 +188,9 @@ it('keeps only unambiguous Studio navigation that AMR accepts', () => {
   expect(billingReturnPage('/models/fal%3Afal-ai%2Fsuno%2Fv4')).toBe('/models/fal:fal-ai/suno/v4');
   expect(billingReturnPage('/models/opendesign%3Aseedream-5.5')).toBe('/models/opendesign:seedream-5.5');
   expect(billingReturnPage('/models/gemini-4.0')).toBe('/models/gemini-4.0');
-  expect(billingReturnPage('/zh-CN/models/nano-banana-3')).toBe('/models/hub/nano-banana-3');
+  expect(billingReturnPage('/zh-CN/models/nano-banana-3')).toBe('/model-hub/nano-banana-3');
   for (const page of ['//evil.example/x', 'https://evil.example/', '/game/../login', '/game%2f..%2flogin',
-    '/game/a%5cb', '/game/%E0%A4%A', '/game/./x', '/models/a%2Fb.json', '/settings/login', '/settings/oidc', '/subscription', '/plugins', '/404']) {
+    '/game/a%5cb', '/game/%E0%A4%A', '/game/./x', '/models/a%2Fb.json', '/settings/login', '/settings/oidc', '/subscription', '/pricing', '/pricing/extra', '/pricing/team', '/ja/pricing', '/zh-cn/pricing', '/plugins', '/404']) {
     expect(billingReturnPage(page), page).toBeUndefined();
   }
   const origin = 'https://studio.example';

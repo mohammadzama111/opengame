@@ -213,6 +213,249 @@ it('classifies signup restrictions on generation and estimate responses as user 
   assert.equal(signupRestrictionError(402, { error: 'signup_grant_insufficient' }), undefined);
 });
 
+it('unlocks live media models for Free workspaces with positive spendable wallet balance and keeps $0/signup-only workspaces gated (OPEND-8625 / ODC-144)', async () => {
+  const { buildGatewayStatus } = await import('../../src/services/model-gateway.ts');
+  const { createModelRoutes } = await import('../../src/routes/models.ts');
+  const { isModelRunnableOnProvider } = await import('../../shared/gateway.ts');
+  const { buildOpenDesignPreviewModels } = await import('../../shared/opendesign-preview-catalog.ts');
+  const { createAuthMiddleware, createBrowserSession, SESSION_COOKIE_NAME } = await import('../../src/auth/index.ts');
+  const { apiUrl } = await import('../../shared/api-paths.ts');
+  const { OPEN_DESIGN_MEDIA_MODELS_PATH } = await import('../../gateway/opendesign.ts');
+
+  const previews = buildOpenDesignPreviewModels();
+  const previewImage = previews.find(model => model.modality === 'image' && model.modelId === 'gpt-image-2.6-flare')!;
+  const previewNb3 = previews.find(model => model.modelId === 'nano-banana-3') ?? {
+    id: 'opendesign:nano-banana-3', provider: 'opendesign', modelId: 'nano-banana-3', label: 'Nano Banana 3',
+    modality: 'image' as const, mode: 'text-to-image', source: 'builtin' as const,
+  };
+  const liveImage = { ...previewImage, source: 'live' as const };
+  const liveNb3 = { ...previewNb3, source: 'live' as const };
+  const liveVideo = {
+    id: 'opendesign:wan-2.7', provider: 'opendesign', modelId: 'wan-2.7', label: 'Wan 2.7',
+    modality: 'video' as const, mode: 'text-to-video', source: 'live' as const,
+  };
+  const liveAudio = {
+    id: 'opendesign:elevenlabs-v3', provider: 'opendesign', modelId: 'elevenlabs-v3', label: 'Eleven v3',
+    modality: 'audio' as const, mode: 'text-to-speech', source: 'live' as const,
+  };
+
+  let summaryPayload: Record<string, unknown> = {
+    membershipTier: null,
+    balanceUsd: '1.70',
+    totalAvailableCreditsUsd: '1.70',
+    signupGrantUsage: {
+      enabled: true,
+      status: 'ineligible',
+      balanceUsd: '0',
+      expiresAt: null,
+      defaultImageModelId: null,
+      models: [],
+    },
+  };
+  const gateway = new OpenDesignModelGateway({
+    apiUrl: 'https://amr.example.test',
+    linkUrl: 'https://link.example.test',
+    internalToken: 'test-token',
+    billingSyncEnabled: true,
+    fetcher: async (input) => {
+      const url = String(input);
+      if (url.includes(OPEN_DESIGN_MEDIA_MODELS_PATH.split('?')[0]!)) {
+        return Response.json({
+          models: [
+            { model: liveImage.modelId, kind: 'image', enabled: true },
+            { model: liveNb3.modelId, kind: 'image', enabled: true },
+            { model: liveVideo.modelId, kind: 'video', enabled: true },
+            { model: liveAudio.modelId, kind: 'audio_speech', enabled: true },
+          ],
+        });
+      }
+      return Response.json(summaryPayload);
+    },
+  });
+
+  const ctx = { workspaceId: 'ws-free-wallet', externalWorkspaceId: 'amr-ws-free', appUserId: 'app-free-user' };
+
+  // 1. Free workspace with $1.70 wallet balance and ineligible/exhausted/expired signup grant unlocks all live models.
+  for (const status of ['ineligible', 'exhausted', 'expired'] as const) {
+    summaryPayload = {
+      membershipTier: null,
+      balanceUsd: '1.70',
+      totalAvailableCreditsUsd: '1.70',
+      signupGrantUsage: {
+        enabled: true,
+        status,
+        balanceUsd: '0',
+        expiresAt: status === 'expired' ? '2020-01-01T00:00:00.000Z' : null,
+        defaultImageModelId: null,
+        models: [],
+      },
+    };
+    const billing = await gateway.getBillingSummary(ctx, { refresh: true });
+    assert.equal(billing.plan, 'free');
+    assert.equal(billing.mediaEntitlement, 'not-included');
+    assert.equal(billing.hasWalletBalance, true);
+    const providers = buildGatewayStatus([liveImage, liveNb3, liveVideo, liveAudio], {}, billing).providers;
+    assert.equal(providers[0]?.hasWalletBalance, true);
+    assert.equal(isModelRunnableOnProvider(liveImage, providers), true);
+    assert.equal(isModelRunnableOnProvider(liveNb3, providers), true);
+    assert.equal(isModelRunnableOnProvider(liveVideo, providers), true);
+    assert.equal(isModelRunnableOnProvider(liveAudio, providers), true);
+    // Builtin preview models must still remain non-runnable.
+    assert.equal(isModelRunnableOnProvider(previewImage, providers), false);
+    assert.ok(!JSON.stringify(providers).includes('1.70'));
+  }
+
+  // Verify /motion-api/models/status forwards hasWalletBalance without leaking balanceUsd.
+  const config = makeGatewayConfig();
+  const authStore = new InMemoryAuthStore();
+  const { user, workspace } = await authStore.projectAmrUserAndWorkspace({
+    appUserId: 'app-free-user',
+    oidcSub: 'auth-free-user',
+    email: 'free-wallet@example.test',
+    displayName: 'Free Wallet User',
+    avatarUrl: null,
+    externalWorkspaceId: 'amr-ws-free',
+    workspaceName: 'Free Wallet Workspace',
+    role: 'owner',
+  });
+  const session = await createBrowserSession(authStore, { userId: user.id, workspaceId: workspace.id });
+  const app = new Hono<AuthEnv>();
+  const modelsRoot = apiUrl('models');
+  app.use(`${apiUrl('*')}`, createAuthMiddleware({ config, store: authStore }));
+  app.route(modelsRoot, createModelRoutes({ gateway, authStore }));
+  const statusRes = await app.request(apiUrl('models/status'), {
+    headers: { Cookie: `${SESSION_COOKIE_NAME}=${session.token}` },
+  });
+  assert.equal(statusRes.status, 200);
+  const statusBody = await statusRes.json() as { providers: Array<{ hasWalletBalance?: boolean; entitledModelIds?: string[] }> };
+  assert.equal(statusBody.providers[0]?.hasWalletBalance, true);
+  assert.ok(statusBody.providers[0]?.entitledModelIds?.includes(liveImage.id));
+  assert.ok(statusBody.providers[0]?.entitledModelIds?.includes(liveVideo.id));
+  assert.ok(statusBody.providers[0]?.entitledModelIds?.includes(liveAudio.id));
+  assert.ok(!JSON.stringify(statusBody).includes('1.70'));
+
+  // 2. Free workspace with $0 or negative (debt) wallet balance and no active grant remains locked.
+  for (const balanceUsd of ['0', '0.00', '-0.20'] as const) {
+    summaryPayload = {
+      membershipTier: null,
+      balanceUsd,
+      totalAvailableCreditsUsd: '0.00',
+      signupGrantUsage: {
+        enabled: true,
+        status: 'exhausted',
+        balanceUsd: '0',
+        expiresAt: null,
+        defaultImageModelId: null,
+        models: [],
+      },
+    };
+    const billing = await gateway.getBillingSummary(ctx, { refresh: true });
+    assert.equal(billing.hasWalletBalance, false);
+    const providers = buildGatewayStatus([liveImage, liveVideo, liveAudio], {}, billing).providers;
+    assert.equal(providers[0]?.hasWalletBalance, false);
+    assert.equal(isModelRunnableOnProvider(liveImage, providers), false);
+    assert.equal(isModelRunnableOnProvider(liveVideo, providers), false);
+    assert.equal(isModelRunnableOnProvider(liveAudio, providers), false);
+  }
+
+  // 3. Free workspace with ONLY active signup grant credit (balanceUsd equals grant balance, no wallet cash) does NOT unlock non-grant models.
+  summaryPayload = {
+    membershipTier: null,
+    balanceUsd: '0.1000',
+    totalAvailableCreditsUsd: '0.1000',
+    signupGrantUsage: {
+      enabled: true,
+      status: 'active',
+      balanceUsd: '0.1000',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      defaultImageModelId: 'public-trial',
+      models: [{ publicModelId: 'public-trial', modelId: liveImage.modelId, requestKind: 'image_generations' }],
+    },
+  };
+  const grantOnlyBilling = await gateway.getBillingSummary(ctx, { refresh: true });
+  assert.equal(grantOnlyBilling.hasWalletBalance, false);
+  const grantOnlyProviders = buildGatewayStatus([liveImage, liveVideo, liveAudio], {}, grantOnlyBilling).providers;
+  assert.equal(isModelRunnableOnProvider(liveImage, grantOnlyProviders), true);
+  assert.equal(isModelRunnableOnProvider(liveVideo, grantOnlyProviders), false);
+  assert.equal(isModelRunnableOnProvider(liveAudio, grantOnlyProviders), false);
+
+  // 4. Unscoped calls (missing externalWorkspaceId) and null/blank wallet.balanceUsd still deduct active signup grant.
+  const unscopedGrantOnly = await gateway.getBillingSummary({ workspaceId: 'ws-free-wallet' }, { refresh: true });
+  assert.equal(unscopedGrantOnly.hasWalletBalance, false);
+  assert.equal(unscopedGrantOnly.signupGrantUsage, undefined);
+
+  summaryPayload = {
+    membershipTier: null,
+    wallet: { balanceUsd: null },
+    balanceUsd: '0.0050',
+    signupGrantUsage: {
+      enabled: true,
+      status: 'active',
+      balanceUsd: '0.0050',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      defaultImageModelId: 'public-trial',
+      models: [{ publicModelId: 'public-trial', modelId: liveImage.modelId, requestKind: 'image_generations' }],
+    },
+  };
+  const nullWalletBilling = await gateway.getBillingSummary(ctx, { refresh: true });
+  assert.equal(nullWalletBilling.hasWalletBalance, false);
+
+  // 5. Debt is deducted from rechargeCredits, pending-reservation zero grant + zero recharge stays locked,
+  // and blank wallet.balanceUsd falls back to numeric body.balanceUsd.
+  summaryPayload = {
+    membershipTier: null,
+    balanceUsd: '2.50',
+    debtUsd: '1.50',
+    balances: { rechargeCredits: '0.50' },
+    signupGrantUsage: {
+      enabled: true,
+      status: 'active',
+      balanceUsd: '2.00',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      defaultImageModelId: 'public-trial',
+      models: [{ publicModelId: 'public-trial', modelId: liveImage.modelId, requestKind: 'image_generations' }],
+    },
+  };
+  assert.equal((await gateway.getBillingSummary(ctx, { refresh: true })).hasWalletBalance, false);
+
+  summaryPayload = {
+    membershipTier: null,
+    debtUsd: '2.00',
+    balances: { rechargeCredits: '1.70' },
+  };
+  assert.equal((await gateway.getBillingSummary(ctx, { refresh: true })).hasWalletBalance, false);
+
+  summaryPayload = {
+    membershipTier: null,
+    balanceUsd: '0.10',
+    balances: { rechargeCredits: '0' },
+    signupGrantUsage: {
+      enabled: true,
+      status: 'active',
+      balanceUsd: '0.00',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      defaultImageModelId: 'public-trial',
+      models: [{ publicModelId: 'public-trial', modelId: liveImage.modelId, requestKind: 'image_generations' }],
+    },
+  };
+  assert.equal((await gateway.getBillingSummary(ctx, { refresh: true })).hasWalletBalance, false);
+
+  summaryPayload = {
+    membershipTier: null,
+    wallet: { balanceUsd: '   ' },
+    balanceUsd: '1.70',
+    signupGrantUsage: {
+      enabled: true,
+      status: 'ineligible',
+      balanceUsd: '0',
+      expiresAt: null,
+      defaultImageModelId: null,
+      models: [],
+    },
+  };
+  assert.equal((await gateway.getBillingSummary(ctx, { refresh: true })).hasWalletBalance, true);
+});
+
 it('keeps ordinary live image access independent of the scoped grant and expires only matching grant rows', async () => {
   const { buildGatewayStatus } = await import('../../src/services/model-gateway.ts');
   const { isModelRunnableOnProvider } = await import('../../shared/gateway.ts');
@@ -252,6 +495,40 @@ it('keeps ordinary live image access independent of the scoped grant and expires
   for (const credentialSource of ['stored', 'environment'] as const) {
     assert.equal(isModelRunnableOnProvider(legacy, [{ id: 'opendesign', available: true, credentialSource }]), true);
   }
+  const wallet = buildGatewayStatus(models, {}, { ...billing, hasWalletBalance: true }).providers[0]!;
+  assert.deepEqual(wallet.entitledModelIds, [ordinary.id, gift.id, legacy.id]);
+  assert.deepEqual(wallet.signupGrantOnlyModelIds, [gift.id]);
+  assert.equal(isModelRunnableOnProvider(gift, [wallet]), true);
+  assert.equal(isModelRunnableOnProvider(uncovered, [wallet]), false);
+  assert.equal(isModelRunnableOnProvider(legacy, [{ ...wallet, entitledModelIds: [] }]), false);
+  assert.equal(isModelRunnableOnProvider(legacy, [{ ...wallet, entitledModelIds: [], signupGrantOnlyModelIds: undefined }]), true);
+  const exhausted = { ...wallet, signupGrantState: 'exhausted' as const };
+  assert.equal(isModelRunnableOnProvider(gift, [exhausted]), false);
+  assert.equal(isModelRunnableOnProvider(legacy, [exhausted]), true);
+  assert.equal(isModelRunnableOnProvider(ordinary, [exhausted]), true);
+  assert.equal(isModelRunnableOnProvider({ ...legacy, modality: 'video', source: 'builtin' }, [wallet]), false);
   const inactive = buildGatewayStatus(models, {}, { ...billing, signupGrantUsage: { ...billing.signupGrantUsage, status: 'expired' } });
   assert.deepEqual(inactive.providers[0]!.entitledModelIds, [ordinary.id]);
+});
+
+it('never forwards an unpinned grant-only image job to the paid endpoint', async () => {
+  let posts = 0;
+  const gateway = new OpenDesignModelGateway({
+    apiUrl: 'https://amr.test', linkUrl: 'https://link.test', internalToken: 'fixture',
+    fetcher: async (_url, init) => {
+      if (init?.method === 'POST') posts++;
+      return Response.json({ task_id: 'task' });
+    },
+  });
+  const model = {
+    id: 'opendesign:gift', provider: 'opendesign', modelId: 'gift', label: 'Gift',
+    source: 'live', modality: 'image', mode: 'text-to-image', imageAccess: 'grant',
+  } as const;
+  const ctx = { workspaceId: 'workspace', appUserId: 'user' };
+  const job = { jobId: 'job', modality: model.modality, mode: model.mode, modelId: model.modelId, model, prompt: 'Flower', inputs: [], parameters: {} };
+  await assert.rejects(gateway.submitTask(ctx, job), /requires signup credit/);
+  assert.equal(posts, 0);
+  await gateway.submitTask(ctx, { ...job, requireSignupGrant: true });
+  await gateway.submitTask(ctx, { ...job, model: { ...model, imageAccess: 'catalog' } });
+  assert.equal(posts, 2);
 });

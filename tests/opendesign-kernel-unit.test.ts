@@ -81,7 +81,7 @@ test('evaluateKernelGates rejects tool count overflow, single-tool bloat, descri
 
   // Oversized single tool triggers max_single_tool_bytes
   const bloatedTool = OPENDESIGN_KERNEL_TOOLS.map((t, i) =>
-    i === 0 ? { ...t, inputSchema: { type: 'object', properties: { pad: { type: 'string', description: 'x'.repeat(4600) } } } } : t,
+    i === 0 ? { ...t, inputSchema: { type: 'object', properties: { pad: { type: 'string', description: 'x'.repeat(KERNEL_GATE_LIMITS.maxSingleToolBytes + 100) } } } } : t,
   );
   const overSingle = evaluateKernelGates(bloatedTool);
   assert.equal(overSingle.ok, false);
@@ -117,7 +117,7 @@ test('evaluateKernelGates rejects tool count overflow, single-tool bloat, descri
 
 test('StudioRegistry declarations stay in sync with Kernel verifiers and actions', () => {
   const summaries = summarizeStudioSpecs();
-  assert.deepEqual(summaries.map(s => s.id), ['game', 'design', 'motion']);
+  assert.deepEqual(summaries.map(s => s.id), ['game', 'design', 'motion', 'tv']);
   for (const spec of STUDIO_SPECS) {
     const described = describeStudio(spec.id);
     assert.ok(described);
@@ -2102,5 +2102,103 @@ test('every opendesign://workflow/* resource adapts legacy tool names and URIs w
   assert.throws(
     () => adaptWorkflowForOpendesignKernel('Call openmotion_nonexistent_tool next.'),
     /Unmapped legacy workflow tool/,
+  );
+});
+
+test('kernel-dispatcher routes studio="tv" across discover, project_read, verify, job_read/write, and present', async t => {
+  const { dispatchKernelTool } = await import('../kernel-dispatcher.ts');
+  const { computeTvQuoteFingerprint } = await import('../src/mcp/pilot-tv-kernel.ts');
+  const { phase1 } = await createIsolatedService(t);
+
+  const graph = {
+    aspectRatio: '9:16',
+    nodes: [
+      { id: 'n1', type: 'script', data: { prompt: 'Opening scene' } },
+      { id: 'n2', type: 'image', data: { prompt: 'Key visual', aspectRatio: '9:16', model: 'nano-banana-3' } },
+    ],
+    edges: [{ id: 'e1', source: 'n1', target: 'n2' }],
+  };
+  const jobState: Record<string, string> = { 'job-tv-1': 'queued' };
+  const tvPort: import('../src/mcp/pilot-tv-kernel.ts').PilotTvPort = {
+    async listProjects() {
+      return { projects: [{ projectId: 'p1', canvasId: 'c1', name: 'Demo', revision: '2', nodeCount: 2, edgeCount: 1, embedPath: '/opentv-app/projects/p1/canvas/c1?cloud=1&embed=studio' }] };
+    },
+    async getCanvas() {
+      return { projectId: 'p1', canvasId: 'c1', name: 'Demo', revision: '2', aspectRatio: '9:16', graph, embedPath: '/opentv-app/projects/p1/canvas/c1?cloud=1&embed=studio' };
+    },
+    async createProject(_a, input) {
+      return { projectId: 'p1', canvasId: 'c1', name: input.name, revision: '1', embedPath: '/opentv-app/projects/p1/canvas/c1?cloud=1&embed=studio' };
+    },
+    async authorCanvas(_a, input) {
+      return { requestId: input.requestId, projectId: 'p1', canvasId: 'c1', revision: '3', nodeCount: 2, edgeCount: 1, embedPath: '/opentv-app/projects/p1/canvas/c1?cloud=1&embed=studio', graph };
+    },
+    async previewQuote(_a, input) {
+      const fp = computeTvQuoteFingerprint({ projectId: 'p1', canvasId: 'c1', expectedRevision: '2', batchId: input.batchId, graph });
+      return { quoteId: `${fp}sig`, inputFingerprint: fp, baselineCost: '50', retakeCap: '10', confirmed: false, canvasId: 'c1', expectedRevision: '2', batchId: input.batchId };
+    },
+    async getQuoteStatus() {
+      return null;
+    },
+    async executeStageProduce() {
+      throw new Error('must not be called without confirmation');
+    },
+    async listJobs() {
+      return { jobs: [{ jobId: 'job-tv-1', runId: 'run-1', projectId: 'p1', canvasId: 'c1', status: jobState['job-tv-1'] }] };
+    },
+    async getJob(_a, input) {
+      return { jobId: input.jobId, runId: 'run-1', projectId: 'p1', canvasId: 'c1', status: jobState[input.jobId] ?? 'queued' };
+    },
+    async cancelJob(_a, input) {
+      jobState[input.jobId] = 'cancelled';
+      return { jobId: input.jobId, runId: 'run-1', projectId: 'p1', canvasId: 'c1', status: 'cancelled' };
+    },
+  };
+
+  const discoverTv = (await dispatchKernelTool(phase1, 'opendesign_discover', { target: 'studios', action: 'describe', id: 'tv' }, { tvPort })) as Record<string, any>;
+  assert.equal(discoverTv.id, 'tv');
+  assert.equal(discoverTv.actions.length, 6);
+  assert.equal(discoverTv.verifiers.length, 2);
+
+  const readOneHop = (await dispatchKernelTool(phase1, 'opendesign_project_read', { action: 'get', studio: 'tv', projectId: 'p1', nodeId: 'n2' }, { tvPort })) as Record<string, any>;
+  assert.equal(readOneHop.view, 'one_hop');
+  assert.equal(readOneHop.neighbors.length, 1);
+
+  const verified = (await dispatchKernelTool(phase1, 'opendesign_verify', { studio: 'tv', projectId: 'p1', verifier: 'canvas_audit' }, { tvPort })) as Record<string, any>;
+  assert.equal(verified.passed, true);
+
+  const jobRead = (await dispatchKernelTool(phase1, 'opendesign_job_read', { studio: 'tv', action: 'status', jobId: 'job-tv-1' }, { tvPort })) as Record<string, any>;
+  assert.equal(jobRead.job.status, 'queued');
+
+  const jobCancel = (await dispatchKernelTool(phase1, 'opendesign_job_write', { studio: 'tv', action: 'cancel', jobId: 'job-tv-1', requestId: 'req-c1' }, { tvPort })) as Record<string, any>;
+  assert.equal(jobCancel.job.status, 'cancelled');
+
+  const presented = (await dispatchKernelTool(phase1, 'opendesign_present', { target: 'artifact', studio: 'tv', projectId: 'p1' }, { tvPort })) as Record<string, any>;
+  assert.equal(presented.artifact.kind, 'web');
+  assert.match(presented.previewUrl, /\/opentv-app\/projects\/p1\/canvas\/c1\?cloud=1&embed=studio$/);
+});
+
+test('OPEND-9271: opendesign_capability_run description and capability validation messages guide reference-image, audio prompt, and output schema usage within Kernel gates', async () => {
+  const { defaultCapabilities, checkCapabilityGenerateInput } = await import('../shared/capability-registry.ts');
+  const capRun = OPENDESIGN_KERNEL_TOOLS.find(t => t.name === 'opendesign_capability_run');
+  assert.ok(capRun);
+  assert.match(capRun.description, /image-edit/i);
+  assert.match(capRun.description, /sound-effects\/music.*top-level prompt/i);
+  assert.match(capRun.description, /parameters\.text/i);
+  assert.match(capRun.description, /output:\{aspect_ratio,resolution\}/i);
+
+  // Must remain well inside Kernel gate limits.
+  const gates = evaluateKernelGates(OPENDESIGN_KERNEL_TOOLS, kernelInstructions());
+  assert.equal(gates.ok, true, JSON.stringify(gates.violations));
+
+  // Missing prompt on sound-effects / music gives actionable top-level prompt guidance (not parameters.text).
+  const sfxCap = defaultCapabilities.find(c => c.id === 'sound-effects')!;
+  const musicCap = defaultCapabilities.find(c => c.id === 'music')!;
+  assert.throws(
+    () => checkCapabilityGenerateInput(sfxCap, { prompt: '   ' }, 'mcp'),
+    /prompt is required for capability sound-effects.*top-level prompt.*parameters\.text/i,
+  );
+  assert.throws(
+    () => checkCapabilityGenerateInput(musicCap, { prompt: '' }, 'mcp'),
+    /prompt is required for capability music.*top-level prompt.*parameters\.text/i,
   );
 });

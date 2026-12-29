@@ -119,6 +119,15 @@ export type DesignProject = {
   designSystemId: string | null; templateId: string | null;
   source: 'blank' | 'template' | 'import' | 'duplicate';
   createdAt: number; updatedAt: number; trashedAt: number | null;
+  /** Workspace resource visibility in cloud mode ('team' shared in team workspaces, 'private' owner-only). */
+  visibility?: 'private' | 'team';
+  /** Creator display name and avatar URL when listed in cloud mode. */
+  ownerName?: string | null;
+  ownerAvatarUrl?: string | null;
+  /** Whether the requesting user owns this project (controls visibility/delete actions). */
+  isOwner?: boolean;
+  /** Whether the requesting user may edit this project in-place. */
+  writable?: boolean;
   /** Current content identity. */
   revision: string; versionId: string | null; versionLabel: string | null;
   /**
@@ -178,6 +187,7 @@ export const designRoutes = {
   catalogSkillCover: (id: string) => `${DESIGN_API}/catalog/skills/${encodeURIComponent(id)}/cover.svg`, // GET generated SVG visual cover
   projects: `${DESIGN_API}/projects`,                             // GET ?scenario=&trashed=1 · POST create
   project: (id: string) => `${DESIGN_API}/projects/${id}`,        // GET detail · PATCH {title, expectedTitle} · DELETE (trashed only)
+  visibility: (id: string) => `${DESIGN_API}/projects/${encodeURIComponent(id)}/visibility`, // PATCH {visibility}
   projectAction: (id: string, action: 'duplicate' | 'trash' | 'restore' | 'open-in' | 'reveal') => `${DESIGN_API}/projects/${id}/${action}`, // POST
   file: (id: string, path: string) => `${DESIGN_API}/projects/${id}/files/${path}`,   // GET text content {path, content, revision}
   write: (id: string) => `${DESIGN_API}/projects/${id}/write`,    // POST {requestId, expectedRevision, files:[{path,content}], deletes?:[], summary?, source:'manual'}
@@ -206,24 +216,57 @@ export const DESIGN_PREVIEW_TOKEN_PREFIX = 'om_dpt_' as const;
 /** How long before its signed token ends Studio moves an open cloud preview, or a list of them, to newer addresses. */
 export const DESIGN_PREVIEW_RENEW_MARGIN_MS = 5 * 60_000;
 
+/** Matches the path token segment in a cloud design preview address (`.../~t/om_dpt_<claims>.<signature>/`). */
+const DESIGN_PREVIEW_TOKEN_SEGMENT_RE = /\/~t\/([^/?#]+)\//;
+
+/** Whether a URL carries a signed cloud design preview token segment (`/~t/om_dpt_.../`). */
+export function hasDesignPreviewToken(url: string | undefined): boolean {
+  const segment = url?.match(DESIGN_PREVIEW_TOKEN_SEGMENT_RE)?.[1];
+  if (!segment) return false;
+  try {
+    return decodeURIComponent(segment).startsWith(DESIGN_PREVIEW_TOKEN_PREFIX);
+  } catch {
+    // fail-open: malformed percent-encoding cannot be a valid signed preview token
+    return false;
+  }
+}
+
 /**
- * How long the token in a cloud preview address (`.../~t/om_dpt_<claims>.<signature>/`) lasts from when it was signed,
- * in milliseconds; null for a local address or a token whose claims cannot be read. Only the token's own `iat` and `exp`
- * are compared, so a viewer's clock that differs from the service's does not matter.
+ * Decodes the `iat` and `exp` UNIX-second claims from a signed cloud design preview URL
+ * (`.../~t/om_dpt_<claims>.<signature>/`), or returns null when absent or unreadable.
  */
-export function designPreviewLifetimeMs(previewBase: string | undefined): number | null {
-  const segment = previewBase?.match(/\/~t\/([^/?#]+)\//)?.[1];
+export function parseDesignPreviewTokenClaims(url: string | undefined): { iat: number; exp: number } | null {
+  const segment = url?.match(DESIGN_PREVIEW_TOKEN_SEGMENT_RE)?.[1];
   if (!segment) return null;
   try {
     const token = decodeURIComponent(segment);
     if (!token.startsWith(DESIGN_PREVIEW_TOKEN_PREFIX)) return null;
     const payload = token.slice(DESIGN_PREVIEW_TOKEN_PREFIX.length).split('.')[0]!.replace(/-/g, '+').replace(/_/g, '/');
     const claims = JSON.parse(atob(payload + '='.repeat((4 - (payload.length % 4)) % 4))) as { iat?: unknown; exp?: unknown };
-    if (typeof claims.iat !== 'number' || typeof claims.exp !== 'number' || !(claims.exp > claims.iat)) return null;
-    return (claims.exp - claims.iat) * 1000;
+    if (
+      typeof claims.iat !== 'number'
+      || typeof claims.exp !== 'number'
+      || !Number.isFinite(claims.iat)
+      || !Number.isFinite(claims.exp)
+      || !(claims.exp > claims.iat)
+    ) {
+      return null;
+    }
+    return { iat: claims.iat, exp: claims.exp };
   } catch {
+    // fail-open: unreadable or malformed preview token claims are treated as absent so callers re-sign
     return null;
   }
+}
+
+/**
+ * How long the token in a cloud preview address (`.../~t/om_dpt_<claims>.<signature>/`) lasts from when it was signed,
+ * in milliseconds; null for a local address or a token whose claims cannot be read. Only the token's own `iat` and `exp`
+ * are compared, so a viewer's clock that differs from the service's does not matter.
+ */
+export function designPreviewLifetimeMs(previewBase: string | undefined): number | null {
+  const claims = parseDesignPreviewTokenClaims(previewBase);
+  return claims ? (claims.exp - claims.iat) * 1000 : null;
 }
 
 /**
@@ -419,4 +462,97 @@ export function designProjectPrompt(
     '',
     `Read it with openmotion_design_project action=get, edit with openmotion_design_edit action=write (expectedRevision), then call openmotion_design_project action=open.`,
   ].join('\n');
+}
+
+/**
+ * Shared Gate 1 authored-content check for Design Studio `work_usable_reached`:
+ * rejects untouched `source === 'blank'` starter stubs (still on initial `v1` with unchanged files)
+ * across both `DesignProjects.verify()` and Pilot delivery.
+ */
+export function isAuthoredDesignProject(input: {
+  readonly source?: string | null;
+  readonly versionCount?: number;
+  readonly versionLabel?: string | null;
+  readonly hasNewVersion?: boolean;
+  readonly currentRevision?: string | null;
+  readonly initialVersionRevision?: string | null;
+}): boolean {
+  if (input.hasNewVersion) return true;
+  if (input.source && input.source !== 'blank') return true;
+  if (typeof input.versionCount === 'number' && input.versionCount > 1) return true;
+  if (input.versionLabel && input.versionLabel !== 'v1') return true;
+  if (
+    input.currentRevision &&
+    input.initialVersionRevision &&
+    input.currentRevision !== input.initialVersionRevision
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export type DesignStarterVersionLister = {
+  listVersions(
+    id: string,
+    opts?: { cursor?: string; limit?: number },
+  ): Promise<{
+    versions: ReadonlyArray<Pick<DesignVersion, 'number' | 'entry' | 'files'>>;
+    nextCursor?: string | null;
+  }>;
+};
+
+/**
+ * Deterministically detects whether a Design project is still an unmodified blank starter placeholder
+ * by comparing the current entry file SHA-256 against the initial `v1` starter snapshot (matching
+ * `DesignProjects.recordAgentChange`).
+ *
+ * Non-blank projects (template, import, duplicate) and any modified blank project (including repeat
+ * viewing of already-built projects where `contentChanged === false`) always return `false`.
+ */
+export async function isUnmodifiedDesignStarterPlaceholder(
+  designs: DesignStarterVersionLister,
+  detail: Pick<DesignProjectDetail, 'id' | 'source' | 'entry' | 'files' | 'versionLabel'>,
+  options?: { readonly hasNewVersion?: boolean },
+): Promise<boolean> {
+  if (detail.source !== 'blank') return false;
+  const entryPath = typeof detail.entry === 'string' ? detail.entry.trim() : '';
+  const currentEntry = entryPath ? detail.files?.find(file => file.path === entryPath) : undefined;
+  if (!currentEntry || !currentEntry.size) return true;
+
+  const fallback = () => !isAuthoredDesignProject({
+    source: detail.source,
+    versionLabel: detail.versionLabel,
+    hasNewVersion: Boolean(options?.hasNewVersion),
+  });
+
+  try {
+    let cursor: string | undefined;
+    let initialVersion:
+      | { number: number; entry?: string; files: ReadonlyArray<{ path: string; sha256: string; size: number }> }
+      | undefined;
+    for (;;) {
+      const page = await designs.listVersions(detail.id, { limit: 50, ...(cursor ? { cursor } : {}) });
+      const foundV1 = page.versions.find(version => version.number === 1);
+      if (foundV1) {
+        initialVersion = foundV1;
+        break;
+      }
+      if (!page.nextCursor) {
+        initialVersion = page.versions.at(-1);
+        break;
+      }
+      cursor = page.nextCursor;
+    }
+    if (!initialVersion) {
+      return fallback();
+    }
+    const initialEntryPath = initialVersion.entry ?? entryPath;
+    const initialEntry =
+      initialVersion.files.find(file => file.path === initialEntryPath)
+      ?? initialVersion.files.find(file => file.path === entryPath);
+    if (!initialEntry?.sha256) return false;
+    return currentEntry.sha256 === initialEntry.sha256;
+  } catch {
+    return fallback();
+  }
 }

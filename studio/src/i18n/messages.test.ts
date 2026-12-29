@@ -94,7 +94,7 @@ describe('editor language resources', () => {
         const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
         expect(placeholders(translation), `${locale}: ${message}`).toEqual(placeholders(message));
       }
-      for (const label of [...creativeStudios.map(studio => studio.title), 'More Studio']) {
+      for (const label of [...creativeStudios.map(studio => studio.title), 'Marketing Studio', 'More Studio']) {
         const translated = translate(locale, label);
         expect(translated.trim(), `${locale}: ${label}`).not.toBe('');
         // Brand proper noun OpenAds stays "OpenAds" in non-Chinese locales and localizes to "广告工作室" in zh-CN.
@@ -109,9 +109,9 @@ describe('editor language resources', () => {
     // Only true brand terms and verified target-language cognates may match the English source key.
     const allowedIdentical: Record<string, Set<string>> = {
       '*': new Set(['OpenDesign API Key', 'OpenAds']),
-      de: new Set(['Studios', 'Transparent', 'Details', 'Workflows', 'Inpaint']),
+      de: new Set(['Studios', 'Transparent', 'Details', 'Workflows', 'Inpaint', 'Team']),
       fr: new Set(['Studios', 'Transparent', 'Documentation', 'FAQ']),
-      es: new Set(['Popular', 'Roles']),
+      es: new Set(['Popular', 'Roles', 'Personal']),
       'pt-BR': new Set(['Popular', 'Zoom 100%']),
     };
     const supersededKeys = [

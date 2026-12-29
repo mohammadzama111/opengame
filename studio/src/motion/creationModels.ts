@@ -1,6 +1,6 @@
 import { activeSignupGrant, defaultSignupGrantImageModel, signupGrantImageModel, signupGrantSupportsImage, type SignupGrantOffer, type SignupGrantUsage } from '../../../shared/signup-grant';
 import { capabilitySupportsModel, findCapability, type CapabilityDefinition } from '../../../shared/capability-registry';
-import { requiresImageSignupGrant, isModelRunnableOnProvider, modelReferenceLimit, type Modality, type Model, type ProviderState } from '../../../shared/gateway';
+import { hasFreeWalletMediaAccess, requiresImageSignupGrant, isModelRunnableOnProvider, modelReferenceLimit, type Modality, type Model, type ProviderState } from '../../../shared/gateway';
 import { modelCapabilities } from '../../../shared/model-capabilities';
 import { imageFeatures } from '../../../shared/image-features';
 import { videoFeatures } from '../../../shared/video-features';
@@ -23,7 +23,7 @@ export function selectModelForHub(
   if (!isModelHubId(hubId) || !models.length) return undefined;
   const availableProviders = new Set(
     providers
-      .filter(item => item.available && item.mediaEntitlement !== 'not-included')
+      .filter(item => item.available && (item.mediaEntitlement !== 'not-included' || hasFreeWalletMediaAccess(item)))
       .map(item => item.id),
   );
   const matches = models.filter(model =>
@@ -191,7 +191,16 @@ export function creationModels(
     ? (providers.length ? available : compatible).find(model =>
         model.provider === defaultModel.provider && modelCapabilities(model).video.lastFrame) ?? defaultModel
     : defaultModel;
-  const preferred = pinned ?? (modelId && !featureScene ? undefined : automatic);
+  const staleCloudPreviewPin = Boolean(
+    modelId
+    && !pinned
+    && usesLiveOpenDesignCatalog
+    && modelId.startsWith('opendesign:')
+    && hubIdForModelSpec(modelId) !== 'nano-banana-3'
+    && !compatible.some(model => model.id === modelId)
+    && automatic,
+  );
+  const preferred = pinned ?? (modelId && !featureScene && !staleCloudPreviewPin ? undefined : automatic);
   const selected = available.find(model => model.id === preferred?.id);
   const choices = scene ? compatible : available;
   // Funding is a model property even if attaching a reference filtered out its text-only offer.

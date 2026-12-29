@@ -4,8 +4,8 @@ import { isEditableTemplate, type GalleryTemplate } from '../../../shared/catalo
 import { useI18n } from '../i18n/I18n';
 import { Skeleton } from '../components/ui/Skeleton';
 import { CoverPlaceholder } from '../components/ui/CoverPlaceholder';
-import { MotionIcon } from './icons';
 import { BrandArtworkImage } from './BrandArtworkImage';
+import { UserAvatar } from './UserAvatar';
 import { templateAspect } from './templateDiscovery';
 import { TemplateUsageBadge } from './TemplateUsageBadge';
 import { recordTemplateUsage } from './templateUsageCount';
@@ -17,6 +17,7 @@ import kimiLogo from './template-brands/kimi.png';
 import pondLogo from './template-brands/pond.svg';
 import notionLogo from './template-brands/notion.png';
 import higgsfieldLogo from './template-brands/higgsfield.png';
+import { RiArrowRightUpLine, RiFilmLine } from 'open-design-ui/icons';
 
 const brandLogos: Record<string, string> = { Notion: notionLogo, Higgsfield: higgsfieldLogo, Figma: figmaLogo, Lovable: lovableLogo, Linear: linearLogo, Firecrawl: firecrawlLogo, Kimi: kimiLogo, Pond: pondLogo };
 
@@ -33,7 +34,7 @@ export function TemplateIdentity({ template, brand = false, favicon = false }: {
   const url = candidates.find((candidate): candidate is string => Boolean(candidate) && !failedUrls.includes(candidate as string));
   const loadingFavicon = Boolean(favicon && url && loadedUrl !== url);
   return <span className="om-gallery-avatar" data-favicon={favicon || undefined} data-loading={loadingFavicon || undefined} aria-hidden="true">
-    {loadingFavicon ? <Skeleton className="om-gallery-avatar-skeleton" /> : (!favicon || !url) ? name.slice(0, 1).toUpperCase() : null}
+    {loadingFavicon ? <Skeleton className="om-gallery-avatar-skeleton" /> : !url ? <UserAvatar seed={name} className="om-gallery-avatar-orb" aria-hidden="true" /> : null}
     {url && (favicon ? <BrandArtworkImage src={url} channel="favicon" alt="" style={{ opacity: loadedUrl === url ? 1 : 0 }}
         onLoad={() => setLoadedUrl(url)} onError={() => setFailedUrls(previous => [...previous, url])} />
       : <img src={url} alt="" loading="lazy" onError={() => setFailedUrls(previous => [...previous, url])} />)}
@@ -48,7 +49,7 @@ export function TemplateSourceLink({ template, className }: { template: GalleryT
   return <a className={className} href={template.sourceUrl} target="_blank" rel="noopener noreferrer" aria-label={`${t('Source')}: ${template.title} · ${domain}`} title={template.sourceUrl}>
     <TemplateIdentity template={template} brand favicon />
     <span className="om-gallery-source-caption"><strong>{template.title}</strong><small>{domain}</small></span>
-    <MotionIcon name="arrow-up-right" size={16} />
+    <RiArrowRightUpLine size={16} className="motion-icon" />
   </a>;
 }
 
@@ -61,14 +62,14 @@ export function TemplatePoster({ template, eager = false, coverUrl, brandedFallb
   return <div className="om-gallery-poster" data-loaded={posterReady}>
     {brandedFallback && !posterReady && <CoverPlaceholder fill />}
     {!brandedFallback && (usingCover ? (!coverLoaded && <Skeleton className="om-gallery-poster-skeleton" />) : (!loaded && !failed && template.posterUrl && <Skeleton className="om-gallery-poster-skeleton" />))}
-    {!brandedFallback && !usingCover && (!template.posterUrl || failed) && <div className="om-gallery-poster-fallback"><MotionIcon name="film" size={26} /><span>{template.title}</span></div>}
+    {!brandedFallback && !usingCover && (!template.posterUrl || failed) && <div className="om-gallery-poster-fallback"><RiFilmLine size={26} className="motion-icon" /><span>{template.title}</span></div>}
     {!usingCover && template.posterUrl && !failed && <img src={template.posterUrl} alt="" loading={eager ? 'eager' : 'lazy'} decoding="async" onLoad={() => setLoaded(true)} onError={() => setFailed(true)} style={{ opacity: loaded ? 1 : 0 }} />}
     {usingCover && coverUrl && <BrandArtworkImage className="om-gallery-poster-cover" channel="cover" src={coverUrl} alt="" onLoad={() => setLoadedCover(coverUrl)} onError={() => setFailedCover(coverUrl)} style={{ opacity: coverLoaded ? 1 : 0 }} />}
   </div>;
 }
 
 export function TemplateCoverArrow() {
-  return <span className="om-gallery-card-arrow" aria-hidden="true"><MotionIcon name="arrow-up-right" size={18} /></span>;
+  return <span className="om-gallery-card-arrow" aria-hidden="true"><RiArrowRightUpLine size={18} className="motion-icon" /></span>;
 }
 
 export const TemplateGalleryCard = memo(function TemplateGalleryCard({
@@ -123,7 +124,7 @@ export const TemplateGalleryCard = memo(function TemplateGalleryCard({
       onMouseEnter={prioritize} onMouseLeave={clearPriority} onFocus={prioritize} onBlur={clearPriority}
       aria-label={t(resourceKind === 'brand-kit' ? 'Preview Brand Kit {title}' : 'Preview template {title}', { title: template.title })}>
       <TemplatePoster key={template.posterUrl} template={template} coverUrl={coverUrl} brandedFallback={brandedFallback} />
-      {template.previewUrl && active !== undefined && <video ref={video} muted playsInline loop preload="none" aria-hidden="true" onPlaying={() => setPlaying(true)} onError={() => { setFailed(true); setPlaying(false); }} style={{ opacity: active && playing ? 1 : 0 }} />}
+      {template.previewUrl && active && !failed && <video ref={video} muted playsInline loop preload="none" aria-hidden="true" onPlaying={() => setPlaying(true)} onError={() => { setFailed(true); setPlaying(false); }} style={{ opacity: playing ? 1 : 0 }} />}
       {animatedPreview && active && animate && <iframe className="om-gallery-animation" src={animatedPreview} loading="lazy" sandbox="allow-scripts" title={template.title} tabIndex={-1} aria-hidden="true" />}
       <span className="om-gallery-card-shade" />
       <span className="om-gallery-card-top">{resourceKind === 'brand-kit' && <span>{t('Brand Kit')}</span>}{resourceKind === 'template' && <span>{t(isEditableTemplate(template) ? 'Ready to edit' : template.styles?.[0] || 'Motion design')}</span>}{showCoverDuration && template.duration != null && <span>{t('{value}s', { value: Number(template.duration.toFixed(1)) })}</span>}</span>

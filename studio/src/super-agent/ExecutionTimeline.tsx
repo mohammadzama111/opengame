@@ -1,7 +1,7 @@
 import { resolveLiveMediaStudioId } from './chatStudioId';
+import { Input } from 'open-design-ui/input';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { editorProjectIdFromPath } from '../../../shared/spa-routes';
 import { PILOT_MODEL_AUTH_FAILED_MESSAGE, isPilotModelAuthFailedMessage } from '../../../shared/pilot-errors';
 import { stripWorkflowSummaryForDisplay } from '../../../shared/workflow-summary';
@@ -35,7 +35,7 @@ import {
 } from '../../../shared/super-agent';
 import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n, type Translate } from '../i18n/I18n';
-import { RemixIcon, Sparkle } from '../icons/RemixIcons';
+import { RemixIcon } from '../icons/RemixIcons';
 import { WorkingIndicator } from '../motion/AssetCreationVisuals';
 import { YEAR_END_CAMPAIGN, newCampaignEntryId, useBlackFridayActive } from '../motion/campaignAttribution';
 import { isMaxPlanTier, isProPlanTier, isUltraPlanTier } from '../motion/yearEndFlagships';
@@ -53,7 +53,8 @@ import {
 } from './pilotFallbackModel';
 import type { AccountHandoffResume } from './useAccountHandoff';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
-import { openBalanceGate, openConcurrencyGate } from '../motion/monetization/monetizationGateBus';
+import { openBalanceGate, openConcurrencyGate, resolveWorkspaceBillingNotice } from '../motion/monetization/monetizationGateBus';
+import type { CloudAccountSummary } from '../motion/cloudAccountTypes';
 import { useAccountSummary } from '../motion/AccountSettings';
 import { useGameBillingAvailable } from '../gameHostBoundary/availability';
 import { focusRunningTask } from '../gameHostBoundary/chrome';
@@ -64,18 +65,30 @@ import { normalizeHookId, sanitizeSnakeEnum } from '../../../tracking/v2/contrac
 import { DeliverablesTurnGroup } from './DeliverableKitBundleCard';
 import { isLightboxMediaArtifact } from './MediaPreviewLightbox';
 import { LiveMediaShelf, formatLiveMediaStageLabel } from './SupportingAssetsSection';
-import { dedupeTurnProjectArtifacts, presentedAssetIds } from './assetPresentation';
+import { useCloudDisklessMode } from '../utils/cloudRuntime';
+import { computeMotionExportVersionMeta, dedupeTurnProjectArtifacts, partitionTurnDeliverables, presentedAssetIds, resolveMotionExportTurnOwnership } from './assetPresentation';
 import { FilesChangedCard, UnifiedDiffView } from './ChangedFilesTree';
 import { InlineMentionChip } from './MentionNode';
 import { ResourceThumbImage, resourceIcon, resourceImagePreviewUrl, resourceKey } from './ResourcePickerDialog';
 import { SimpleMarkdown } from './SimpleMarkdown';
 import { PreviewLink, PreviewLinkContext } from './PreviewLink';
+import { collectTvAssetProjectCandidates } from './tvCanvasCompanion';
 import { taptapStoreImages } from './gamePublish/taptapStoreImages';
 import { InlineTuningCard } from './InlineTuningCard';
+import { TvAdaptationCard } from './TvAdaptationCard';
+import { extractTurnTvAdaptations, latestBackgroundAdaptation, type TvAdaptation } from './tvAdaptation';
+import { TvStageQuoteCard, type TvStageQuoteFocusPayload } from './TvStageQuoteCard';
+import {
+  collectExecutedTvQuoteIds,
+  extractTurnTvStageQuotes,
+  type TvStageQuoteCardData,
+} from './tvStageQuote';
 import { ChoiceCard, type SuperAgentChoiceCardDraft, type SuperAgentChoiceCardSubmit } from './ChoiceCard';
+import { TurnResendButton } from './TurnResendButton';
 import { canExpandQuickHeroTurn } from './marketingKitExpand';
 import { formatElapsedDuration, formatWorkingDuration, useLiveElapsedMs } from './timelineDuration';
 import type { SuperAgentTuningCard } from '../../../shared/game-tuning';
+import { RiArrowDownSLine, RiArrowRightUpLine, RiBookOpenLine, RiCheckLine, RiCheckboxCircleLine, RiCloseLine, RiErrorWarningLine, RiFileCopyLine, RiFlashlightFill, RiFlashlightLine, RiInformationLine, RiLoader4Line, RiLockLine, RiPauseLine, RiPlayFill, RiRefreshLine, RiRepeatLine, RiSparklingLine, RiTerminalBoxLine, RiThumbDownFill, RiThumbDownLine, RiThumbUpFill, RiThumbUpLine, RiTimeLine } from 'open-design-ui/icons';
 
 export { formatElapsedDuration };
 export type { SuperAgentChoiceCardDraft, SuperAgentChoiceCardSubmit };
@@ -91,6 +104,8 @@ type TurnGroup = {
   artifacts: SuperAgentArtifact[];
   actionCards: SuperAgentActionCard[];
   tuningCards: SuperAgentTuningCard[];
+  tvQuoteCards: TvStageQuoteCardData[];
+  tvAdaptations: TvAdaptation[];
   hasRunning: boolean;
   hasStreamingChoiceCard: boolean;
   hasFailure: boolean;
@@ -244,6 +259,8 @@ export function countConversationTurns(messages: readonly SuperAgentMessage[] | 
 function groupMessagesIntoTurns(chat: SuperAgentChat, isChatActive: boolean): TurnGroup[] {
   const artifactsById = new Map(chat.artifacts.map(a => [a.id, a]));
   const rawTurns = splitMessagesIntoRawTurns(chat.messages);
+  const exportTurns = resolveMotionExportTurnOwnership(chat.artifacts, artifactsById, rawTurns);
+  const executedTvQuoteIds = collectExecutedTvQuoteIds(chat.messages);
 
   const claimedArtifactIds = new Set<string>();
   return rawTurns.map((group, idx) => {
@@ -314,23 +331,19 @@ function groupMessagesIntoTurns(chat: SuperAgentChat, isChatActive: boolean): Tu
     );
     const artifactIds = new Set<string>();
     for (const m of group.rest) {
-      if (m.toolEvent?.artifactId) {
-        artifactIds.add(m.toolEvent.artifactId);
-        claimedArtifactIds.add(m.toolEvent.artifactId);
-      }
-      if (m.artifactIds) {
-        for (const id of m.artifactIds) {
-          artifactIds.add(id);
-          claimedArtifactIds.add(id);
-        }
+      for (const id of [m.toolEvent?.artifactId, ...(m.artifactIds ?? [])]) {
+        if (!id || (exportTurns.has(id) && exportTurns.get(id) !== idx)) continue;
+        artifactIds.add(id);
+        claimedArtifactIds.add(id);
       }
     }
     const turnStart = group.user?.createdAt ?? group.rest[0]?.createdAt ?? 0;
     const nextTurnStart = rawTurns[idx + 1]?.user?.createdAt ?? rawTurns[idx + 1]?.rest[0]?.createdAt;
     for (const artifact of chat.artifacts) {
       if (claimedArtifactIds.has(artifact.id)) continue;
-      const ts = artifact.updatedAt || artifact.createdAt;
-      if (ts >= turnStart && (nextTurnStart === undefined || ts < nextTurnStart)) {
+      const owner = exportTurns.get(artifact.id);
+      const ts = artifact.kind === 'motion-export' ? artifact.createdAt : artifact.updatedAt || artifact.createdAt;
+      if (owner !== undefined ? owner === idx : ts >= turnStart && (nextTurnStart === undefined || ts < nextTurnStart)) {
         artifactIds.add(artifact.id);
         claimedArtifactIds.add(artifact.id);
       }
@@ -353,6 +366,7 @@ function groupMessagesIntoTurns(chat: SuperAgentChat, isChatActive: boolean): Tu
       }
     }
     const tuningCards = [...tuningCardsByGame.values()];
+    const tvQuoteCards = extractTurnTvStageQuotes(workItems, chat.artifacts, executedTvQuoteIds, group.user);
     const rawActionCards = [...actionCardsByKey.values()];
     // When a turn already surfaces an in-place publish sign-in card, suppress redundant generic sign_in cards from the same turn.
     const hasWebPublishSignIn = rawActionCards.some(card => card.kind === 'web_publish_sign_in');
@@ -416,6 +430,8 @@ function groupMessagesIntoTurns(chat: SuperAgentChat, isChatActive: boolean): Tu
       artifacts,
       actionCards,
       tuningCards,
+      tvQuoteCards,
+      tvAdaptations: extractTurnTvAdaptations(workItems),
       hasRunning,
       hasStreamingChoiceCard,
       hasFailure: hasUnrecoveredFailure,
@@ -1138,7 +1154,7 @@ function ToolStepRow({
         )}
         {hasBody && (
           <span className="om-sa-step-chevron" aria-hidden="true">
-            <RemixIcon name="arrow-down-s-line" size={14} />
+            <RiArrowDownSLine size={14} />
           </span>
         )}
       </span>
@@ -1174,8 +1190,8 @@ function ToolStepRow({
               onOpenArtifactId(ev.artifactId!);
             }}
           >
-            <span>{t('View in Viewer')}</span>
-            <RemixIcon name="arrow-right-up-line" size={13} />
+            <span>{t('Open editor')}</span>
+            <RiArrowRightUpLine size={13} />
           </Button>
         )}
       </div>
@@ -1203,7 +1219,7 @@ function ToolStepRow({
             <details className="om-sa-tool-raw-details" open={ev.category === 'command'}>
               <summary className="om-sa-tool-raw-summary">
                 <span>{t('View technical details')}</span>
-                <RemixIcon name="arrow-down-s-line" size={13} />
+                <RiArrowDownSLine size={13} />
               </summary>
               {ev.inputPreview && ev.category !== 'command' && diffFiles.length === 0 && (
                 <div className="om-sa-tool-section">
@@ -1296,7 +1312,7 @@ function CollapsibleStepsGroupRow({
         <span className="om-sa-step-trail">
           {showGroupDuration && <span className="om-sa-step-time">{formatElapsedDuration(totalMs)}</span>}
           <span className="om-sa-step-chevron" aria-hidden="true">
-            <RemixIcon name="arrow-down-s-line" size={14} />
+            <RiArrowDownSLine size={14} />
           </span>
         </span>
       </Button>
@@ -1376,7 +1392,7 @@ function ReasoningStepRow({
   const headerContent = (
     <>
       <span className="om-sa-reasoning-icon" data-streaming={isStreaming || undefined}>
-        <RemixIcon name={isStreaming ? 'loader-4-line' : 'sparkling-line'} size={14} />
+        {isStreaming ? <RiLoader4Line size={14} /> : <RiSparklingLine size={14} />}
       </span>
       <span className={isStreaming ? 'om-sa-reasoning-label om-sa-shimmer-text' : 'om-sa-reasoning-label'}>
         {durationLabel}
@@ -1387,7 +1403,7 @@ function ReasoningStepRow({
       {hasBody && (
         <span className="om-sa-step-trail">
           <span className="om-sa-step-chevron" aria-hidden="true">
-            <RemixIcon name="arrow-down-s-line" size={14} />
+            <RiArrowDownSLine size={14} />
           </span>
         </span>
       )}
@@ -1610,7 +1626,7 @@ function WorkLogSection({
             {summaryTitle}
           </span>
           <span className="om-sa-work-chevron" data-open={expanded || undefined}>
-            <RemixIcon name="arrow-down-s-line" size={14} />
+            <RiArrowDownSLine size={14} />
           </span>
         </span>
         <span className="om-sa-work-summary-right">
@@ -1659,7 +1675,7 @@ function WorkLogSection({
                 {block.items.map(milestone => (
                   <div key={milestone.id} className="om-sa-live-milestone-row">
                     <span className="om-sa-live-milestone-icon" aria-hidden="true">
-                      <RemixIcon name="check-line" size={14} />
+                      <RiCheckLine size={14} />
                     </span>
                     <span className="om-sa-live-milestone-label">{milestone.label}</span>
                     {milestone.artifactId && (
@@ -1669,8 +1685,8 @@ function WorkLogSection({
                         className="om-sa-tool-view-btn"
                         onClick={() => onOpenArtifactId(milestone.artifactId!)}
                       >
-                        <span>{t('View in Viewer')}</span>
-                        <RemixIcon name="arrow-right-up-line" size={13} />
+                        <span>{t('Open editor')}</span>
+                        <RiArrowRightUpLine size={13} />
                       </Button>
                     )}
                   </div>
@@ -1678,7 +1694,7 @@ function WorkLogSection({
                 {block.showPrepCompleted && (
                   <div className="om-sa-live-milestone-row" data-kind="prep">
                     <span className="om-sa-live-milestone-icon" aria-hidden="true">
-                      <RemixIcon name="book-open-line" size={14} />
+                      <RiBookOpenLine size={14} />
                     </span>
                     <span className="om-sa-live-milestone-label">
                       {t('Reviewed workflow guides & project context')}
@@ -2109,7 +2125,7 @@ function GameBriefBubble({ brief, instruction }: { brief: string; instruction: s
         <span className="om-sa-user-toggle-cta">
           <span>{t('Agent instructions')}</span>
           <span className="om-sa-user-toggle-chevron" data-open={expanded || undefined} aria-hidden="true">
-            <RemixIcon name="arrow-down-s-line" size={14} />
+            <RiArrowDownSLine size={14} />
           </span>
         </span>
       </Button>
@@ -2245,7 +2261,7 @@ function FullUserMessageBubble({
           >
             <span>{t('Collapse')}</span>
             <span className="om-sa-user-toggle-chevron" data-open aria-hidden="true">
-              <RemixIcon name="arrow-down-s-line" size={14} />
+              <RiArrowDownSLine size={14} />
             </span>
           </Button>
         </div>
@@ -2269,7 +2285,7 @@ function FullUserMessageBubble({
         <span className="om-sa-user-toggle-cta">
           <span>{expanded ? t('Collapse') : t('Show full prompt')}</span>
           <span className="om-sa-user-toggle-chevron" data-open={expanded || undefined} aria-hidden="true">
-            <RemixIcon name="arrow-down-s-line" size={14} />
+            <RiArrowDownSLine size={14} />
           </span>
         </span>
       </Button>
@@ -2426,7 +2442,12 @@ export function ExecutionTimeline({
   continueDisabled,
   engineLabel,
   activeViewerArtifactId = null,
+  failedExportIds,
   onOpenArtifactId,
+  onOpenMediaArtifact,
+  onFocusTvCanvasNodes,
+  onContinueTvWorkflow,
+  onAdjustTvQuote,
   onOpenChangedFile,
   onPreviewAttachment,
   onOpenFilePath,
@@ -2451,10 +2472,7 @@ export function ExecutionTimeline({
   onSubmitChoiceCard,
   onChoiceCardDraftChange,
   agentRecovery,
-  onSignInAgent,
-  onSwitchAgent,
-  onRetryTurn,
-  renderTurnFooter,
+  onSignInAgent, onSwitchAgent, onRetryTurn, onResendTurn, renderTurnFooter,
 }: {
   chat: SuperAgentChat;
   busy: boolean;
@@ -2464,7 +2482,12 @@ export function ExecutionTimeline({
   continueDisabled?: boolean;
   engineLabel?: string;
   activeViewerArtifactId?: string | null;
+  failedExportIds?: ReadonlySet<string>;
   onOpenArtifactId: (artifactId: string) => void;
+  onOpenMediaArtifact?: (artifact: SuperAgentArtifact, gallery?: readonly SuperAgentArtifact[]) => void;
+  onFocusTvCanvasNodes?: (payload: TvStageQuoteFocusPayload) => void;
+  onAdjustTvQuote?: (draft: string) => void;
+  onContinueTvWorkflow?: (prompt: string, hiddenInstructions?: string) => void;
   onOpenChangedFile?: (file: SuperAgentFileOperation) => void;
   onPreviewAttachment: (attachment: SuperAgentResourceAttachment) => void;
   onOpenFilePath?: (filePath: string, label?: string) => void;
@@ -2481,7 +2504,7 @@ export function ExecutionTimeline({
   onOpenInAssets?: (assetId: string, versionId?: string) => void;
   onOpenInBrandKit?: (kitId?: string) => void;
   onApprove: (approvalId: string, accepted: boolean, alwaysAllow?: boolean) => void;
-  onContinue?: () => void;
+  onContinue?: () => void | boolean | Promise<unknown>;
   onExpandMarketingKit?: (heroArtifact: SuperAgentArtifact) => void;
   onChooseModel?: () => void;
   fallbackCloudModel?: FallbackCloudModel;
@@ -2490,9 +2513,9 @@ export function ExecutionTimeline({
   onChoiceCardDraftChange?: (draft: SuperAgentChoiceCardDraft | null) => void;
   /** Recovery details for a turn that failed because the local Agent is not signed in (errorCode AUTH_ERROR). */
   agentRecovery?: SuperAgentAuthRecovery;
-  onSignInAgent?: () => void;
-  onSwitchAgent?: (engineId: string) => void;
-  onRetryTurn?: () => void;
+  onSignInAgent?: () => void; onSwitchAgent?: (engineId: string) => void;
+  onRetryTurn?: () => void | boolean | Promise<unknown>;
+  onResendTurn?: (userMessage: SuperAgentMessage) => void | boolean | Promise<unknown>;
   renderTurnFooter?: (turnIndex: number, isLastTurn: boolean) => ReactNode;
 }) {
   const { t, locale } = useI18n();
@@ -2619,7 +2642,11 @@ export function ExecutionTimeline({
     }
   };
   const isChatActive = busy || sending;
+  const cloud = useCloudDisklessMode();
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
+  const motionExportMetaById = useMemo(() => computeMotionExportVersionMeta(chat.artifacts), [chat.artifacts]);
   const turns = useMemo(() => groupMessagesIntoTurns(chat, isChatActive), [chat, isChatActive]);
+  const pendingAdaptation = useMemo(() => latestBackgroundAdaptation(turns), [turns]);
   const latestTuningCardId = useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i--) {
       const cards = turns[i]!.tuningCards;
@@ -2658,8 +2685,18 @@ export function ExecutionTimeline({
         : '',
   ].filter(Boolean).join(' · ');
 
+  const primaryTvCandidate = collectTvAssetProjectCandidates(chat.artifacts, chat.activeArtifactId)[0];
+  const primaryTvProjectId = primaryTvCandidate?.projectId;
+  const primaryTvWorkspaceId = primaryTvCandidate?.workspaceId;
+
   return (
-    <PreviewLinkContext.Provider value={{ chatId: chat.id, onNotify }}>
+    <PreviewLinkContext.Provider value={{
+      chatId: chat.id,
+      onNotify,
+      ...(primaryTvProjectId ? { tvProjectId: primaryTvProjectId } : {}),
+      ...(primaryTvWorkspaceId ? { tvWorkspaceId: primaryTvWorkspaceId } : {}),
+      ...(onOpenMediaArtifact ? { onOpenMediaArtifact } : {}),
+    }}>
     <div className="om-sa-message-list">
       {turns.map((turn, idx) => {
         const isLastTurn = idx === turns.length - 1;
@@ -2772,38 +2809,27 @@ export function ExecutionTimeline({
                 ? turn.artifacts.filter(artifact => artifact.kind !== 'asset-image')
                 : turn.artifacts;
               const presentations = otherArtifacts.filter(artifact => explicitIds.has(artifact.id));
-              const deliverableArtifacts = isActiveTurn ? [] : [...otherArtifacts.filter(artifact =>
-                (artifact.kind !== 'workspace-file' || Boolean(artifact.downloadUrl)) && !explicitIds.has(artifact.id),
-              ), ...(storeImages ?? [])];
+              const liveDesignArtifacts = isActiveTurn
+                ? otherArtifacts.filter(artifact =>
+                    artifact.kind === 'design-project'
+                    && Boolean(artifact.projectId)
+                    && !explicitIds.has(artifact.id),
+                  )
+                : [];
+              const deliverableArtifacts = isActiveTurn
+                ? liveDesignArtifacts
+                : [...otherArtifacts.filter(artifact =>
+                    (artifact.kind !== 'workspace-file' || Boolean(artifact.downloadUrl)) && !explicitIds.has(artifact.id),
+                  ), ...(storeImages ?? [])];
               const isConsumerCreativeTurn = Boolean(
                 (chat.intent && chat.intent !== 'coding')
                 || (!chat.intent && chat.engine === 'pilot'),
               );
-              const primaryKinds = new Set<SuperAgentArtifact['kind']>([
-                'game-project',
-                'design-project',
-                'motion-project',
-                'motion-export',
-              ]);
-              const supportingKinds = new Set<SuperAgentArtifact['kind']>([
-                'asset-image',
-                'asset-audio',
-                'asset-video',
-                'asset-3d',
-              ]);
-              const primaryArtifacts = deliverableArtifacts.filter(artifact => primaryKinds.has(artifact.kind));
-              const hasPrimaryProject = primaryArtifacts.length > 0;
-              const heroDeliverables = hasPrimaryProject
-                ? [
-                    ...primaryArtifacts,
-                    ...deliverableArtifacts.filter(
-                      artifact => !primaryKinds.has(artifact.kind) && !supportingKinds.has(artifact.kind),
-                    ),
-                  ]
-                : deliverableArtifacts;
-              const supportingAssets = hasPrimaryProject
-                ? deliverableArtifacts.filter(artifact => supportingKinds.has(artifact.kind))
-                : [];
+              const { primaryArtifacts, hasPrimaryProject, heroDeliverables, supportingAssets } = partitionTurnDeliverables(
+                deliverableArtifacts,
+                failedExportIds,
+                cloud,
+              );
               const heroPreviewGallery = heroDeliverables.filter(isLightboxMediaArtifact);
               const useHeroSingleLayout =
                 heroDeliverables.length === 1
@@ -2834,8 +2860,10 @@ export function ExecutionTimeline({
                   deliverableArtifacts={deliverableArtifacts}
                   heroDeliverables={heroDeliverables}
                   supportingAssets={supportingAssets}
+                  motionExportMetaById={motionExportMetaById}
                   heroPreviewGallery={heroPreviewGallery}
                   useHeroSingleLayout={useHeroSingleLayout}
+                  generating={isActiveTurn}
                   preserveIndividualCards={Boolean((storeImages && storeImages.length > 0) || chat.intent === 'game')}
                   chatId={chat.id} chatTitle={chat.title}
                   activeViewerArtifactId={activeViewerArtifactId}
@@ -2890,6 +2918,20 @@ export function ExecutionTimeline({
                     );
                   })}
 
+                  {opentvCloudEnabled && turn.tvAdaptations.map((card, index) => {
+                    const current = card === pendingAdaptation || (isLastTurn && index === turn.tvAdaptations.length - 1);
+                    const hasChoice = turn.hasStreamingChoiceCard || turn.assistantItems.some(item => item.choiceCard);
+                    return (
+                      <TvAdaptationCard
+                        key={card.analysisId + '/' + card.runId + '/' + card.phase}
+                        card={card} sourceSelection={turn.user?.hiddenInstructions}
+                        poll={current && (card.background === true || (!busy && !sending))}
+                        disabled={busy || sending || continueDisabled || Boolean(chat.approvals?.length)}
+                        onContinue={current && !hasChoice ? onContinueTvWorkflow : undefined}
+                      />
+                    );
+                  })}
+
                   {isActiveTurn && turn.hasStreamingChoiceCard && !turn.assistantItems.some(m => Boolean(m.choiceCard)) && (
                     <div
                       className="om-sa-choice-streaming"
@@ -2897,7 +2939,7 @@ export function ExecutionTimeline({
                       role="status"
                       aria-live="polite"
                     >
-                      <Sparkle size={14} className="om-sa-choice-streaming-icon" aria-hidden="true" />
+                      <RiSparklingLine size={14} className="om-sa-choice-streaming-icon" aria-hidden="true" />
                       <span>{t('Preparing direction choices…')}</span>
                     </div>
                   )}
@@ -2913,6 +2955,24 @@ export function ExecutionTimeline({
                           onTrigger={onTriggerActionCard}
                           onResume={onResumeAfterAccount}
                           onOpenSettings={onOpenActionCardSettings}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {opentvCloudEnabled && turn.tvQuoteCards.length > 0 && (
+                    <div className="om-sa-tv-quote-cards">
+                      {turn.tvQuoteCards.map((card, index) => (
+                        <TvStageQuoteCard
+                          key={card.id}
+                          card={card}
+                          isLatest={isLastTurn && index === turn.tvQuoteCards.length - 1}
+                          continueDisabled={continueDisabled || busy || sending}
+                          onAdjustTvQuote={onAdjustTvQuote}
+                          onOpenArtifactId={onOpenArtifactId}
+                          onFocusTvCanvasNodes={onFocusTvCanvasNodes}
+                          onContinueTvWorkflow={onContinueTvWorkflow}
+                          onNotify={onNotify}
                         />
                       ))}
                     </div>
@@ -2971,6 +3031,8 @@ export function ExecutionTimeline({
                     const showInlineTokens = Boolean(tokenDetail && (!chat.intent || chat.intent === 'coding'));
                     const currentFeedback = getTurnFeedback(turn.id);
                     const activeRating = currentFeedback?.rating ?? null;
+                    const likeLabel = t(activeRating === 'positive' ? 'Remove like' : 'Helpful');
+                    const dislikeLabel = t(activeRating === 'negative' ? 'Remove dislike' : 'Not helpful');
                     const feedbackScene: SuperAgentFeedbackScene =
                       chat.intent === 'game'
                       || turn.artifacts.some(artifact => artifact.kind === 'game-project')
@@ -2999,37 +3061,44 @@ export function ExecutionTimeline({
                           </span>
                           <div className="om-sa-turn-actions" role="group" aria-label={t('Response actions')}>
                             {combinedAssistantText && (
-                              <IconButton
-                                variant="plain"
-                                className="om-sa-turn-action-btn"
-                                aria-label={t('Copy response')}
-                                title={t('Copy response')}
-                                onClick={() => onCopyText(combinedAssistantText)}
-                                icon={<RemixIcon name="file-copy-line" size={13} />}
-                              />
+                              <Tooltip label={t('Copy response')}>
+                                <Button
+                                  variant="plain"
+                                  className="om-sa-turn-action-btn"
+                                  aria-label={t('Copy response')}
+                                  onClick={() => onCopyText(combinedAssistantText)}
+                                >
+                                  <RiFileCopyLine size={13} />
+                                </Button>
+                              </Tooltip>
                             )}
-                            <IconButton
-                              variant="plain"
-                              className="om-sa-turn-action-btn om-sa-turn-rate-btn"
-                              data-rating="positive"
-                              data-active={activeRating === 'positive' ? 'positive' : undefined}
-                              aria-label={t(activeRating === 'positive' ? 'Remove like' : 'Helpful')}
-                              title={t(activeRating === 'positive' ? 'Remove like' : 'Helpful')}
-                              aria-pressed={activeRating === 'positive'}
-                              onClick={() => handleThumbClick(turn.id, 'positive', feedbackScene, primaryArtifactKind)}
-                              icon={<RemixIcon name={activeRating === 'positive' ? 'thumb-up-fill' : 'thumb-up-line'} size={13} />}
-                            />
-                            <IconButton
-                              variant="plain"
-                              className="om-sa-turn-action-btn om-sa-turn-rate-btn"
-                              data-rating="negative"
-                              data-active={activeRating === 'negative' ? 'negative' : undefined}
-                              aria-label={t(activeRating === 'negative' ? 'Remove dislike' : 'Not helpful')}
-                              title={t(activeRating === 'negative' ? 'Remove dislike' : 'Not helpful')}
-                              aria-pressed={activeRating === 'negative'}
-                              onClick={() => handleThumbClick(turn.id, 'negative', feedbackScene, primaryArtifactKind)}
-                              icon={<RemixIcon name={activeRating === 'negative' ? 'thumb-down-fill' : 'thumb-down-line'} size={13} />}
-                            />
+                            <Tooltip label={likeLabel}>
+                              <Button
+                                variant="plain"
+                                className="om-sa-turn-action-btn om-sa-turn-rate-btn"
+                                data-rating="positive"
+                                data-active={activeRating === 'positive' ? 'positive' : undefined}
+                                aria-label={likeLabel}
+                                aria-pressed={activeRating === 'positive'}
+                                onClick={() => handleThumbClick(turn.id, 'positive', feedbackScene, primaryArtifactKind)}
+                              >
+                                {activeRating === 'positive' ? <RiThumbUpFill size={13} /> : <RiThumbUpLine size={13} />}
+                              </Button>
+                            </Tooltip>
+                            <Tooltip label={dislikeLabel}>
+                              <Button
+                                variant="plain"
+                                className="om-sa-turn-action-btn om-sa-turn-rate-btn"
+                                data-rating="negative"
+                                data-active={activeRating === 'negative' ? 'negative' : undefined}
+                                aria-label={dislikeLabel}
+                                aria-pressed={activeRating === 'negative'}
+                                onClick={() => handleThumbClick(turn.id, 'negative', feedbackScene, primaryArtifactKind)}
+                              >
+                                {activeRating === 'negative' ? <RiThumbDownFill size={13} /> : <RiThumbDownLine size={13} />}
+                              </Button>
+                            </Tooltip>
+                            <TurnResendButton userMessage={turn.user} disabled={busy || sending || Boolean(continueDisabled)} onResendTurn={onResendTurn} />
                           </div>
                         </div>
 
@@ -3050,14 +3119,16 @@ export function ExecutionTimeline({
                               <span className="om-sa-turn-feedback-title">
                                 {t(openFeedback.rating === 'positive' ? 'What worked well?' : 'What could be better?')}
                               </span>
-                              <IconButton
-                                variant="plain"
-                                className="om-sa-turn-feedback-close"
-                                aria-label={t('Close')}
-                                title={t('Close')}
-                                onClick={() => setOpenFeedback(null)}
-                                icon={<RemixIcon name="close-line" size={14} />}
-                              />
+                              <Tooltip label={t('Close')}>
+                                <Button
+                                  variant="plain"
+                                  className="om-sa-turn-feedback-close"
+                                  aria-label={t('Close')}
+                                  onClick={() => setOpenFeedback(null)}
+                                >
+                                  <RiCloseLine size={14} />
+                                </Button>
+                              </Tooltip>
                             </div>
                             <div className="om-sa-feedback-tags" role="group" aria-label={t('Quick feedback tags')}>
                               {trayTags.map(tag => {
@@ -3079,9 +3150,10 @@ export function ExecutionTimeline({
                               })}
                             </div>
                             <div className="om-sa-feedback-input-row">
-                              <input
+                              <Input
                                 type="text"
-                                className="om-sa-feedback-note-input"
+                                className="h-auto min-w-0 flex-1 overflow-visible rounded-none border-0 bg-transparent ring-0 focus-within:ring-0"
+                                inputClassName="om-sa-feedback-note-input px-0"
                                 value={openFeedback.note}
                                 maxLength={500}
                                 aria-label={t('Add a reason (optional)…')}
@@ -3173,10 +3245,32 @@ export function ExecutionTimeline({
         />
       )}
 
-      {pilotFailure && pilotFailure.guidance !== 'top_up' && (
+      {pilotFailure && pilotFailure.guidance === 'upgrade' && (
+        <GateActionCard
+          key={`pilot-upgrade:${chat.id}:${chat.updatedAt}`}
+          card={{
+            id: 'pilot-upgrade-tier',
+            kind: 'upgrade_tier',
+            entry: 'agent_media_upgrade_free',
+          }}
+          handoffKey={`pilot-failure:${chat.id}:${chat.updatedAt}`}
+          studioId={resolvedChatStudio}
+          onTrigger={onTriggerActionCard}
+          onResume={onResumeAfterAccount}
+          onOpenSettings={onOpenActionCardSettings}
+          onChooseModel={onChooseModel}
+        />
+      )}
+
+      {pilotFailure && pilotFailure.guidance !== 'top_up' && pilotFailure.guidance !== 'upgrade' && (
         <PilotFailureCard
-          key={`pilot-failure:${chat.id}:${chat.updatedAt}`} failure={pilotFailure} message={chat.error}
-          studioId={resolvedChatStudio} onChooseModel={onChooseModel}
+          key={`pilot-failure:${chat.id}:${chat.updatedAt}`}
+          failure={pilotFailure}
+          message={chat.error}
+          studioId={resolvedChatStudio}
+          onChooseModel={onChooseModel}
+          onResume={onRetryTurn ?? onContinue}
+          resumeDisabled={continueDisabled || busy || sending}
           fallbackModelLabel={fallbackCloudModel?.label}
           onSwitchToFallbackModel={switchToFallback}
           disabled={Boolean(continueDisabled || busy || sending)}
@@ -3208,7 +3302,7 @@ export function ExecutionTimeline({
         const rateLimited = quotaOrRateLimited === 'rate_limited';
         if (!turnFailure && !rateLimited) return null;
         const formattedErr = formatConsumerChatError(turnFailure, t);
-        const retry = rateLimited || chat.errorCode === 'MODEL_ERROR';
+        const retry = rateLimited || chat.errorCode === 'MODEL_ERROR' || /Click Retry\b/i.test(turnFailure);
         const action = retry && onRecoverTurn ? () => {
           trackRetryTaskClick(resolvedChatStudio);
           onRecoverTurn(recoveryMode);
@@ -3216,7 +3310,7 @@ export function ExecutionTimeline({
         return (
           <div className="om-sa-error-card" role="alert">
             <span className="om-sa-error-icon" aria-hidden="true">
-              <RemixIcon name="error-warning-line" size={18} />
+              <RiErrorWarningLine size={18} />
             </span>
             <div className="om-sa-error-copy">
               <strong>{t('Conversation paused')}</strong>
@@ -3230,7 +3324,7 @@ export function ExecutionTimeline({
                 disabled={continueDisabled || busy || sending}
                 onClick={action}
               >
-                <RemixIcon name={retry ? 'refresh-line' : 'play-fill'} size={14} />
+                {retry ? <RiRefreshLine size={14} /> : <RiPlayFill size={14} />}
                 <span>{t(retry ? 'Retry' : 'Continue')}</span>
               </Button>
             )}
@@ -3241,7 +3335,7 @@ export function ExecutionTimeline({
       {showInterruptedCard && (
         <div className="om-sa-interrupted-card" role="status">
           <span className="om-sa-interrupted-icon" aria-hidden="true">
-            <RemixIcon name="pause-line" size={18} />
+            <RiPauseLine size={18} />
           </span>
           <div className="om-sa-interrupted-copy">
             <strong>{t(chat.state === 'cancelled' ? 'Stopped before finishing' : 'No final response yet')}</strong>
@@ -3258,7 +3352,7 @@ export function ExecutionTimeline({
               disabled={continueDisabled}
               onClick={onContinue}
             >
-              <RemixIcon name="play-fill" size={14} />
+              <RiPlayFill size={14} />
               <span>{t('Continue')}</span>
             </Button>
           )}
@@ -3437,7 +3531,7 @@ function AgentAuthErrorCard({
   return (
     <div className="om-sa-error-card om-sa-recovery-card" role="alert" data-recovery="auth">
       <span className="om-sa-error-icon" aria-hidden="true">
-        <RemixIcon name="lock-line" size={18} />
+        <RiLockLine size={18} />
       </span>
       <div className="om-sa-error-copy">
         <strong>{t('{agent} is not signed in', { agent })}</strong>
@@ -3448,14 +3542,16 @@ function AgentAuthErrorCard({
           <div className="om-sa-recovery-command">
             <span className="om-muted">{t('Run in a terminal:')}</span>
             <code>{recovery.loginCommand}</code>
-            <IconButton
-              variant="plain"
-              className="om-sa-recovery-copy"
-              aria-label={t('Copy command')}
-              title={t('Copy command')}
-              onClick={() => onCopyText(recovery.loginCommand!)}
-              icon={<RemixIcon name="file-copy-line" size={14} />}
-            />
+            <Tooltip label={t('Copy command')}>
+              <Button
+                variant="plain"
+                className="om-sa-recovery-copy"
+                aria-label={t('Copy command')}
+                onClick={() => onCopyText(recovery.loginCommand!)}
+              >
+                <RiFileCopyLine size={14} />
+              </Button>
+            </Tooltip>
           </div>
         ) : recovery.loginHint ? (
           <p className="om-muted">{t(recovery.loginHint)}</p>
@@ -3463,13 +3559,13 @@ function AgentAuthErrorCard({
         <div className="om-sa-recovery-actions">
           {onSignIn && (
             <Button variant="plain" className="om-sa-continue-btn" data-primary onClick={onSignIn}>
-              <RemixIcon name="terminal-box-line" size={14} />
+              <RiTerminalBoxLine size={14} />
               <span>{t('Sign in to {agent}', { agent })}</span>
             </Button>
           )}
           {onRetry && (
             <Button variant="plain" className="om-sa-continue-btn" disabled={disabled} onClick={onRetry}>
-              <RemixIcon name="refresh-line" size={14} />
+              <RiRefreshLine size={14} />
               <span>{t('Retry')}</span>
             </Button>
           )}
@@ -3482,7 +3578,7 @@ function AgentAuthErrorCard({
               disabled={switchDisabled}
               onClick={() => onSwitch(item.id)}
             >
-              <RemixIcon name="repeat-line" size={14} />
+              <RiRepeatLine size={14} />
               <span>{t('Use {agent} instead', { agent: item.label })}</span>
             </Button>
           ))}
@@ -3510,7 +3606,7 @@ function TurnTimeoutCard({
   return (
     <div className="om-sa-error-card om-sa-recovery-card" role="alert" data-recovery="timeout">
       <span className="om-sa-error-icon" aria-hidden="true">
-        <RemixIcon name="time-line" size={18} />
+        <RiTimeLine size={18} />
       </span>
       <div className="om-sa-error-copy">
         <strong>{t('This turn reached the {minutes}-minute limit', { minutes })}</strong>
@@ -3528,7 +3624,7 @@ function TurnTimeoutCard({
           disabled={disabled}
           onClick={onContinue}
         >
-          <RemixIcon name="play-fill" size={14} />
+          <RiPlayFill size={14} />
           <span>{t('Continue')}</span>
         </Button>
       )}
@@ -3549,6 +3645,7 @@ export function GateActionCard({
   onTrigger,
   onResume,
   onOpenSettings,
+  onChooseModel,
 }: {
   card: SuperAgentActionCard;
   modelQuota?: boolean;
@@ -3557,6 +3654,7 @@ export function GateActionCard({
   onTrigger?: (card: SuperAgentActionCard) => void;
   onResume?: AccountHandoffResume;
   onOpenSettings?: (card: SuperAgentActionCard, target: 'account' | 'api_key') => void;
+  onChooseModel?: () => void;
 }) {
   const { t } = useI18n();
   const routeCtx = useV2RouteContext({ page: 'chat' });
@@ -3613,10 +3711,14 @@ export function GateActionCard({
   const isConcurrency = card.kind === 'concurrency_limit';
   const isTierUpgrade = card.kind === 'upgrade_tier';
   const isBillingAttention = card.kind === 'billing_attention';
-  const { account } = useAccountSummary({ eager: (isTopUp || isConcurrency) && !recovered });
+  const { account } = useAccountSummary({ eager: (isTopUp || isConcurrency || isTierUpgrade || isBillingAttention) && !recovered });
   if (hidden) return null;
+  const billingNotice = resolveWorkspaceBillingNotice(account as CloudAccountSummary | null);
+  const isTeamMemberBillingCard = billingNotice.isTeamNonOwner && (isTopUp || isBillingAttention);
   const normalizedPlan = account?.state === 'signed-in' ? account.plan?.trim().toLowerCase() : undefined;
-  const isTopConcurrencyPlan = Boolean(normalizedPlan && ['pro', 'max', 'ultra', 'team', 'enterprise'].includes(normalizedPlan));
+  const isTopConcurrencyPlan = Boolean(
+    normalizedPlan && (isUltraPlanTier(normalizedPlan) || ['team', 'enterprise'].includes(normalizedPlan)),
+  );
 
   const handleRecovered = onResume
     ? async () => {
@@ -3639,7 +3741,7 @@ export function GateActionCard({
         <div className="om-sa-action-card-head">
           <div className="om-sa-action-card-title">
             <span className="om-sa-action-card-icon" aria-hidden="true">
-              <RemixIcon name="checkbox-circle-line" size={15} />
+              <RiCheckboxCircleLine size={15} />
             </span>
             <strong>{recoveredTitle}</strong>
           </div>
@@ -3661,7 +3763,7 @@ export function GateActionCard({
         {
           page: 'chat',
           area: 'entitlement_gate',
-          element: isSignIn ? 'sign_in' : isTopUp ? 'recharge' : 'upgrade',
+          element: isSignIn ? 'sign_in' : isTopUp ? 'recharge' : isBillingAttention ? 'manage_subscription' : 'upgrade',
           hook_id: normalizeHookId(hookId),
           entry_id: entryId,
         },
@@ -3682,6 +3784,7 @@ export function GateActionCard({
       return;
     }
     if (isConcurrency) {
+      if (billingNotice.isTeamNonOwner) return;
       const clickedId = entryId;
       openConcurrencyGate({
         reason: 'concurrency_limit',
@@ -3697,6 +3800,7 @@ export function GateActionCard({
       return;
     }
     if (isTierUpgrade) {
+      if (billingNotice.isTeamNonOwner) return;
       const clickedId = entryId;
       const tierPlan = card.currentPlan ?? normalizedPlan;
       const targetTier = isUltraPlanTier(tierPlan)
@@ -3756,36 +3860,63 @@ export function GateActionCard({
     focusRunningTask();
   }
 
-  function handleViewBilling() {
-    if (hookId) {
-      reportAgentGateClickV2('view_billing', hookId, entryId, { studio: resolvedStudio });
-      reportEntitlementGateClick(
-        'creative_studio',
-        'view_billing',
-        hookId,
-        { studio_id: resolvedStudio, entry_id: entryId, ...yearEnd },
-      );
-    }
-    if (onOpenSettings) {
-      onOpenSettings(card, 'account');
-      return;
-    }
-    openBalanceGate({
-      reason: 'billing_past_due',
-      pageName: 'creative_studio',
-      studioId: resolvedStudio,
-      entryId,
-      hookId: hookId ?? 'failure_card_billing_attention',
-      ...(handleRecovered ? { onRecovered: handleRecovered } : {}),
-    });
-  }
-
   const accountIsUltra = account?.state === 'signed-in' && !account.billingUnavailable && isUltraPlanTier(account.plan);
-  const showCampaignPromo = campaign && !accountIsUltra && !isUltraPlanTier(card.currentPlan);
+  const showCampaignPromo = campaign
+    && !accountIsUltra
+    && !isUltraPlanTier(card.currentPlan)
+    && !billingNotice.isTeamNonOwner
+    && !(isConcurrency && isTopConcurrencyPlan);
   const ctaLabel = (isConcurrency || isTierUpgrade) && showCampaignPromo ? t('Upgrade · 60% OFF') : t(meta.cta);
 
   if (isTopUp) {
-    return (
+    const topUpTitle = t('Workspace credits depleted');
+    const topUpDescription = t('This team workspace is out of credits. Contact the workspace owner to top up credits, then click Check balance to continue.');
+    return isTeamMemberBillingCard ? (
+      <div
+        className="om-sa-action-card om-sa-action-card-structured"
+        data-kind={card.kind}
+        data-role-notice="team-member"
+        role="group"
+        aria-label={topUpTitle}
+      >
+        <div className="om-sa-action-card-head">
+          <div className="om-sa-action-card-title">
+            <span className="om-sa-action-card-icon" aria-hidden="true">
+              <RemixIcon name={meta.icon} size={15} />
+            </span>
+            <strong>{topUpTitle}</strong>
+          </div>
+          {meta.tag && <span className="om-sa-action-card-tag" data-tone="warn">{t(meta.tag)}</span>}
+        </div>
+
+        <div className="om-sa-action-card-body om-sa-action-card-copy">
+          <p id={descriptionId}>{topUpDescription}</p>
+          <div className="om-mg-status" data-tone="warn" role="status" data-testid="gate-action-contact-owner">
+            <RiInformationLine size={14} />
+            <span>
+              {billingNotice.workspaceName
+                ? t('Only the owner of "{workspace}" can top up credits or update billing.', { workspace: billingNotice.workspaceName })
+                : t('Only the workspace owner can top up credits or update billing.')}
+            </span>
+          </div>
+        </div>
+
+        <div className="om-sa-action-card-foot">
+          <div className="om-sa-action-card-actions">
+            <Button
+              variant="plain"
+              type="button"
+              className="om-sa-action-card-ghost om-sa-action-card-btn"
+              data-testid="gate-action-check-balance"
+              aria-describedby={descriptionId}
+              onClick={handleTrigger}
+            >
+              <span>{t('Check balance')}</span>
+            </Button>
+          </div>
+        </div>
+      </div>
+    ) : (
       <BalanceGateActionCard
         modelQuota={modelQuota}
         descriptionId={descriptionId}
@@ -3801,7 +3932,14 @@ export function GateActionCard({
 
   if (isConcurrency) {
     return (
-      <div className="om-sa-action-card om-sa-action-card-structured" data-kind={card.kind} data-paid="true" role="group" aria-label={t(meta.title)}>
+      <div
+        className="om-sa-action-card om-sa-action-card-structured"
+        data-kind={card.kind}
+        data-paid={billingNotice.isTeamNonOwner ? undefined : 'true'}
+        data-role-notice={billingNotice.isTeamNonOwner ? 'team-member' : undefined}
+        role="group"
+        aria-label={t(meta.title)}
+      >
         <div className="om-sa-action-card-head">
           <div className="om-sa-action-card-title">
             <span className="om-sa-action-card-icon" aria-hidden="true">
@@ -3814,6 +3952,16 @@ export function GateActionCard({
 
         <div className="om-sa-action-card-body om-sa-action-card-copy">
           <p id={descriptionId}>{t(meta.description, meta.descriptionParams)}</p>
+          {billingNotice.isTeamNonOwner && (
+            <div className="om-mg-status" data-tone="warn" role="status" data-testid="gate-action-contact-owner">
+              <RiInformationLine size={14} />
+              <span>
+                {billingNotice.workspaceName
+                  ? t('Only the owner of "{workspace}" can top up credits or update billing.', { workspace: billingNotice.workspaceName })
+                  : t('Only the workspace owner can top up credits or update billing.')}
+              </span>
+            </div>
+          )}
           <div className="om-sa-action-card-kv-list">
             {card.activeCount != null && card.limitCount != null && (
               <div className="om-sa-action-card-kv">
@@ -3829,8 +3977,8 @@ export function GateActionCard({
           {showCampaignPromo && (
             <div className="om-sa-action-card-promo">
               <span className="om-sa-action-card-promo-copy">
-                <RemixIcon name="flashlight-fill" size={12} />
-                <span>{t('Year-End 60% off · Unlimited game assets up to 365 days')}</span>
+                <RiFlashlightFill size={12} />
+                <span>{t('Year-End 60% off · 10 flagship models up to 365 days unlimited')}</span>
               </span>
               <span className="om-sa-action-card-promo-badge" lang="en">-60%</span>
             </div>
@@ -3847,7 +3995,7 @@ export function GateActionCard({
             >
               {t('View running tasks')}
             </Button>
-            {!isTopConcurrencyPlan && (
+            {!isTopConcurrencyPlan && !billingNotice.isTeamNonOwner && (
               <Button
                 variant="plain"
                 type="button"
@@ -3866,28 +4014,37 @@ export function GateActionCard({
   }
 
   if (isTierUpgrade) {
-    const planDisplay = formatPlanDisplayName(card.currentPlan);
-    const isAlreadyUltra = isUltraPlanTier(card.currentPlan);
-    const isUltraUpgrade = isMaxPlanTier(card.currentPlan);
+    const effectiveCurrentPlan = card.currentPlan ?? normalizedPlan;
+    const planDisplay = formatPlanDisplayName(effectiveCurrentPlan);
+    const isAlreadyUltra = isUltraPlanTier(effectiveCurrentPlan);
+    const isUltraUpgrade = isMaxPlanTier(effectiveCurrentPlan);
     const requiredTier = isAlreadyUltra
       ? 'Ultra'
       : isUltraUpgrade
         ? 'Ultra'
-        : isProPlanTier(card.currentPlan)
+        : isProPlanTier(effectiveCurrentPlan)
           ? 'Max'
           : t('Pro or above');
     const tierTitle = isUltraUpgrade ? t('Upgrade to OpenDesign Ultra') : t(meta.title);
     const tierDescription = isUltraUpgrade
-      ? t('Unlock 8K output, up to 100 parallel builds, highest priority queue, and up to $8,000/mo quota pool. I’ll continue automatically after upgrade.')
+      ? t('Unlock 4K output, up to 100 parallel builds, highest priority queue, and up to $8,000/mo quota pool. I’ll continue automatically after upgrade.')
       : t(meta.description);
     const tierTag = isAlreadyUltra ? planDisplay : isUltraUpgrade ? 'Max → Ultra' : (showCampaignPromo ? t('60% OFF') : meta.tag);
     const tierCta = isAlreadyUltra ? t('More plans') : isUltraUpgrade ? t('Upgrade to Ultra') : ctaLabel;
     return (
-      <div className="om-sa-action-card om-sa-action-card-structured" data-kind={card.kind} data-paid="true" data-target-tier={isUltraUpgrade ? 'ultra' : undefined} role="group" aria-label={tierTitle}>
+      <div
+        className="om-sa-action-card om-sa-action-card-structured"
+        data-kind={card.kind}
+        data-paid={billingNotice.isTeamNonOwner ? undefined : 'true'}
+        data-role-notice={billingNotice.isTeamNonOwner ? 'team-member' : undefined}
+        data-target-tier={isUltraUpgrade ? 'ultra' : undefined}
+        role="group"
+        aria-label={tierTitle}
+      >
         <div className="om-sa-action-card-head">
           <div className="om-sa-action-card-title">
             <span className="om-sa-action-card-icon" aria-hidden="true">
-              <RemixIcon name="flashlight-line" size={15} />
+              <RiFlashlightLine size={15} />
             </span>
             <strong>{tierTitle}</strong>
           </div>
@@ -3896,6 +4053,16 @@ export function GateActionCard({
 
         <div className="om-sa-action-card-body om-sa-action-card-copy">
           <p id={descriptionId}>{tierDescription}</p>
+          {billingNotice.isTeamNonOwner && (
+            <div className="om-mg-status" data-tone="warn" role="status" data-testid="gate-action-contact-owner">
+              <RiInformationLine size={14} />
+              <span>
+                {billingNotice.workspaceName
+                  ? t('Only the owner of "{workspace}" can top up credits or update billing.', { workspace: billingNotice.workspaceName })
+                  : t('Only the workspace owner can top up credits or update billing.')}
+              </span>
+            </div>
+          )}
           <div className="om-sa-action-card-kv-list">
             <div className="om-sa-action-card-kv">
               <span>{t('Current plan')}</span>
@@ -3908,7 +4075,7 @@ export function GateActionCard({
             {isUltraUpgrade && (
               <div className="om-sa-action-card-kv">
                 <span>{t('Ultra perks')}</span>
-                <strong>{t('8K · up to 100 concurrency · up to $8,000/mo')}</strong>
+                <strong>{t('4K · up to 100 concurrency · up to $8,000/mo')}</strong>
               </div>
             )}
             <div className="om-sa-action-card-kv">
@@ -3919,8 +4086,8 @@ export function GateActionCard({
           {showCampaignPromo && (
             <div className="om-sa-action-card-promo">
               <span className="om-sa-action-card-promo-copy">
-                <RemixIcon name="flashlight-fill" size={12} />
-                <span>{isUltraUpgrade ? t('Year-End 60% off · Ultra from $200/mo') : t('Year-End 60% off · Unlimited game assets up to 365 days')}</span>
+                <RiFlashlightFill size={12} />
+                <span>{isUltraUpgrade ? t('Year-End 60% off · Ultra from $200/mo') : t('Year-End 60% off · 10 flagship models up to 365 days unlimited')}</span>
               </span>
               <span className="om-sa-action-card-promo-badge" lang="en">-60%</span>
             </div>
@@ -3929,7 +4096,28 @@ export function GateActionCard({
 
         <div className="om-sa-action-card-foot">
           <div className="om-sa-action-card-actions">
-            {onOpenSettings && modelProvidersEnabled && (
+            {onChooseModel ? (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-sa-action-card-ghost om-sa-action-card-btn"
+                onClick={() => {
+                  trackV2ElementClicked(
+                    {
+                      page: 'chat',
+                      area: 'chat_action_card',
+                      element: 'cta_secondary',
+                      hook_id: normalizeHookId(hookId) ?? 'other_hook',
+                      entry_id: entryId,
+                    },
+                    { studio: resolvedStudio },
+                  );
+                  onChooseModel();
+                }}
+              >
+                {t('Switch model')}
+              </Button>
+            ) : onOpenSettings && modelProvidersEnabled ? (
               <Button
                 variant="plain"
                 type="button"
@@ -3950,17 +4138,19 @@ export function GateActionCard({
               >
                 {t('Use my own API key')}
               </Button>
+            ) : null}
+            {!billingNotice.isTeamNonOwner && (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-sa-deliverable-btn om-sa-action-card-btn"
+                data-primary
+                aria-describedby={descriptionId}
+                onClick={handleTrigger}
+              >
+                <span>{tierCta}</span>
+              </Button>
             )}
-            <Button
-              variant="plain"
-              type="button"
-              className="om-sa-deliverable-btn om-sa-action-card-btn"
-              data-primary
-              aria-describedby={descriptionId}
-              onClick={handleTrigger}
-            >
-              <span>{tierCta}</span>
-            </Button>
           </div>
         </div>
       </div>
@@ -3968,20 +4158,41 @@ export function GateActionCard({
   }
 
   if (isBillingAttention) {
+    const billingTitle = isTeamMemberBillingCard ? t('Contact workspace owner about billing') : t(meta.title);
+    const billingDescription = isTeamMemberBillingCard
+      ? t('This team workspace has a billing issue. Contact the workspace owner to update payment so generation can resume.')
+      : t(meta.description);
     return (
-      <div className="om-sa-action-card om-sa-action-card-structured" data-kind={card.kind} data-paid="true" role="group" aria-label={t(meta.title)}>
+      <div
+        className="om-sa-action-card om-sa-action-card-structured"
+        data-kind={card.kind}
+        data-paid={isTeamMemberBillingCard ? undefined : 'true'}
+        data-role-notice={isTeamMemberBillingCard ? 'team-member' : undefined}
+        role="group"
+        aria-label={billingTitle}
+      >
         <div className="om-sa-action-card-head">
           <div className="om-sa-action-card-title">
             <span className="om-sa-action-card-icon" aria-hidden="true">
               <RemixIcon name={meta.icon} size={15} />
             </span>
-            <strong>{t(meta.title)}</strong>
+            <strong>{billingTitle}</strong>
           </div>
           {meta.tag && <span className="om-sa-action-card-tag" data-tone="warn">{t(meta.tag)}</span>}
         </div>
 
         <div className="om-sa-action-card-body om-sa-action-card-copy">
-          <p id={descriptionId}>{t(meta.description)}</p>
+          <p id={descriptionId}>{billingDescription}</p>
+          {isTeamMemberBillingCard && (
+            <div className="om-mg-status" data-tone="warn" role="status" data-testid="gate-action-contact-owner">
+              <RiInformationLine size={14} />
+              <span>
+                {billingNotice.workspaceName
+                  ? t('Only the owner of "{workspace}" can top up credits or update billing.', { workspace: billingNotice.workspaceName })
+                  : t('Only the workspace owner can top up credits or update billing.')}
+              </span>
+            </div>
+          )}
           <div className="om-sa-action-card-kv-list">
             <div className="om-sa-action-card-kv">
               <span>{t('Billing status')}</span>
@@ -3996,24 +4207,29 @@ export function GateActionCard({
 
         <div className="om-sa-action-card-foot">
           <div className="om-sa-action-card-actions">
-            <Button
-              variant="plain"
-              type="button"
-              className="om-sa-action-card-ghost om-sa-action-card-btn"
-              onClick={handleViewBilling}
-            >
-              {t('View billing')}
-            </Button>
-            <Button
-              variant="plain"
-              type="button"
-              className="om-sa-deliverable-btn om-sa-action-card-btn"
-              data-primary
-              aria-describedby={descriptionId}
-              onClick={handleTrigger}
-            >
-              <span>{t(meta.cta)}</span>
-            </Button>
+            {isTeamMemberBillingCard ? (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-sa-action-card-ghost om-sa-action-card-btn"
+                data-testid="gate-action-check-balance"
+                aria-describedby={descriptionId}
+                onClick={handleTrigger}
+              >
+                <span>{t('Check balance')}</span>
+              </Button>
+            ) : (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-sa-deliverable-btn om-sa-action-card-btn"
+                data-primary
+                aria-describedby={descriptionId}
+                onClick={handleTrigger}
+              >
+                <span>{t(meta.cta)}</span>
+              </Button>
+            )}
           </div>
         </div>
       </div>
@@ -4100,7 +4316,7 @@ export function ApprovalCard({
         <details className="om-sa-approval-details">
           <summary className="om-sa-approval-details-toggle">
             <span>{t('View details')}</span>
-            <RemixIcon name="arrow-down-s-line" size={14} />
+            <RiArrowDownSLine size={14} />
           </summary>
           <pre className="om-sa-approval-pre">{display.technicalDetail}</pre>
         </details>
@@ -4125,7 +4341,7 @@ export function ApprovalCard({
             onApprove(approval.id, true);
           }}
         >
-          <RemixIcon name="check-line" size={15} />
+          <RiCheckLine size={15} />
           <span>{t('Approve')}</span>
         </Button>
         {!approval.singleUse && (

@@ -423,13 +423,13 @@ describe('Team non-owner monetization boundaries across MonetizationGateModal, P
     };
 
     let triggerGate: ((model: typeof lockedModel, modality: 'image' | 'video') => void) | null = null;
-    function Harness({ account }: { account: CloudAccountSummary | null }) {
-      const models = useDramaAdModels(account, undefined);
+    function Harness() {
+      const models = useDramaAdModels(true, undefined, []);
       triggerGate = models.openLockedModelGate;
       return null;
     }
 
-    const teamMember: CloudAccountSummary = {
+    accountMock.current = {
       state: 'signed-in',
       plan: 'free',
       activeWorkspace: { id: 'ws-team', slug: 'acme', name: 'Acme Design Team', role: 'editor', workspaceType: 'team' },
@@ -437,7 +437,7 @@ describe('Team non-owner monetization boundaries across MonetizationGateModal, P
     await act(async () => {
       root.render(
         <I18nProvider initialLocale="en">
-          <Harness account={teamMember} />
+          <Harness />
         </I18nProvider>,
       );
     });
@@ -447,7 +447,7 @@ describe('Team non-owner monetization boundaries across MonetizationGateModal, P
     expect(getMonetizationGateSnapshot()).toMatchObject({ kind: 'plan', studioId: 'motion', modality: 'image' });
 
     closeMonetizationGate();
-    const personalOwner: CloudAccountSummary = {
+    accountMock.current = {
       state: 'signed-in',
       plan: 'free',
       activeWorkspace: { id: 'ws-personal', slug: 'personal', name: 'Personal', role: 'owner', workspaceType: 'personal' },
@@ -455,7 +455,7 @@ describe('Team non-owner monetization boundaries across MonetizationGateModal, P
     await act(async () => {
       root.render(
         <I18nProvider initialLocale="en">
-          <Harness account={personalOwner} />
+          <Harness />
         </I18nProvider>,
       );
     });

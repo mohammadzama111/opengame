@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { Button } from 'open-design-ui-studio/button';
+import { Button } from 'open-design-ui/button';
 import type { AccountSummary } from '../../../../shared/provider-directory';
 import { useI18n } from '../../i18n/I18n';
-import { RiCloseLine } from 'open-design-ui-studio/icons';
+import { RiCloseLine } from 'open-design-ui/icons';
 import { isDesktopApp, openBillingAndRefreshOnFocus } from '../../utils/platformHost';
 import { safeLocalStorage } from '../../utils/safeStorage';
 import {

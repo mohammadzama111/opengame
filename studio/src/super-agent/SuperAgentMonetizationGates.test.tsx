@@ -211,8 +211,8 @@ describe('Super Agent P0 monetization gates', () => {
       );
     });
 
-    const lockedButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.om-sa-popover-pill[data-locked="true"]'));
-    expect(lockedButtons.map(btn => btn.textContent?.trim())).toEqual(['2K', '4K']);
+    const lockedButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.om-sa-resolution-list [role="option"][data-locked="true"]'));
+    expect(lockedButtons.map(btn => btn.querySelector('strong')?.textContent?.trim())).toEqual(['2K', '4K']);
 
     await act(async () => {
       lockedButtons[1].click();
@@ -246,8 +246,8 @@ describe('Super Agent P0 monetization gates', () => {
       );
     });
 
-    const lockedButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.om-sa-popover-pill[data-locked="true"]'));
-    expect(lockedButtons.map(btn => btn.textContent?.trim())).toEqual(['2K', '4K']);
+    const lockedButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.om-sa-resolution-list [role="option"][data-locked="true"]'));
+    expect(lockedButtons.map(btn => btn.querySelector('strong')?.textContent?.trim())).toEqual(['2K', '4K']);
 
     await act(async () => {
       lockedButtons[0].click();
@@ -256,8 +256,8 @@ describe('Super Agent P0 monetization gates', () => {
     expect(onLocked).toHaveBeenCalledWith('2K', '2K');
     expect(onChange).not.toHaveBeenCalled();
 
-    const nonResButton = Array.from(document.querySelectorAll<HTMLButtonElement>('.om-sa-popover-pill'))
-      .find(btn => btn.textContent?.trim() === '1024x1024');
+    const nonResButton = Array.from(document.querySelectorAll<HTMLButtonElement>('.om-sa-resolution-list [role="option"]'))
+      .find(btn => btn.querySelector('strong')?.textContent?.trim() === '1024x1024');
     expect(nonResButton?.getAttribute('data-locked')).toBeNull();
   });
 
@@ -289,6 +289,7 @@ describe('Super Agent P0 monetization gates', () => {
 
     const lockBadge = document.querySelector('[data-testid="sa-model-picker-lock-upgrade"]');
     expect(lockBadge).not.toBeNull();
+    expect(lockBadge!.hasAttribute('data-tier')).toBe(false);
     expect(document.querySelector('.om-picker-yearend-footer')).toBeNull();
 
     const lockedRow = document.querySelector<HTMLButtonElement>('.om-sa-mode-model-row[data-locked="true"]');
@@ -324,7 +325,9 @@ describe('Super Agent P0 monetization gates', () => {
       const row = container.querySelector('[data-locked]')!;
       expect(['locked', '2k', '4k'].map(key => row.getAttribute('data-' + key) === 'true')).toEqual(expected);
     };
-    mocks.account = { state: 'signed-in', plan: 'pro', imageResolutionLimits: { default: '1K', models: { custom: '2K' } } };
+    mocks.account = { state: 'signed-in', plan: 'pro' };
+    await check(hosted, [false, false, false]);
+    mocks.account.imageResolutionLimits = { default: '1K', models: { custom: '2K' } };
     await check({ ...hosted }, [false, false, true]);
     await check({ ...hosted, entitledModelIds: [] }, [true, false, true]);
     const grant = { ...hosted, signupGrantOnlyModelIds: [model.id], signupGrantState: 'active' as const };
@@ -559,7 +562,7 @@ describe('Super Agent P0 monetization gates', () => {
         btn => btn.textContent?.includes('1K') || btn.textContent?.includes('Parameters'),
       )!;
       await act(async () => paramsTrigger.click());
-      const locked4k = [...document.querySelectorAll<HTMLButtonElement>('.om-sa-popover-pill[data-locked="true"]')].find(
+      const locked4k = [...document.querySelectorAll<HTMLButtonElement>('.om-sa-resolution-list [role="option"][data-locked="true"], .om-sa-popover-pill[data-locked="true"]')].find(
         btn => btn.textContent?.includes('4K'),
       )!;
       await act(async () => locked4k.click());

@@ -58,6 +58,8 @@ export type AccountMediaEntitlement = {
   mediaEntitlement: 'included' | 'not-included' | 'unknown';
   plan?: string;
   hasBalance?: boolean;
+  /** True when post-debt spendable wallet cash (excluding signup-grant-only credit) is positive (ODC-144). */
+  hasWalletBalance?: boolean;
   imageResolutionLimits?: import('./image-resolution-cap.ts').ImageResolutionLimits;
   /** Live model IDs returned by the scoped account catalog, including limited grant access. */
   entitledModelIds?: string[];
@@ -137,15 +139,28 @@ export type GenerationJob = { id: string; projectId?: string; library?: LibraryG
   lastFailurePhase?: MediaGenerationFailurePhase;
   trackingHost?: { host_agent: string; host_agent_source: string; mcp_client_name?: string; mcp_client_version?: string } };
 
+/**
+ * True when a Free-plan unified OpenDesign gateway provider is unlocked for pay-as-you-go
+ * media generation via positive spendable wallet balance (ODC-144 / OPEND-8625).
+ */
+export function hasFreeWalletMediaAccess(
+  provider: (Pick<ProviderState, 'id' | 'available'> & Partial<Pick<ProviderState, 'credentialSource' | 'plan' | 'mediaEntitlement' | 'hasWalletBalance'>>) | undefined,
+): boolean {
+  if (!provider?.available) return false;
+  if (provider.id !== 'opendesign' || provider.credentialSource !== 'environment') return false;
+  if (provider.mediaEntitlement !== 'not-included') return false;
+  return provider.plan?.trim().toLowerCase() === 'free' && provider.hasWalletBalance === true;
+}
+
 type RunnableModel = Pick<Model, 'id' | 'provider'> & Partial<Pick<Model, 'source' | 'modality' | 'imageAccess'>>;
 type RunnableProvider = Pick<ProviderState, 'id' | 'available' | 'mediaEntitlement' | 'entitledModelIds'>
-  & Partial<Pick<ProviderState, 'plan' | 'credentialSource' | 'signupGrantState' | 'signupGrantExpiresAt' | 'signupGrantOnlyModelIds'>>;
+  & Partial<Pick<ProviderState, 'hasWalletBalance' | 'plan' | 'credentialSource' | 'signupGrantState' | 'signupGrantExpiresAt' | 'signupGrantOnlyModelIds'>>;
 
 export function requiresImageSignupGrant(model: RunnableModel, provider: RunnableProvider): boolean {
   if (model.imageAccess === 'grant') return true;
   if (provider.signupGrantOnlyModelIds) return provider.signupGrantOnlyModelIds.includes(model.id);
   // Older status payloads listed scoped grants without separate funding metadata.
-  return model.imageAccess !== 'catalog' && provider.mediaEntitlement === 'not-included'
+  return !hasFreeWalletMediaAccess(provider) && model.imageAccess !== 'catalog' && provider.mediaEntitlement === 'not-included'
     && provider.plan !== 'go' && provider.signupGrantState !== undefined && Boolean(provider.entitledModelIds?.includes(model.id));
 }
 
@@ -153,16 +168,19 @@ export function isModelRunnableOnProvider(model: RunnableModel, providers: reado
   const provider = providers.find(item => item.id === model.provider);
   if (!provider?.available) return false;
   // A local OpenDesign BYOK credential can also come from the environment.
-  if (model.modality === 'image' && model.provider === 'opendesign' && provider.credentialSource === 'environment'
+  if ((model.modality === 'image' || model.imageAccess || provider.signupGrantOnlyModelIds?.includes(model.id))
+    && model.provider === 'opendesign' && provider.credentialSource === 'environment'
     && provider.mediaEntitlement !== undefined) {
     if (model.source !== 'live') return false;
     const grantOnly = requiresImageSignupGrant(model, provider);
-    const legacyIncluded = !provider.signupGrantOnlyModelIds && provider.mediaEntitlement === 'included' && !grantOnly;
+    const legacyIncluded = !provider.signupGrantOnlyModelIds && !grantOnly
+      && (provider.mediaEntitlement === 'included' || hasFreeWalletMediaAccess(provider));
     if (!legacyIncluded && !provider.entitledModelIds?.includes(model.id)) return false;
     if (!grantOnly) return true;
     return provider.signupGrantState === 'active'
       && (provider.signupGrantExpiresAt === undefined || Date.parse(provider.signupGrantExpiresAt) > Date.now());
   }
+  if (hasFreeWalletMediaAccess(provider)) return model.source === 'live';
   const accountBilled = model.provider === 'account'
     || (model.provider === 'opendesign' && provider.credentialSource === 'environment');
   if (!accountBilled || provider.mediaEntitlement !== 'not-included') return true;

@@ -1,8 +1,8 @@
-import { Button } from 'open-design-ui-studio/button';
-import { Slider } from 'open-design-ui-studio/slider';
+import { Button } from 'open-design-ui/button';
+import { Slider } from 'open-design-ui/slider';
 import { useId, useState, type ReactNode } from 'react';
 import { type GenerationOption } from '../../../shared/generation-options';
-import { Input } from 'open-design-ui-studio/input';
+import { InputNumber } from 'open-design-ui/input-number';
 import { useI18n } from '../i18n/I18n';
 
 export function durationTicks(min: number, max: number): number[] {
@@ -42,7 +42,7 @@ export function DurationControl({
       <div className="om-option-pills om-parameter-choices" role="group" aria-label={t(field.label)}>
         {field.choices?.map(option => (
           <Button
-            variant={currentValue === option.value ? 'secondary' : 'ghost'} size="sm"
+            variant="plain"
             key={String(option.value)}
             className="om-option-pill"
             aria-pressed={currentValue === option.value}
@@ -66,19 +66,22 @@ export function DurationControl({
     <div className="om-duration-control">
       <div className="om-creation-row om-duration-header">
         {inlineLabel ?? <span className="om-duration-readout">{displayValue !== undefined ? seconds.format(displayValue) : t('Auto')}</span>}
-        {showInput && <Input className="om-duration-input" id={inputId ?? generatedId}
-            aria-label={t(field.label)}
-            type="number"
-            min={min}
-            max={max}
-            step={step}
-            placeholder={t('Auto')}
-            value={typeof displayValue === 'number' ? displayValue : ''}
-            onChange={e => {
-              setPreview(null);
-              onCommit(e.target.value === '' ? undefined : Number(e.target.value));
-            }}
-          />}
+        {showInput && <InputNumber
+          size="small"
+          controls={false}
+          className="om-duration-input"
+          id={inputId ?? generatedId}
+          aria-label={t(field.label)}
+          min={min}
+          max={max}
+          step={step}
+          placeholder={t('Auto')}
+          value={typeof displayValue === 'number' && Number.isFinite(displayValue) ? displayValue : null}
+          onValueChange={next => {
+            setPreview(null);
+            onCommit(next === null ? undefined : next);
+          }}
+        />}
       </div>
       <div className="om-duration-track">
         <Slider

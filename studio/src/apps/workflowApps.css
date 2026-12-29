@@ -39,6 +39,8 @@
   min-width: 0;
   height: 100%;
   min-height: 0;
+  box-sizing: border-box;
+  padding-block-start: var(--stage-inset, 0px);
   overflow: hidden;
   background: var(--wa-bg);
   color: var(--wa-text);
@@ -63,6 +65,10 @@
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
+}
+
+.om-app-stage-body:has(> :is(.om-stage-top-right-bar, .om-app-collapsed-bar[data-variant='bar']:not([data-under-top-nav='true']))) .od-wa-topbar {
+  border-top: 1px solid var(--wa-border);
 }
 
 .od-wa-topbar-left {
@@ -248,7 +254,8 @@
 
 .od-wa-workbench[data-stage="false"] .od-wa-intake {
   width: min(100% - var(--motion-space-40), 740px);
-  height: min(100% - var(--motion-space-40), 640px);
+  min-height: min(100% - var(--motion-space-40), 640px);
+  max-height: calc(100% - var(--motion-space-40));
   place-self: center;
   border: 0;
   border-radius: var(--motion-radius-step-14);
@@ -266,6 +273,7 @@
 }
 
 .od-wa-workbench[data-stage="false"] .od-wa-intake .od-wa-pane-scroll {
+  flex-basis: auto;
   padding-top: 0;
   display: flex;
   flex-direction: column;
@@ -583,19 +591,103 @@
   color: var(--wa-dim);
 }
 
+.od-wa-frame {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--od-space-4);
+  padding: var(--motion-space-6) var(--motion-space-8);
+  border-top: 1px solid var(--wa-border);
+}
+
+.od-wa-frame .od-wa-tabs-list {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.od-wa-product-photo {
+  display: flex;
+  align-items: center;
+  gap: var(--motion-space-8);
+  padding: var(--motion-space-6) var(--motion-space-8);
+  border-top: 1px solid var(--wa-border);
+}
+
+.od-wa-product-photo.od-wa-scene,
+.od-wa-product-photo[data-empty="true"] {
+  flex-wrap: wrap;
+}
+
+.od-wa-scene .od-wa-product-info,
+.od-wa-product-photo[data-empty="true"] .od-wa-product-info {
+  flex-basis: 16ch;
+}
+
+.od-wa-product-thumb {
+  display: block;
+  width: var(--motion-space-44);
+  height: var(--motion-space-44);
+  object-fit: contain;
+  border-radius: var(--motion-space-6);
+}
+
+.od-wa-product-info {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  font-size: var(--od-text-xs);
+  color: var(--wa-dim);
+  overflow-wrap: anywhere;
+}
+
 .od-wa-editor-foot {
   padding: 5px 10px;
   border-top: 1px solid var(--wa-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--od-space-4) var(--od-space-8);
+  overflow-wrap: anywhere;
   font-size: 11px;
   color: var(--wa-dim);
 }
 
+.od-wa-planned-timing {
+  color: var(--wa-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.od-wa-script-warning {
+  display: flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  flex-basis: 100%;
+  color: var(--wa-text);
+}
+
+.od-wa-script-warning svg {
+  flex-shrink: 0;
+  color: var(--wa-warn);
+}
+
 .od-wa-field-group {
   margin-top: 12px;
+}
+
+/* The popover is portalled outside the editor. Bound both menus to the actual
+   space on the chosen side of the trigger as the editor scrolls. */
+.od-wa-model-popup.om-picker-popover {
+  max-height: min(var(--available-height, 75dvh), 75dvh);
+  max-width: min(var(--available-width, 100vw), calc(100vw - var(--motion-space-24)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.od-wa-model-popup .om-picker-list {
+  max-height: min(48dvh, 320px, max(72px, calc(var(--available-height, 75dvh) - 104px)));
 }
 
 .od-wa-model-picker .om-picker-trigger {
@@ -988,6 +1080,7 @@
   .od-wa-workbench[data-stage="false"] .od-wa-intake {
     width: 100%;
     height: 100%;
+    max-height: 100%;
     border-radius: 0;
   }
 

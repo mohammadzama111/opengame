@@ -1,9 +1,7 @@
 import { Button } from 'open-design-ui/button';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { SuperAgentHandoffPayload } from '../../../shared/capability-hub';
-import { useUnsentContent } from '../gameHostBoundary/availability';
 import { useI18n } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
 import { isKnownCloudGuest, useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import {
   clearAuthPendingDraft,
@@ -20,6 +18,7 @@ import { trackV2ElementClicked } from './trackingV2';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
 import { sanitizeSnakeEnum } from '../../../tracking/v2/contract.ts';
 import './homeLanding.css';
+import { RiArrowRightLine } from 'open-design-ui/icons';
 
 /** Cycles through `length` hint words, like a search box's placeholder; holds still under reduced motion. */
 export function useRotatingIndex(length: number, ms = 2800) {
@@ -46,7 +45,6 @@ export function StudioPromptBox({ hints, mode, onOpenAgent, label }: {
   const chrome = useOptionalWorkspaceChrome();
   const cloudGuest = useIsKnownCloudGuest();
   const [draft, setDraft] = useState(() => readInitialPendingBrief(true, false));
-  useUnsentContent(() => Boolean(draft.trim()));
   const dispatchBrief = useCallback((prompt: string) => {
     const allowCreativeAlign =
       mode === 'game'
@@ -153,7 +151,7 @@ export function StudioPromptBox({ hints, mode, onOpenAgent, label }: {
     <form className="om-studio-prompt" onSubmit={submit}>
       <textarea className="om-home-agent-input" aria-label={t(label)} placeholder={t(hint)} rows={3}
         value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={onKeyDown} />
-      <Button variant="plain" type="submit" className="om-home-agent-go" aria-label={t('Send')}><RemixIcon name="arrow-right-line" size={16} /></Button>
+      <Button variant="plain" type="submit" className="om-home-agent-go" aria-label={t('Send')}><RiArrowRightLine size={16} /></Button>
     </form>
   );
 }

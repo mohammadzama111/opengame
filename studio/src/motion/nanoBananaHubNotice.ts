@@ -1,4 +1,4 @@
-import { isModelRunnableOnProvider } from '../../../shared/gateway';
+import { hasFreeWalletMediaAccess, isModelRunnableOnProvider } from '../../../shared/gateway';
 import { type SignupGrantState, signupGrantImageModel, signupGrantState, signupUsageState } from '../../../shared/signup-grant';
 import type { Translate } from '../i18n/I18n';
 import type { useAccountSummary } from './AccountSettings';
@@ -14,6 +14,7 @@ export function nanoBananaHubNotice(
   if (account?.state !== 'signed-in' || error || account.billingUnavailable) return;
   const providers = catalog?.status.providers ?? [];
   const hosted = providers.find(item => item.id === 'opendesign' && item.credentialSource === 'environment');
+  if (hasFreeWalletMediaAccess(hosted) || (account.plan === 'free' && account.hasWalletBalance)) return;
   const runnable = catalog?.models.filter(model => model.provider === 'opendesign' && model.source === 'live'
     && model.modality === 'image' && matchesModelHubText('nano-banana-3', [model.modelId, model.label])
     && isModelRunnableOnProvider(model, providers)) ?? [];

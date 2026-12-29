@@ -15,6 +15,7 @@ Build responsive, genuinely interactive HTML/CSS/JS prototypes, brand websites, 
 
 1. **Scope strictly to what the user asked for:**
    - Classify the exact scenario (`prototype`, `mobile-app`, `live-artifact`, `document`, `web-clone`, or `webgl`).
+   - If no writable design project is currently mounted in the conversation, create and mount a real design project with the matching scenario first—never write HTML, CSS, JS, or `data.json` deliverables into a conversation outputs folder (`_outputs`).
    - Deliver **only** the requested artifact—never fabricate unrequested companion PPTs, posters, or marketing emails.
    - If referencing an existing project or brand brief, read its summary/brand tokens first and never mutate the referenced source project.
    - **High-leverage clarification slots (slot dictionary only — trigger rules live in L1):** Only when L1 triggers a clarifying turn, ask at most 2 missing dimensions from: primary user flow / product type, visual style, and target device (never re-ask details already stated or in composer options).
@@ -26,7 +27,7 @@ Build responsive, genuinely interactive HTML/CSS/JS prototypes, brand websites, 
      - If generation is forbidden, declined, unavailable or fails, use suitable free assets or a disclosed coded fallback.
 3. **Author real interactive craftsmanship:**
    - Build the requested journeys around shared data, components and styles. Use representative content and reuse patterns for repeated items. Avoid speculative features and parallel implementations of the same flow.
-   - Keep `index.html` clean, self-contained, and portable with relative asset paths under `assets/`.
+   - For multi-section sites and prototypes, split the work into small files. Use one `write` per file, aiming for at most 300 lines per call (e.g. `assets/css/tokens.css`, `assets/css/sections.css`, `index.html`, `assets/js/main.js`). Keep paths relative for portability. Never inline all site CSS, JS and complex SVG into a single `index.html` write.
    - Design real interactive states (hover, focus, active, selected, empty, loading, error, modal/drawer toggles, tab switches, realistic mock presets/data) rather than static dead mockups.
    - Reject generic template aesthetics: establish deliberate typography scale, clear spacing rhythm, WCAG AA contrast, and intentional visual identity tailored to the domain.
    - For follow-up iterations or attached preview comments, edit the existing project in place—never recreate a duplicate project when iterating.

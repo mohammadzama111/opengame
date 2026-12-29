@@ -2,7 +2,6 @@ import { useCloudWebMode } from './entitlementModalBus';
 import { isDesktopApp } from '../utils/platformHost';
 import { useEffect, useState, type MouseEvent } from 'react';
 import { useI18n } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
 import { campaignPricingHref, newCampaignEntryId, pricingLinkTargetProps, productCampaignSource, useBlackFridayActive } from './campaignAttribution';
 import { readActiveTemplateAttribution, templateTrackingIds, useCheckoutReturnRefresh } from './entitlementAttribution';
 import type { CreativePage } from './exploreTracking';
@@ -11,12 +10,12 @@ import { onTrackingV2Activated, trackV2ElementClicked } from './trackingV2';
 import { mapCreativePageToV2Page } from '../router/routeRegistry';
 import { useV2RouteContext } from '../router/V2RouteContext';
 import { routeUpgradeClick, type UpgradeDestination } from './upgradeRouting';
-import { useAccountSummary, type CloudAccountSummary } from './AccountSettings';
-import { getHostedSubscriptionAccount, type HostedSubscriptionAccount } from './accountOffer';
+import { useAccountSummary } from './AccountSettings';
 import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
 import { isMaxPlanTier, isUltraPlanTier } from './yearEndFlagships';
 import { reportYearEndView, reportYearEndViewV2, useYearEndExposure, yearEndExposureKey, yearEndFields } from './yearEndTracking';
 import styles from './PricingEntry.module.css';
+import { RiFlashlightFill, RiFlashlightLine } from 'open-design-ui/icons';
 
 export function PricingEntry({
   trackingPage,
@@ -35,31 +34,15 @@ export function PricingEntry({
   const campaign = useBlackFridayActive();
   const { account } = useAccountSummary();
   const cloudWeb = useCloudWebMode();
-  const isTeamNonOwner = resolveWorkspaceBillingNotice(account as CloudAccountSummary | null).isTeamNonOwner;
-  const resolvedAccount = (account as HostedSubscriptionAccount | null) ?? getHostedSubscriptionAccount();
-  const handoff = cloudWeb && !isDesktopApp() && resolvedAccount?.authMode !== 'dev';
-  const signedIn = resolvedAccount?.state === 'signed-in';
-  const activePlan = account?.state === 'signed-in' && !account.billingUnavailable ? account.plan : undefined;
+  const handoff = cloudWeb && !isDesktopApp() && account?.authMode !== 'dev';
+  const signedIn = account?.state === 'signed-in';
+  const isTeamNonOwner = signedIn && resolveWorkspaceBillingNotice(account).isTeamNonOwner;
+  const binding = signedIn ? { requireAuth: true, expectedAppUserId: account.appUserId, expectedExternalWorkspaceId: account.activeWorkspace?.externalWorkspaceId } : undefined;
+  const href = campaignPricingHref(locale, productCampaignSource('header_pricing'), entryId, handoff, binding);
+  const activePlan = signedIn && !account.billingUnavailable ? account.plan : undefined;
   const isUltra = isUltraPlanTier(activePlan);
   const isMax = isMaxPlanTier(activePlan);
   const showCampaignOffer = campaign && !isUltra;
-  const ultraTarget = showCampaignOffer && isMax
-    ? {
-        recommendedPlan: 'ultra' as const,
-        billingCycle: (resolvedAccount?.billingInterval === 'month' ? 'monthly' : 'yearly') as 'monthly' | 'yearly',
-      }
-    : undefined;
-  const resolveBinding = (targetAccount: HostedSubscriptionAccount | null) => ({
-    ...(targetAccount?.state === 'signed-in'
-      ? {
-          requireAuth: true,
-          expectedAppUserId: targetAccount.appUserId,
-          expectedExternalWorkspaceId: targetAccount.activeWorkspace?.externalWorkspaceId,
-        }
-      : {}),
-    ...ultraTarget,
-  });
-  const href = campaignPricingHref(locale, productCampaignSource('header_pricing'), entryId, handoff, resolveBinding(resolvedAccount));
   const label = t(showCampaignOffer && signedIn ? 'Upgrade' : 'Pricing');
   const aria = showCampaignOffer
     ? (isMax
@@ -71,26 +54,20 @@ export function PricingEntry({
   const yearEnd = yearEndFields('ye_02', { account, campaign: showCampaignOffer, ...(showCampaignOffer && isMax ? { targetTier: 'ultra' as const } : {}) });
   // Waits for the account read, so one mount reports one exposure with the viewer's plan (v1 and v2, one entry_id).
   // Keyed by entry: the entry a click rotates in is shown, so it is an exposure of its own.
-  const afterExposure = useYearEndExposure(!isTeamNonOwner && !routeCtx.suppressed && account !== null, yearEndExposureKey(yearEnd, entryId), () => {
+  const afterExposure = useYearEndExposure(!routeCtx.suppressed && account !== null && !isTeamNonOwner, yearEndExposureKey(yearEnd, entryId), () => {
     reportYearEndView(trackingPage, 'header', 'pricing_entry', { ...yearEnd, hook_id: 'header_pricing', entry_id: entryId });
   });
   // Retry only the V2 impression if the tracking config arrives after the account.
   const accountReady = account !== null;
   useEffect(() => {
-    if (isTeamNonOwner || routeCtx.suppressed || !accountReady) return;
+    if (routeCtx.suppressed || !accountReady || isTeamNonOwner) return;
     const report = () => reportYearEndViewV2(
       layout === 'sidebar' ? 'sidebar_card' : 'pricing_entry', routeCtx.page, entryId, {}, templateTrackingIds(),
     );
     if (report() === 'disabled') return onTrackingV2Activated(report);
-  }, [isTeamNonOwner, accountReady, routeCtx.suppressed, routeCtx.page, routeCtx.scene, layout, entryId]);
-
-  if (isTeamNonOwner) return null;
+  }, [accountReady, isTeamNonOwner, routeCtx.suppressed, routeCtx.page, routeCtx.scene, layout, entryId]);
 
   function open(event: MouseEvent<HTMLAnchorElement>) {
-    if (isTeamNonOwner) {
-      event.preventDefault();
-      return;
-    }
     const clickedEntryId = entryId;
     (onCheckout ?? markCheckoutReturn)(clickedEntryId);
     const interactionMethod = event.detail === 0 ? 'keyboard' as const : 'pointer' as const;
@@ -104,11 +81,9 @@ export function PricingEntry({
       entry_id: clickedEntryId,
       ...templateTrackingIds(),
     });
-    const liveAccount = (account as HostedSubscriptionAccount | null) ?? getHostedSubscriptionAccount();
-    const liveHandoff = cloudWeb && !isDesktopApp() && liveAccount?.authMode !== 'dev';
     // Stamp the click time on the address the browser is about to open, then replace the id for the next click.
-    event.currentTarget.href = campaignPricingHref(locale, productCampaignSource('header_pricing'), clickedEntryId, liveHandoff, {
-      ...resolveBinding(liveAccount),
+    event.currentTarget.href = campaignPricingHref(locale, productCampaignSource('header_pricing'), clickedEntryId, handoff, {
+      ...binding,
       persistAuthContext: true,
     });
     const report = (destination: UpgradeDestination) => void trackMotion('ui_click', {
@@ -127,6 +102,8 @@ export function PricingEntry({
     window.setTimeout(() => afterExposure(() => setEntryId(newCampaignEntryId())), 0);
   }
 
+  if (isTeamNonOwner) return null;
+
   return (
     <a
       className={layout === 'sidebar' ? `${styles.trigger} ${styles.sidebar}` : styles.trigger}
@@ -139,7 +116,7 @@ export function PricingEntry({
       onAuxClick={event => { if (event.button === 1) open(event); }}
     >
       <span className={styles.icon} aria-hidden="true">
-        <RemixIcon name={showCampaignOffer ? 'flashlight-fill' : 'flashlight-line'} size={12} />
+        {showCampaignOffer ? <RiFlashlightFill size={12} /> : <RiFlashlightLine size={12} />}
       </span>
       <span className={styles.label}>{label}</span>
       {showCampaignOffer ? (

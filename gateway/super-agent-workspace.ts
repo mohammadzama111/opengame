@@ -166,13 +166,14 @@ async function shelfDirectoryReader(shelfProjectId: string): Promise<RootDirecto
   };
 }
 
-const SHELF_STREAM_CHUNK_BYTES = 1024 * 1024;
+// Match LIBRARY_READ_CHUNK_BYTES (8 MiB) so large _outputs images stream in one Shelf read instead of serial 1 MiB hops.
+const SHELF_STREAM_CHUNK_BYTES = 8 * 1024 * 1024;
 
 function shelfFileHandle(shelfProjectId: string, relPath: string, sizeBytes: number): WorkspaceFileHandle {
   const range = (start: number, end: number) => fromGameShelf(async shelf => {
     const result = await shelf.read({ projectId: shelfProjectId, path: relPath, range: `bytes=${start}-${end}` });
     if (result.status !== 'ok') throw new Error(GAME_FILES_UNAVAILABLE);
-    return Buffer.from(result.body);
+    return Buffer.from(result.body.buffer, result.body.byteOffset, result.body.byteLength);
   });
   return {
     async read(buffer, offset, length, position) {
@@ -783,6 +784,9 @@ export function collectToolChangedFiles(messages: SuperAgentMessage[]): SuperAge
   for (const msg of messages) {
     if (msg.role !== 'tool' || !msg.toolEvent) continue;
     const ev = msg.toolEvent;
+    // Failed or blocked file operations (e.g. out-of-workspace /tmp writes rejected by the harness)
+    // never modified project files and must not inflate the UI changed-files count.
+    if (ev.status === 'failed' || ev.status === 'blocked') continue;
     const candidates = ev.files?.length ? ev.files : ev.fileOp ? [ev.fileOp] : [];
     for (const op of candidates) {
       if (!op.path || op.action === 'read') continue;

@@ -326,14 +326,13 @@ describe("Studio entry shell dependency boundary", () => {
     }
   });
 
-  it("keeps open-design-ui-tabs Tailwind @source scoped to the exact tabs chunk", () => {
+  it("keeps Tailwind @source scoped to unified open-design-ui chunks without legacy tabs alias", () => {
     const studioCss = readFileSync(path.resolve(studioSrcDir, "styles/studio.css"), "utf8");
-    const sourceMatch = /@source\s+"(\.\.\/\.\.\/\.\.\/node_modules\/open-design-ui-tabs\/dist\/chunks\/[^"]+\.js)"/.exec(studioCss);
-    expect(sourceMatch, "studio.css must pin a specific open-design-ui-tabs chunk").not.toBeNull();
-    const resolvedChunk = path.resolve(studioSrcDir, "styles", sourceMatch![1]);
-    expect(existsSync(resolvedChunk), `Narrowed @source chunk missing: ${resolvedChunk}`).toBe(true);
-    const tabsEntry = readFileSync(path.resolve(studioSrcDir, "../../node_modules/open-design-ui-tabs/dist/tabs.js"), "utf8");
-    expect(tabsEntry).toContain(path.basename(resolvedChunk));
+    expect(studioCss).not.toContain("open-design-ui-tabs");
+    expect(studioCss).toContain('@import "open-design-ui/tokens.css";');
+    expect(studioCss).toContain('@source "../../../node_modules/open-design-ui/dist/chunks/*.js";');
+    const tabsEntry = readFileSync(path.resolve(studioSrcDir, "../../node_modules/open-design-ui/dist/tabs.js"), "utf8");
+    expect(tabsEntry).toContain("./chunks/");
   });
 
   it("captures side-effect imports and resolves bundler .js -> .ts/.tsx specifiers", () => {
@@ -444,9 +443,9 @@ describe("Studio entry shell dependency boundary", () => {
 });
 
 describe("workspace route registry", () => {
-  it("marks only agent, editor, explore, and assets as keepAlive", () => {
+  it("marks only agent, editor, assets, and tv as keepAlive", () => {
     const keepAliveIds = workspaceRouteRegistry.filter((r) => r.keepAlive).map((r) => r.id);
-    expect(keepAliveIds.sort()).toEqual(["agent", "assets", "editor", "explore"]);
+    expect(keepAliveIds.sort()).toEqual(["agent", "assets", "editor", "tv"]);
   });
 
   it("resolves active routes, tracking pages, and arrival views consistently", () => {
@@ -592,7 +591,12 @@ describe("workspace route registry", () => {
       ["/design/projects/proj-1", ""],
       ["/design/text-to-image", ""],
       ["/studios/design", ""],
+      ["/studios/design", "?scene=deck"],
+      ["/studios/design", "?scene=website"],
       ["/studios/design/prototype", ""],
+      ["/studios/design/projects/proj-1", ""],
+      ["/studios/motion", ""],
+      ["/studios/motion", "?template=promo"],
       ["/templates", ""],
       ["/editor", ""],
       ["/editor/proj-1", ""],
@@ -610,6 +614,8 @@ describe("workspace route registry", () => {
       ["/scenarios/product-launch", ""],
       ["/scenarios/nonexistent", ""],
       ["/assets", ""],
+      ["/apps", ""],
+      ["/apps/drama-ad", ""],
       ["/skills", ""],
       ["/plugins", ""],
       ["/brand-kit", ""],
@@ -628,6 +634,10 @@ describe("workspace route registry", () => {
       ["/zh-CN/models/nano-banana-3", ""],
       ["/zh/models/nano-banana-3", ""],
       ["/ja/models/nano-banana-3", ""],
+      ["/pricing", ""],
+      ["/ja/pricing", ""],
+      ["/ja/studios/game", ""],
+      ["/zh/studios/tv", ""],
       ["/404", ""],
       ["/nonexistent-route-404", ""],
     ];

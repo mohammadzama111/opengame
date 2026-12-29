@@ -23,7 +23,13 @@ export function normalizeAccountSummary(raw: CloudSummaryApiResponse): CloudAcco
       userId: raw.user?.id,
       appUserId: raw.user?.appUserId ?? null,
       consoleUrl,
-      user: raw.user ? { name: raw.user.name ?? raw.user.displayName ?? undefined, email: raw.user.email ?? undefined } : undefined,
+      user: raw.user
+        ? {
+            name: raw.user.name ?? raw.user.displayName ?? undefined,
+            email: raw.user.email ?? undefined,
+            ...(raw.user.avatarUrl ? { avatarUrl: raw.user.avatarUrl } : {}),
+          }
+        : undefined,
       plan: raw.plan,
       balance: normalizeBalance(raw.balance),
       billingInterval: raw.billingInterval ?? raw.billing?.billingInterval,
@@ -54,6 +60,7 @@ export function normalizeAccountSummary(raw: CloudSummaryApiResponse): CloudAcco
       ? {
           name: raw.user.displayName ?? raw.user.name ?? undefined,
           email: raw.user.email ?? undefined,
+          ...(raw.user.avatarUrl ? { avatarUrl: raw.user.avatarUrl } : {}),
         }
       : undefined,
     plan,
@@ -71,6 +78,8 @@ export function normalizeAccountSummary(raw: CloudSummaryApiResponse): CloudAcco
     mediaEntitlement: raw.billing?.mediaEntitlement,
     signupGrant: parseSignupGrant(raw.billing?.signupGrant),
     hasBalance: raw.billing?.hasBalance,
+    walletBalanceUsd: normalizeBalance(raw.billing?.walletBalanceUsd),
+    hasWalletBalance: raw.billing?.hasWalletBalance,
     imageResolutionLimits: authenticated && !raw.billing?.unavailable ? parseImageResolutionLimits(raw.billing?.imageResolutionLimits) : undefined,
     signupGrantUsage: authenticated && !raw.billing?.unavailable ? parseSignupGrantUsage(raw.billing?.signupGrantUsage) : undefined,
     modelGateway: raw.modelGateway,

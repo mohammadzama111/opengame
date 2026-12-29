@@ -13,6 +13,7 @@ import type { LibraryFileLocation } from '../services/shelf-asset-store.ts';
 import { parseLocation } from './media-location.ts';
 import type { MediaQueueCoordinationStore } from './media-queue-coordination.ts';
 import {
+  buildSavePendingRetryMatchWhere,
   claimMediaJobWithRunningCap,
   computeBusyRequeueDelayMs,
   computeConcurrencyRequeueDelayMs,
@@ -20,7 +21,11 @@ import {
   defaultMaxBusyQueueWindowMs,
   defaultMaxBusyRequeues,
   defaultMaxServerBusyBudgetMs,
+  extractQueuedSavePendingRetry,
+  matchesExpectedSavePendingRetry,
   type CloudBusyClassification,
+  type ExpectedSavePendingRetryMatch,
+  type PersistedSavePendingRetry,
 } from './media-queue-policy.ts';
 
 export interface UploadedReferenceRecord {
@@ -30,8 +35,9 @@ export interface UploadedReferenceRecord {
 
 export interface ParsedGenerationInput {
   requireSignupGrant?: boolean;
+  preserveVideoParameters?: true;
   modality: AssetModality;
-  mode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+  mode: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
   modelId: string;
   prompt: string;
   parameters: Record<string, unknown>;
@@ -49,6 +55,7 @@ export interface ParsedGenerationInput {
   externalWorkspaceId?: string;
   externalUserId?: string;
   appUserId?: string;
+  ownerUserId?: string;
   accountId?: string;
   amrWorkspaceMemberId?: string;
   amrWorkspaceRole?: 'owner' | 'admin' | 'member';
@@ -76,6 +83,11 @@ export interface ParsedGenerationInput {
   transientPollErrors: number;
   uploadGeneration: number;
   attemptQueuedAtMs?: number;
+  savePendingRetryCount: number;
+  savePendingRetryToken?: string;
+  isSynthetic: boolean;
+  isInternal: boolean;
+  surface?: string;
   cachedUploadedInputs: UploadedReferenceRecord[];
 }
 
@@ -88,6 +100,7 @@ export function parseMediaGenerationInput(raw: Record<string, unknown>): ParsedG
   const mode: ParsedGenerationInput['mode'] =
     modeRaw === 'text-to-image'
     || modeRaw === 'text-to-video'
+    || modeRaw === 'image-to-video'
     || modeRaw === 'text-to-audio'
     || modeRaw === 'text-to-speech'
       ? modeRaw
@@ -146,6 +159,7 @@ export function parseMediaGenerationInput(raw: Record<string, unknown>): ParsedG
 
   return {
     ...(raw.requireSignupGrant === true ? { requireSignupGrant: true } : {}),
+    ...(modalityRaw === 'video' && raw.preserveVideoParameters === true ? { preserveVideoParameters: true } : {}),
     modality: modalityRaw,
     mode,
     modelId,
@@ -158,6 +172,10 @@ export function parseMediaGenerationInput(raw: Record<string, unknown>): ParsedG
     externalWorkspaceId: typeof raw.externalWorkspaceId === 'string' ? raw.externalWorkspaceId : undefined,
     externalUserId: typeof raw.externalUserId === 'string' ? raw.externalUserId : undefined,
     appUserId: typeof raw.appUserId === 'string' ? raw.appUserId : undefined,
+    ownerUserId:
+      typeof raw.ownerUserId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw.ownerUserId)
+        ? raw.ownerUserId
+        : undefined,
     accountId: typeof raw.accountId === 'string' ? raw.accountId : undefined,
     amrWorkspaceMemberId: typeof raw.amrWorkspaceMemberId === 'string' ? raw.amrWorkspaceMemberId : undefined,
     amrWorkspaceRole:
@@ -195,6 +213,19 @@ export function parseMediaGenerationInput(raw: Record<string, unknown>): ParsedG
     transientPollErrors: nonNegInt(raw.__transientPollErrors),
     uploadGeneration: nonNegInt(raw.__uploadGeneration),
     attemptQueuedAtMs: posNum(raw.__attemptQueuedAtMs),
+    savePendingRetryCount: nonNegInt(raw.__savePendingRetryCount),
+    savePendingRetryToken: trimmedStr(raw.__savePendingRetryToken),
+    isSynthetic:
+      raw.isSynthetic === true
+      || raw.is_synthetic === true
+      || raw.is_synthetic === 1
+      || raw.is_synthetic === '1',
+    isInternal:
+      raw.isInternal === true
+      || raw.is_internal === true
+      || raw.is_internal === 1
+      || raw.is_internal === '1',
+    surface: trimmedStr(raw.surface),
     cachedUploadedInputs: Array.isArray(raw.__cachedUploadedInputs)
       ? raw.__cachedUploadedInputs
           .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
@@ -213,7 +244,7 @@ export type ClaimMediaJobOutcome =
   | { kind: 'claimed'; row: typeof jobs.$inferSelect }
   | { kind: 'cap_exceeded'; row: typeof jobs.$inferSelect }
   | { kind: 'poll_cap_exceeded'; row: typeof jobs.$inferSelect }
-  | { kind: 'skipped'; terminal?: boolean }
+  | { kind: 'skipped'; terminal?: boolean; pendingSaveRetry?: PersistedSavePendingRetry }
   | { kind: 'crashed_pre_submit'; row: typeof jobs.$inferSelect; message: string };
 
 export async function claimOrTakeOverMediaJob(params: {
@@ -225,49 +256,45 @@ export async function claimOrTakeOverMediaJob(params: {
   claimToken: string;
   runningCap: number;
   staleClaimTimeoutMs: number;
+  expectedSaveRetry?: ExpectedSavePendingRetryMatch;
+  rejectSavePendingQueued?: boolean;
   canDeferPollWakeup?: boolean;
   now?: Date;
 }): Promise<ClaimMediaJobOutcome> {
   const { db, jobId, workspaceId, name, workerId, claimToken, runningCap, staleClaimTimeoutMs } = params;
   const now = params.now ?? new Date();
   const retrySave = name === 'retry_save_generation';
+  const expectedSaveRetry: ExpectedSavePendingRetryMatch | undefined = retrySave
+    ? (params.expectedSaveRetry ?? { expectedSaveRetryCount: 0 })
+    : undefined;
 
   const queuedClaim = await claimMediaJobWithRunningCap({
-    db,
-    jobId,
-    workspaceId,
-    name,
-    workerId,
-    claimToken,
-    runningCap,
-    now,
+    db, jobId, workspaceId, name, workerId, claimToken, runningCap, expectedSaveRetry,
+    rejectSavePendingQueued: params.rejectSavePendingQueued, now,
   });
-  if (queuedClaim.kind === 'claimed') {
-    return { kind: 'claimed', row: queuedClaim.job };
-  }
-  if (queuedClaim.kind === 'cap_exceeded') {
-    return { kind: 'cap_exceeded', row: queuedClaim.job };
-  }
+  if (queuedClaim.kind === 'claimed') return { kind: 'claimed', row: queuedClaim.job };
+  if (queuedClaim.kind === 'cap_exceeded') return { kind: 'cap_exceeded', row: queuedClaim.job };
 
   let candidate: typeof jobs.$inferSelect | undefined;
   if (typeof db.select === 'function') {
-    const retryQuery = db
-      .select()
-      .from(jobs)
-      .where(and(eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId)));
+    const retryQuery = db.select().from(jobs).where(and(eq(jobs.id, jobId), eq(jobs.workspaceId, workspaceId)));
     const retryRows = typeof retryQuery?.limit === 'function' ? await retryQuery.limit(1) : await retryQuery;
     candidate = Array.isArray(retryRows) ? (retryRows[0] as typeof jobs.$inferSelect | undefined) : undefined;
   }
 
-  if (
-    !candidate
-    || typeof candidate.id !== 'string'
-    || (candidate.state !== 'running' && candidate.state !== 'cancelling')
-  ) {
-    return { kind: 'skipped', terminal: candidate?.state === 'cancelled' || candidate?.state === 'failed' };
+  if (!candidate || typeof candidate.id !== 'string' || (candidate.state !== 'running' && candidate.state !== 'cancelling')) {
+    const pendingSaveRetry = extractQueuedSavePendingRetry(candidate);
+    return {
+      kind: 'skipped',
+      terminal: candidate?.state === 'cancelled' || candidate?.state === 'failed',
+      ...(pendingSaveRetry ? { pendingSaveRetry } : {}),
+    };
   }
 
   if (retrySave && (!candidate.savePending || !candidate.remoteId)) {
+    return { kind: 'skipped' };
+  }
+  if (retrySave && expectedSaveRetry && !matchesExpectedSavePendingRetry(candidate.inputPayload, expectedSaveRetry)) {
     return { kind: 'skipped' };
   }
 
@@ -382,6 +409,7 @@ export async function claimOrTakeOverMediaJob(params: {
           eq(jobs.workspaceId, workspaceId),
           eq(jobs.state, candidate.state),
           candidate.claimToken === null ? isNull(jobs.claimToken) : eq(jobs.claimToken, candidate.claimToken),
+          retrySave && expectedSaveRetry ? buildSavePendingRetryMatchWhere(expectedSaveRetry) : undefined,
         ),
       )
       .returning();
@@ -637,7 +665,7 @@ export async function yieldCooperativeMediaPoll(params: {
   claimToken: string;
   remoteId: string;
   pollDeadline: number;
-  nextStage: 'generating' | 'reconnecting';
+  nextStage: 'generating' | 'reconnecting' | 'awaiting_confirmation';
   nextProgress: number;
   prevTransientErrors: number;
   nextTransientErrors: number;

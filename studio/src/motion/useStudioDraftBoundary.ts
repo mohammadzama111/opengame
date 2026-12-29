@@ -2,33 +2,21 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { AssetDraft } from './AssetComposer';
 import { getPrivateSwrIdentity } from './swrCache';
 import { clearGuestStudioAutoSubmit, retireUnclaimedStudioIntent } from './authRecoveryStore';
-import { deferGuestLoginReturn, guestActionStore, verifyGuestLoginReturn } from './guestAction';
-import type { useAccountSummary } from './AccountSettings';
+import { guestActionStore, revokeGuestAction } from './guestAction';
 import { subscribeStudioDraftReset } from './studioDraftSession';
 
 export function useGuestAction() {
   return useSyncExternalStore(guestActionStore.subscribe, guestActionStore.approved, () => null);
 }
 
-export function useGuestLoginStatus() {
-  return useSyncExternalStore(guestActionStore.subscribe, guestActionStore.status, () => null);
-}
-
-export function useGuestLoginReturn(status: ReturnType<typeof useGuestLoginStatus>, summary: ReturnType<typeof useAccountSummary>) {
-  const { account, error, refresh } = summary;
+export function useGuestLoginReturn() {
+  const waiting = useSyncExternalStore(guestActionStore.subscribe, guestActionStore.waiting, () => false);
   useEffect(() => {
-    if (status !== 'checking') return;
-    const timeout = window.setTimeout(deferGuestLoginReturn, 10_000);
+    if (!waiting) return;
+    const timeout = window.setTimeout(revokeGuestAction, 10_000);
     return () => window.clearTimeout(timeout);
-  }, [status]);
-  useEffect(() => {
-    if (!status) return;
-    if (account || error) void verifyGuestLoginReturn(error ? null : account);
-    if (status !== 'deferred' || !error) return;
-    const retry = window.setTimeout(() => { void refresh(false, true); }, 1000);
-    return () => window.clearTimeout(retry);
-  }, [status, account, error, refresh]);
-  return status === 'checking';
+  }, [waiting]);
+  return waiting;
 }
 
 /** A guest navigation into login must keep the one-shot intent until the account is known. */

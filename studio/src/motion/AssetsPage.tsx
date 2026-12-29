@@ -1,37 +1,67 @@
-import { Badge } from 'open-design-ui-studio/badge';
-import { RiAddLine, RiDeleteBinLine, RiFolderOpenLine, RiLoginBoxLine, RiUpload2Line } from 'open-design-ui-studio/icons';
-import { addPrefill, asPrefilled, recordSubmission, useAssetDraftContent } from './studioDraftContent';
+import { AssetGenerationCard } from './AssetCreationVisuals';
 import { useHubModelMatch } from './useHubModelMatch';
+import { notifyGenerationCompletions } from './generationBalance';
 import { hasUnseenJobOutput } from './unseenJobOutput';
+import { Badge } from 'open-design-ui/badge';
 import { communityDraftSource } from './seedanceTracking';
 import { CategoryStrip } from './CategoryStrip';
 import { MediaTabsHost } from './MediaTabsHost';
 import { createPortal } from 'react-dom';
-import { Button } from 'open-design-ui-studio/button';
+import { Button } from 'open-design-ui/button';
 import * as tracking from './pageTracking';
+import { trackV2ElementClicked } from './trackingV2';
 import { destinationTarget, reportCreativePageView, reportHubClick } from './exploreTracking';
-import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { SkeletonBlock as Skeleton } from 'open-design-ui-studio/skeleton';
+import { type CSSProperties, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Skeleton } from '../components/ui/Skeleton';
 import { ensureActiveLocaleNamespaces } from '../i18n/messages';
 import { assetMediaUrl, assetVersion, type AssetReferenceRole, type LibraryAsset } from '../../../shared/asset-library';
 import { findCapability } from '../../../shared/capability-registry';
 import { resumableJob, type GenerationJob } from '../../../shared/gateway';
+import { useReportKeepAliveState } from '../hooks/useReportKeepAliveState';
 import { useI18n } from '../i18n/I18n';
 import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { useToast } from '../hooks/useToast';
 import { StudioToastViewport } from '../components/StudioToastViewport';
-import { AssetBrowserContent, useAssetBrowser, AssetPicker, type AssetKind } from './AssetBrowser';
-import { IconButton } from 'open-design-ui-studio/icon-button';
-import { Tooltip, TooltipTrigger, TooltipContent } from 'open-design-ui-studio/tooltip';
-import { GameAssetsGrid, GameAssetsRow, openGameStudio, useMyGames } from './game/GameAssetsSection';
+import { AssetBrowserContent, useAssetBrowser, type AssetKind } from './AssetBrowser';
+import { AssetsBulkActionBar, AssetsDetailActivityPanel, AssetsInviteBanner, AssetsLibraryDialogs, AssetsLibraryHeader, pickDetailActivityJob } from './AssetsLibraryOverlays';
+import { AssetsReferencePicker } from './AssetsReferencePicker';
+import { useAssetsLibraryActions } from './useAssetsLibraryActions';
+import { openWorkspaceInvite } from './workspaceInvite';
+import {
+  TEAM_INVITE_COOLDOWN_KEYS,
+  dismissInvitePrompt,
+  isInvitePromptDismissed,
+  openTeamInvitePage,
+  shouldShowSoloTeamInvitePrompt,
+  trackTeamInviteViewed,
+} from './teamInvite';
+import { estimateGameRowColumns, GameAssetsGrid, GameAssetsRow, openGameStudio, useMyGames } from './game/GameAssetsSection';
+import {
+  AllStudioProjectsShelf,
+  DesignProjectsGrid,
+  MotionProjectsGrid,
+  TrashedDesignProjectsPanel,
+  TrashedMotionProjectsPanel,
+  TvAssetsGrid,
+  useAssetsTabSync,
+  useStudioProjectCatalogs,
+  useStudioProjectCardManager,
+  useTrashedDesignProjects,
+  useTrashedMotionProjects,
+  type AssetCardSize,
+  type AssetLibraryViewMode,
+  type AssetVisibilityFilter,
+  type StudioProjectView,
+} from './AssetsProjectsBridge';
+import { useAssetDetailQuickActions, useAssetsLibrarySummary, useProjectShelfSelections, useTrashedProjectBatchActions } from './useAssetsPageUpgrades';
+import { mediaEditorDestination, type StudioDestination } from './studioDestinations';
+import { readValidTvWorkspaceId } from '../../../shared/tv-studio-host';
 import { AssetTaskMenu } from './AssetTaskHistory';
 import { assetTasks, externalBalanceCards, newExternalBalanceFailures, rememberActiveJobs, isExternalBalanceFailure, hasSavedGeneration, type ListedGenerationJob, matchesGenerationQuery, mergeAssetJobs, type AssetChatSummary, type AssetTask, type AssetTaskMode } from './assetTasks';
 import { gatewayRequest } from './gatewayClient';
 import { peekCachedGateway } from './gatewayCache';
 import { assertRetryEpoch, buildRetryAssetRequest } from './videoSubmissionDefaults';
 import { AssetComposer, type AssetDraft } from './AssetComposer';
-import { AssetGenerationCard } from './AssetCreationVisuals';
-import { GenerationWaitUpsellBar } from './monetization/GenerationWaitUpsellBar';
 import { AssetGenerationPlaceholder } from './AssetGenerationPlaceholder';
 import { MediaGenerationHistory } from './MediaGenerationHistory';
 import { assetRequest, uploadLibraryAsset } from './assetClient';
@@ -58,30 +88,35 @@ import { isFeatureScene, usesCreateVideoLayout } from './creativeStudios';
 import { type MediaShowcaseHubId } from './mediaHubTargets';
 import { resolveCommunityRemixModelSelection, useUnavailableHubModelFallback } from './hubModelFallback';
 import type { ShowcaseCaseEntry, ShowcaseRemixMeta } from './ModelShowcaseGallery';
+import type { StudioRouteTab } from './workspacePageRouting';
 import { isSupportedReferenceMime, OPEN_DESIGN_MAX_REFERENCE_BYTES, prepareReferenceImage, ReferenceImageError } from './compressReferenceImage';
 import { isOpenDesignProvider, modelFamilyLabel } from './imageMenuModels';
 import { AssetGalleryToolbar } from './AssetGalleryToolbar';
 import { assetPromptForReuse } from './assetPromptForReuse';
 import { useAccountSummary } from './AccountSettings';
 import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
-import { workspacePageHref, type StudioRouteTab } from './workspacePageRouting';
+import { workspacePageHref } from './workspacePageRouting';
 import { AssetsGuestEmptyState } from './EntitlementTouchpointCards';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { clearGuestStudioAutoSubmit, clearPersistedStudioDraft, readPersistedStudioDrafts } from './authRecoveryStore';
 import { openEntitlementModal, useCloudWebMode } from './entitlementModalBus';
+import '../../../packages/design-system/studio/mcp.css';
+import '../../../packages/design-system/studio/media-detail.css';
+import mediaStudioMaterial from '../../../packages/design-system/domains/media-studio.json';
 import './assets.css';
 import { clearStudioRemixParams, initialStudioMobileView } from './studioUrlPrefill';
 import { publicUrl } from '../utils/publicBase';
+import { RiFolderOpenLine, RiLoginBoxLine } from 'open-design-ui/icons';
 
 const LazyStudioCommunityShowcase = lazy(() => Promise.all([
   import('./StudioCommunityShowcase'),
   ensureActiveLocaleNamespaces(['model-hub']),
 ]).then(([mod]) => ({ default: mod.StudioCommunityShowcase })));
-export type LibraryAssetTab = AssetKind | 'games';
+export type LibraryAssetTab = AssetKind | 'games' | 'tv';
 
-export function AssetsPage({ active, hasProject = false, studio, routeId, routeVersion, onAssetRoute, backLabel, onBackToSource, requestedTab, onOpenBrandKit }: { routeId?: string | null; routeVersion?: string | null; onAssetRoute?: (id: string | null, version: string | null) => void; backLabel?: string; onBackToSource?: () => void; active: boolean; hasProject?: boolean; studio?: StudioCreation; requestedTab?: { kind: LibraryAssetTab; epoch: number } | null; onOpenBrandKit?: (kitId?: string | null) => void }) {
-  const { t } = useI18n(), toast = useToast();
+export function AssetsPage({ active, onKeepAliveStateChange, hasProject = false, studio, routeId, routeVersion, onAssetRoute, onOpenStudio, backLabel, onBackToSource, requestedTab, onOpenBrandKit }: { routeId?: string | null; routeVersion?: string | null; onAssetRoute?: (id: string | null, version: string | null) => void; onOpenStudio?: (studio: StudioDestination, seed?: string | AssetDraft) => void; backLabel?: string; onBackToSource?: () => void; active: boolean; onKeepAliveStateChange?: (retained: boolean) => void; hasProject?: boolean; studio?: StudioCreation; requestedTab?: { kind: LibraryAssetTab; epoch: number } | null; onOpenBrandKit?: (kitId?: string | null) => void }) {
+  const { t, locale } = useI18n(), toast = useToast();
   const homeMedia = Boolean(studio?.homeMediaControls);
   const cloudWeb = useCloudWebMode();
   const knownCloudGuest = useIsKnownCloudGuest();
@@ -90,6 +125,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const [promptAppliedToken, setPromptAppliedToken] = useState(0);
   const hostedGuest = cloudWeb && (studio?.guestPreview || knownCloudGuest || account?.state === 'signed-out');
   const gameStudioEnabled = useCloudFeatureEnabled('gameStudio');
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
   const initialHistory = cloudWeb ? undefined : peekCachedAssetHistory();
   const initialLibraryDraft = !studio && cloudWeb ? readPersistedStudioDrafts<AssetDraft>()['assets/create'] : undefined;
   const [kind, setKind] = useState<AssetKind>(studio?.destination.scene.modality ?? 'all'), [revision, setRevision] = useState(0), [creating, setCreating] = useState(() => Boolean((studio && !studio.openCreate) || initialLibraryDraft)), [picking, setPicking] = useState(false), [pickerMulti, setPickerMulti] = useState(false), [pickerRole, setPickerRole] = useState<AssetReferenceRole | undefined>(undefined), [uploading, setUploading] = useState(false), [selected, setSelected] = useState<LibraryAsset>(), [versionId, setVersionId] = useState(''), [jobs, setJobs] = useState<GenerationJob[]>(() => initialHistory?.jobs ?? []), [sessionJobIds, setSessionJobIds] = useState<string[]>([]), [dismissedJobIds, setDismissedJobIds] = useState<Set<string>>(() => new Set());
@@ -158,7 +194,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       pendingBannerHubRef.current = nextPropTab === 'community' ? nextPropHub : null;
     }
   }
-  const [conversations, setConversations] = useState<AssetChatSummary[]>(() => initialHistory?.conversations ?? []), [historyLoading, setHistoryLoading] = useState(() => !initialHistory), [historyError, setHistoryError] = useState<string>(), [historyRetry, setHistoryRetry] = useState(0), [selectingTask, setSelectingTask] = useState(false);
+  const [conversations, setConversations] = useState<AssetChatSummary[]>(() => initialHistory?.conversations ?? []), [historyLoading, setHistoryLoading] = useState(() => !initialHistory), [historyError, setHistoryError] = useState<string>(), [historyAuthBlocked, setHistoryAuthBlocked] = useState(false), [historyRetry, setHistoryRetry] = useState(0), [selectingTask, setSelectingTask] = useState(false);
   const studioForm = studio && !selected ? studio : undefined;
   const scoped = Boolean(studio), lastStudioDraft = useRef(draft);
   useLayoutEffect(() => {
@@ -178,18 +214,23 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   browserDataRef.current = browser.settledData;
   const kindRef = useRef(kind);
   kindRef.current = kind;
-  // Games made in Game Studio appear in the library view only, never inside a Studio form.
-  const [gamesView, setGamesView] = useState(false);
+  // Studio project tabs appear in the library view only, never inside a Studio form.
+  const [studioProjectView, setStudioProjectView] = useState<StudioProjectView | null>(null);
+  const gamesView = studioProjectView === 'games', designView = studioProjectView === 'design', motionView = studioProjectView === 'motion', tvView = opentvCloudEnabled && studioProjectView === 'tv';
   const lastRequestedTabEpoch = useRef(0);
   useEffect(() => {
     if (studio || !requestedTab || requestedTab.epoch === lastRequestedTabEpoch.current) return;
     lastRequestedTabEpoch.current = requestedTab.epoch;
     if (requestedTab.kind === 'games') {
       if (!gameStudioEnabled) return;
-      setGamesView(true);
+      setStudioProjectView('games');
+      setKind(current => (current === 'trash' ? 'all' : current));
+    } else if (requestedTab.kind === 'tv') {
+      if (!opentvCloudEnabled) return;
+      setStudioProjectView('tv');
       setKind(current => (current === 'trash' ? 'all' : current));
     } else {
-      setGamesView(false);
+      setStudioProjectView(null);
       setKind(requestedTab.kind);
     }
     if (selectedAsset.current) {
@@ -201,8 +242,9 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       setVersionId('');
       setCreating(false);
     }
-  }, [studio, requestedTab, gameStudioEnabled]);
-  const myGames = useMyGames(active && !studio && gameStudioEnabled);
+  }, [studio, requestedTab, gameStudioEnabled, opentvCloudEnabled]);
+  const activeWorkspaceKey = account?.activeWorkspace?.id ?? '';
+  const myGames = useMyGames(active && !studio && gameStudioEnabled, activeWorkspaceKey);
   // One page view each time the library is shown; the page stays mounted while hidden. Inside a Design, Cinema or
   // Sound Studio the same page is that Studio's form, so it reports the Studio and scene instead of the library.
   useEffect(() => {
@@ -215,7 +257,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const isVideoStudio = Boolean(studio && studio.destination.studio.id === 'cinema' && studio.destination.scene.modality === 'video');
   const videoPanels = Boolean(studio?.setSceneTabsHost && creating && !selected && !narrowWorkspace);
   const panelViewTabs = videoPanels || (isImageDockStudio && !narrowWorkspace);
-  const hasGuide = Boolean(studio?.destination.landing || layout === 'workbench' || isImageDockStudio || draft.guideExample);
+  const hasGuide = Boolean(studio?.destination.landing || layout === 'workbench' || isImageDockStudio || isVideoStudio || draft.guideExample);
   const pageRef = useRef<HTMLDivElement>(null);
   const videoPickerAnchor = useRef<HTMLSpanElement>(null);
   const pickerSession = useRef(0);
@@ -274,7 +316,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       bannerArrivalHandledRef.current = true;
       const hubPreferred = `hub:${pendingHub}`;
       if (studio.destination.model || draft.model || draft.preferredModel !== hubPreferred) {
-        setDraft(current => ({ ...current, preferredModel: hubPreferred, model: undefined, parameters: undefined, chosenParameterKeys: undefined }));
+        setDraft(current => ({ ...current, preferredModel: hubPreferred, model: undefined, parameters: undefined }));
         if (studio.destination.model) studio.chooseModel(null, true);
       }
       return;
@@ -283,11 +325,24 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     if (!loadedCatalog) return;
     const matchedModelId = matchHubModelId(pendingHub);
     if (!matchedModelId) return;
+    const matchedModel = loadedCatalog.models.find(item => item.id === matchedModelId);
+    // Never pin a guest/preview/builtin hub model ID (such as opendesign:wan-2.7) into the URL or
+    // persisted draft on cloud web: after sign-in the live workspace catalog may expose a different
+    // model ID (e.g. opendesign:happywan), which would strand the composer with no runnable model (OPEND-8523).
+    if (cloudWeb && (studio.guestPreview || matchedModel?.source !== 'live')) {
+      pendingBannerHubRef.current = null;
+      const hubPreferred = `hub:${pendingHub}`;
+      if (studio.destination.model || draft.model || draft.preferredModel !== hubPreferred) {
+        setDraft(current => ({ ...current, preferredModel: hubPreferred, model: undefined, parameters: undefined }));
+        if (studio.destination.model) studio.chooseModel(null, true);
+      }
+      return;
+    }
     pendingBannerHubRef.current = null;
     bannerArrivalHandledRef.current = true;
     const currentModelId = studio.destination.model ?? draft.model;
     if (currentModelId !== matchedModelId) {
-      setDraft(current => ({ ...current, model: matchedModelId, parameters: undefined, chosenParameterKeys: undefined }));
+      setDraft(current => ({ ...current, model: matchedModelId, parameters: undefined }));
       studio.chooseModel(matchedModelId, true);
     }
   }, [hasCommunity, communityView, communityHub, studio, cloudWeb, draft.model, draft.preferredModel, matchHubModelId]);
@@ -309,7 +364,6 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const [extendingVideoId, setExtendingVideoId] = useState<string | null>(null);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const refresh = useCallback(() => setRevision(v => v + 1), []), onError = useCallback((message: string) => toast.showToast(message), [toast.showToast]), onInfo = useCallback((message: string) => toast.showToast(message, 'info'), [toast.showToast]);
-  const referenceUploadPending = useAssetDraftContent(draft, creating && (!studioForm || Boolean(draft.target)), uploading);
   const missingVersion = t('Asset version unavailable');
   const clearPreview = useCallback(() => {
     selectionRequest.current++; assetReadRequest.current++; selectedAsset.current = undefined;
@@ -355,6 +409,11 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   }, [active, routeId, routeVersion, onAssetRoute, onError, clearPreview, selectVersion, missingVersion]);
   const knownConversations = useRef<AssetChatSummary[]>(initialHistory?.conversations ?? []);
   knownConversations.current = conversations;
+  const updateJobs = (next: GenerationJob[], includeNew = true) => {
+    notifyGenerationCompletions(knownJobs.current, next, includeNew);
+    knownJobs.current = next;
+    setJobs(next);
+  };
   useEffect(() => subscribePrivateCacheInvalidation(() => {
     knownJobs.current = [];
     knownConversations.current = [];
@@ -365,6 +424,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     setDismissedJobIds(new Set());
     setConversations([]);
     setHistoryError(undefined);
+    setHistoryAuthBlocked(false);
     setHistoryLoading(true);
     setHistoryRetry(value => value + 1);
     clearPreview();
@@ -385,6 +445,13 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
             return [...merged.values()];
           });
         }
+        const jobAuthFailed = jobResult.status === 'rejected' && (jobResult.reason?.status === 401 || jobResult.reason?.status === 403);
+        const chatAuthFailed = !cloudWeb && chatResult.status === 'rejected' && (chatResult.reason?.status === 401 || chatResult.reason?.status === 403);
+        if (jobAuthFailed || chatAuthFailed) {
+          setHistoryAuthBlocked(true);
+          setHistoryError(undefined);
+          return;
+        }
         const localHistoryFailed = !cloudWeb && (chatResult.status === 'rejected' || !Array.isArray(chatResult.value?.conversations));
         setHistoryError((jobResult.status === 'rejected' && jobResult.reason?.status !== 401) || localHistoryFailed ? 'Could not load task history' : undefined);
         if (jobResult.status === 'rejected' || !Array.isArray(jobResult.value?.jobs)) {
@@ -402,9 +469,8 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
             const failures = newExternalBalanceFailures(knownJobs.current, jobResult.value.jobs);
             if (!homeMedia && failures.length) setSessionJobIds(prev => [...new Set([...prev, ...failures])]);
           }
-          knownJobs.current = next; setJobs(next);
-          // Skip refreshing on the first clean cold jobs hydration because useAssetBrowser already fetches the list on mount;
-          // still refresh when the list came from client cache, an earlier jobs poll failed, or a completion is strictly newer than the loaded list.
+          updateJobs(next, wasHydrated);
+          // The browser already loads on mount. Reconcile unseen outputs after a cache hit, a failed poll or a newer completion.
           const currentData = browserDataRef.current;
           const shouldRefreshOnHydration = Boolean(
             currentData && (
@@ -412,21 +478,16 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
               || hasUnseenJobOutput(next, kindRef.current, currentData, { onlyNewerThanLoaded: true })
             ),
           );
-          if (outputsChanged && (wasHydrated || shouldRefreshOnHydration)) {
-            refresh();
-          }
+          if (outputsChanged && (wasHydrated || shouldRefreshOnHydration)) refresh();
         }
-        if (!cloudWeb) saveCachedAssetHistory({
-          jobs: next,
-          conversations: latestConversations,
-        });
+        if (!cloudWeb) saveCachedAssetHistory({ jobs: next, conversations: latestConversations });
       } catch {
         if (isCurrent()) setHistoryError('Could not load task history');
       } finally {
         if (isCurrent()) setHistoryLoading(false);
       }
     },
-    { enabled: active && !hostedGuest && (!homeMedia || sessionJobIds.length > 0), intervalMs: 2500, immediate: true, resetKey: historyRetry },
+    { enabled: active && !hostedGuest && !browser.authRequired && !historyAuthBlocked && (!homeMedia || sessionJobIds.length > 0), intervalMs: 2500, immediate: true, resetKey: historyRetry },
   );
   useEffect(() => {
     if (!active || !selected) return; let cancelled = false;
@@ -442,7 +503,6 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   }, [active, selected?.id, revision, onError, closePreview, refresh]);
   const importFiles = async (files: File[], newVersion = false, entry: 'library_button' | 'library_drop' | 'library_new_version' | 'other' = newVersion ? 'library_new_version' : 'library_button', onImported?: (asset: LibraryAsset) => void, shouldContinue?: () => boolean) => {
     const targetId = newVersion ? selected?.id : undefined, parentVersionId = newVersion ? versionId : undefined, request = selectionRequest.current;
-    if (!uploadingRef.current) referenceUploadPending.current = Boolean(onImported);
     if (newVersion && !targetId) return;
     if (uploadingRef.current || !files.length) return;
     uploadingRef.current = true;
@@ -517,19 +577,19 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     tracking.reportAssetsClick('asset_tasks', 'retry_save', { modality: job.modality });
     try {
       const { job: next } = await assetRequest<{ job: GenerationJob }>({ action: 'retry_save', jobId: job.id, requestId: `save-${job.id}` });
-      knownJobs.current = mergeAssetJobs(knownJobs.current, [next]); setJobs(knownJobs.current);
+      updateJobs(mergeAssetJobs(knownJobs.current, [next]));
     } catch (error) { onError((error as Error).message.startsWith('SAVE_NOT_AVAILABLE:') ? t('The retained files are missing, changed or unreadable. Saving cannot be retried. No new generation was requested.') : (error as Error).message); }
   };
   const resumeJob = async (job: GenerationJob) => {
     tracking.reportAssetsClick('asset_tasks', 'resume_task', { modality: job.modality });
     try {
       const { job: next } = await assetRequest<{ job: GenerationJob }>({ action: 'resume', jobId: job.id, requestId: `resume-${job.id}` });
-      knownJobs.current = mergeAssetJobs(knownJobs.current, [next]); setJobs(knownJobs.current);
+      updateJobs(mergeAssetJobs(knownJobs.current, [next]));
     } catch (error) { onError((error as Error).message); }
   };
   const registerGeneratedJob = (job: GenerationJob, { announce = true, batch = [job] } = {}) => {
     if (studio?.homeMediaControls?.onJobs) return studio.homeMediaControls.onJobs(batch);
-    knownJobs.current = mergeAssetJobs(knownJobs.current, [job]); setJobs(knownJobs.current); setTaskIds(current => ({ ...current, direct: job.id }));
+    updateJobs(mergeAssetJobs(knownJobs.current, [job])); setTaskIds(current => ({ ...current, direct: job.id }));
     setSessionJobIds(prev => prev.includes(job.id) ? prev : [...prev, job.id]);
     setDismissedJobIds(prev => { if (!prev.has(job.id)) return prev; const next = new Set(prev); next.delete(job.id); return next; });
     if (studio) {
@@ -589,12 +649,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const edit = () => {
     if (!selected || !version || selected.modality === '3d') return;
     tracking.reportAssetsClick('asset_detail', 'edit_version', { modality: selected.modality });
-    startDraft(asPrefilled({ modality: selected.modality, prompt: version.prompt ?? '', model: version.model, parameters: version.parameters, target: { asset: selected, versionId }, references: selected.modality === 'image' ? [{ reference: { assetId: selected.id, versionId }, name: selected.name }] : [] }));
-  };
-  const create = () => {
-    const modality = kind === 'video' || kind === 'audio' ? kind : 'image';
-    tracking.reportAssetsClick('assets_library', 'create_asset', { modality });
-    startDraft({ modality, prompt: '', references: [] });
+    startDraft({ modality: selected.modality, prompt: version.prompt ?? '', model: version.model, parameters: version.parameters, target: { asset: selected, versionId }, references: selected.modality === 'image' ? [{ reference: { assetId: selected.id, versionId }, name: selected.name }] : [] });
   };
   const selectTask = async (task: AssetTask) => {
     const request = ++selectionRequest.current; setSelectingTask(true);
@@ -613,7 +668,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
           if (!assetVersion(asset, job.library.parentVersionId)) throw new Error(t('A referenced version is no longer available.'));
           target = { asset, versionId: job.library.parentVersionId };
         }
-        nextDraft = asPrefilled({ modality: job.modality, prompt: job.prompt, model: job.model.id, parameters: job.parameters, references, target });
+        nextDraft = { modality: job.modality, prompt: job.prompt, model: job.model.id, parameters: job.parameters, references, target };
       }
       if (request !== selectionRequest.current) return;
       setDraft(nextDraft); setMode(task.mode); if (task.mode === 'agent') setAgentReferences([]); setTaskIds(current => ({ ...current, [task.mode]: task.id }));
@@ -655,15 +710,17 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       return b.createdAt - a.createdAt;
     });
   }, [jobs, studioModality, studio, kind, sessionJobIds, dismissedJobIds, savedVersions, browser.query, browser.source]);
-  // Only a confirmed empty image history should default to the guide. An explicit tab selection wins.
+  // Cloud guests have no personal history to inspect, so both Image and Video studios default
+  // to the guide across landing and sub-scenes; signed-in users with a confirmed empty history
+  // also default to the guide. An explicit tab selection always wins.
   const defaultGuide = isImageDockStudio
-    ? browser.data?.total === 0 && !placeholderJobs.length && !browser.query && !browser.stale && !browser.error
-    : studio?.destination.landing || (!isVideoStudio && Boolean(draft.guideExample)) || browser.data?.total === 0;
+    ? hostedGuest || (browser.data?.total === 0 && !placeholderJobs.length && !browser.query && !browser.stale && !browser.error)
+    : isVideoStudio
+      ? hostedGuest || Boolean(studio?.destination.landing) || (browser.data?.total === 0 && !placeholderJobs.length && !browser.query && !browser.stale && !browser.error)
+      : studio?.destination.landing || Boolean(draft.guideExample) || browser.data?.total === 0;
   const guide = hasGuide && (studioTab ? studioTab === 'guide' : Boolean(defaultGuide));
-  const activePlaceholderCount = useMemo(
-    () => placeholderJobs.filter(job => job.state === 'queued' || job.state === 'running').length,
-    [placeholderJobs],
-  );
+  const activePlaceholderCount = useMemo(() => placeholderJobs.filter(job => job.state === 'queued' || job.state === 'running').length, [placeholderJobs]);
+  const hasActiveGenerationJob = useMemo(() => jobs.some(job => job.state === 'queued' || job.state === 'running' || Boolean(job.savePending)), [jobs]);
   const dismissJob = useCallback((jobId: string) => setDismissedJobIds(prev => new Set(prev).add(jobId)), []);
   const hasVisiblePendingJob = placeholderJobs.some(job => !hasSavedGeneration(job));
   const showLibraryPlaceholders = hasVisiblePendingJob && (!studio || !guide);
@@ -714,8 +771,12 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const validateLibraryReference = (asset: LibraryAsset, chosenVersionId: string, enforceSizeLimit = enforceOpenDesignLimits): string | undefined => {
     const itemVersion = assetVersion(asset, chosenVersionId);
     if (!itemVersion) return t('A referenced version is no longer available.');
-    if (soundWorkbench) return asset.modality === 'audio' || asset.modality === 'video'
-      ? undefined : t('Choose an audio or video asset.');
+    if (soundWorkbench) {
+      if (asset.modality !== 'audio' && asset.modality !== 'video') {
+        return t('Choose an audio or video asset.');
+      }
+      return undefined;
+    }
     if (!isSupportedReferenceMime(itemVersion.mimeType, itemVersion.filename)) {
       return t('OpenDesign does not accept this reference image format.');
     }
@@ -753,7 +814,6 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
         || (targetRole === 'last_frame' && live.references.some(r => r.reference.role === 'last_frame'));
       if (!hasExistingSlot && live.references.length >= live.attachLimit) { onError(t('Reference limit reached.')); return; }
     }
-    referenceUploadPending.current = true;
     const skippedNonImage = imageFiles.length < picked.length;
     const uploadDraftKey = live.draftKey;
     const uploadEpoch = live.taskEpoch;
@@ -875,14 +935,29 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       };
       if (studio?.destination.scene.modality === 'video') {
         if (selected) closePreview();
-        setDraft(current => addPrefill(current, { modality: 'video', references: [firstFrameItem] }));
+        setDraft(current => ({
+          ...current,
+          modality: 'video',
+          references: [firstFrameItem],
+        }));
         setMobileView('create');
       } else if (studio?.useAsFirstFrame) {
         if (selected) closePreview();
         studio.useAsFirstFrame({ reference: { assetId: uploaded.id, versionId: uploaded.currentVersionId }, name: uploaded.name });
+      } else if (onOpenStudio) {
+        if (selected) closePreview();
+        onOpenStudio(mediaEditorDestination('image-to-video'), {
+          modality: 'video',
+          prompt: targetVersion.prompt ?? '',
+          references: [firstFrameItem],
+        });
       } else {
         if (selected) closePreview();
-        startDraft(asPrefilled({ modality: 'video', prompt: targetVersion.prompt ?? '', references: [firstFrameItem] }));
+        startDraft({
+          modality: 'video',
+          prompt: targetVersion.prompt ?? '',
+          references: [firstFrameItem],
+        });
       }
       toast.showToast(t('Last frame loaded as first frame'), 'info');
     } catch (error) {
@@ -958,9 +1033,11 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const studioGuide = studio && <StudioIdeas destination={studio.destination} active={active} onPrompt={applyPrompt}
     featuredExample={isImageDockStudio || isVideoStudio ? undefined : draft.guideExample}
     modelName={(isImageDockStudio || !guide) && guideModel ? modelFamilyLabel(guideModel) : undefined} />;
-  const studioEmpty = layout === 'canvas' && !isImageDockStudio ? studioGuide : studio && <p className="text-(--od-muted)">{t('No assets yet')}</p>;
-  const history = { tasks: hostedGuest ? [] : tasks, selectedKey, loading: !hostedGuest && historyLoading, error: hostedGuest ? undefined : historyError, onRetry: () => { setHistoryLoading(true); setHistoryRetry(value => value + 1); }, onSelect: (task: AssetTask) => { tracking.reportAssetsClick('asset_tasks', 'select_task', { task_mode: task.mode }); void selectTask(task); } };
-  const taskMenu = <AssetTaskMenu {...history} disabled={selectingTask} />;
+  const studioEmpty = layout === 'canvas' && !isImageDockStudio ? studioGuide : studio && <p className="om-muted">{t('No assets yet')}</p>;
+  const signedOutLibrary = !studio && (account?.state === 'signed-out' || (cloudWeb && (knownCloudGuest || browser.authRequired)));
+  const suppressTaskHistory = hostedGuest || browser.authRequired || historyAuthBlocked || (cloudWeb && signedOutLibrary);
+  const history = { tasks: suppressTaskHistory ? [] : tasks, selectedKey, loading: !suppressTaskHistory && historyLoading, error: suppressTaskHistory ? undefined : historyError, onRetry: () => { setHistoryAuthBlocked(false); setHistoryLoading(true); setHistoryRetry(value => value + 1); }, onSelect: (task: AssetTask) => { tracking.reportAssetsClick('asset_tasks', 'select_task', { task_mode: task.mode }); void selectTask(task); } };
+  const taskMenu = suppressTaskHistory ? null : <AssetTaskMenu {...history} disabled={selectingTask} />;
   const selectedJobInGallery = !selected && showGalleryPlaceholders
     && placeholderJobs.some(job => job.id === taskIds.direct);
   const inDock = (isImageDockStudio || homeMedia) && !selected;
@@ -987,22 +1064,154 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
         input.click();
       }
     } : undefined} onUploadFiles={studioForm ? (files, source, framesTarget) => { void uploadReferenceFiles(files, source === 'paste' ? 'other' : 'library_drop', undefined, framesTarget); } : undefined} onReference={openReferencePicker} onCreated={(job, batch) => {
-      recordSubmission(setDraft, draft, job);
       if (!studio) clearPersistedStudioDraft('assets/create');
       registerGeneratedJob(job, { batch });
     }} onError={onError} onInfo={onInfo} onClose={() => {
       if (!studio) { clearGuestStudioAutoSubmit('assets/create'); clearPersistedStudioDraft('assets/create'); }
       selectionRequest.current++; setSelectingTask(false); setCreating(false); setPromptAppliedToken(0);
     }} />;
-  const signedOutLibrary = !studio && account?.state === 'signed-out';
-  const localGuestEntry = signedOutLibrary && !cloudWeb && kind === 'all' && !gamesView
+  const localGuestEntry = signedOutLibrary && !cloudWeb && kind === 'all' && !studioProjectView
     && !browser.query && browser.source === 'all' && !browser.stale && browser.data?.total === 0
     && !leadingPlaceholderTiles && myGames.games?.length === 0;
-  const openAccount = () => chrome?.openAccountSettings ? chrome.openAccountSettings() : window.location.assign(publicUrl(workspacePageHref(window.location.href, { settings: 'account', assets: false })));
-  const libraryToolbar = <AssetGalleryToolbar browser={browser} games={gameStudioEnabled && gamesView} onGames={gameStudioEnabled ? () => { setGamesView(true); if (kind === 'trash') setKind('all'); } : undefined} onBrandKits={!studio && onOpenBrandKit ? () => onOpenBrandKit(null) : undefined} onKindChange={next => {
-    if (next !== kind || gamesView) tracking.reportAssetsClick('assets_library', next === 'trash' ? 'trash_view' : 'kind_filter', { asset_kind: next });
-    setGamesView(false); setKind(next);
-  }} />;
+  const openAccount = useCallback(() => {
+    if (chrome?.openAccountSettings) chrome.openAccountSettings();
+    else window.location.assign(publicUrl(workspacePageHref(window.location.href, { settings: 'account', assets: false })));
+  }, [chrome]);
+  const openExplore = useCallback(() => {
+    if (chrome?.openHome) chrome.openHome();
+    else window.location.assign(publicUrl(workspacePageHref(window.location.href, { explore: true, assets: false })));
+  }, [chrome]);
+  useAssetsTabSync({ enabled: !studio && active, setStudioProjectView, setKind });
+  const [designScenarioFilter, setDesignScenarioFilter] = useState<string | null>(null);
+  const selectProjectView = (next: StudioProjectView) => { setStudioProjectView(next); setDesignScenarioFilter(null); if (kind === 'trash') setKind('all'); };
+  const [visibilityFilter, setVisibilityFilter] = useState<AssetVisibilityFilter>('all');
+  const [viewMode, setViewMode] = useState<AssetLibraryViewMode>('grid');
+  const [cardSize, setCardSize] = useState<AssetCardSize>('md');
+  const [groupByDate, setGroupByDate] = useState(false);
+  const activeWorkspace = account?.activeWorkspace ?? null;
+  const activeWorkspaceType = activeWorkspace?.workspaceType
+    ?? account?.workspaces?.find(ws => ws.id === activeWorkspace?.id)?.workspaceType;
+  const isTeamWorkspace = activeWorkspaceType === 'team';
+  const workspaceReadOnly = activeWorkspace?.role === 'viewer';
+  const tvWorkspaceId = readValidTvWorkspaceId(activeWorkspace?.externalWorkspaceId ?? activeWorkspace?.id ?? null);
+  const currentUserProfile = useMemo(
+    () => (account?.user ? { name: account.user.name ?? account.user.email ?? null, avatarUrl: account.user.avatarUrl ?? null } : null),
+    [account?.user],
+  );
+  useEffect(() => {
+    setVisibilityFilter('all');
+  }, [activeWorkspaceKey, isTeamWorkspace]);
+  const canInviteTeammates = shouldShowSoloTeamInvitePrompt(account);
+  const [inviteBannerDismissed, setInviteBannerDismissed] = useState(() =>
+    isInvitePromptDismissed(TEAM_INVITE_COOLDOWN_KEYS.assetsBanner),
+  );
+  const showAssetsInviteBanner = !studio && canInviteTeammates && !inviteBannerDismissed;
+  useEffect(() => {
+    if (!showAssetsInviteBanner) return;
+    trackTeamInviteViewed({
+      page: 'home',
+      scene: 'my_works',
+      area: 'banner',
+      viewKey: `assets_invite_banner:${activeWorkspaceKey ?? 'none'}`,
+    });
+  }, [showAssetsInviteBanner, activeWorkspaceKey]);
+  const dismissInviteBanner = useCallback(() => {
+    trackV2ElementClicked({ page: 'home', scene: 'my_works', area: 'banner', element: 'dismiss', option_value: 'invite_teammates_assets' });
+    dismissInvitePrompt(TEAM_INVITE_COOLDOWN_KEYS.assetsBanner, 14);
+    setInviteBannerDismissed(true);
+  }, []);
+  const openInviteTeammates = useCallback(() => {
+    const opened = openTeamInvitePage(account, {
+      page: 'home',
+      scene: 'my_works',
+      area: 'banner',
+      optionValue: 'invite_teammates_assets',
+      source: 'assets_banner',
+    });
+    if (!opened) {
+      openWorkspaceInvite(account?.consoleUrl, activeWorkspace, openAccount, { source: 'assets_banner' });
+    }
+  }, [account, activeWorkspace, openAccount]);
+  const { design: myDesignProjects, motion: myMotionProjects, tv: myTvWorkspace } = useStudioProjectCatalogs({
+    active: !studio && active, cloudWeb, kind, studioProjectView, workspaceKey: activeWorkspaceKey, externalWorkspaceId: activeWorkspace?.externalWorkspaceId ?? activeWorkspace?.id ?? null,
+  });
+  const trashedDesignProjects = useTrashedDesignProjects(!studio && active && kind === 'trash', activeWorkspaceKey);
+  const trashedMotionProjects = useTrashedMotionProjects(!studio && active && kind === 'trash', activeWorkspaceKey);
+  const trashProjectActions = useTrashedProjectBatchActions({ trashedDesignProjects, trashedMotionProjects, myDesignProjects, myMotionProjects });
+  const projectCardManager = useStudioProjectCardManager({
+    tvWorkspaceId, isTeamWorkspace, readOnly: workspaceReadOnly, openInSuperAgent: chrome?.openInSuperAgent,
+    onInviteTeammates: canInviteTeammates && Boolean(account?.consoleUrl) ? openInviteTeammates : undefined,
+    refreshDesign: myDesignProjects.refresh, refreshMotion: myMotionProjects.refresh,
+    refreshGames: myGames.refresh, refreshTv: myTvWorkspace.retry,
+    onToast: onInfo, onError,
+  });
+  const visibleAssets = useMemo(() => (browser.data?.assets ?? []), [browser.data?.assets]);
+  const [gameRowColumns, setGameRowColumns] = useState(estimateGameRowColumns);
+  const showAllProjectsShelf = !studio && kind === 'all' && browser.source === 'all';
+  const { trashedProjectCount, hasMatchingProjectsInAll, tabCounts, visibleBulkIds, unmanageableBulkIds } = useAssetsLibrarySummary({
+    studio: Boolean(studio), kind, studioProjectView, designScenarioFilter, visibilityFilter, showAllProjectsShelf, workspaceReadOnly, isTeamWorkspace,
+    query: browser.query, source: browser.source, browserTotal: browser.data?.total ?? null, visibleAssets,
+    designProjects: myDesignProjects.projects, motionProjects: myMotionProjects.projects,
+    games: myGames.games, tvProjects: myTvWorkspace.projects,
+    trashedDesignProjects: trashedDesignProjects.projects, trashedMotionProjects: trashedMotionProjects.projects,
+    gameStudioEnabled, opentvCloudEnabled, gameRowColumns,
+  });
+  const libraryActions = useAssetsLibraryActions({
+    studio: Boolean(studio), kind, gamesView, designView, motionView, tvView, isTeamWorkspace, workspaceReadOnly, visibleAssets,
+    designProjects: myDesignProjects.projects, motionProjects: myMotionProjects.projects, games: myGames.games, tvProjects: myTvWorkspace.projects,
+    selectableIds: visibleBulkIds, unmanageableIds: unmanageableBulkIds, trashedProjectCount,
+    onRestoreTrashedProject: trashProjectActions.restoreTrashedProjectByKind,
+    onDeleteTrashedProjectPermanently: trashProjectActions.deleteTrashedProjectByKind,
+    onAfterTrashProjectMutation: trashProjectActions.refreshAfterTrashProjectMutation,
+    onRestoreAllProjects: trashProjectActions.restoreAllTrashedProjects,
+    onEmptyTrashedProjects: trashProjectActions.emptyTrashedProjects,
+    onBulkRemoveProject: projectCardManager.removeProjectByKind, onAfterBulkRemoveProjects: projectCardManager.refreshProjectKinds,
+    onContinueFromLastFrame: !workspaceReadOnly ? asset => { void continueFromVideoLastFrame(asset); } : undefined,
+    continuingLastFrameAssetId: extendingVideoId,
+    selected, selectedAssetRef: selectedAsset, versionId, setSelected, setVersionId, onAssetRoute,
+    closePreview, refresh, update, startDraft, openInSuperAgent: chrome?.openInSuperAgent,
+    locale, t, showToast: toast.showToast, onError,
+  });
+  const totalTrashCount = libraryActions.trashAssets.length + trashedProjectCount;
+  const { bulkSelectedIdSet, toggleBulkSelectId, quickToggleSelectId } = libraryActions;
+  useReportKeepAliveState(!studio && Boolean(uploading || hasActiveGenerationJob || extendingVideoId || updatingAssets.size > 0 || libraryActions.importUrlBusy || libraryActions.bulkDeleting || libraryActions.bulkActionBusy || libraryActions.deletingBusy || libraryActions.trashingBusy || draft.prompt.trim() || draft.references.length > 0 || agentReferences.length > 0), onKeepAliveStateChange);
+  const shelfSelecting = !studio && !workspaceReadOnly && libraryActions.bulkSelecting;
+  const shelfSelections = useProjectShelfSelections(shelfSelecting, bulkSelectedIdSet, toggleBulkSelectId, !studio && !workspaceReadOnly ? quickToggleSelectId : undefined);
+  const inProjectTab = !studio && (designView || motionView || gamesView || tvView);
+  const bulkActionBar = <AssetsBulkActionBar kind={kind} workspaceReadOnly={workspaceReadOnly} visibleAssets={visibleAssets} selectableIds={visibleBulkIds} totalTrashCount={totalTrashCount} actions={libraryActions} onExitTrash={() => { setKind('all'); libraryActions.setBulkSelecting(false); libraryActions.setBulkSelectedIds([]); }} />;
+  const libraryToolbar = <AssetGalleryToolbar
+    browser={browser} hideSearch={!studio}
+    tabCounts={!studio ? tabCounts : undefined}
+    design={!studio && designView} onDesign={!studio ? () => selectProjectView('design') : undefined}
+    designScenarioFilter={!studio ? designScenarioFilter : null} onDesignScenarioFilterChange={!studio ? setDesignScenarioFilter : undefined}
+    motion={!studio && motionView} onMotion={!studio ? () => selectProjectView('motion') : undefined}
+    games={gameStudioEnabled && gamesView} onGames={gameStudioEnabled ? () => selectProjectView('games') : undefined}
+    tv={!studio && tvView} onTv={!studio && opentvCloudEnabled ? () => selectProjectView('tv') : undefined}
+    onBrandKits={!studio && onOpenBrandKit ? () => onOpenBrandKit(null) : undefined}
+    visibilityFilter={inProjectTab ? visibilityFilter : undefined}
+    onVisibilityFilterChange={inProjectTab && isTeamWorkspace ? setVisibilityFilter : undefined}
+    viewMode={!studio ? viewMode : undefined} onViewModeChange={!studio ? setViewMode : undefined}
+    cardSize={!studio ? cardSize : undefined} onCardSizeChange={!studio ? setCardSize : undefined}
+    groupByDate={!studio ? groupByDate : undefined} onGroupByDateChange={!studio ? setGroupByDate : undefined}
+    selecting={!studio && kind !== 'trash' && libraryActions.bulkSelecting}
+    onToggleSelecting={!studio && kind !== 'trash' && !workspaceReadOnly && visibleBulkIds.length > 0 ? () => {
+      libraryActions.setBulkSelecting(prev => { if (prev) libraryActions.setBulkSelectedIds([]); return !prev; });
+    } : undefined}
+    onKindChange={next => {
+      if (next !== kind || studioProjectView) tracking.reportAssetsClick('assets_library', next === 'trash' ? 'trash_view' : 'kind_filter', { asset_kind: next });
+      setStudioProjectView(null); setDesignScenarioFilter(null); setKind(next);
+    }}
+  />;
+  const { copySelectedUrl, copySelectedImage, handleQuickStudioAction } = useAssetDetailQuickActions({
+    selected,
+    version,
+    onOpenStudio,
+    validateLibraryReference,
+    reportUseAsReference: () => tracking.reportAssetsClick('asset_detail', 'use_as_reference', { modality: 'image' }),
+    onToastInfo: onInfo,
+    onError,
+    t,
+  });
   const detailModels = studio?.catalog.catalog?.models;
   const detailAudioKind = selected?.modality === 'audio' && version ? classifyAudioTrackTab(version.model, detailModels, version.source, version.audioKind) : undefined;
   const detailModelLabel = selected?.modality === 'audio' && version ? resolveAudioModelLabel(version.model, detailModels) : undefined;
@@ -1013,9 +1222,13 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     tracking.reportAssetsClick('asset_detail', 'edit_version', { modality: selected.modality });
     const classified = classifyAudioTrackTab(version.model, detailModels, version.source, version.audioKind);
     const targetTab = classified === 'upload' ? (studio.soundTab === 'sfx' || studio.soundTab === 'speech' ? studio.soundTab : 'music') : classified;
-    const nextDraft = asPrefilled({
-      modality: 'audio', prompt: version.prompt ?? '', model: version.model, parameters: version.parameters, references: [],
-    });
+    const nextDraft: AssetDraft = {
+      modality: 'audio',
+      prompt: version.prompt ?? '',
+      model: version.model,
+      parameters: version.parameters,
+      references: [],
+    };
     closePreview();
     if (studio.selectSoundTab) {
       if (targetTab === (studio.soundTab ?? (studio.destination.scene.id === 'speech' ? 'speech' : 'music'))) setDraft(nextDraft);
@@ -1112,38 +1325,14 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       document.querySelector<HTMLTextAreaElement>('.om-assets-page textarea')?.focus();
     });
   };
-  const detailActivityJob = useMemo(() => {
-    if (!selected) return undefined;
-    const sessionSet = new Set(sessionJobIds);
-    const targetsSelected = (job: GenerationJob) => (
-      job.library?.assetId === selected.id
-      || Boolean(job.libraryAssets?.some(output => output.assetId === selected.id))
-    );
-    const isAlreadyViewingResult = (job: GenerationJob) => (
-      job.state === 'completed'
-      && Boolean(job.libraryAssets?.some(output => output.assetId === selected.id && output.versionId === versionId))
-    );
-    const directJob = taskIds.direct ? jobs.find(job => job.id === taskIds.direct) : undefined;
-    if (directJob && targetsSelected(directJob) && !isAlreadyViewingResult(directJob)) return directJob;
-    const candidates = jobs.filter(job => {
-      if (!targetsSelected(job) || isAlreadyViewingResult(job)) return false;
-      if (job.state === 'queued' || job.state === 'running' || job.savePending || resumableJob(job)) return true;
-      return sessionSet.has(job.id);
-    }).sort((a, b) => {
-      const aWorking = a.state === 'queued' || a.state === 'running';
-      const bWorking = b.state === 'queued' || b.state === 'running';
-      if (aWorking !== bWorking) return aWorking ? -1 : 1;
-      return b.createdAt - a.createdAt;
-    });
-    return candidates[0];
-  }, [selected, versionId, jobs, taskIds.direct, sessionJobIds]);
+  const detailActivityJob = useMemo(
+    () => pickDetailActivityJob({ selected, versionId, jobs, directJobId: taskIds.direct, sessionJobIds }),
+    [selected, versionId, jobs, taskIds.direct, sessionJobIds],
+  );
   const detailActivity = detailActivityJob ? (
-    <div className="om-asset-current-job">
-      <AssetGenerationCard job={detailActivityJob} pageName={studio ? 'creative_studio' : 'assets'} studioId={studio?.destination.studio.id ?? 'assets'} onCancel={cancelJob} onView={viewJob} onRetrySave={retrySave} onResume={resumeJob} onRetryJob={retryFailedJob} />
-      <GenerationWaitUpsellBar jobs={jobs} job={detailActivityJob} pageName={studio ? 'creative_studio' : 'assets'} studioId={studio?.destination.studio.id ?? 'assets'} />
-    </div>
+    <AssetsDetailActivityPanel job={detailActivityJob} jobs={jobs} pageName={studio ? 'creative_studio' : 'assets'} studioId={studio?.destination.studio.id} onCancel={cancelJob} onView={viewJob} onRetrySave={retrySave} onResume={resumeJob} onRetryJob={retryFailedJob} />
   ) : undefined;
-  return <div ref={pageRef} className={homeMedia ? "om-home-media" : "om-assets-page"} data-odui-surface="assets" data-community={communityView || undefined} data-scene={studio?.destination.scene.id} data-scene-layout={layout} data-image-dock={inDock && creating ? 'true' : undefined} data-dock-collapsed={canCollapseDock && dockCollapsed ? 'true' : undefined}
+  return <div ref={pageRef} className={homeMedia ? "om-home-media" : "om-assets-page"} style={isImageDockStudio || isVideoStudio ? mediaStudioMaterial.tokens as CSSProperties : undefined} data-community={communityView || undefined} data-scene={studio?.destination.scene.id} data-scene-layout={layout} data-image-dock={inDock && creating ? 'true' : undefined} data-dock-collapsed={canCollapseDock && dockCollapsed ? 'true' : undefined}
     data-studio-tab={studio && (communityView ? 'community' : guide ? 'guide' : 'library')}
     data-create-video-layout={(studio && usesCreateVideoLayout(studio.destination)) || undefined}
     data-video-panels={videoPanels || undefined} data-video-studio={isVideoStudio ? 'true' : undefined} data-creating={creating} data-previewing={Boolean(selected)} data-mobile-view={mobileView}>
@@ -1157,7 +1346,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
             if (result) window.open(assetMediaUrl(result.assetId, result.versionId), '_blank', 'noopener');
           }} />
       ))}
-    </> : selected ? <AssetDetailWorkspace asset={selected} versionId={versionId} active={active} uploading={uploading} saving={updatingAssets.has(selected.id)} editor={creating ? composer : undefined} activity={!creating ? detailActivity : undefined} taskControls={soundWorkbench ? undefined : taskMenu}
+    </> : selected ? <AssetDetailWorkspace asset={selected} versionId={versionId} active={active} uploading={uploading} saving={updatingAssets.has(selected.id)} readOnly={workspaceReadOnly} editor={creating && !workspaceReadOnly ? composer : undefined} activity={!creating ? detailActivity : undefined} taskControls={soundWorkbench ? undefined : taskMenu}
       backLabel={soundWorkbench ? t('Audio') : backLabel}
       modelDisplayName={detailModelLabel}
       voiceName={detailVoiceName}
@@ -1168,23 +1357,28 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
         tracking.reportAssetsClick('asset_detail', 'close_detail', { modality: selected.modality });
         if (!soundWorkbench && onBackToSource) onBackToSource();
         else closePreview();
-      }} onVersion={id => { if (id !== versionId) tracking.reportAssetsClick('asset_detail', 'switch_version', { modality: selected.modality }); setVersionId(id); onAssetRoute?.(selected.id, id); }} onUpdate={changes => update(selected.id, changes)} onEdit={soundWorkbench ? editSoundAsset : edit}
-      onReference={selected.modality === 'image' ? () => {
+      }} onVersion={id => { if (id !== versionId) tracking.reportAssetsClick('asset_detail', 'switch_version', { modality: selected.modality }); setVersionId(id); onAssetRoute?.(selected.id, id); }} onUpdate={workspaceReadOnly ? undefined : changes => update(selected.id, changes)} onDeleteVersion={workspaceReadOnly ? undefined : libraryActions.handleDeleteAssetVersion} onEdit={workspaceReadOnly ? undefined : (soundWorkbench ? editSoundAsset : edit)}
+      onReference={!workspaceReadOnly && selected.modality === 'image' ? () => {
         const invalidReason = validateLibraryReference(selected, versionId, true);
         if (invalidReason) { onError(invalidReason); return; }
         tracking.reportAssetsClick('asset_detail', 'use_as_reference', { modality: 'image' });
         startDraft({ modality: 'image', prompt: '', references: [{ reference: { assetId: selected.id, versionId }, name: selected.name }] });
       } : undefined}
-      onFirstFrame={studio?.useAsFirstFrame && selected.modality === 'image' && version ? () => {
+      onFirstFrame={!workspaceReadOnly && studio?.useAsFirstFrame && selected.modality === 'image' && version ? () => {
         const invalidReason = validateLibraryReference(selected, version.id, true);
         if (invalidReason) { onError(invalidReason); return; }
         studio.useAsFirstFrame?.({ reference: { assetId: selected.id, versionId: version.id }, name: selected.name });
       } : undefined}
-      onContinueFromLastFrame={selected.modality === 'video' && version ? () => { void continueFromVideoLastFrame(selected, version.id); } : undefined}
+      onContinueFromLastFrame={!workspaceReadOnly && selected.modality === 'video' && version ? () => { void continueFromVideoLastFrame(selected, version.id); } : undefined}
       continuingLastFrame={extendingVideoId === selected.id}
       onOpenReference={reference => { void openReference(reference); }}
-      onUpload={() => { tracking.reportAssetsClick('asset_detail', 'upload', { modality: selected.modality }); replace.current?.click(); }} onDownload={() => { tracking.reportAssetsClick('asset_detail', 'download_asset', { modality: selected.modality }); toast.showToast(t('Download started'), 'info'); }} /> : soundWorkbench && studio ? <SoundStudioWorkspace
+      onUpload={workspaceReadOnly ? undefined : () => { tracking.reportAssetsClick('asset_detail', 'upload', { modality: selected.modality }); replace.current?.click(); }}
+      onDownload={() => { tracking.reportAssetsClick('asset_detail', 'download_asset', { modality: selected.modality }); toast.showToast(t('Download started'), 'info'); }}
+      onCopyImage={selected.modality === 'image' ? () => { void copySelectedImage(); } : undefined}
+      onCopyUrl={() => { void copySelectedUrl(); }}
+      onQuickStudioAction={!workspaceReadOnly && selected.modality === 'image' && onOpenStudio ? handleQuickStudioAction : undefined} /> : soundWorkbench && studio ? <SoundStudioWorkspace
         active={active}
+        readOnly={workspaceReadOnly}
         studio={studio}
         draft={draft}
         setDraft={setDraft}
@@ -1195,28 +1389,28 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
         updatingAssets={updatingAssets}
         mobileView={mobileView}
         setMobileView={setMobileView}
-        onUploadClick={() => { tracking.reportAssetsClick('assets_library', 'upload'); upload.current?.click(); }}
-        onPickReference={() => { tracking.reportAssetsClick('asset_create', 'add_reference', { task_mode: 'direct' }); setPickerMulti(false); setPicking(true); }}
-        onUploadReference={!uploading ? () => soundReferenceUpload.current?.click() : undefined}
-        onDropFiles={files => { void importFiles(files, false, 'library_drop'); }}
+        onUploadClick={workspaceReadOnly ? undefined : () => { tracking.reportAssetsClick('assets_library', 'upload'); upload.current?.click(); }}
+        onPickReference={workspaceReadOnly ? undefined : () => { tracking.reportAssetsClick('asset_create', 'add_reference', { task_mode: 'direct' }); setPickerMulti(false); setPicking(true); }}
+        onUploadReference={!workspaceReadOnly && !uploading ? () => soundReferenceUpload.current?.click() : undefined}
+        onDropFiles={workspaceReadOnly ? undefined : files => { void importFiles(files, false, 'library_drop'); }}
         onOpenAsset={asset => { tracking.reportAssetsClick('assets_library', 'open_asset', { modality: asset.modality }); open(asset); }}
-        onTrashAsset={assetId => update(assetId, { trashed: true })}
+        onTrashAsset={workspaceReadOnly ? undefined : assetId => update(assetId, { trashed: true })}
         onCancelJob={cancelJob}
         onRetrySave={retrySave}
         onResumeJob={resumeJob}
         onRetryJob={retryFailedSoundJob}
         onViewJob={viewJob}
         onCreated={job => {
-          knownJobs.current = mergeAssetJobs(knownJobs.current, [job]); setJobs(knownJobs.current); setTaskIds(current => ({ ...current, direct: job.id }));
+          updateJobs(mergeAssetJobs(knownJobs.current, [job])); setTaskIds(current => ({ ...current, direct: job.id }));
           refresh();
         }}
         onError={onError}
         onNotify={message => toast.showToast(message, 'info')}
         onDownload={() => { tracking.reportAssetsClick('assets_library', 'download_asset', { modality: 'audio' }); toast.showToast(t('Download started'), 'info'); }}
       /> : <>
-    {creating && !isImageDockStudio && <div className="om-assets-view-switch" role="group" aria-label={t('Workspace assets')}><div className="om-asset-view-tabs">
-      <Button variant={mobileView === 'library' ? 'secondary' : 'ghost'} size="sm" aria-pressed={mobileView === 'library'} onClick={() => setMobileView('library')}>{t(hasGuide ? 'Guide & assets' : 'Asset library')}</Button>
-      <Button variant={mobileView === 'create' ? 'secondary' : 'ghost'} size="sm" aria-pressed={mobileView === 'create'} onClick={() => setMobileView('create')}>{t('AI Create')}</Button>
+    {creating && !isImageDockStudio && <div className="om-assets-view-switch" role="group" aria-label={t('Workspace assets')}><div className="om-choice-tabs">
+      <Button variant="plain" className="om-nav-item" aria-pressed={mobileView === 'library'} onClick={() => setMobileView('library')}>{t(hasGuide ? 'Guide & assets' : 'Asset library')}</Button>
+      <Button variant="plain" className="om-nav-item" aria-pressed={mobileView === 'create'} onClick={() => setMobileView('create')}>{t('AI Create')}</Button>
     </div></div>}
     <div className="om-assets-library">
     {creating && studio && !isImageDockStudio && <ResizablePane className="om-creator-pane" storageKey="motion-studio-controls-width" initial={studio.setSceneTabsHost ? 312 : isVideoStudio ? 328 : 378} min={isVideoStudio ? 296 : 310} max={isVideoStudio ? 520 : 650} edge="right" label={t('Resize creator')}>
@@ -1224,13 +1418,13 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       {videoPanels && !mediaHost && <div className="om-video-panel-modes" ref={studio.setSceneTabsHost} />}
       {composer}
     </ResizablePane>}
-    <main ref={gallery} className="om-assets-main" hidden={!active} onDragOver={e => { if (!mediaGenerations && e.dataTransfer.types.includes('Files')) e.preventDefault(); }} onDrop={e => { if (!mediaGenerations && e.dataTransfer.files.length) { e.preventDefault(); if (hostedGuest) { openEntitlementModal({ mode: 'guest', hookId: 'assets_empty' }); return; } void importFiles(Array.from(e.dataTransfer.files), false, 'library_drop'); } }}>
+    <main ref={gallery} className="om-assets-main" hidden={!active} onDragOver={e => { if (!workspaceReadOnly && !mediaGenerations && e.dataTransfer.types.includes('Files')) e.preventDefault(); }} onDrop={e => { if (!workspaceReadOnly && !mediaGenerations && e.dataTransfer.files.length) { e.preventDefault(); if (hostedGuest) { openEntitlementModal({ mode: 'guest', hookId: 'assets_empty' }); return; } void importFiles(Array.from(e.dataTransfer.files), false, 'library_drop'); } }}>
       {audioStudio?.openCreate ? <AudioStudioLanding destination={audioStudio.destination} active={active} onPrompt={audioStudio.openCreate} onCreate={() => audioStudio.openCreate?.()} /> : (() => {
       const studioHeadingTabs = studio && (hasGuide || hasCommunity) ? (
-        <div className="om-asset-view-tabs" role="group" aria-label={t('Guide & assets')}>
-          {hasGuide && <Button variant={guide ? 'secondary' : 'ghost'} size="sm" aria-pressed={guide} onClick={() => selectStudioTab('guide')}>{t('How it works')}</Button>}
-          <Button variant={!guide && !communityView ? 'secondary' : 'ghost'} size="sm" aria-pressed={!guide && !communityView} onClick={() => selectStudioTab('library')}>{t('Generations')}{activePlaceholderCount > 0 && <Badge className="om-tab-count" role="status" size="sm" variant="neutral" count={activePlaceholderCount} />}</Button>
-          {hasCommunity && <Button variant={communityView ? 'secondary' : 'ghost'} size="sm" aria-pressed={communityView} onClick={() => selectStudioTab('community', communityHub)}>{t('Community', undefined, 'home nav')}</Button>}
+        <div className="om-choice-tabs" role="group" aria-label={t('Guide & assets')}>
+          {hasGuide && <Button variant="plain" className="om-nav-item" aria-pressed={guide} onClick={() => selectStudioTab('guide')}>{t('How it works')}</Button>}
+          <Button variant="plain" className="om-nav-item" aria-pressed={!guide && !communityView} onClick={() => selectStudioTab('library')}>{t('Generations')}{activePlaceholderCount > 0 && <Badge count={activePlaceholderCount} size="sm" variant="inverted" className="om-tab-count" role="status" />}</Button>
+          {hasCommunity && <Button variant="plain" className="om-nav-item" aria-pressed={communityView} onClick={() => selectStudioTab('community', communityHub)}>{t('Community', undefined, 'home nav')}</Button>}
         </div>
       ) : undefined;
       return <>
@@ -1238,7 +1432,29 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
         <CategoryStrip label="Guide & assets" selection={guide ? 'guide' : communityView ? 'community' : 'library'} plainArrows>
           <div className="om-studio-bar-views">{studioHeadingTabs}</div>
         </CategoryStrip>, mediaHost,
-      ) : studio ? <header className={panelViewTabs ? 'om-assets-heading om-studio-bar-views' : 'om-assets-heading'}>{studioHeadingTabs ?? <h2 className="text-[length:var(--od-text-heading)] font-medium text-(--od-strong)">{t('Generations')}</h2>}{!mediaGenerations && <div className="om-asset-actions">{taskMenu}</div>}</header> : <header className="om-assets-heading"><div><h1 className="text-[length:var(--od-text-title)] font-semibold text-(--od-strong)">{t(kind === 'trash' ? 'Trash' : 'Workspace assets')}</h1><p className="text-(--od-muted)">{t('One library for every creation.')}</p></div><div className="om-asset-actions">{localGuestEntry && <Tooltip><TooltipTrigger render={<IconButton variant="ghost" aria-label={t('Trash')} icon={<RiDeleteBinLine size={16} />} onClick={() => setKind('trash')} />} /><TooltipContent positionerClassName="z-200">{t('Trash')}</TooltipContent></Tooltip>}{taskMenu}<Button variant="outline" disabled={uploading} onClick={() => { if (hostedGuest) { openEntitlementModal({ mode: 'guest', hookId: 'assets_empty' }); return; } tracking.reportAssetsClick('assets_library', 'upload'); upload.current?.click(); }}><RiUpload2Line size={16} />{t(uploading ? 'Uploading…' : 'Upload')}</Button><Button variant="primary" data-primary onClick={create}><RiAddLine size={16} />{t('AI Create')}</Button></div></header>}
+      ) : studio ? <header className={panelViewTabs ? 'om-assets-heading om-studio-bar-views' : 'om-assets-heading'}>{studioHeadingTabs ?? <h2 className="om-subtitle">{t('Generations')}</h2>}{!mediaGenerations && <div className="om-asset-actions">{taskMenu}</div>}</header> : <AssetsLibraryHeader
+        kind={kind}
+        isTeamWorkspace={isTeamWorkspace}
+        activeWorkspaceName={activeWorkspace?.name}
+        signedOutLibrary={signedOutLibrary}
+        localGuestEntry={localGuestEntry}
+        hostedGuest={hostedGuest}
+        workspaceReadOnly={workspaceReadOnly}
+        uploading={uploading}
+        designView={designView}
+        motionView={motionView}
+        gamesView={gamesView}
+        tvView={tvView}
+        browser={browser}
+        taskControls={taskMenu}
+        onOpenTrash={() => setKind('trash')}
+        onGuestUpload={() => openEntitlementModal({ mode: 'guest', hookId: 'assets_empty' })}
+        onUploadLocal={() => { tracking.reportAssetsClick('assets_library', 'upload'); upload.current?.click(); }}
+        onOpenImportUrl={() => { libraryActions.setImportUrlError(null); libraryActions.setImportUrlOpen(true); }}
+      />}
+      {showAssetsInviteBanner && (
+        <AssetsInviteBanner onInvite={openInviteTeammates} onDismiss={dismissInviteBanner} />
+      )}
 
       {communityView && studio && (studio.destination.scene.modality === 'image' || studio.destination.scene.modality === 'video') ? (
         <Suspense fallback={<div className="om-studio-community-loading"><Skeleton className="om-featured-template-skeleton" /></div>}>
@@ -1252,12 +1468,12 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
             onToast={(message, tone) => toast.showToast(message, tone, 'feedback')}
           />
         </Suspense>
-      ) : signedOutLibrary && cloudWeb ? <AssetsGuestEmptyState /> : localGuestEntry ? (
+      ) : signedOutLibrary && cloudWeb ? <AssetsGuestEmptyState onExplore={openExplore} /> : localGuestEntry ? (
         <section className="om-assets-guest-empty" aria-label={t('Sign in to generate with OpenDesign models')}>
           <div className="om-assets-guest-icon" aria-hidden="true"><RiFolderOpenLine size={28} /></div>
-          <h2 className="text-[length:var(--od-text-title)] font-semibold text-(--od-strong)">{t('Sign in to generate with OpenDesign models')}</h2>
-          <p className="text-(--od-muted)">{t('Upload your own media or create an image, video or audio asset.')}</p>
-          <Button variant="primary" data-primary onClick={openAccount}>
+          <h2 className="om-title">{t('Sign in to generate with OpenDesign models')}</h2>
+          <p className="om-muted">{t('Upload your own media or create an image, video or audio asset.')}</p>
+          <Button variant="plain" className="om-button h-auto" data-primary onClick={openAccount}>
             <RiLoginBoxLine size={16} />{t('Sign in with OpenDesign')}
           </Button>
         </section>
@@ -1285,7 +1501,12 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
           onDismissJob={dismissJob}
           onDownload={() => { tracking.reportAssetsClick('assets_library', 'download_asset', { modality: studio.destination.scene.modality }); toast.showToast(t('Download started'), 'info'); }}
         />
-      ) : !studio && gameStudioEnabled && gamesView ? <section aria-label={t('Games')}>{libraryToolbar}<div className="om-asset-results"><GameAssetsGrid data={myGames} query={browser.query} /></div></section> : <><AssetBrowserContent browser={browser} hoverPreview={active} leadingTiles={leadingPlaceholderTiles} emptyContent={studioEmpty} toolbar={studio ? (blankCanvas ? <></> : undefined) : <>{libraryToolbar}{gameStudioEnabled && kind === 'all' && !browser.query && browser.source === 'all' && <GameAssetsRow data={myGames} onViewAll={() => setGamesView(true)} />}</>} onOpen={asset => { tracking.reportAssetsClick('assets_library', 'open_asset', { modality: asset.modality }); open(asset); }} onOpenGame={studio ? undefined : game => openGameStudio(game.id)} onCreate={studio ? undefined : modality => { tracking.reportAssetsClick('assets_library', 'create_asset', { modality }); startDraft({ modality, prompt: '', references: [] }); }} /></>}
+      ) : !studio && designView ? <section aria-label={t('Design', undefined, 'asset library')}>{libraryToolbar}{bulkActionBar}<div className="om-asset-results"><DesignProjectsGrid data={myDesignProjects} query={browser.query} scenarioFilter={designScenarioFilter} visibilityFilter={visibilityFilter} cardSize={cardSize} isTeamWorkspace={isTeamWorkspace} readOnly={workspaceReadOnly} currentUser={currentUserProfile} actions={projectCardManager.designActions} selection={shelfSelections.design} sort={browser.sort} viewMode={viewMode} active={active} /></div></section>
+      : !studio && motionView ? <section aria-label="Motion">{libraryToolbar}{bulkActionBar}<div className="om-asset-results"><MotionProjectsGrid data={myMotionProjects} query={browser.query} visibilityFilter={visibilityFilter} cardSize={cardSize} isTeamWorkspace={isTeamWorkspace} readOnly={workspaceReadOnly} currentUser={currentUserProfile} actions={projectCardManager.motionActions} selection={shelfSelections.motion} sort={browser.sort} viewMode={viewMode} active={active} /></div></section>
+      : !studio && gameStudioEnabled && gamesView ? <section aria-label={t('Games')}>{libraryToolbar}{bulkActionBar}<div className="om-asset-results"><GameAssetsGrid data={myGames} query={browser.query} visibilityFilter={visibilityFilter} cardSize={cardSize} isTeamWorkspace={isTeamWorkspace} readOnly={workspaceReadOnly} currentUser={currentUserProfile} actions={projectCardManager.gameActions} selection={shelfSelections.game} sort={browser.sort} viewMode={viewMode} /></div></section>
+      : !studio && tvView ? <section aria-label={t('TV', undefined, 'asset library')}>{libraryToolbar}{bulkActionBar}<div className="om-asset-results"><TvAssetsGrid data={myTvWorkspace} query={browser.query} visibilityFilter={visibilityFilter} cardSize={cardSize} isTeamWorkspace={isTeamWorkspace} readOnly={workspaceReadOnly} currentUser={currentUserProfile} actions={projectCardManager.tvActions} selection={shelfSelections.tv} sort={browser.sort} viewMode={viewMode} /></div></section> : <><AssetBrowserContent browser={browser} cardSize={!studio ? cardSize : 'md'} groupByDate={!studio && kind !== 'trash' && groupByDate} isTeamWorkspace={!studio && isTeamWorkspace} currentUserId={account?.userId ?? null} suppressEmptyWhenFiltered={!studio && Boolean(hasMatchingProjectsInAll || (kind === 'trash' && trashedProjectCount > 0))} cardActions={libraryActions.libraryCardActions} selectable={!studio && !workspaceReadOnly && libraryActions.bulkSelecting} selectedIds={libraryActions.bulkSelectedIdSet} onToggleSelect={libraryActions.toggleBulkSelect} onQuickToggleSelect={!studio && !workspaceReadOnly ? libraryActions.quickToggleSelect : undefined} onToggleDaySelect={!studio && !workspaceReadOnly ? libraryActions.toggleBulkSelectIds : undefined} viewMode={!studio ? viewMode : 'grid'} onExitTrash={!studio ? () => { setKind('all'); libraryActions.setBulkSelecting(false); libraryActions.setBulkSelectedIds([]); } : undefined} hoverPreview={active} leadingTiles={leadingPlaceholderTiles} emptyContent={studioEmpty} toolbar={studio ? (blankCanvas ? <></> : undefined) : <>{libraryToolbar}{bulkActionBar}<TrashedDesignProjectsPanel active={!studio && active && kind === 'trash'} workspaceKey={activeWorkspaceKey} cardSize={cardSize} readOnly={workspaceReadOnly} trashed={trashedDesignProjects} selection={shelfSelections.trashedDesign} onQuickToggleSelect={!workspaceReadOnly ? id => quickToggleSelectId(`trash-design:${id}`) : undefined} onRestored={myDesignProjects.refresh} onToast={message => toast.showToast(message, 'info')} onError={onError} /><TrashedMotionProjectsPanel active={!studio && active && kind === 'trash'} workspaceKey={activeWorkspaceKey} cardSize={cardSize} readOnly={workspaceReadOnly} trashed={trashedMotionProjects} selection={shelfSelections.trashedMotion} onQuickToggleSelect={!workspaceReadOnly ? id => quickToggleSelectId(`trash-motion:${id}`) : undefined} onRestored={myMotionProjects.refresh} onToast={message => toast.showToast(message, 'info')} onError={onError} />{showAllProjectsShelf && <AllStudioProjectsShelf designData={myDesignProjects} motionData={myMotionProjects} tvData={myTvWorkspace} query={browser.query} cardSize={cardSize} isTeamWorkspace={isTeamWorkspace} readOnly={workspaceReadOnly} currentUser={currentUserProfile} designActions={projectCardManager.designActions} motionActions={projectCardManager.motionActions} tvActions={projectCardManager.tvActions} designSelection={shelfSelections.design} motionSelection={shelfSelections.motion} tvSelection={shelfSelections.tv} onViewAllDesign={() => selectProjectView('design')} onViewAllMotion={() => selectProjectView('motion')} onViewAllTv={() => selectProjectView('tv')} extraRow={gameStudioEnabled ? <GameAssetsRow data={myGames} query={browser.query} cardSize={cardSize} isTeamWorkspace={isTeamWorkspace} readOnly={workspaceReadOnly} currentUser={currentUserProfile} actions={projectCardManager.gameActions} selection={shelfSelections.game} onColumnsChange={setGameRowColumns} onViewAll={() => selectProjectView('games')} /> : null} />}</>} onOpen={asset => { tracking.reportAssetsClick('assets_library', 'open_asset', { modality: asset.modality }); open(asset); }} onOpenGame={studio ? undefined : game => openGameStudio(game.id)} onCreate={studio || workspaceReadOnly ? undefined : modality => { tracking.reportAssetsClick('assets_library', 'create_asset', { modality }); startDraft({ modality, prompt: '', references: [] }); }} /></>}
+      <AssetsLibraryDialogs workspaceReadOnly={workspaceReadOnly} totalTrashCount={totalTrashCount} actions={libraryActions} />
+      {!studio && !workspaceReadOnly && projectCardManager.dialogs}
       </>;
       })()}
     </main>
@@ -1319,87 +1540,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       });
     }} />
     <input ref={replace} type="file" accept={`${selected?.modality ?? 'image'}/*`} hidden onChange={e => { void importFiles(Array.from(e.target.files ?? []), true); e.target.value = ''; }} />
-    {active && picking && (() => {
-      const remainingSlots = studioForm ? Math.max(0, studioAttachableReferences - draft.references.length) : Infinity;
-      const isFrameSlot = pickerRole === 'first_frame' || pickerRole === 'last_frame';
-      const multiPickReferences = Boolean(!isFrameSlot && pickerMulti && studioForm && mode === 'direct');
-      return <AssetPicker
-        key={pickerRole}
-        sidebarAnchor={isVideoStudio && !homeMedia ? videoPickerAnchor : undefined}
-        dockAnchor={inDock && creating ? dockCardRef : undefined}
-        imageOnly={!soundWorkbench && (mode === 'direct' || Boolean(studioForm))}
-        multiple={multiPickReferences}
-        maxSelect={multiPickReferences ? remainingSlots : undefined}
-        attachedVersionKeys={!isFrameSlot && studioForm && mode === 'direct' ? attachedReferenceVersionKeys : undefined}
-        multiConfirmLabel={multiPickReferences ? 'Use selected ({count})' : undefined}
-        uploading={uploading}
-        onUploadFiles={studioForm && mode === 'direct' ? files => {
-          const session = pickerSession.current;
-          void uploadReferenceFiles(files, 'library_button', pickerRole).then(() => {
-            if (mountedRef.current && pickerSession.current === session) setPicking(false);
-          });
-        } : undefined}
-        revision={revision}
-        onClose={() => { setPicking(false); setPickerRole(undefined); }}
-        onPickMany={multiPickReferences ? items => {
-          const live = draftContextRef.current;
-          const existingKeys = new Set(live.references.map(r => `${r.reference.assetId}/${r.reference.versionId}`));
-          const additions: AssetDraft['references'] = [];
-          const validationErrors = new Set<string>();
-          let hitLimit = false;
-          for (const { reference, asset } of items) {
-            const key = `${reference.assetId}/${reference.versionId}`;
-            if (existingKeys.has(key)) continue;
-            const invalidReason = validateLibraryReference(asset, reference.versionId);
-            if (invalidReason) { validationErrors.add(invalidReason); continue; }
-            if (existingKeys.size >= live.attachLimit) { hitLimit = true; break; }
-            existingKeys.add(key);
-            additions.push({
-              reference: pickerRole === 'reference' ? { ...reference, role: 'reference' } : reference,
-              name: asset.name,
-            });
-          }
-          if (additions.length) {
-            setDraft(current => {
-              const seen = new Set(current.references.map(r => `${r.reference.assetId}/${r.reference.versionId}`));
-              const next = [...current.references];
-              for (const item of additions) {
-                const key = `${item.reference.assetId}/${item.reference.versionId}`;
-                if (seen.has(key) || next.length >= draftContextRef.current.attachLimit) continue;
-                seen.add(key);
-                next.push(item);
-              }
-              return { ...current, references: next };
-            });
-          }
-          setPicking(false);
-          setPickerRole(undefined);
-          for (const message of validationErrors) onError(message);
-          if (hitLimit) toast.showToast(t('Reference limit reached.'), 'info');
-        } : undefined}
-        onPick={(reference, asset) => {
-          if (mode === 'agent') {
-            const references = [...agentReferences.filter(r => r.reference.assetId !== reference.assetId || r.reference.versionId !== reference.versionId), { reference, name: asset.name }];
-            setAgentReferences(references); setPicking(false); setPickerRole(undefined); return;
-          }
-          const alreadyAttached = !isFrameSlot && draft.references.some(r => r.reference.assetId === reference.assetId && r.reference.versionId === reference.versionId);
-          if (!alreadyAttached && (studioForm || draft.modality === 'image' || draft.modality === 'video')) {
-            const invalidReason = validateLibraryReference(asset, reference.versionId, !studioForm || enforceOpenDesignLimits);
-            if (invalidReason) { onError(invalidReason); setPicking(false); setPickerRole(undefined); return; }
-          }
-          if (isFrameSlot) {
-            const nextRefs = mergeDraftReference(draft.references, { reference, name: asset.name }, pickerRole, studioForm ? studioAttachableReferences : Infinity);
-            setDraft({ ...draft, references: nextRefs }); setPicking(false); setPickerRole(undefined); return;
-          }
-          if (studioForm && !alreadyAttached && draft.references.length >= studioAttachableReferences) {
-            onError(t('Reference limit reached.')); setPicking(false); setPickerRole(undefined); return;
-          }
-          const taggedRef = pickerRole === 'reference' ? { ...reference, role: 'reference' as const } : reference;
-          const references = [...draft.references.filter(r => r.reference.assetId !== reference.assetId || r.reference.versionId !== reference.versionId), { reference: taggedRef, name: asset.name }];
-          setDraft({ ...draft, references }); setPicking(false); setPickerRole(undefined);
-        }}
-      />;
-    })()}
+    {active && picking && <AssetsReferencePicker pickerRole={pickerRole} pickerMulti={pickerMulti} studioForm={Boolean(studioForm)} studioAttachableReferences={studioAttachableReferences} isVideoStudio={isVideoStudio} isImageDockStudio={isImageDockStudio} creating={creating} soundWorkbench={soundWorkbench} mode={mode} videoPickerAnchor={videoPickerAnchor} dockCardRef={dockCardRef} attachedReferenceVersionKeys={attachedReferenceVersionKeys} uploadingReferences={uploadingReferences} revision={revision} draft={draft} setDraft={setDraft} agentReferences={agentReferences} setAgentReferences={setAgentReferences} draftContextRef={draftContextRef} pickerSessionRef={pickerSession} mountedRef={mountedRef} enforceOpenDesignLimits={enforceOpenDesignLimits} validateLibraryReference={validateLibraryReference} mergeDraftReference={mergeDraftReference} uploadReferenceFiles={uploadReferenceFiles} onClose={() => { setPicking(false); setPickerRole(undefined); }} onError={onError} onInfo={message => toast.showToast(message, 'info')} />}
     <StudioToastViewport {...toast} />
   </div>;
 }

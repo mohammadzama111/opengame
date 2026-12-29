@@ -64,6 +64,7 @@ import '../../../packages/design-system/studio/discovery.css';
 import '../motion/sceneDiscovery.css';
 import '../design/design.css';
 import './scenarioStyles';
+import { RiAddLine, RiArrowDownSLine, RiArrowUpLine, RiCheckLine, RiCloseLine, RiImageLine, RiLoader4Line } from 'open-design-ui/icons';
 
 const LazySkillsPage = lazy(() =>
   Promise.all([

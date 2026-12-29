@@ -1,13 +1,15 @@
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import type { WorkflowAppQueueScope, WorkflowAppRunRecord } from '../../../shared/workflow-apps';
+import { TurnaroundImage, useImageReview } from './TurnaroundImage';
 import { FilterChip } from '../components/ui/FilterChip';
 import { Menu, MenuRadioGroup, MenuRadioItem } from '../components/ui/Menu';
 import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import {
-  getRunStatusLabel,
+  clipSummary,
+  dramaJobError,
+  dramaRunLabel,
   getRunStepLabel,
   runProgressPercent,
   shotsAggregatePercent,
@@ -53,6 +55,7 @@ export function DramaAdQueuePanel({
   onOpenExport,
 }: DramaAdQueuePanelProps) {
   const { t } = useI18n();
+  const { batchBlocked } = useImageReview();
 
   return (
     <section id="od-wa-queue" className="od-wa-pane od-wa-pane-queue" aria-label={t('24h Production Queue')}>
@@ -85,7 +88,7 @@ export function DramaAdQueuePanel({
             </MenuRadioGroup>
           </Menu>
           <Tooltip label={t('Refresh')} side="bottom">
-            <IconButton
+            <Button
               variant="ghost"
               size="sm"
               type="button"
@@ -120,7 +123,7 @@ export function DramaAdQueuePanel({
       {queueCounts.review > 0 && (
         <div className="od-wa-review-banner">
           <span>{t('{count} turnaround(s) awaiting approval', { count: queueCounts.review })}</span>
-          <Button variant="primary" size="sm" type="button" onClick={onBatchApprove}>
+          <Button variant="primary" size="sm" type="button" disabled={batchBlocked} onClick={onBatchApprove}>
             {t('Approve all')}
           </Button>
         </div>
@@ -140,11 +143,12 @@ export function DramaAdQueuePanel({
             </div>
           ) : (
             filteredRuns.map((run) => {
+              const runError = dramaJobError(run.errorMessage, t);
               const pct = runProgressPercent(run);
               const isRunActive = run.status === 'running' || run.status === 'queued';
               const runShots = run.state.shots ?? [];
               const doneShots = runShots.filter((s) => s.status === 'succeeded').length;
-              const stepText = getRunStepLabel(run.currentStep, t);
+              const stepText = getRunStepLabel(run, t);
               const stepProgressText =
                 run.currentStep === 'shots' && runShots.length > 0
                   ? isRunActive
@@ -174,26 +178,22 @@ export function DramaAdQueuePanel({
                   onClick={() => onSelectRun(run)}
                 >
                   <div className="od-wa-q-thumb">
-                    {run.state.turnaround?.url ? (
-                      <img src={run.state.turnaround.url} alt="" />
-                    ) : (
-                      <span className="od-wa-mono">9:16</span>
-                    )}
+                    <TurnaroundImage run={run} sheet={run.state.turnaround} />
                   </div>
                   <div className="od-wa-q-main">
                     <div className="od-wa-q-top">
                       <span className="od-wa-q-title">{run.title}</span>
-                      <span className={statusTagClass(run.status)}>{getRunStatusLabel(run.status, t)}</span>
+                      <span className={statusTagClass(run.status)}>{dramaRunLabel(run, t)}</span>
                     </div>
                     <div className="od-wa-q-meta">
-                      {`${stepProgressText} · ${runVideoModelLabel(run)}`}
+                      {[stepProgressText, run.input.aspectRatio, clipSummary(runShots, t), runVideoModelLabel(run)].filter(Boolean).join(' · ')}
                     </div>
                     <div className="od-wa-q-bar">
                       <div className={barClass} style={{ width: `${pct}%` }} />
                     </div>
-                    {run.status === 'failed' && run.errorMessage && (
-                      <div className="od-wa-q-err" title={run.errorMessage}>
-                        {run.errorMessage}
+                    {run.status === 'failed' && runError && (
+                      <div className="od-wa-q-err" title={runError}>
+                        {runError}
                       </div>
                     )}
                   </div>

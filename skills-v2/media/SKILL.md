@@ -1,9 +1,10 @@
 ---
 name: media
 description: >-
-  Generate and atomically edit standalone images (text-to-image, image-edit, transparent cutout, studio relight),
-  standalone raw video clips (text-to-video, image-to-video), audio (music, SFX, speech/voiceover), and 3D assets
-  (GLB props, 3D worlds). Do NOT trigger for editable motion films (video), games (game), decks (ppt), or prototypes.
+  Generate and atomically edit standalone single media assets—images (text-to-image, image-edit, cutout, relight),
+  standalone AI video clips (text-to-video, image-to-video; default when only a subject or visual style is given),
+  audio (music, SFX, voiceover), and 3D assets (GLB, worlds). Do NOT trigger for multi-shot narrative AI video canvases
+  (tv), code-rendered motion videos (video), games (game), decks (ppt), or prototypes.
 ---
 
 # Standalone Multimodal Asset Generation & Atomic Editing
@@ -13,16 +14,18 @@ Produce verified, independently saved image, video, audio, and 3D assets with st
 ## 1. Non-negotiable guardrails (always enforce)
 
 1. **Discover live models first — zero hardcoded model lists:** Check the active host's live available model/capability list before submitting generation requests; never rely on memorized model IDs or deprecated model exclusions.
-2. **Respect no-spend / consultation boundaries:**
-   - If the request is pure consultation or explicitly forbids paid generation, execute **zero** paid media calls.
-   - Never fabricate a standalone requested media asset (PNG, MP4, MP3/WAV, GLB) by building an unrelated game, webpage, or HTML box.
+2. **Respect spend, access & deliverable boundaries:**
+   - Never replace a requested standalone media asset (PNG, MP4, MP3/WAV, GLB) with code-rendered Canvas/HTML motion graphics, a webpage, or an unrelated game.
+   - Visual style alone does not determine the workflow: use TV Studio for multi-shot narrative production and Motion Studio for editable motion graphics, typography, or template-based animation.
+   - When sign-in, plan entitlement, or balance blocks generation, present the host-provided sign-in, upgrade, or top-up prompt when applicable, explain the blocker, and pause.
+   - Respect explicit no-spend requests and approval decisions with zero paid calls; for transient or uncertain failures, follow job recovery and idempotency rules rather than claiming permanent unavailability.
 3. **Billing & idempotency redline:**
    - Every distinct prompt, edit, or variant uses a fresh unique request identifier; identical retries reuse the **exact same** request identifier.
    - Never resubmit a timed-out or uncertain paid job with a new request identifier—poll status or recover the existing task first to prevent double-billing.
    - Cap parallel 3D / 3D-world tasks to at most 2 concurrent runs per turn.
 4. **Modality accuracy:**
    - Match the exact requested modality: `sound-effects` for SFX, `speech` for spoken voiceover/dialogue (with distinct speaker voices when multi-character), `music` for BGM/loops—never substitute background music when SFX or speech was requested.
-   - Standalone cinematic clips (`text-to-video` / `image-to-video`) belong here as independent MP4 files—do not create a Motion project unless an editable multi-scene motion film was requested.
+   - Standalone single clips (`text-to-video` / `image-to-video`) belong here as independent MP4 files—do not create a Motion project unless a code-rendered motion video was requested, and do not create a TV Studio canvas unless a multi-shot narrative AI video production was requested.
 
 ## 2. Core workflow (80% path)
 

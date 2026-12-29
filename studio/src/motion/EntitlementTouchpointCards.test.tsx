@@ -6,8 +6,11 @@ import { I18nProvider } from '../i18n/I18n';
 import { V2RouteContext } from '../router/V2RouteContext';
 import { buildBrowserTrackingRuntimeConfig } from '../../../shared/tracking-runtime-config';
 import { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } from './trackingV2';
-import { exceedsResolutionCap, imageResolutionCap } from './imageResolution';
+import { exceedsResolutionCap, imageResolutionCap } from '../../../shared/image-resolution-cap';
 import { isInsufficientBalanceError, type CloudAccountSummary } from './AccountSettings';
+import { AssetGenerationCard } from './AssetCreationVisuals';
+import { BLACK_FRIDAY_ENDS_AT, BLACK_FRIDAY_STARTS_AT } from './campaignAttribution';
+import { isResolutionLockedForComposer } from '../../../shared/image-resolution-cap';
 import { normalizeAccountSummary } from './normalizeAccountSummary';
 import { subscribeEntitlementModal, type EntitlementModalRequest } from './entitlementModalBus';
 import { AssetsGuestEmptyState } from './EntitlementTouchpointCards';
@@ -45,6 +48,12 @@ describe('Account resolution cap and insufficient balance helpers', () => {
     expect(exceedsResolutionCap('2048x2048', '2K')).toBe(false);
     expect(exceedsResolutionCap('4K', '2K')).toBe(true);
     expect(exceedsResolutionCap('4K', '4K')).toBe(false);
+  });
+
+  it('keeps model-only limits authoritative for the legacy composer', () => {
+    const account = { ...signedInAccount('Plus'), imageResolutionLimits: { models: { custom: '2K' } } } as const;
+    expect(isResolutionLockedForComposer('4K', 'image', account, 'account:custom', 'plus', false, true)).toBe(true);
+    expect(isResolutionLockedForComposer('4K', 'image', account, 'account:other', 'plus', false, true)).toBe(false);
   });
 
   it('uses only signed-in resolution settings and ignores malformed or unavailable billing data', () => {

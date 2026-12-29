@@ -1,3 +1,4 @@
+import '../../../packages/design-system/studio/mcp.css';
 import './assets.css';
 import { CategoryStrip } from './CategoryStrip';
 import { MediaTabsHost } from './MediaTabsHost';
@@ -176,7 +177,7 @@ export function CreativeWorkspace({ destination, soundTab, studioTab, communityH
         modality: 'audio',
         prompt,
         references: previous?.references ?? [],
-        ...(modelId && resolvedTab === targetTab ? { preferredModel: modelId, model: undefined, parameters: undefined, chosenParameterKeys: undefined } : {}),
+        ...(modelId && resolvedTab === targetTab ? { preferredModel: modelId, model: undefined, parameters: undefined } : {}),
       };
       drafts.current.set(key, draft);
       savePersistedStudioDraft(key, draft);
@@ -265,11 +266,12 @@ export function CreativeWorkspace({ destination, soundTab, studioTab, communityH
   const renderedTabs = headerTabs && mediaHost
     ? createPortal(<div className="om-studio-bar">{headerTabs}</div>, mediaHost)
     : panelTabsHost ? createPortal(sceneTabs, panelTabsHost) : sceneTabs ?? soundTabs;
+  const videoBackToExplore = showVideoBar && !destination.workspaceRail ? onBackToExplore : undefined;
   const showTopStudioBar = (!isImageStudio && !panelTabsHost) || Boolean(onBackToExplore || onOpenBrandKit);
   return <div className="om-assets-host om-creative-workspace">
     {!destination.home && <>
-    {breadcrumb}
-    <header className="om-studio-bar" data-sound-bar={showSoundBar || undefined} data-image-bar={showImageBar || undefined} data-video-bar={showVideoBar || undefined} data-image-dock-bar={isImageStudio || undefined} data-empty={!showTopStudioBar || (!!headerTabs && !onOpenBrandKit && !(showVideoBar && onBackToExplore)) || undefined}>
+    {!headerTabs && breadcrumb}
+    <header className="om-studio-bar" data-sound-bar={showSoundBar || undefined} data-image-bar={showImageBar || undefined} data-video-bar={showVideoBar || undefined} data-image-dock-bar={isImageStudio || undefined} data-empty={!showTopStudioBar || (!!headerTabs && !onOpenBrandKit && !videoBackToExplore) || undefined}>
       {!showSoundBar && !showVideoBar && onBackToExplore && <BackToExploreButton onClick={onBackToExplore} />}
       <h1 className={hideHeading ? 'sr-only' : 'om-subtitle'}>
         {!hideHeading && <span className="om-studio-heading-icon" data-tone={destination.landing ? scene.modality : studioIconTone(studio)}><RemixIcon name={destination.landing ? scene.icon : studio.icon} size={18} /></span>}
@@ -282,7 +284,7 @@ export function CreativeWorkspace({ destination, soundTab, studioTab, communityH
         reportCreativeClick('creative_studio', 'studio_bar', 'scene_tab', destinationTarget(next));
         onNavigate(next);
       }}>{t(item.label)}</Button>)}{studio.id === 'design' && onSelectDesignScene && <DesignSceneTabs activeTab={null} onSelectDesignScene={onSelectDesignScene} />}</nav>}
-      {showVideoBar && onBackToExplore && <BackToExploreButton onClick={onBackToExplore} />}
+      {videoBackToExplore && <BackToExploreButton onClick={videoBackToExplore} />}
       {onOpenBrandKit && <div className="om-control-row om-studio-library-link"><WorkspaceResourceActions onBrandKit={onOpenBrandKit} /></div>}
     </header>
     </>}

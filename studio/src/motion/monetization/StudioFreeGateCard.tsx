@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useI18n } from '../../i18n/I18n';
-import { RiFlashlightFill, RiFlashlightLine } from 'open-design-ui-studio/icons';
-import { buttonClasses, buttonSizes } from 'open-design-ui-studio/button';
 import { useAccountSummary, type CloudAccountSummary } from '../AccountSettings';
 import { getHostedSubscriptionAccount } from '../accountOffer';
 import { useCloudDisklessMode } from '../../utils/cloudRuntime';
@@ -28,6 +26,7 @@ import { mapCreativePageToV2Page } from '../../router/routeRegistry';
 import { useV2RouteContext } from '../../router/V2RouteContext';
 import { yearEndFields } from '../yearEndTracking';
 import styles from './StudioFreeGateCard.module.css';
+import { RiFlashlightFill, RiFlashlightLine } from 'open-design-ui/icons';
 
 const gameIdPattern = /^[A-Za-z0-9_.-]{1,128}$/;
 
@@ -50,7 +49,7 @@ export interface StudioFreeGateCardProps {
 
 /**
  * Proactive pre-generation inline upgrade bar rendered inside editors when a Free account enters a studio.
- * Keeps campaign pricing and attribution on a native checkout link.
+ * Follows Layer B campaign violet-gradient styling during promotions and falls back to borderless dark + brand-green CTA outside campaigns.
  */
 export function StudioFreeGateCard({
   pageName,
@@ -112,7 +111,7 @@ export function StudioFreeGateCard({
     if (suppressImpressions || suppressViewTracking || routeCtx.suppressed || v2ReportedRef.current) return;
     const emitV2View = () => {
       const currentRoute = routeCtxRef.current;
-      if (suppressImpressionsRef.current || v2ReportedRef.current || currentRoute.suppressed) return;
+      if (v2ReportedRef.current || currentRoute.suppressed) return;
       const result = trackV2ElementViewedWithEntryId(
         {
           page: currentRoute.page,
@@ -145,14 +144,7 @@ export function StudioFreeGateCard({
 
   if (isTeamNonOwner || awaitingCloudAccount) return null;
 
-  const liveAccount = (account as CloudAccountSummary | null) ?? getHostedSubscriptionAccount();
-  const billingCycle = liveAccount?.billingInterval === 'month' ? 'monthly' : 'yearly';
-
   const upgrade = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (isTeamNonOwner) {
-      event.preventDefault();
-      return;
-    }
     const clickedId = entryIdRef.current;
     onUpgrade?.();
     trackV2ElementClicked(
@@ -184,8 +176,6 @@ export function StudioFreeGateCard({
         studioId: effectiveStudioId,
         modality: modality ?? 'all',
         recommendedPlan: 'plus',
-        billingCycle,
-        account: liveAccount,
         ...(validGameId ? { gameId: validGameId } : {}),
         persistAuthContext: true,
       });
@@ -194,13 +184,7 @@ export function StudioFreeGateCard({
     } else {
       markCheckoutReturn(clickedId);
       routeUpgradeClick(event, 'opengame_studio_free_gate', clickedId, {
-        context: {
-          studioId: effectiveStudioId,
-          modality: modality ?? 'all',
-          recommendedPlan: 'plus',
-          billingCycle,
-          ...(validGameId ? { gameId: validGameId } : {}),
-        },
+        context: { studioId: effectiveStudioId, modality: modality ?? 'all', ...(validGameId ? { gameId: validGameId } : {}) },
         report,
       });
     }
@@ -208,6 +192,8 @@ export function StudioFreeGateCard({
       window.setTimeout(() => setEntryId(newCampaignEntryId()), 0);
     }
   };
+
+  if (isTeamNonOwner) return null;
 
   return (
     <div
@@ -228,20 +214,18 @@ export function StudioFreeGateCard({
               : t('Unlock AI image, audio & 3D generation with Plus')}
         </p>
         {campaign && (
-          <span className={styles.discount} aria-hidden="true">
-            {t('60% off')}
+          <span className={styles.discount} aria-hidden="true" lang="en">
+            -60%
           </span>
         )}
       </div>
       <div className={styles.actions}>
         <a
-          className={buttonClasses('primary', buttonSizes.xs)}
+          className={styles.cta}
           href={campaignPricingUrl(locale, 'opengame_studio_free_gate', entryId, {
             studioId: effectiveStudioId,
             modality: modality ?? 'all',
             recommendedPlan: 'plus',
-            billingCycle,
-            account: liveAccount,
             ...(validGameId ? { gameId: validGameId } : {}),
           })}
           {...(cloudCheckout ? { target: '_blank', rel: 'noopener noreferrer' } : pricingLinkTargetProps())}

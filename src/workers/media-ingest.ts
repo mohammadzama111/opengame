@@ -25,6 +25,9 @@ import { type CommandResult, execute, pluginRoot } from '../../hyperframes.ts';
 import { verificationBinaries } from '../../scripts/verify-export.ts';
 import { MAX_ASSET_BYTES } from '../../shared/asset-limits.ts';
 import { computeProjectRevision, isTextProjectPath, isUuid, projectPath } from '../../shared/project-validation.ts';
+import { defaultVisibilityForWorkspace } from '../auth/resource-visibility.ts';
+import { workspaces } from '../db/schema/auth.ts';
+import { workspaceGames } from '../db/schema/games.ts';
 import { CloudError, isCloudError } from '../contracts/errors.ts';
 import { commitLocalFileToLibrary } from '../services/shelf-library-shards.ts';
 import { exportArchiveGeneration } from '../services/export-archive.ts';
@@ -48,6 +51,7 @@ import type {
 import {
   applyWorkspaceBlobRefDeltas,
   normalizeBlobRefDeltas,
+  registerUnreferencedWorkspaceBlobs,
   updateWorkspaceBlobMetadata,
   type BlobRefDelta,
   type PreviewProxyMetadata,
@@ -102,9 +106,12 @@ import {
 import { DEFAULT_GALLERY_THUMBNAIL_SPEC } from '../../shared/asset-library.ts';
 import {
   deterministicUuid,
+  isShelfFileBytesLimit,
   locationColumns,
   movableVersionColumns,
   moveVersionToShelf,
+  SHELF_MAX_FILE_BYTES,
+  uploadLocalFileToWorkspaceBlob,
   versionLocation,
   writeLibraryFileTo,
   type LibraryFileLocation,
@@ -263,7 +270,7 @@ async function enqueueDerivedMediaJobs(
     probed: ProbedMediaInfo;
     projectId?: string;
     /** A project upload whose media is also copied into the workspace library (OPEND-6773). */
-    libraryCopy?: { sourceId: string; name: string };
+    libraryCopy?: { sourceId: string; name: string; ownerUserId?: string; ownerMemberId?: string };
   },
 ): Promise<void> {
   if (!deps.queues) return;
@@ -276,6 +283,8 @@ async function enqueueDerivedMediaJobs(
       run: () =>
         queues.enqueueMediaIngest('library_copy', {
           workspaceId: params.workspaceId,
+          ...(libraryCopy.ownerUserId ? { ownerUserId: libraryCopy.ownerUserId } : {}),
+          ...(libraryCopy.ownerMemberId ? { ownerMemberId: libraryCopy.ownerMemberId } : {}),
           sha256: params.sha256,
           sourceId: libraryCopy.sourceId,
           name: libraryCopy.name,
@@ -464,6 +473,7 @@ export interface MediaIngestDeps {
     workspaceId: string,
     deltas: readonly BlobRefDelta[],
   ) => Promise<void>;
+  readonly registerUnreferencedBlobs?: typeof registerUnreferencedWorkspaceBlobs;
 }
 function parseFrameRate(raw: unknown): number | undefined {
   if (typeof raw !== 'string' || !raw.trim()) return undefined;
@@ -581,7 +591,14 @@ export async function probeMediaFile(
     throw new CloudError('INVALID_ARGUMENT', 'Unsupported media format or dimensions', { status: 400 });
   }
   // Verify at least 1 frame/packet decodes cleanly (guards against spoofed headers).
+  // For single-frame piped images (staged.bin detected as png_pipe/jpeg_pipe/webp_pipe), force
+  // single-image demux (`-f image2 -c:v <codec>`) so benign trailing metadata bytes after IEND/EOI
+  // do not falsely trigger multi-frame stream errors (OPEND-8531), while corrupt images still fail.
   const streamIndex = Number(primary.index ?? 0);
+  const singleFrameImageInputArgs =
+    imageMatch && /_pipe$/.test(formatName) && (primaryCodec === 'png' || primaryCodec === 'mjpeg' || primaryCodec === 'webp')
+      ? ['-f', 'image2', '-c:v', primaryCodec]
+      : [];
   await runMediaDecoder(
     runCmd,
     'ffmpeg',
@@ -591,6 +608,7 @@ export async function probeMediaFile(
       '-xerror',
       '-err_detect',
       'explode',
+      ...singleFrameImageInputArgs,
       '-i',
       filePath,
       '-map',
@@ -990,17 +1008,29 @@ function isLibraryModality(modality: AssetModality): boolean {
   return modality === 'image' || modality === 'video' || modality === 'audio';
 }
 
-/** The library version of this content a user picks in another project: an asset's current one, not in the trash. */
+/** The library version of this content a user picks in another project: an asset's current one, not in the trash,
+ *  and visible to the caller inside a team workspace (never reusing another member's private asset). */
 async function findLibraryCopy(
   executor: Pick<Database, 'select'>,
   workspaceId: string,
   sha256: string,
+  ownerUserId?: string | null,
 ): Promise<{ assetId: string; versionId: string } | undefined> {
   const [row] = await executor
     .select({ assetId: assetVersions.assetId, versionId: assetVersions.id })
     .from(assetVersions)
     .innerJoin(assets, eq(assets.currentVersionId, assetVersions.id))
-    .where(and(eq(assetVersions.workspaceId, workspaceId), eq(assetVersions.sha256, sha256), eq(assets.trashed, false)))
+    .leftJoin(workspaces, eq(workspaces.id, assets.workspaceId))
+    .where(
+      and(
+        eq(assetVersions.workspaceId, workspaceId),
+        eq(assetVersions.sha256, sha256),
+        eq(assets.trashed, false),
+        ownerUserId
+          ? sql`(COALESCE(${workspaces.workspaceType}, 'personal') <> 'team' OR ${assets.visibility} = 'team' OR ${assets.ownerUserId} = ${ownerUserId})`
+          : sql`(COALESCE(${workspaces.workspaceType}, 'personal') <> 'team' OR ${assets.visibility} = 'team')`,
+      ),
+    )
     .limit(1);
   return row;
 }
@@ -1015,7 +1045,7 @@ async function insertLibraryVersion(
     createAsset: boolean;
     name: string;
     probed: ProbedMediaInfo;
-    location: LibraryFileLocation;
+    location?: LibraryFileLocation | null;
     sha256: string;
     sizeBytes: number;
     parentVersionId: string | null;
@@ -1023,15 +1053,28 @@ async function insertLibraryVersion(
     requestId: string | null;
     requestHash: string | null;
     now: Date;
+    ownerUserId?: string | null;
+    ownerMemberId?: string | null;
     /** A rendered export records its source project and frozen project version (OPEND-6767). */
     renderSource?: { projectId: string; projectVersionId: string };
   },
 ): Promise<void> {
   if (input.createAsset) {
+    const [wsMeta] = await tx
+      .select({ workspaceType: workspaces.workspaceType })
+      .from(workspaces)
+      .where(eq(workspaces.id, input.workspaceId))
+      .limit(1);
+    const defaultVisibility = defaultVisibilityForWorkspace(
+      wsMeta?.workspaceType === 'team' ? 'team' : 'personal',
+    );
     await tx.insert(assets).values(
       asInsert(assets, {
         id: input.assetId,
         workspaceId: input.workspaceId,
+        ownerUserId: input.ownerUserId ?? null,
+        ownerMemberId: input.ownerMemberId ?? null,
+        visibility: defaultVisibility,
         name: input.name,
         modality: input.probed.modality,
         trashed: false,
@@ -1054,7 +1097,7 @@ async function insertLibraryVersion(
           }
         : {}),
       filename: `media.${input.probed.extension}`,
-      ...locationColumns(input.location),
+      ...(input.location ? locationColumns(input.location) : {}),
       displayName: input.name,
       sha256: input.sha256,
       sizeBytes: input.sizeBytes,
@@ -1089,6 +1132,8 @@ async function promoteFileToLibraryOrProject(
   params: {
     jobId: string;
     workspaceId: string;
+    ownerUserId?: string;
+    ownerMemberId?: string;
     filePath: string;
     name: string;
     purpose: 'library_asset' | 'project_asset' | 'project_archive';
@@ -1227,6 +1272,7 @@ async function promoteFileToLibraryOrProject(
   // The asset and version IDs are fixed before the write so a retried job writes the same Shelf file once.
   const toLibrary = params.purpose === 'library_asset';
   let libraryLocation: LibraryFileLocation | undefined;
+  let storedInS3Fallback = false;
   const libraryIdSeed = params.libraryIdSeed ?? params.jobId;
   const libraryAssetId = toLibrary ? params.targetAssetId ?? deterministicUuid(`${libraryIdSeed}:asset`) : undefined;
   const libraryVersionId = toLibrary ? deterministicUuid(`${libraryIdSeed}:version`) : undefined;
@@ -1250,17 +1296,37 @@ async function promoteFileToLibraryOrProject(
       );
       if (!allowed) throw new CloudError('LIBRARY_QUOTA_EXCEEDED', 'Library quota is full', { status: 413 });
     }
-    libraryLocation = await commitLocalFileToLibrary({
-      library,
-      workspaceId: params.workspaceId,
-      assetId: libraryAssetId!,
-      versionId: libraryVersionId!,
-      filename: `media.${probed.extension}`,
-      filePath: params.filePath,
-      sha256,
-      sizeBytes,
-      contentType: mimeType,
-    });
+    const fallbackLibraryToS3 = async (reason: 'exceeds_shelf_max_file_bytes' | 'shelf_file_bytes_limit') => {
+      await uploadCasBlobs();
+      storedInS3Fallback = true;
+      deps.logger.info('media_ingest_library_s3_fallback', {
+        jobId: params.jobId,
+        workspaceId: params.workspaceId,
+        versionId: libraryVersionId,
+        sizeBytes,
+        reason,
+      });
+    };
+    if (sizeBytes > SHELF_MAX_FILE_BYTES) {
+      await fallbackLibraryToS3('exceeds_shelf_max_file_bytes');
+    } else {
+      try {
+        libraryLocation = await commitLocalFileToLibrary({
+          library,
+          workspaceId: params.workspaceId,
+          assetId: libraryAssetId!,
+          versionId: libraryVersionId!,
+          filename: `media.${probed.extension}`,
+          filePath: params.filePath,
+          sha256,
+          sizeBytes,
+          contentType: mimeType,
+        });
+      } catch (saveError) {
+        if (!isShelfFileBytesLimit(saveError)) throw saveError;
+        await fallbackLibraryToS3('shelf_file_bytes_limit');
+      }
+    }
   } else {
     await uploadCasBlobs();
   }
@@ -1277,7 +1343,7 @@ async function promoteFileToLibraryOrProject(
     )
     .digest('hex');
 
-  const committed = await retryOnBlobGcConflict(toLibrary ? async () => {} : uploadCasBlobs, () =>
+  const committed = await retryOnBlobGcConflict(toLibrary && !storedInS3Fallback ? async () => {} : uploadCasBlobs, () =>
     deps.db.transaction(async (tx) => {
       const deltas: BlobRefDelta[] = [
         {
@@ -1600,8 +1666,9 @@ async function promoteFileToLibraryOrProject(
         committedProjectVersionNumber = nextVersionNumber;
 
       } else {
-        // Library asset creation or new version append; the file is already in Shelf, so no CAS reference.
-        if (!probed || !libraryLocation || !libraryAssetId || !libraryVersionId) {
+        // Library asset creation or new version append; uses Shelf normally, or workspace S3 CAS when the file
+        // exceeds Shelf's per-file blob cap (OPEND-9284).
+        if (!probed || (!libraryLocation && !storedInS3Fallback) || !libraryAssetId || !libraryVersionId) {
           throw new CloudError('INVALID_ARGUMENT', 'Library assets must be image, video, or audio media', {
             status: 400,
           });
@@ -1645,14 +1712,20 @@ async function promoteFileToLibraryOrProject(
           }
         }
 
+        if (storedInS3Fallback) {
+          await applyDeltas(tx, params.workspaceId, normalizeBlobRefDeltas(deltas));
+        }
+
         await insertLibraryVersion(tx, {
           workspaceId: params.workspaceId,
+          ownerUserId: params.ownerUserId ?? null,
+          ownerMemberId: params.ownerMemberId ?? null,
           assetId: assetId ?? libraryAssetId,
           versionId: libraryVersionId,
           createAsset: !assetId,
           name: params.name,
           probed,
-          location: libraryLocation,
+          location: libraryLocation ?? null,
           sha256,
           sizeBytes,
           parentVersionId: params.parentVersionId ?? null,
@@ -1728,9 +1801,15 @@ async function promoteFileToLibraryOrProject(
       };
     }),
   ).catch(async (error: unknown) => {
-    // fail-open: remove a partially written Shelf object before propagating the database error.
+    // fail-open: remove a partially written Shelf object or register uncommitted S3 fallback blobs for GC before propagating.
     if (toLibrary && libraryLocation && libraryVersionId && isCloudError(error) && error.code === 'LIBRARY_QUOTA_EXCEEDED') {
       await requireLibrary(deps).remove(params.workspaceId, libraryLocation, libraryVersionId).catch(() => { /* fail-open: Shelf cleanup is best effort. */ });
+    }
+    if (toLibrary && storedInS3Fallback) {
+      const register = deps.registerUnreferencedBlobs ?? registerUnreferencedWorkspaceBlobs;
+      await register(deps.db, params.workspaceId, [
+        { sha256, sizeBytes, mimeType, s3Key: blobKey, metadata: blobMetadata },
+      ]).catch(() => { /* fail-open: best-effort zero-ref CAS registration so blob GC can reclaim uncommitted fallback uploads. */ });
     }
     throw error;
   });
@@ -1799,6 +1878,8 @@ async function promoteFileToLibraryOrProject(
             libraryCopy: {
               sourceId: params.uploadId ?? params.jobId,
               name: libraryCopyName(params.name || path.posix.basename(committed.projectPath)),
+              ...(params.ownerUserId ? { ownerUserId: params.ownerUserId } : {}),
+              ...(params.ownerMemberId ? { ownerMemberId: params.ownerMemberId } : {}),
             },
           }
         : {}),
@@ -1920,6 +2001,8 @@ export async function handleUploadCommitJob(
     const promoted = await promoteFileToLibraryOrProject(deps, {
       jobId: payload.jobId,
       workspaceId: payload.workspaceId,
+      ownerUserId: ticket.userId ?? payload.userId ?? undefined,
+      ownerMemberId: payload.ownerMemberId ?? undefined,
       filePath: stagedFilePath,
       name: payload.name,
       purpose: payload.purpose,
@@ -2039,12 +2122,19 @@ export async function handleExportArchiveJob(
 
     const outputName = typeof result.outputName === 'string' ? result.outputName : 'export';
     const name = (path.parse(outputName).name || outputName).slice(0, 200);
+    const [sourceProject] = await deps.db
+      .select({ ownerUserId: projects.ownerUserId, ownerMemberId: projects.ownerMemberId })
+      .from(projects)
+      .where(and(eq(projects.id, exportJob.projectId), eq(projects.workspaceId, payload.workspaceId)))
+      .limit(1);
     const commitQuotaLimitBytes = deps.libraryQuotaLimitBytes ?? (deps.libraryQuotaHardBlockEnabled
       ? await resolveWorkerLibraryQuotaLimit(deps.db, deps.libraryQuota, payload.workspaceId)
       : null);
     return await promoteFileToLibraryOrProject(deps, {
       jobId: payload.jobId,
       workspaceId: payload.workspaceId,
+      ownerUserId: sourceProject?.ownerUserId ?? undefined,
+      ownerMemberId: sourceProject?.ownerMemberId ?? undefined,
       filePath,
       name,
       purpose: 'library_asset',
@@ -2182,6 +2272,8 @@ export async function handleUrlFetchJob(
     return await promoteFileToLibraryOrProject(deps, {
       jobId: payload.jobId,
       workspaceId: payload.workspaceId,
+      ownerUserId: payload.userId ?? undefined,
+      ownerMemberId: payload.ownerMemberId ?? undefined,
       filePath: fetchedPath,
       name: payload.name,
       purpose: isProjectAsset ? 'project_asset' : 'library_asset',
@@ -3640,10 +3732,12 @@ export async function handleGeneratePreviewProxyJob(
 async function indexCancelledOutputs(deps: MediaIngestDeps, payload: MediaIngestPayloadMap['index_chat_outputs']) {
   const { shelf, queues, db, storage } = deps;
   if (!shelf || !queues) throw new Error('Conversation output indexing requires Shelf and the media queue');
-  const { workspaceId, projectId } = payload;
+  const { workspaceId, projectId, ownerUserId } = payload;
   if ((await shelf.getLockState({ projectId })).locked) throw new Error('Conversation outputs are still mounted for writing');
   const assets = new AssetLibraryService({ db, storage, queues });
-  await indexChatOutputs(shelf, projectId, input => assets.indexShelfFiles({ workspaceId, ...input }));
+  await indexChatOutputs(shelf, projectId, input =>
+    assets.indexShelfFiles({ workspaceId, ...(ownerUserId ? { ownerUserId } : {}), ...input }),
+  );
 }
 
 export type ShelfIndexResult =
@@ -3780,10 +3874,35 @@ export async function handleShelfIndexJob(
         throw new Error('Conversation output changed while indexing');
       }
       if (!existingAsset) {
+        const [wsMeta] = await tx
+          .select({ workspaceType: workspaces.workspaceType, ownerUserId: workspaces.ownerUserId })
+          .from(workspaces)
+          .where(eq(workspaces.id, payload.workspaceId))
+          .limit(1);
+        const defaultVisibility = defaultVisibilityForWorkspace(
+          wsMeta?.workspaceType === 'team' ? 'team' : 'personal',
+        );
+        let resolvedOwnerUserId = payload.ownerUserId ?? null;
+        if (!resolvedOwnerUserId && payload.gameId) {
+          const gameOwners = await tx
+            .select({ userId: workspaceGames.userId })
+            .from(workspaceGames)
+            .where(and(eq(workspaceGames.workspaceId, payload.workspaceId), eq(workspaceGames.gameId, payload.gameId)))
+            .limit(2);
+          if (gameOwners.length === 1) {
+            resolvedOwnerUserId = gameOwners[0].userId;
+          }
+        }
+        if (!resolvedOwnerUserId && wsMeta?.workspaceType !== 'team') {
+          resolvedOwnerUserId = wsMeta?.ownerUserId ?? null;
+        }
         await tx.insert(assets).values(
           asInsert(assets, {
             id: assetId,
             workspaceId: payload.workspaceId,
+            ownerUserId: resolvedOwnerUserId,
+            ownerMemberId: payload.ownerMemberId ?? null,
+            visibility: defaultVisibility,
             name,
             modality: probed.modality,
             trashed: false,
@@ -3835,7 +3954,7 @@ export async function handleShelfIndexJob(
 export async function handleLibraryMoveJob(
   deps: MediaIngestDeps,
   payload: MediaIngestPayloadMap['library_move'],
-): Promise<{ status: 'moved' | 'already' | 'gone' }> {
+): Promise<{ status: 'moved' | 'already' | 'gone' | 'skipped' }> {
   if (!deps.library) {
     throw new CloudError('SERVICE_UNAVAILABLE', 'Library files need Shelf, which is not configured for this process', { status: 503 });
   }
@@ -3845,9 +3964,22 @@ export async function handleLibraryMoveJob(
     .where(and(eq(assetVersions.id, payload.versionId), eq(assetVersions.workspaceId, payload.workspaceId)))
     .limit(1);
   if (!row) return { status: 'gone' };
-  const result = await moveVersionToShelf({ db: deps.db, storage: deps.storage, library: deps.library }, row);
-  if (result.status === 'moved') deps.logger.info('Library version moved to Shelf', { versionId: row.id, bytes: Number(row.sizeBytes) });
-  return { status: result.status };
+  const bytes = Number(row.sizeBytes);
+  if (bytes > SHELF_MAX_FILE_BYTES) {
+    deps.logger.info('Skipping Shelf library move for oversized S3-backed version', { versionId: row.id, bytes });
+    return { status: 'skipped' };
+  }
+  try {
+    const result = await moveVersionToShelf({ db: deps.db, storage: deps.storage, library: deps.library }, row);
+    if (result.status === 'moved') deps.logger.info('Library version moved to Shelf', { versionId: row.id, bytes });
+    return { status: result.status };
+  } catch (error) {
+    if (isShelfFileBytesLimit(error)) {
+      deps.logger.info('Skipping Shelf library move after Shelf per-file size limit rejection', { versionId: row.id, bytes });
+      return { status: 'skipped' };
+    }
+    throw error;
+  }
 }
 
 export type LibraryCopyResult =
@@ -3871,7 +4003,7 @@ export async function handleLibraryCopyJob(
     });
     await settleLibraryCopyReservation(deps.db, payload.workspaceId, payload.sourceId, 'released'); return { status: 'skipped', reason: 'no_library' };
   }
-  const existing = await findLibraryCopy(deps.db, payload.workspaceId, payload.sha256);
+  const existing = await findLibraryCopy(deps.db, payload.workspaceId, payload.sha256, payload.ownerUserId);
   if (existing) { await settleLibraryCopyReservation(deps.db, payload.workspaceId, payload.sourceId, 'committed'); return { status: 'reused', ...existing }; }
 
   const workDir = path.join(deps.tmpBaseDir ?? os.tmpdir(), `om-libcopy-${randomUUID()}`);
@@ -3918,58 +4050,98 @@ export async function handleLibraryCopyJob(
       );
       if (!allowed) throw new CloudError('LIBRARY_QUOTA_EXCEEDED', 'Library quota is full', { status: 413 });
     }
-    const location = library.putFile
-      ? await library.putFile({
-          workspaceId: payload.workspaceId,
-          assetId,
-          versionId,
-          filename: `media.${probed.extension}`,
-          filePath: localFile,
-          sha256: payload.sha256,
-          sizeBytes: streamed.bytes,
-          contentType: probed.mimeType,
-        })
-      : await library.put({
-          workspaceId: payload.workspaceId,
-          assetId,
-          versionId,
-          filename: `media.${probed.extension}`,
-          body: await readFile(localFile),
-          contentType: probed.mimeType,
-        });
+    const blobKey = workspaceBlobKey(payload.workspaceId, payload.sha256);
+    const applyDeltas = deps.applyBlobDeltas ?? applyWorkspaceBlobRefDeltas;
+    let location: LibraryFileLocation | null = null;
+    let storedInS3Fallback = false;
+    const markS3Fallback = (reason: 'exceeds_shelf_max_file_bytes' | 'shelf_file_bytes_limit') => {
+      storedInS3Fallback = true;
+      deps.logger.info('library_copy_s3_fallback', {
+        workspaceId: payload.workspaceId,
+        sourceId: payload.sourceId,
+        versionId,
+        sizeBytes: streamed.bytes,
+        reason,
+      });
+    };
+    if (streamed.bytes > SHELF_MAX_FILE_BYTES) {
+      markS3Fallback('exceeds_shelf_max_file_bytes');
+    } else {
+      try {
+        location = library.putFile
+          ? await library.putFile({
+              workspaceId: payload.workspaceId,
+              assetId,
+              versionId,
+              filename: `media.${probed.extension}`,
+              filePath: localFile,
+              sha256: payload.sha256,
+              sizeBytes: streamed.bytes,
+              contentType: probed.mimeType,
+            })
+          : await library.put({
+              workspaceId: payload.workspaceId,
+              assetId,
+              versionId,
+              filename: `media.${probed.extension}`,
+              body: await readFile(localFile),
+              contentType: probed.mimeType,
+            });
+      } catch (saveError) {
+        if (!isShelfFileBytesLimit(saveError)) throw saveError;
+        markS3Fallback('shelf_file_bytes_limit');
+      }
+    }
+    const reuploadCasBlob = async () => {
+      await uploadLocalFileToWorkspaceBlob(deps.storage, blobKey, localFile, streamed.bytes, probed.mimeType);
+    };
     // A failed transaction keeps the file: the retry writes the same version and records it. Removing it first would
     // let Shelf replay the original write for the retry's identical request, recording a file no longer current.
-    const outcome = await deps.db.transaction(async (tx) => {
-      await lockWorkspaceLibraryQuota(tx, payload.workspaceId);
-      const refreshed = await refreshLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, streamed.bytes, deps.libraryQuotaReservationTtlSec, copyQuotaLimitBytes, deps.libraryQuotaHardBlockEnabled, deps.libraryQuotaFailOpen); if (!refreshed && deps.libraryQuotaHardBlockEnabled) throw new CloudError('LIBRARY_QUOTA_EXCEEDED', 'Library quota reservation is no longer available', { status: 413 });
-      const same = await findLibraryCopy(tx, payload.workspaceId, payload.sha256);
-      if (same) { await settleLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, 'committed'); return { status: 'reused' as const, ...same }; }
-      await insertLibraryVersion(tx, {
-        workspaceId: payload.workspaceId,
-        assetId,
-        versionId,
-        createAsset: true,
-        name: payload.name,
-        probed,
-        location,
-        sha256: payload.sha256,
-        sizeBytes: streamed.bytes,
-        parentVersionId: null,
-        jobId: null,
-        requestId: null,
-        requestHash: null,
-        now: new Date(),
-      });
-      await settleLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, 'committed'); return { status: 'copied' as const, assetId, versionId };
-    }).catch(async (error: unknown) => {
+    const outcome = await retryOnBlobGcConflict(storedInS3Fallback ? reuploadCasBlob : async () => {}, () =>
+      deps.db.transaction(async (tx) => {
+        await lockWorkspaceLibraryQuota(tx, payload.workspaceId);
+        const refreshed = await refreshLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, streamed.bytes, deps.libraryQuotaReservationTtlSec, copyQuotaLimitBytes, deps.libraryQuotaHardBlockEnabled, deps.libraryQuotaFailOpen); if (!refreshed && deps.libraryQuotaHardBlockEnabled) throw new CloudError('LIBRARY_QUOTA_EXCEEDED', 'Library quota reservation is no longer available', { status: 413 });
+        const same = await findLibraryCopy(tx, payload.workspaceId, payload.sha256, payload.ownerUserId);
+        if (same) { await settleLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, 'committed'); return { status: 'reused' as const, ...same }; }
+        if (storedInS3Fallback) {
+          await applyDeltas(tx, payload.workspaceId, normalizeBlobRefDeltas([{
+            sha256: payload.sha256,
+            delta: 1,
+            sizeBytes: streamed.bytes,
+            mimeType: probed.mimeType,
+            s3Key: blobKey,
+            metadata: toBlobMetadata(probed),
+          }]));
+        }
+        await insertLibraryVersion(tx, {
+          workspaceId: payload.workspaceId,
+          ownerUserId: payload.ownerUserId ?? null,
+          ownerMemberId: payload.ownerMemberId ?? null,
+          assetId,
+          versionId,
+          createAsset: true,
+          name: payload.name,
+          probed,
+          location,
+          sha256: payload.sha256,
+          sizeBytes: streamed.bytes,
+          parentVersionId: null,
+          jobId: null,
+          requestId: null,
+          requestHash: null,
+          now: new Date(),
+        });
+        await settleLibraryCopyReservation(tx, payload.workspaceId, payload.sourceId, 'committed'); return { status: 'copied' as const, assetId, versionId };
+      }),
+    ).catch(async (error: unknown) => {
       // fail-open: cleanup is best effort while preserving the original quota or database error.
-      if (isCloudError(error) && error.code === 'LIBRARY_QUOTA_EXCEEDED') {
+      if (location && isCloudError(error) && error.code === 'LIBRARY_QUOTA_EXCEEDED') {
         await library.remove(payload.workspaceId, location, versionId).catch(() => { /* fail-open: Shelf cleanup is best effort. */ });
       }
       throw error;
     });
     // Another upload of the same content recorded its copy first; a retry of this job finds its own.
-    if (outcome.versionId !== versionId) {
+    if (location && outcome.versionId !== versionId) {
       await library.remove(payload.workspaceId, location, versionId).catch((error: unknown) => {
         deps.logger.warn('Unrecorded library copy left in Shelf', {
           workspaceId: payload.workspaceId,

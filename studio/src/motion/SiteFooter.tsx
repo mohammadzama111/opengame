@@ -7,7 +7,6 @@ import { openDesignVideoModels } from '../../../shared/video-features';
 import { scenarioDefinitions, type ScenarioId } from '../../../shared/scenarios';
 import { languages, useI18n, type Locale } from '../i18n/I18n';
 import { Select } from '../components/ui/Select';
-import { RemixIcon } from '../icons/RemixIcons';
 import { discord, feishu } from './CommunityLink';
 import { GITHUB_REPOSITORY } from './githubRepository';
 import { clickOption, trackStudioClick } from './editorTracking';
@@ -28,6 +27,7 @@ import './siteFooter.css';
 import { readPublicBase } from '../../../shared/public-base';
 import { openDesignLocalizedUrl } from './navigationUrls';
 import { studioPathname } from '../utils/publicBase';
+import { RiGlobalLine } from 'open-design-ui/icons';
 
 const openDesignSiteLocalePrefix: Partial<Record<Locale, string>> = {
   'zh-CN': '/zh',
@@ -72,7 +72,7 @@ const footerStudioOrder: ReadonlyArray<{ id: CreativeStudio['id']; label: string
   { id: 'game', label: 'Game Studio' },
   { id: 'motion', label: 'Motion Studio' },
   { id: 'design', label: 'Design Studio' },
-  { id: 'ads', label: 'Ad Studio' },
+  { id: 'ads', label: 'Marketing Studio' },
 ];
 const footerVideoScene = studioScenes.find(scene => scene.id === 'text-to-video')!;
 const NANO_BANANA_3_MODEL = { key: 'image:nano-banana-3', label: 'Nano Banana 3', modelId: 'opendesign:nano-banana-3-lite' } as const;
@@ -272,7 +272,7 @@ export const SiteFooter = memo(function SiteFooter({
             options={languages.map(item => ({
               value: item.locale,
               label: item.label,
-              icon: <RemixIcon name="global-line" size={16} />,
+              icon: <RiGlobalLine size={16} />,
             }))}
           />
         </div>

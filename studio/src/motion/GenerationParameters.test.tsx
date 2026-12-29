@@ -43,9 +43,11 @@ it('uses the FLUX Schnell bounds in the quick output count', async () => {
     const trigger = [...container.querySelectorAll('button')].find(button => button.textContent === '×1')!;
     await act(async () => trigger.click());
     const count = document.querySelector<HTMLInputElement>('input[aria-label="Output count"]');
-    expect(count?.min).toBe('1');
-    expect(count?.max).toBe('4');
-    expect(count?.step).toBe('1');
+    const hiddenNumber = count?.closest('label')?.querySelector<HTMLInputElement>('input[type="number"]');
+    expect(count).not.toBeNull();
+    expect(hiddenNumber?.min).toBe('1');
+    expect(hiddenNumber?.max).toBe('4');
+    expect(hiddenNumber?.step).toBe('1');
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -170,8 +172,8 @@ it('prefixes non-numeric parameter summary choices with their field label while 
     const optionsFor = async (fieldLabel: string) => {
       const trigger = document.querySelector<HTMLButtonElement>(`.om-generation-popover [aria-label="${fieldLabel}"]`)!;
       await act(async () => trigger.click());
-      const menu = document.getElementById(trigger.getAttribute('aria-controls')!)!;
-      return [...menu.querySelectorAll('[role="menuitemradio"]')].map(option => option.textContent);
+      const listbox = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+      return [...listbox.querySelectorAll('[role="option"]')].map(option => option.textContent);
     };
     expect(await optionsFor('Quality')).toEqual(['low', 'medium', 'high']);
     expect(await optionsFor('Background')).toEqual(['Model default', 'Transparent']);
@@ -368,11 +370,13 @@ it('edits ratio, compatible resolution and count in the same image settings pane
     expect(trigger.getAttribute('aria-label')).toBe('Generation settings, 16:9, 2K, x1');
     await act(async () => trigger.click());
     const panel = document.querySelector('.om-image-settings-popover')!;
-    const options = (name: string) => [...panel.querySelectorAll<HTMLButtonElement>(`[role="group"][aria-label="${name}"] button`)];
+    const options = (name: string) => [
+      ...panel.querySelectorAll<HTMLButtonElement>(`[role="group"][aria-label="${name}"] button, [role="listbox"][aria-label="${name}"] [role="option"]`),
+    ];
     const pick = async (name: string, text: string) =>
       act(async () => options(name).find(button => button.textContent === text)!.click());
     for (const name of ['Aspect ratio', 'Resolution', 'Output count']) {
-      const section = panel.querySelector(`[role="group"][aria-label="${name}"]`)!.closest('.om-image-setting')!;
+      const section = panel.querySelector(`[aria-label="${name}"]`)!.closest('.om-image-setting')!;
       expect(section.querySelector('.om-image-setting-head')?.textContent).toBe(name);
     }
     expect(options('Resolution').map(button => button.textContent)).toEqual(['2K']);
@@ -431,7 +435,7 @@ it('re-triggers locked resolution from an already-selected Select option and cle
     expect(document.querySelector('.om-generation-popover')).not.toBeNull();
     const resTrigger = document.querySelector<HTMLButtonElement>('.om-generation-popover [aria-label="Resolution"]')!;
     await act(async () => resTrigger.click());
-    const lockedOption = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(el => el.textContent === '2K · Pro')!;
+    const lockedOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent === '2K · Pro')!;
     expect(lockedOption).toBeTruthy();
     await act(async () => lockedOption.click());
 
@@ -483,21 +487,21 @@ it('auto-closes video resolution/ratio quick pickers, supports direct switching,
     expect(document.querySelector('.om-choice-popover')).not.toBeNull();
 
     // Picking an unlocked resolution commits and auto-closes.
-    const pill1080 = [...document.querySelectorAll<HTMLButtonElement>('.om-choice-popover .om-option-pill')].find(el => el.textContent?.trim() === '1080p')!;
+    const pill1080 = [...document.querySelectorAll<HTMLButtonElement>('.om-choice-popover [role="option"]')].find(el => el.textContent?.trim() === '1080p')!;
     await act(async () => pill1080.click());
     expect(onChange).toHaveBeenLastCalledWith({ values: { ratio: '9:16', resolution: '1080p' }, advanced: '{}' });
     expect(document.querySelector('.om-choice-popover')).toBeNull();
 
     // Picking a locked resolution triggers the gate and closes the quick picker.
     await act(async () => videoResTrigger.click());
-    const pill2k = [...document.querySelectorAll<HTMLButtonElement>('.om-choice-popover .om-option-pill')].find(el => el.textContent?.includes('2K'))!;
+    const pill2k = [...document.querySelectorAll<HTMLButtonElement>('.om-choice-popover [role="option"]')].find(el => el.textContent?.includes('2K'))!;
     await act(async () => pill2k.click());
     expect(onLocked).toHaveBeenCalledExactlyOnceWith('2k', '2K');
     expect(document.querySelector('.om-choice-popover')).toBeNull();
 
     // Picking an aspect ratio tile commits and auto-closes.
     await act(async () => ratioTrigger.click());
-    const landscapeTile = [...document.querySelectorAll<HTMLButtonElement>('.om-ratio-popover .om-generation-ratios button[aria-pressed]')].find(el => el.textContent?.includes('16:9'))!;
+    const landscapeTile = [...document.querySelectorAll<HTMLButtonElement>('.om-ratio-popover .om-option-tile')].find(el => el.textContent?.includes('16:9'))!;
     await act(async () => landscapeTile.click());
     expect(onChange).toHaveBeenLastCalledWith({ values: { ratio: '16:9' }, advanced: '{}' });
     expect(document.querySelector('.om-ratio-popover')).toBeNull();

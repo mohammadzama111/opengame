@@ -3,6 +3,7 @@ import { pickPreferredLocalAgent, type AgentDirectory } from '../../../shared/lo
 import { isHostedPackageTarget, type SuperAgentChat } from '../../../shared/super-agent';
 import { gatewayRequest } from '../motion/gatewayClient';
 import { getCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { savedPermissionMode } from '../utils/superAgentPreferences';
 import { createSuperAgentChat } from './superAgentClient';
 
 export type BackgroundSuperAgentTask =
@@ -52,7 +53,7 @@ export async function startBackgroundSuperAgentTask(
   const choice = directory.default?.agent === agent.id ? directory.default : null;
   const model = choice?.model?.trim() || 'default';
   const reasoning = choice?.reasoning?.trim() || 'default';
-  const permissionMode = 'auto' as const;
+  const permissionMode = savedPermissionMode();
   // The conversation and its first message go in one request: a send that fails keeps no empty conversation.
   const { conversation } = await createSuperAgentChat({
     engine: agent.id,

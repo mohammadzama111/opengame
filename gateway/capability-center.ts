@@ -31,6 +31,7 @@ import { compareModelsByDefaultPriority, defaultGatewayProviderRank } from '../s
 import {
   assertOpenDesignMediaRequestParameters,
   compactModelParameterSummary,
+  imageToolModel,
   generationOptions,
   resolveGenerationParameters,
   validateGenerationOptions,
@@ -42,6 +43,9 @@ import {
   capabilityControlSchema,
   capabilitySupportsModel,
   checkCapabilityGenerateInput,
+  imageToolReferenceRange,
+  imageReferenceHint,
+  missingCapabilityPromptMessage,
   findCapability,
   listCapabilitiesForChannel,
   resolveCapabilityCatalog,
@@ -289,7 +293,7 @@ function selectCompatibleModels(
   models: readonly Model[],
   providers: readonly ProviderState[],
   referenceCount = capability.input.minReferences,
-  options: { allowCodex?: boolean } = {},
+  options: { allowCodex?: boolean; channel?: 'gui' | 'mcp' } = {},
 ): Model[] {
   const recId = recommendedModelFor(capability);
   const preferredModelIds = preferredModelsFor(capability);
@@ -298,10 +302,13 @@ function selectCompatibleModels(
     if (!allowCodex && model.provider === 'codex') return false;
     if (!isModelRunnableOnProvider(model, providers)) return false;
     if (!capabilitySupportsModel(capability, model)) return false;
+    if (options.channel === 'mcp' && model.modality === 'image') {
+      return referenceCount <= imageToolReferenceRange(capability, model).max;
+    }
     if (referenceCount >= 1 && (model.modality === 'image' || model.modality === 'video') && modelReferenceLimit(model) < referenceCount) return false;
     return true;
   });
-  return matches.sort((a, b) =>
+  return (options.channel === 'mcp' ? matches.map(imageToolModel) : matches).sort((a, b) =>
     compareModelsByDefaultPriority(a, b, {
       capabilityId: capability.id,
       recommendedModelId: recId,
@@ -953,6 +960,8 @@ export async function capabilityDiscover(
       store,
       {
         action: 'models',
+        model: args.model,
+        referenceCount: args.referenceCount,
         provider: args.provider,
         modality: args.modality,
         refresh: args.refresh,
@@ -1050,7 +1059,7 @@ export async function capabilityDiscover(
       };
     }
     const effectiveRefs = referenceCountOverride ?? cap.input.minReferences;
-    const compatible = selectCompatibleModels(cap, models, status.providers, effectiveRefs, { allowCodex: autoCodexAllowed });
+    const compatible = selectCompatibleModels(cap, models, status.providers, effectiveRefs, { channel, allowCodex: autoCodexAllowed });
     const defaultRoute = cap.modality !== '3d' ? status.routes[cap.modality] : undefined;
     const preferred = (cap.executor.kind === 'model' ? compatible.find(m => m.id === defaultRoute) : undefined) ?? compatible[0];
     const recommendedModelParameters = channel === 'mcp'
@@ -1060,6 +1069,8 @@ export async function capabilityDiscover(
       ...baseCommon,
       available: cap.status === 'live' && compatible.length > 0,
       recommendedModel: preferred?.id ?? null,
+      ...(channel === 'mcp' && preferred?.modality === 'image'
+        ? { recommendedModelReferenceImages: imageToolReferenceRange(cap, preferred) } : {}),
       ...(recommendedModelParameters ? { recommendedModelParameters } : {}),
       compatibleModelCount: compatible.length,
     };
@@ -1184,7 +1195,7 @@ export async function capabilityDiscover(
       || rawReferenceCount > cap.input.maxReferences
     ) {
       throw new ToolInputError(
-        `referenceCount must be an integer between ${cap.input.minReferences} and ${cap.input.maxReferences} for ${cap.id}`,
+        `referenceCount must be an integer between ${cap.input.minReferences} and ${cap.input.maxReferences} for ${cap.id}` + (cap.modality === 'image' && typeof rawReferenceCount === 'number' ? imageReferenceHint(cap.id, rawReferenceCount) : ''),
         'referenceCount',
         'out_of_range',
       );
@@ -1207,7 +1218,7 @@ export async function capabilityDiscover(
       return clean.length > 160 ? `${clean.slice(0, 159)}…` : clean;
     };
     const allCompatible = isModelBacked
-      ? selectCompatibleModels(cap, models, status.providers, effectiveReferenceCount, { allowCodex: autoCodexAllowed }).map(m => {
+      ? selectCompatibleModels(cap, models, status.providers, effectiveReferenceCount, { channel, allowCodex: autoCodexAllowed }).map(m => {
           const supportedParameters = channel === 'mcp'
             ? compactModelParameterSummary(m, { hasInputImage, maxChoices: 8, maxGroups: 4, maxRatiosPerGroup: 6 })
             : undefined;
@@ -1219,7 +1230,9 @@ export async function capabilityDiscover(
             mode: m.mode,
             ...(trimDesc(m.description) ? { description: trimDesc(m.description) } : {}),
             ...(m.recommendedCapabilities?.length ? { recommendedCapabilities: m.recommendedCapabilities } : {}),
-            ...(m.maxInputImages !== undefined ? { maxInputImages: m.maxInputImages } : {}),
+            ...(channel === 'mcp' && m.modality === 'image'
+              ? { reference_images: imageToolReferenceRange(cap, m), maxInputImages: imageToolReferenceRange(cap, m).max }
+              : m.maxInputImages !== undefined ? { maxInputImages: m.maxInputImages } : {}),
             ...(supportedParameters ? { supportedParameters } : {}),
           };
         })
@@ -1337,7 +1350,7 @@ export async function capabilityDiscover(
     const options = validateCapabilityOptions(cap, args.options);
     const refCount = resolveDiscoverReferenceCount(cap, args.referenceCount);
     const compatible = selectCompatibleModels(cap, models, status.providers, refCount, {
-      allowCodex: Boolean(args.model) || autoCodexAllowed,
+      channel, allowCodex: Boolean(args.model) || autoCodexAllowed,
     });
     const routeId = cap.modality !== '3d' ? status.routes[cap.modality] : undefined;
     let chosen: Model | undefined;
@@ -1347,7 +1360,9 @@ export async function capabilityDiscover(
           ? compatible.find(m => m.modelId === args.model)
           : undefined);
       if (!chosen) {
-        throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${args.model} does not support capability ${cap.id}${refCount > 0 ? ` with ${refCount} reference(s)` : ''}`);
+        const refHint = cap.modality === 'image' && refCount > 0
+          ? imageReferenceHint(cap.id, refCount, findCapabilityCatalogModel(cap, models, status.providers, args.model)) : '';
+        throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${args.model} does not support capability ${cap.id}${refCount > 0 ? ` with ${refCount} reference(s)` : ''}${refHint}`);
       }
     } else {
       chosen = selectAutoModelForRequest(cap, compatible, routeId, {
@@ -1462,7 +1477,7 @@ async function throwNamedCapabilityModelError(
       );
     }
     if (referenceCount >= 1 && (catalogModel.modality === 'image' || catalogModel.modality === 'video') && modelReferenceLimit(catalogModel) < referenceCount) {
-      throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${requestedModel} accepts at most ${modelReferenceLimit(catalogModel)} reference image(s)`);
+      throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${requestedModel} accepts at most ${modelReferenceLimit(catalogModel)} reference image(s).${imageReferenceHint(cap.id, referenceCount, catalogModel)}`);
     }
   }
   if (!catalogModel && typeof requestedModel === 'string' && requestedModel.startsWith('account:')) {
@@ -1475,7 +1490,9 @@ async function throwNamedCapabilityModelError(
       );
     }
   }
-  throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${requestedModel} does not support capability ${cap.id}`);
+  const refHint = cap.modality === 'image' && referenceCount > 0
+    ? ` with ${referenceCount} reference image(s).${imageReferenceHint(cap.id, referenceCount, catalogModel)}` : '';
+  throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${requestedModel} does not support capability ${cap.id}${refHint}`);
 }
 
 export async function preflightAssetCapabilityGenerate(
@@ -1512,7 +1529,7 @@ export async function preflightAssetCapabilityGenerate(
     gateway.refreshCloudCatalogBackground();
   }
   let [status, models] = await Promise.all([gateway.status(), gateway.models()]);
-  let compatible = selectCompatibleModels(cap, models, status.providers, references.length);
+  let compatible = selectCompatibleModels(cap, models, status.providers, references.length, { channel });
   let chosen = compatible.find(m => m.id === args.model)
     ?? (typeof args.model === 'string' && !args.model.includes(':')
       ? compatible.find(m => m.modelId === args.model)
@@ -1553,7 +1570,7 @@ export async function preflightAssetCapabilityGenerate(
     if (refreshed) {
       status = refreshed.status;
       models = refreshed.models;
-      compatible = selectCompatibleModels(cap, models, status.providers, references.length);
+      compatible = selectCompatibleModels(cap, models, status.providers, references.length, { channel });
       chosen = compatible.find(m => m.id === args.model)
         ?? (typeof args.model === 'string' && !args.model.includes(':')
           ? compatible.find(m => m.modelId === args.model)
@@ -1673,14 +1690,14 @@ export async function capabilityRun(
       const options = validateCapabilityOptions(cap, args.options);
       const rawPrompt = typeof args.prompt === 'string' ? args.prompt : '';
       if (cap.input.promptRequired && !rawPrompt.trim()) {
-        throw new ToolInputError(`prompt is required for capability ${cap.id}`, 'prompt', 'missing');
+        throw new ToolInputError(missingCapabilityPromptMessage(cap.id), 'prompt', 'missing');
       }
 
       const references: AssetReference[] = args.references ?? [];
       if (cap.executor.kind !== 'service') {
         if (references.length < cap.input.minReferences || references.length > cap.input.maxReferences) {
           throw new ToolInputError(
-            `capability ${cap.id} requires ${cap.input.minReferences}..${cap.input.maxReferences} reference assets`,
+            `capability ${cap.id} requires ${cap.input.minReferences}..${cap.input.maxReferences} reference assets` + (cap.modality === 'image' ? imageReferenceHint(cap.id, references.length) : ''),
             'references',
             'out_of_range',
           );
@@ -2426,7 +2443,7 @@ export async function capabilityRun(
       const autoCodexAllowed = canAutoRouteCodex(gatewayConfig, host);
       const selectNamedModel = () => {
         const compatible = selectCompatibleModels(cap, models, status.providers, references.length, {
-          allowCodex: Boolean(args.model) || autoCodexAllowed,
+          channel, allowCodex: Boolean(args.model) || autoCodexAllowed,
         });
         if (args.model) {
           return compatible.find(m => m.id === args.model)
@@ -2510,14 +2527,23 @@ export async function capabilityRun(
       }
 
       if (args.mode !== undefined) {
-        if (!['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(args.mode)) {
+        if (!['text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech'].includes(args.mode)) {
           throw new ToolInputError('Unsupported generation mode', 'mode', 'invalid_enum');
         }
-        if (args.mode !== `text-to-${cap.modality}` && !(cap.modality === 'audio' && args.mode === 'text-to-speech')) {
+        if (
+          args.mode !== `text-to-${cap.modality}`
+          && !(cap.modality === 'video' && args.mode === 'image-to-video')
+          && !(cap.modality === 'audio' && args.mode === 'text-to-speech')
+        ) {
           throw new ToolInputError('Generation mode does not match modality', 'mode', 'invalid_enum');
         }
       }
-      if (['account', 'opendesign'].includes(chosen.provider) && requestedMode && requestedMode !== chosen.mode) {
+      if (
+        ['account', 'opendesign'].includes(chosen.provider)
+        && requestedMode
+        && requestedMode !== chosen.mode
+        && !(cap.modality === 'video' && requestedMode === 'image-to-video' && chosen.mode === 'text-to-video')
+      ) {
         throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Generation mode ${requestedMode} does not match the selected ${chosen.provider === 'account' ? 'account' : 'Cloud'} model`);
       }
       const resolvedModel: Model = requestedMode ? { ...chosen, mode: requestedMode } : chosen;
@@ -2581,10 +2607,14 @@ export async function capabilityRun(
       throw new ToolInputError('prompt is required when calling by raw model', 'prompt', 'missing');
     }
     if (args.mode !== undefined) {
-      if (!['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(args.mode)) {
+      if (!['text-to-image', 'text-to-video', 'image-to-video', 'text-to-audio', 'text-to-speech'].includes(args.mode)) {
         throw new ToolInputError('Unsupported generation mode', 'mode', 'invalid_enum');
       }
-      if (args.mode !== `text-to-${rawModality}` && !(rawModality === 'audio' && args.mode === 'text-to-speech')) {
+      if (
+        args.mode !== `text-to-${rawModality}`
+        && !(rawModality === 'video' && args.mode === 'image-to-video')
+        && !(rawModality === 'audio' && args.mode === 'text-to-speech')
+      ) {
         throw new ToolInputError('Generation mode does not match modality', 'mode', 'invalid_enum');
       }
     }
@@ -2629,9 +2659,15 @@ export async function capabilityRun(
           { providerId: chosen?.provider ?? requestedProvider, refreshedFromSignedInAccount },
         );
       }
-      if (['account', 'opendesign'].includes(chosen.provider) && args.mode && args.mode !== chosen.mode) {
+      if (
+        ['account', 'opendesign'].includes(chosen.provider)
+        && args.mode
+        && args.mode !== chosen.mode
+        && !(rawModality === 'video' && args.mode === 'image-to-video' && chosen.mode === 'text-to-video')
+      ) {
         throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Generation mode ${args.mode} does not match the selected ${chosen.provider === 'account' ? 'account' : 'Cloud'} model`);
       }
+      if (channel === 'mcp') chosen = imageToolModel(chosen);
       const resolvedModel: Model = args.mode ? { ...chosen, mode: args.mode } : chosen;
       const rawRefs: AssetReference[] = Array.isArray(args.references) ? args.references : [];
       const rawParams = args.parameters && typeof args.parameters === 'object' && !Array.isArray(args.parameters)

@@ -1,4 +1,4 @@
-import { RiRulerLine } from 'open-design-ui-studio/icons';
+import { RiRulerLine } from 'open-design-ui/icons';
 
 export function RatioGlyph({ label, size = 14 }: { label: string; size?: number }) {
   const match = label.match(/(\d+):(\d+)/);

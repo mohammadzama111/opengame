@@ -1,19 +1,21 @@
-import { GUEST_STUDIO_AUTOSUBMIT_KEY, STUDIO_DRAFTS_STORAGE_KEY, revokeStudioIntent, studioSessionStorage } from './studioDraftSession';
+import { GUEST_STUDIO_AUTOSUBMIT_KEY, PENDING_DRAFT_TTL_MS, STUDIO_DRAFTS_STORAGE_KEY, revokeStudioIntent, studioSessionStorage } from './studioDraftSession';
+import { canonicalizeAuthReturnUrl } from '../../../shared/legacy-redirects';
 import { localizedModelHubRedirect, parseLocalizedModelHubPath } from '../../../shared/localized-model-hub';
+import { isCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { claimGuestAction, revokeGuestAction, takeGuestLoginReturn } from './guestAction';
-import { safeSessionStorage } from '../utils/safeStorage';
+import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { studioPathname, studioHref } from '../utils/publicBase';
 
 if (typeof window !== 'undefined') takeGuestLoginReturn();
 
 export const AUTH_PENDING_DRAFT_KEY = 'openmotion.auth.pending-draft.v1';
+export const AUTH_RETURN_EXPECTATION_KEY = 'opendesign.auth.return-expectation.v1';
 export const SA_GUEST_SEND_DRAFT_KEY = 'om:sa-guest-send-draft';
 export const HOME_DRAFT_STORAGE_KEY = 'motion.home.draft.v1';
-export { STUDIO_DRAFTS_STORAGE_KEY };
+export { PENDING_DRAFT_TTL_MS, STUDIO_DRAFTS_STORAGE_KEY };
 export const HAD_AUTH_SESSION_KEY = 'openmotion.auth.had-session.v1';
 export const AUTH_RECOVERY_EVENT = 'motion:auth-recovery';
 export const AUTH_PENDING_DRAFT_CHANGED_EVENT = 'motion:auth-pending-draft-changed';
-export const PENDING_DRAFT_TTL_MS = 30 * 60_000;
 
 function notifyAuthPendingDraftChanged(): void {
   if (typeof window === 'undefined') return;
@@ -25,6 +27,32 @@ function notifyAuthPendingDraftChanged(): void {
 }
 
 export type AuthRecoveryKind = 'auth_required' | 'auth_unavailable';
+export type AuthReturnEntryType =
+  | 'home_brief' | 'template' | 'studio_generate' | 'game_interaction'
+  | 'editor_save' | 'design' | 'tv' | 'header_signin' | 'session_expired' | 'other';
+export type AuthReturnOutcome = 'matched' | 'redirect_drift' | 'draft_lost';
+
+export interface AuthReturnExpectation {
+  readonly returnTo: string;
+  readonly entryType: AuthReturnEntryType;
+  readonly hadPendingDraft: boolean;
+  readonly hadHomeDraft: boolean;
+  readonly hadStudioDraft: boolean;
+  readonly hadAttachments: boolean;
+  /** Local-only per-draftKey reference count snapshot (never sent in telemetry). */
+  readonly studioDraftRefCounts: Readonly<Record<string, number>>;
+  readonly savedAt: number;
+}
+
+export interface AuthReturnVerification {
+  readonly outcome: AuthReturnOutcome;
+  readonly entryType: AuthReturnEntryType;
+  readonly expectedReturnTo: string;
+  readonly actualPath: string;
+  readonly hadDraft: boolean;
+  readonly draftPreserved: boolean;
+  readonly attachmentDropped: boolean;
+}
 
 export type PendingGameInteractionSource = 'template' | 'mine' | 'community';
 
@@ -140,9 +168,6 @@ export function savePersistedStudioDraft(key: string, draft: unknown): void {
         prompt: typeof record.prompt === 'string' ? record.prompt : '',
         references: Array.isArray(record.references) ? record.references : [],
       };
-      if (typeof record.submittedContentKey === 'number') serializable.submittedContentKey = record.submittedContentKey;
-      if (typeof record.chosenModel === 'string') serializable.chosenModel = record.chosenModel;
-      if (Array.isArray(record.chosenParameterKeys)) serializable.chosenParameterKeys = record.chosenParameterKeys;
       if (record.capabilityOptions !== undefined) serializable.capabilityOptions = record.capabilityOptions;
       if (record.relight !== undefined) serializable.relight = record.relight;
       if (record.videoChoices !== undefined) serializable.videoChoices = record.videoChoices;
@@ -184,6 +209,171 @@ export function clearPersistedStudioDraft(key: string): void {
 export function hasPersistedStudioDraft(): boolean {
   const drafts = readPersistedStudioDrafts();
   return Object.values(drafts).some(hasMeaningfulStudioDraft);
+}
+
+function snapshotStudioDraftRefCounts(): Record<string, number> {
+  const drafts = readPersistedStudioDrafts<{ references?: unknown }>();
+  const counts: Record<string, number> = {};
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (!hasMeaningfulStudioDraft(draft)) continue;
+    counts[key] = Array.isArray(draft?.references) ? draft.references.length : 0;
+  }
+  return counts;
+}
+
+export function hasPersistedStudioAttachments(): boolean {
+  return Object.values(snapshotStudioDraftRefCounts()).some((count) => count > 0);
+}
+
+const VALID_AUTH_RETURN_ENTRY_TYPES = new Set<AuthReturnEntryType>([
+  'home_brief', 'template', 'studio_generate', 'game_interaction',
+  'editor_save', 'design', 'tv', 'header_signin', 'session_expired', 'other',
+]);
+
+function hasHomeDraftInStorage(): boolean {
+  try {
+    return Boolean(safeLocalStorage()?.getItem(HOME_DRAFT_STORAGE_KEY)?.trim());
+  } catch {
+    // fail-open: treat inaccessible localStorage as empty so auth checks never throw
+    return false;
+  }
+}
+
+function inferAuthReturnEntryType(input?: {
+  entryType?: AuthReturnEntryType; hookId?: string; action?: AuthPendingDraft['action']; returnTo?: string;
+}): AuthReturnEntryType {
+  if (input?.entryType && VALID_AUTH_RETURN_ENTRY_TYPES.has(input.entryType)) return input.entryType;
+  if (input?.action === 'create_brief' || input?.action === 'create_game') return 'home_brief';
+  if (input?.action === 'use_template' || input?.hookId === 'template_use') return 'template';
+  if (input?.action === 'game_reaction' || input?.action === 'game_favorite') return 'game_interaction';
+  if (input?.action === 'save_edit' || input?.action === 'open_editor') return 'editor_save';
+  if (input?.hookId === 'studio_generate') return 'studio_generate';
+  if (input?.hookId === 'session_expired_401') return 'session_expired';
+  if (input?.hookId === 'header_signin') return 'header_signin';
+  if (input?.returnTo?.startsWith('/design') || input?.returnTo?.startsWith('/studios/design')) return 'design';
+  if (input?.returnTo?.startsWith('/studios/tv')) return 'tv';
+  return 'other';
+}
+
+export function clearAuthReturnExpectation(): void {
+  try {
+    safeSessionStorage()?.removeItem(AUTH_RETURN_EXPECTATION_KEY);
+  } catch {
+    // fail-open: storage removal is best effort in restricted browsing contexts
+  }
+}
+
+/** Snapshots the expected post-login return path and active local drafts right before leaving for `/auth/login`. */
+export function recordAuthReturnExpectation(input?: {
+  returnTo?: string; entryType?: AuthReturnEntryType; hookId?: string; action?: AuthPendingDraft['action']; hadAttachments?: boolean;
+}): AuthReturnExpectation | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const rawReturnTo = input?.returnTo ?? currentReturnToPath();
+    const returnTo = rawReturnTo.startsWith('/') ? rawReturnTo : '/';
+    const pendingDraft = readAuthPendingDraft();
+    const studioDraftRefCounts = snapshotStudioDraftRefCounts();
+    const pendingHomeSnapshot =
+      typeof pendingDraft?.homeDraftSnapshot === 'string' && pendingDraft.homeDraftSnapshot.trim().length > 0;
+    const expectation: AuthReturnExpectation = {
+      returnTo,
+      entryType: inferAuthReturnEntryType({
+        entryType: input?.entryType, hookId: input?.hookId, action: input?.action ?? pendingDraft?.action, returnTo,
+      }),
+      hadPendingDraft: Boolean(pendingDraft),
+      hadHomeDraft: hasHomeDraftInStorage() || pendingHomeSnapshot,
+      hadStudioDraft: Object.keys(studioDraftRefCounts).length > 0,
+      hadAttachments: Boolean(input?.hadAttachments) || Object.values(studioDraftRefCounts).some((n) => n > 0),
+      studioDraftRefCounts,
+      savedAt: Date.now(),
+    };
+    safeSessionStorage()?.setItem(AUTH_RETURN_EXPECTATION_KEY, JSON.stringify(expectation));
+    return expectation;
+  } catch {
+    // fail-open: auth return monitoring must never block sign-in navigation
+    return null;
+  }
+}
+
+export function readAuthReturnExpectation(nowMs = Date.now()): AuthReturnExpectation | null {
+  const storage = safeSessionStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(AUTH_RETURN_EXPECTATION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthReturnExpectation>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.savedAt !== 'number' || nowMs - parsed.savedAt > PENDING_DRAFT_TTL_MS) {
+      storage.removeItem(AUTH_RETURN_EXPECTATION_KEY);
+      return null;
+    }
+    const entryType = typeof parsed.entryType === 'string' && VALID_AUTH_RETURN_ENTRY_TYPES.has(parsed.entryType as AuthReturnEntryType)
+      ? (parsed.entryType as AuthReturnEntryType) : 'other';
+    const studioDraftRefCounts: Record<string, number> = {};
+    if (parsed.studioDraftRefCounts && typeof parsed.studioDraftRefCounts === 'object' && !Array.isArray(parsed.studioDraftRefCounts)) {
+      for (const [k, v] of Object.entries(parsed.studioDraftRefCounts)) {
+        if (typeof v === 'number' && Number.isInteger(v) && v >= 0) studioDraftRefCounts[k] = v;
+      }
+    }
+    return {
+      returnTo: typeof parsed.returnTo === 'string' && parsed.returnTo.startsWith('/') ? parsed.returnTo : '/',
+      entryType,
+      hadPendingDraft: parsed.hadPendingDraft === true,
+      hadHomeDraft: parsed.hadHomeDraft === true,
+      hadStudioDraft: parsed.hadStudioDraft === true || Object.keys(studioDraftRefCounts).length > 0,
+      hadAttachments: parsed.hadAttachments === true,
+      studioDraftRefCounts,
+      savedAt: parsed.savedAt,
+    };
+  } catch {
+    // fail-open: ignore malformed or unreadable expectation entries
+    return null;
+  }
+}
+
+/** Atomically consumes the sign-in return expectation once authenticated and verifies route & draft survival. */
+export function verifyPendingAuthReturn(nowMs = Date.now()): AuthReturnVerification | null {
+  try {
+    const expectation = readAuthReturnExpectation(nowMs);
+    if (!expectation) return null;
+    clearAuthReturnExpectation();
+    const pendingDraft = readAuthPendingDraft(nowMs);
+    restoreHomeDraftIfMissing(pendingDraft);
+    const pathMatched = matchesAuthReturnPath(expectation.returnTo);
+    const hadDraft = expectation.hadPendingDraft || expectation.hadHomeDraft || expectation.hadStudioDraft;
+    const currentCounts = snapshotStudioDraftRefCounts();
+    const expectedEntries = Object.entries(expectation.studioDraftRefCounts);
+    let studioDraftLost = false;
+    let attachmentDropped = false;
+    if (expectedEntries.length > 0) {
+      for (const [draftKey, expectedRefs] of expectedEntries) {
+        if (!(draftKey in currentCounts)) {
+          studioDraftLost = true;
+          if (expectedRefs > 0) attachmentDropped = true;
+        } else if (expectedRefs > 0 && currentCounts[draftKey] < expectedRefs) {
+          attachmentDropped = true;
+        }
+      }
+    } else {
+      studioDraftLost = expectation.hadStudioDraft && Object.keys(currentCounts).length === 0;
+      attachmentDropped = expectation.hadAttachments && !hasPersistedStudioAttachments();
+    }
+    const draftLost = (expectation.hadPendingDraft && !pendingDraft)
+      || (expectation.hadHomeDraft && !hasHomeDraftInStorage())
+      || studioDraftLost
+      || attachmentDropped;
+    return {
+      outcome: !pathMatched ? 'redirect_drift' : draftLost ? 'draft_lost' : 'matched',
+      entryType: expectation.entryType,
+      expectedReturnTo: expectation.returnTo,
+      actualPath: currentReturnToPath(),
+      hadDraft,
+      draftPreserved: !draftLost,
+      attachmentDropped,
+    };
+  } catch {
+    // fail-open: verification errors must never disrupt post-login recovery
+    return null;
+  }
 }
 
 export function hasPreservedUnsavedDraft(
@@ -243,6 +433,7 @@ export function disarmGuestSendDraftAutoSend(): void {
  * user-entered drafts stay available for a manual resume.
  */
 export function cancelAuthPendingIntent(): void {
+  clearAuthReturnExpectation();
   revokeGuestAction();
   clearGuestStudioAutoSubmit();
   disarmGuestSendDraftAutoSend();
@@ -267,23 +458,26 @@ export function currentReturnToPath(): string {
   return target.startsWith('/') ? target : '/';
 }
 
-/** A sign-in draft belongs to the page that originally requested authentication. */
-export function matchesAuthReturnPath(returnTo: string): boolean {
+/** A sign-in draft belongs to the page that originally requested authentication (including canonical redirect equivalents). */
+export function matchesAuthReturnPath(
+  returnTo: string,
+  options?: { readonly ignoreHash?: boolean },
+): boolean {
   if (typeof window === 'undefined') return false;
   try {
     const origin = window.location.origin;
     const expected = new URL(returnTo, origin);
     const actual = new URL(studioHref());
     if (expected.origin !== origin) return false;
-    for (const url of [expected, actual]) {
-      url.searchParams.delete('auth_cancelled');
-      if (/^\/(?:studio\/)?(?:design|agent)\/?$/.test(url.pathname)) url.pathname = studioPathname(url.pathname).replace(/\/$/, '');
-    }
-    const localized = parseLocalizedModelHubPath(actual.pathname);
+    const canonicalOptions = { opentvCloudEnabled: isCloudFeatureEnabled('opentvCloud') };
+    const expectedCanonical = canonicalizeAuthReturnUrl(expected, canonicalOptions);
+    const actualCanonical = canonicalizeAuthReturnUrl(actual, canonicalOptions);
+    const localized = parseLocalizedModelHubPath(actualCanonical.pathname);
     // Old NB3 sign-in returns keep the exact intent after the pathname-only redirect.
-    const samePath = expected.pathname === actual.pathname || (localized !== null
-      && localizedModelHubRedirect(expected.pathname, '', '', localized.locale) === actual.pathname);
-    return samePath && expected.search === actual.search && expected.hash === actual.hash;
+    const samePath = expectedCanonical.pathname === actualCanonical.pathname || (localized !== null
+      && localizedModelHubRedirect(expectedCanonical.pathname, '', '', localized.locale) === actualCanonical.pathname);
+    if (!samePath || expectedCanonical.search !== actualCanonical.search) return false;
+    return options?.ignoreHash ? true : expectedCanonical.hash === actualCanonical.hash;
   } catch {
     return false;
   }
@@ -372,7 +566,8 @@ export function readAuthPendingDraft(nowMs = Date.now()): AuthPendingDraft | nul
       ...(validGameSource ? { gameSource: validGameSource } : {}),
       ...(validReactionValue !== undefined ? { reactionValue: validReactionValue } : {}),
       ...(typeof parsed.favoriteValue === 'boolean' ? { favoriteValue: parsed.favoriteValue } : {}),
-      ...(parsed.homeDraftSnapshot !== undefined ? { homeDraftSnapshot: parsed.homeDraftSnapshot } : {}),
+      ...(typeof parsed.homeDraftSnapshot === 'string' || parsed.homeDraftSnapshot === null
+        ? { homeDraftSnapshot: parsed.homeDraftSnapshot } : {}),
       ...(parsed.autoResume === true && parsed.action !== 'create_game' ? { autoResume: true } : {}),
       savedAt: parsed.savedAt,
     };
@@ -512,6 +707,21 @@ export function hasPendingGuestStudioAutoSubmit(draftKey: string, nowMs = Date.n
   }
 }
 
+export function isUpstreamServiceAuthError(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  const record = payload as { details?: unknown };
+  const details =
+    record.details && typeof record.details === 'object' && !Array.isArray(record.details)
+      ? (record.details as Record<string, unknown>)
+      : undefined;
+  const detailErrorCode = typeof details?.errorCode === 'string' ? details.errorCode : undefined;
+  return (
+    detailErrorCode === 'BILLING_SERVICE_UNAUTHENTICATED'
+    || detailErrorCode === 'CLOUD_MODEL_AUTH_FAILED'
+    || details?.billingGate === 'amr_preflight'
+  );
+}
+
 export function classifyAuthHttpError(
   status: number,
   payload: Record<string, unknown>,
@@ -528,6 +738,11 @@ export function classifyAuthHttpError(
     return { kind: 'auth_unavailable', status: 503, message };
   }
   if (status === 401 && (errorCode === 'auth_required' || code === 'UNAUTHORIZED')) {
+    // Backend service-to-service auth failures (billing preflight / upstream LLM token)
+    // must NOT be presented as an expired user browser session.
+    if (isUpstreamServiceAuthError(payload)) {
+      return null;
+    }
     const serverSessionExpired =
       typeof payload.sessionExpired === 'boolean' ? payload.sessionExpired : undefined;
     const inferredExpired = /session expired|revoked/i.test(message);

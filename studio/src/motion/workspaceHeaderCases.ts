@@ -13,6 +13,48 @@ interface HeaderFixture {
 }
 
 export function registerWorkspaceHeaderCases(getFixture: () => HeaderFixture) {
+  it('keeps the workspace video header clear of breadcrumbs across scene changes from Explore', async () => {
+    const { container, mount, click } = getFixture();
+    history.replaceState(null, '', '/explore?entry=workspace&medium=video');
+    await mount();
+    const example = container.querySelector<HTMLButtonElement>('[aria-labelledby="explore-seedance"] .om-story-card')!;
+    await act(async () => example.click());
+    const tabs = container.querySelector('[data-media-tabs] .om-asset-tabs')!;
+    expect(tabs.querySelectorAll('button')).toHaveLength(3);
+    for (const label of ['Create video', 'Camera control', 'Multi-shot']) {
+      if (label !== 'Create video') await click(label);
+      expect(tabs.querySelector('[aria-current="page"]')?.textContent).toBe(label);
+      expect(container.querySelector('.om-workspace-breadcrumb')).toBeNull();
+    }
+  });
+
+  it('uses the sidebar to return from video Community without reserving a second header row', async () => {
+    const { container, mount, waitForMount, click } = getFixture();
+    history.replaceState(null, '', '/explore?entry=workspace');
+    await mount();
+    const card = () => container.querySelector<HTMLButtonElement>('.om-home-model[data-hub="seedance-2-6"]');
+    await waitForMount(card, 'Seedance 2.6 card');
+    await act(async () => card()!.click());
+    expect(location.pathname).toBe('/create/text-to-video');
+    expect(new URLSearchParams(location.search).get('tab')).toBe('community');
+    expect(container.querySelector('[data-media-tabs] .om-asset-tabs')).not.toBeNull();
+    expect(container.querySelector('.om-back-to-explore')).toBeNull();
+    expect(container.querySelector('.om-studio-bar[data-video-bar]')?.getAttribute('data-empty')).toBe('true');
+    await click('Explore inspiration');
+    expect(location.pathname).toBe('/explore');
+  });
+
+  it('keeps the workspace audio header clear of breadcrumbs when opening music from Explore', async () => {
+    const { container, mount } = getFixture();
+    history.replaceState(null, '', '/explore?entry=workspace&medium=audio');
+    await mount();
+    const music = container.querySelector<HTMLButtonElement>('.om-studio-collection[data-studio="sound"] [data-scene="music"]')!;
+    await act(async () => music.click());
+    expect(location.pathname).toBe('/audio/music');
+    expect(container.querySelector('[data-media-tabs] .om-sound-studio-tabs')).not.toBeNull();
+    expect(container.querySelector('.om-workspace-breadcrumb')).toBeNull();
+  });
+
   it('keeps the workspace sidebar when opening and returning from the Fable model hub', async () => {
     const { container, mount, waitForMount } = getFixture();
     history.replaceState(null, '', '/explore?entry=workspace');
@@ -63,7 +105,7 @@ export function registerWorkspaceHeaderCases(getFixture: () => HeaderFixture) {
     return observers;
   }
 
-  it('distinguishes the fifth studio after switching from desktop to the drawer', async () => {
+  it('distinguishes the fourth studio after switching from desktop to the drawer', async () => {
     const { mount, click } = getFixture();
     const observers = observeRail();
     const tracking = await import('./trackingV2');
@@ -77,7 +119,7 @@ export function registerWorkspaceHeaderCases(getFixture: () => HeaderFixture) {
     history.replaceState(null, '', '/studios/game');
     await mount();
     const desktop = [...document.querySelectorAll<HTMLElement>('.om-app-sidebar-item')]
-      .find(node => node.textContent?.includes('Game Studio'))!;
+      .find(node => node.textContent?.includes('Design Studio'))!;
     observers.get(desktop)!(1);
     vi.stubGlobal('innerWidth', 700);
     narrow.matches = true;
@@ -86,28 +128,26 @@ export function registerWorkspaceHeaderCases(getFixture: () => HeaderFixture) {
     const expand = [...document.querySelectorAll<HTMLButtonElement>('button.om-app-sidebar-item')]
       .find(node => node.querySelector('.om-app-sidebar-item-label')?.textContent === 'Studios')!;
     if (expand.getAttribute('aria-expanded') === 'false') await act(async () => expand.click());
-    const drawer = document.querySelectorAll('.om-app-sidebar-subitem-wrap .om-app-sidebar-subitem')[4]!;
+    const drawer = document.querySelectorAll('.om-app-sidebar-subitem-wrap .om-app-sidebar-subitem')[3]!;
     observers.get(drawer)!(1);
-    const keys = view.mock.calls.filter(([props]) => props.element === 'nav_studio' && props.position === 5)
+    const keys = view.mock.calls.filter(([props]) => props.element === 'nav_studio' && props.position === 4)
       .map(([, ctx]) => ctx?.viewKey);
-    expect(keys).toEqual(['nav_studio_5_game', 'nav_studio_5_shorts']);
+    expect(keys).toEqual(['nav_studio_4_design', 'nav_studio_4_game']);
   });
 
   it.each([
-    [1280, 'Film & Drama', 'short_drama', 'nav_studio', 2, false],
-    [700, 'Film & Drama', 'short_drama', 'nav_studio', 9, false],
-    [700, '3D', '3d', 'nav_studio', 8, false, '/studios/game'],
-    [700, '3D', '3d', 'nav_studio', 8, false, '/short-drama'],
+    [1280, 'Film & Drama', 'tv', 'nav_studio', 2, false],
+    [700, 'Film & Drama', 'tv', 'nav_studio', 2, false],
     [700, 'Nano Banana 3', 'nano3', 'open_external', 1, false],
     [700, 'HappyWan', 'happywan', 'open_external', 2, true],
-  ] as const)('attributes visible rail impressions and clicks for %s px / %s (case %#)', async (width, label, target, element, position, middle, path = '/studios/game') => {
+  ] as const)('attributes visible rail impressions and clicks for %s px / %s (case %#)', async (width, label, target, element, position, middle) => {
     const { mount, click } = getFixture();
     vi.stubGlobal('innerWidth', width);
     const tracking = await import('./trackingV2');
     const view = vi.spyOn(tracking, 'trackV2ElementViewed').mockReturnValue('queued');
     const clicked = vi.spyOn(tracking, 'trackV2ElementClicked').mockReturnValue('queued');
     const observers = observeRail();
-    history.replaceState(null, '', path);
+    history.replaceState(null, '', '/studios/game');
     await mount();
     if (width === 700) await click('Open sidebar');
     const entry = [...document.querySelectorAll<HTMLElement>('.om-app-sidebar .om-app-sidebar-item')]
@@ -120,7 +160,6 @@ export function registerWorkspaceHeaderCases(getFixture: () => HeaderFixture) {
     expect(view).toHaveBeenCalledTimes(1);
     const props = view.mock.calls[0]![0];
     expect(props).toMatchObject({ area: 'workspace_rail', element, position });
-    if (path === '/short-drama') expect(props).toMatchObject({ page: 'studio', scene: 'video' });
     const key = element === 'nav_studio' ? `${element}_${position}_${target}` : `${element}_${position}`;
     expect(view.mock.calls[0]![1]).toMatchObject({ viewKey: key });
     clicked.mockClear();
@@ -164,16 +203,7 @@ export function registerWorkspaceHeaderCases(getFixture: () => HeaderFixture) {
       expect(trackMotion).toHaveBeenCalledWith('ui_click', expect.objectContaining({ ...pricingContext, element: 'open_pricing' }));
     };
     if (drawer) expect(sidebarPricing()).toBeNull();
-    const gamePreview = url.startsWith('/studios/game?game=');
-    const session = url.startsWith('/agent/') || gamePreview;
-    if (gamePreview) {
-      await waitForMount(() => Boolean(container.querySelector('.om-sa-game-studio-bar .om-game-mcp')), 'game preview actions');
-      expect(container.querySelector('.om-stage-top-right-bar, .om-app-collapsed-bar')).toBeNull();
-      expect(container.querySelector('.om-sa-game-studio-bar .om-game-mcp')).toBeTruthy();
-      const toggle = container.querySelector('.om-sa-sidebar-trigger-host button[aria-label="Open sidebar"]');
-      expect(toggle).toBeTruthy();
-      expect(toggle?.closest('[hidden], [style*="display: none"]')).toBeNull();
-    }
+    const session = url.startsWith('/agent/');
     const headerPricing = container.querySelector<HTMLAnchorElement>(session ? '.om-session-actions a[data-layout="header"]' : '[data-testid="stage-topbar-monetization"] a[data-layout="header"], .om-app-collapsed-bar a[data-layout="header"]');
     expect(container.querySelectorAll('.om-session-actions a[data-layout="header"], [data-testid="stage-topbar-monetization"] a[data-layout="header"], .om-app-collapsed-bar a[data-layout="header"]')).toHaveLength(1);
     expect(headerPricing).not.toBeNull();

@@ -1,15 +1,15 @@
-import { RiArrowRightLine } from 'open-design-ui-studio/icons';
-import { Modal } from 'open-design-ui-studio/modal';
-import { Button } from 'open-design-ui-studio/button';
+import { Button } from 'open-design-ui/button';
+import { Modal } from 'open-design-ui/modal';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18n';
-import { Tabs, TabsList, Tab, TabPanel } from 'open-design-ui-studio/tabs';
+import { Tabs, TabsList, Tab, TabPanel } from '../components/ui/Tabs';
 import { McpCopyFallback } from './McpCopyFallback';
 import { mcpGalleryCards, mcpGalleryCategories, recordMcpGalleryPosition, type McpGalleryCard, type McpGalleryCategory } from './mcpGallery';
 import { formatMcpAgentPrompt, localizedMcpExample, type McpCaseTarget } from './mcpShowcaseData';
 import { trackV2ElementClicked, trackV2ElementViewed } from './trackingV2';
 import { useV2RouteContext } from '../router/V2RouteContext';
 import { sanitizeSnakeEnum, sanitizeV2EntityId } from '../../../tracking/v2/contract';
+import { RiArrowRightLine } from 'open-design-ui/icons';
 
 function cardTarget(card: McpGalleryCard, title: string): McpCaseTarget | null {
   if (card.kind === 'template' && card.templateId) {
@@ -119,7 +119,7 @@ export function McpTemplateShowcase({ enabled, brandKitEnabled, initialCategory,
       setCategory(selected);
       onCategory(selected);
     }}>
-      <TabsList activateOnFocus className="om-mcp-category-tabs" aria-label={t('Template categories')}>
+      <TabsList className="om-mcp-category-tabs" aria-label={t('Template categories')}>
         {categories.map(([value, label]) => <Tab key={value} value={value}>
           {t(label)}{' '}{value === 'all' ? availableCards.length : '(' + availableCards.filter(card => card.category === value).length + ')'}
         </Tab>)}
@@ -137,7 +137,7 @@ export function McpTemplateShowcase({ enabled, brandKitEnabled, initialCategory,
               onMouseLeave={() => setHoveredCard(prev => (prev === card.id ? null : prev))}
             >
               <Button variant="plain" className="om-mcp-demo-cover" aria-label={t('Preview {title}', { title: content(card).title })}
-                onClick={event => {
+                onClick={() => {
                   const workId = sanitizeV2EntityId(card.templateId ?? card.skillId ?? card.brandKitId ?? card.id);
                   trackV2ElementClicked({
                     page: routeCtx.page,
@@ -147,7 +147,6 @@ export function McpTemplateShowcase({ enabled, brandKitEnabled, initialCategory,
                     ...(workId ? { work_id: workId } : {}),
                     option_value: sanitizeSnakeEnum(card.kind) ?? 'template',
                   }, { studio: routeCtx.studio, workType: routeCtx.workType });
-                  event.currentTarget.focus({ preventScroll: true });
                   setPreview(card);
                   onPreview(card.id);
                 }}>
@@ -172,7 +171,7 @@ export function McpTemplateShowcase({ enabled, brandKitEnabled, initialCategory,
                 <h3>{content(card).title}</h3>
                 <p title={content(card).prompt}>{content(card).prompt}</p>
                 <div className="om-mcp-demo-actions">
-                  <Button variant="secondary" data-copied={copiedPrompt || undefined} onClick={() => void copyPrompt(card)}>
+                  <Button variant="plain" className="om-mcp-demo-copy" data-copied={copiedPrompt || undefined} onClick={() => void copyPrompt(card)}>
                     {copiedPrompt ? t('Copied') : copyPromptLabel}
                   </Button>
                 </div>
@@ -184,7 +183,7 @@ export function McpTemplateShowcase({ enabled, brandKitEnabled, initialCategory,
       </TabPanel>
     </Tabs>
     <div className="om-mcp-gallery-more">
-      <Button variant="outline" className="om-mcp-demo-library" onClick={event => {
+      <Button variant="plain" className="om-mcp-demo-library" onClick={event => {
         trackV2ElementClicked(
           {
             page: routeCtx.page,
@@ -201,56 +200,67 @@ export function McpTemplateShowcase({ enabled, brandKitEnabled, initialCategory,
         <RiArrowRightLine size={16} />
       </Button>
     </div>
-    {preview && <Modal open={enabled} title={content(preview).title} labels={{ close: t('Close') }}
-      onOpenChange={open => { if (!open) setPreview(null); }}
-      className="om-studio-modal om-mcp-demo-dialog" size="lg"
-      footer={<>
-        {(() => {
-          const target = cardTarget(preview, content(preview).title);
-          return target && target.kind !== 'template' ? (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                recordMcpGalleryPosition({ category, cardId: preview.id });
-                setPreview(null);
-                onOpenTarget(target);
-              }}
-            >
-              {target.kind === 'skill' ? t('Open Skill') : t('Browse Brand Kits')}
+    {enabled && preview && (
+      <Modal
+        open
+        size="lg"
+        className="om-dialog om-mcp-demo-dialog"
+        title={content(preview).title}
+        labels={{ close: t('Close') }}
+        footer={null}
+        onOpenChange={open => { if (!open) setPreview(null); }}
+      >
+        <div className="flex flex-col gap-4" onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation(); }}>
+          <div className="om-mcp-demo-preview">
+            {preview.showcaseIframe ? (
+              <iframe
+                src={preview.showcaseIframe}
+                title={content(preview).title}
+                sandbox="allow-scripts"
+              />
+            ) : preview.video && !videoErrors[preview.id] ? (
+              <video
+                src={preview.video}
+                poster={preview.image}
+                controls
+                autoPlay
+                muted
+                loop
+                playsInline
+                onError={() => setVideoErrors(prev => ({ ...prev, [preview.id]: true }))}
+              />
+            ) : (
+              <img src={preview.image} alt="" />
+            )}
+          </div>
+          <div className="om-mcp-demo-prompt">
+            <div><span>{t('Copy for Agent')}</span></div>
+            <p>{content(preview).prompt}</p>
+          </div>
+          {copyFallback(preview)}
+          <footer className="flex items-center justify-end gap-2">
+            {(() => {
+              const target = cardTarget(preview, content(preview).title);
+              return target && target.kind !== 'template' ? (
+                <Button
+                  variant="plain"
+                  className="om-mcp-demo-copy"
+                  onClick={() => {
+                    recordMcpGalleryPosition({ category, cardId: preview.id });
+                    setPreview(null);
+                    onOpenTarget(target);
+                  }}
+                >
+                  {target.kind === 'skill' ? t('Open Skill') : t('Browse Brand Kits')}
+                </Button>
+              ) : null;
+            })()}
+            <Button variant="plain" className="om-mcp-demo-copy om-mcp-demo-confirm" data-copied={copiedCardId === preview.id || undefined} onClick={() => void copyPrompt(preview)}>
+              {t(copiedCardId === preview.id ? 'Copied' : 'Copy Prompt')}
             </Button>
-          ) : null;
-        })()}
-        <Button variant="primary" data-copied={copiedCardId === preview.id || undefined} onClick={() => void copyPrompt(preview)}>
-          {t(copiedCardId === preview.id ? 'Copied' : 'Copy Prompt')}
-        </Button>
-      </>}>
-      <div className="om-mcp-demo-preview">
-        {preview.showcaseIframe ? (
-          <iframe
-            src={preview.showcaseIframe}
-            title={content(preview).title}
-            sandbox="allow-scripts"
-          />
-        ) : preview.video && !videoErrors[preview.id] ? (
-          <video
-            src={preview.video}
-            poster={preview.image}
-            controls
-            autoPlay
-            muted
-            loop
-            playsInline
-            onError={() => setVideoErrors(prev => ({ ...prev, [preview.id]: true }))}
-          />
-        ) : (
-          <img src={preview.image} alt="" />
-        )}
-      </div>
-      <div className="om-mcp-demo-prompt">
-        <div><span>{t('Copy for Agent')}</span></div>
-        <p>{content(preview).prompt}</p>
-      </div>
-      {copyFallback(preview)}
-    </Modal>}
+          </footer>
+        </div>
+      </Modal>
+    )}
   </section>;
 }

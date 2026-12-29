@@ -54,9 +54,10 @@ export interface GatewayUploadedInput {
 
 export interface GatewaySubmitInput {
   readonly requireSignupGrant?: boolean;
+  readonly preserveVideoParameters?: true;
   readonly jobId: string;
   readonly modality: Modality;
-  readonly mode: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+  readonly mode: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
   readonly modelId: string; // Unprefixed OpenDesign model ID, e.g. 'wan-2.7'
   readonly prompt: string;
   readonly parameters: Record<string, unknown>;
@@ -86,6 +87,8 @@ export interface GatewayTaskError {
 
 export interface GatewayTaskPollResult {
   readonly remoteTaskId: string;
+  /** AMR is reconciling an existing receipt, with no confirmed rendering progress yet. */
+  readonly awaitingConfirmation?: boolean;
   readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   readonly outputs?: readonly GatewayTaskOutput[];
   readonly metadata?: Record<string, unknown>;
@@ -100,12 +103,31 @@ export interface GatewayBillingSummary {
   readonly mediaEntitlement: 'included' | 'not-included' | 'unknown';
   readonly hasBalance?: boolean;
   readonly balanceUsd?: string | null;
+  /** Spendable wallet-pool balance after subtracting debt/arrears (excludes signup-grant-only credits). */
+  readonly walletBalanceUsd?: string | null;
+  readonly hasWalletBalance?: boolean;
   readonly billingInterval?: 'month' | 'year';
   readonly signupGrant?: SignupGrant | null;
   readonly signupGrantUsage?: SignupGrantUsage;
   readonly imageResolutionLimits?: import('../../shared/image-resolution-cap.ts').ImageResolutionLimits;
   readonly unavailable?: boolean;
   readonly errorStatus?: number;
+}
+
+/** True only when the workspace is entitled to platform media billing and has positive post-debt wallet balance. */
+export function hasSpendableWalletBalance(billing: GatewayBillingSummary | null | undefined): boolean {
+  if (!billing || billing.unavailable) return false;
+  if (billing.mediaEntitlement === 'not-included') return false;
+  if (billing.hasWalletBalance !== undefined) return billing.hasWalletBalance;
+  return billing.hasBalance === true;
+}
+
+/** True only when the workspace is entitled to platform media billing and confirmed to have <= 0 post-debt wallet balance. */
+export function isWalletBalanceDepleted(billing: GatewayBillingSummary | null | undefined): boolean {
+  if (!billing || billing.unavailable) return false;
+  if (billing.mediaEntitlement === 'not-included') return false;
+  if (billing.hasWalletBalance !== undefined) return billing.hasWalletBalance === false;
+  return billing.hasBalance === false;
 }
 
 export interface LinkModelEntry {
@@ -279,9 +301,12 @@ export function classifyGatewayError(
 ): GatewayTaskError {
   const upstreamCode = rawCode ?? (status !== undefined ? `http_${status}` : undefined);
   let code = rawCode ? normalizeGatewayErrorCode(rawCode) : fallbackCode;
-  if (status === 408 || status === 504) code = 'upstream_timeout';
+  // An ambiguous charge takes precedence over transport-level retry hints.
+  const outcomeUnknown = code !== undefined && OUTCOME_UNKNOWN_CODES.has(code);
+  if (!outcomeUnknown && (status === 408 || status === 504)) code = 'upstream_timeout';
   if (
     status === 429
+    && !outcomeUnknown
     && !(
       code
       && (
@@ -302,7 +327,7 @@ export function classifyGatewayError(
     code,
     message: normalizeGatewayErrorMessage(code, status),
     retryable: retryable ?? code === 'provider_concurrency_exceeded',
-    outcomeUnknown: OUTCOME_UNKNOWN_CODES.has(code),
+    outcomeUnknown,
     ...(upstreamCode ? { upstreamCode } : {}),
     ...(validRetryAfterMs !== undefined ? { retryAfterMs: validRetryAfterMs } : {}),
   };
@@ -385,13 +410,18 @@ export function buildGatewayStatus(
     : billing?.signupGrant?.allowedModels.includes(NB3_LITE_MODEL);
   const grantExpiry = usage ? usage.expiresAt : billing?.signupGrant?.expiresAt;
   const nonIncluded = billing?.mediaEntitlement === 'not-included';
+  const freeWallet = nonIncluded && billing?.plan?.trim().toLowerCase() === 'free' && billing.hasWalletBalance === true;
   const entitledModelIds: string[] = [];
   const signupGrantOnlyModelIds: string[] = [];
   for (const model of models) {
-    if (!billing || model.provider !== 'opendesign' || model.source !== 'live' || model.modality !== 'image') continue;
-    // Before image_access, the scoped Go catalog and included plans were ordinary routes.
+    if (!billing || model.provider !== 'opendesign' || model.source !== 'live') continue;
+    if (model.modality !== 'image') {
+      if (freeWallet) entitledModelIds.push(model.id);
+      continue;
+    }
+    // Older Go catalogs also list locked models. Only Lite had implicit access.
     const ordinary = model.imageAccess === 'catalog' || (model.imageAccess === undefined
-      && (billing.mediaEntitlement === 'included' || (!billing.unavailable && billing.plan === 'go')));
+      && (freeWallet || billing.mediaEntitlement === 'included' || (!billing.unavailable && billing.plan === 'go' && model.modelId === NB3_LITE_MODEL)));
     if (!ordinary) {
       const covered = usage ? signupGrantImageModel(usage, model.modelId) : billing.signupGrant?.allowedModels.includes(model.modelId);
       if (billing.unavailable || grantState !== 'active' || !covered) continue;
@@ -445,6 +475,7 @@ export function buildGatewayStatus(
               mediaEntitlement: billing.mediaEntitlement,
               ...(!billing.unavailable && billing.plan ? { plan: billing.plan } : {}),
               ...(billing.hasBalance !== undefined ? { hasBalance: billing.hasBalance } : {}),
+              ...(billing.hasWalletBalance !== undefined ? { hasWalletBalance: billing.hasWalletBalance } : {}),
               entitledModelIds,
               signupGrantOnlyModelIds,
               ...(nonIncluded || signupGrantOnlyModelIds.length ? {

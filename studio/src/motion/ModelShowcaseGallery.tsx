@@ -8,11 +8,12 @@ import { useDialogBehavior } from '../components/ui/useDialogBehavior';
 import { useToast } from '../hooks/useToast';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useI18n } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
+import { useNanoPrompts } from './model-hubs/useNanoPrompts';
 import type { HubShowcaseCase } from './modelHubs';
 import { newTrackingId } from './pageTracking';
 import { useTemplateImpressions } from './useTemplateImpressions';
 import { X_VIDEO_ESCAPE_EVENT, isXVideoUrl, xVideoDocument } from './xVideoEmbed';
+import { RiArrowLeftSLine, RiArrowRightSLine, RiArrowRightUpLine, RiCloseLine, RiFileCopyLine, RiImageLine, RiMovieLine } from 'open-design-ui/icons';
 
 export interface ShowcaseCaseEntry extends HubShowcaseCase {
   readonly categoryLabel?: string;
@@ -213,13 +214,18 @@ export function ModelShowcaseGallery({
     && typeof window.matchMedia === 'function'
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches
   ));
+  const { prompts, withPrompt, waitingForPrompt } = useNanoPrompts(
+    locale, active ? `${galleryKey}:${selectedTag}` : null,
+    emptyKind === 'image' && cases.some(item => item.sourceHubId === 'nano-banana-3'),
+  );
+  const detailOpen = activeCaseId !== null && !waitingForPrompt(activeCaseId);
   const [lightboxPrompt, setLightboxPrompt] = useState('');
   const localToast = useToast();
   const showToast = onToast ?? ((message: string, tone: 'info' | 'error') => localToast.showToast(message, tone, 'feedback'));
   const dialogRef = useRef<HTMLDivElement>(null);
   const lightboxIframeRef = useRef<HTMLIFrameElement>(null);
   const [iframeDismissToken] = useState(() => newTrackingId());
-  useDialogBehavior({ open: Boolean(activeCaseId), containerRef: dialogRef, onClose: () => setActiveCaseId(null) });
+  useDialogBehavior({ open: detailOpen, containerRef: dialogRef, onClose: () => setActiveCaseId(null) });
   useEffect(() => {
     if (!activeCaseId) return;
     const onMessage = (event: MessageEvent) => {
@@ -255,10 +261,10 @@ export function ModelShowcaseGallery({
     return () => pref.removeEventListener('change', onChange);
   }, []);
 
-  const activeCasePrompt = activeCaseId ? cases.find(item => item.id === activeCaseId)?.prompt : undefined;
+  const activeCasePrompt = activeCaseId ? prompts?.[activeCaseId] || cases.find(item => item.id === activeCaseId)?.prompt : undefined;
   const lastSeededPromptRef = useRef<{ id: string; translated: string } | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeCaseId || activeCasePrompt === undefined) {
       lastSeededPromptRef.current = null;
       return;
@@ -330,7 +336,7 @@ export function ModelShowcaseGallery({
   const filteredCases: ShowcaseCaseEntry[] = cases.filter(item => {
     if (selectedTag !== 'all' && item.tag !== selectedTag) return false;
     if (!normalizedQuery) return true;
-    return [item.title, t(item.title), item.tag, categoryLabels.get(item.tag) ?? item.tag, item.prompt, t(item.prompt), item.sourceModelLabel ?? '']
+    return [item.title, t(item.title), item.tag, categoryLabels.get(item.tag) ?? item.tag, item.prompt, prompts?.[item.id] || t(item.prompt), item.sourceModelLabel ?? '']
       .some(field => field.toLowerCase().includes(normalizedQuery));
   });
 
@@ -362,16 +368,21 @@ export function ModelShowcaseGallery({
   };
 
   const openDetail = (item: ShowcaseCaseEntry, position: number) => {
-    onOpenDetail?.(item, position, selectedTag);
-    setActiveCaseId(item.id);
+    withPrompt(item.id, item.prompt, () => {
+      onOpenDetail?.(item, position, selectedTag);
+      setActiveCaseId(item.id);
+    });
   };
 
   const triggerRemix = (item: ShowcaseCaseEntry, area: 'card' | 'detail', position: number, promptOverride?: string) => {
-    const defaultPrompt = t(item.prompt).trim();
-    const prompt = (promptOverride ?? defaultPrompt).trim();
-    const promptEdited = promptOverride !== undefined && prompt !== defaultPrompt;
-    setActiveCaseId(null);
-    onRemix(item, prompt, { area, position, promptEdited });
+    withPrompt(item.id, item.prompt, original => {
+      const defaultPrompt = t(original).trim();
+      const prompt = (promptOverride ?? defaultPrompt).trim();
+      setActiveCaseId(null);
+      onRemix(original === item.prompt ? item : { ...item, prompt: original }, prompt, {
+        area, position, promptEdited: prompt !== defaultPrompt,
+      });
+    });
   };
 
   return (
@@ -490,7 +501,7 @@ export function ModelShowcaseGallery({
                             data-kind={isVideo ? 'video' : 'image'}
                             title={kindLabel}
                           >
-                            <RemixIcon name={isVideo ? 'movie-line' : 'image-line'} size={11} />
+                            {isVideo ? <RiMovieLine size={11} /> : <RiImageLine size={11} />}
                           </span>
                           {showCardModelBadge && item.sourceModelLabel && (
                             <span className="om-hub-showcase-model-tag">{item.sourceModelLabel}</span>
@@ -510,7 +521,7 @@ export function ModelShowcaseGallery({
                             onClick={() => triggerRemix(item, 'card', itemPosition)}
                           >
                             <span>{t('Remix this')}</span>
-                            <RemixIcon name="arrow-right-up-line" size={13} />
+                            <RiArrowRightUpLine size={13} />
                           </Button>
                         </div>
                       </div>
@@ -522,7 +533,7 @@ export function ModelShowcaseGallery({
           </div>
         ) : (
           <div className="om-hub-showcase-empty">
-            <RemixIcon name={emptyKind === 'video' ? 'movie-line' : 'image-line'} size={24} />
+            {emptyKind === 'video' ? <RiMovieLine size={24} /> : <RiImageLine size={24} />}
             <strong>{emptyTitle ?? t('Templates coming soon')}</strong>
             <p>{emptyBody ?? t('Curated {model} templates will appear here soon. You can start creating in the studio right now.', { model: defaultModelLabel })}</p>
             {emptyCta}
@@ -530,7 +541,7 @@ export function ModelShowcaseGallery({
         )}
       </section>
 
-      {activeCaseId && (() => {
+      {detailOpen && (() => {
         const currentIndex = filteredCases.findIndex(entry => entry.id === activeCaseId);
         const activeCase = currentIndex >= 0 ? filteredCases[currentIndex] : cases.find(entry => entry.id === activeCaseId);
         if (!activeCase) return null;
@@ -585,7 +596,7 @@ export function ModelShowcaseGallery({
                   aria-label={t('Previous showcase')}
                   onClick={() => stepCase(-1)}
                 >
-                  <RemixIcon name="arrow-left-s-line" size={22} />
+                  <RiArrowLeftSLine size={22} />
                 </Button>
               )}
 
@@ -658,7 +669,7 @@ export function ModelShowcaseGallery({
                             aria-label={t('Previous showcase')}
                             onClick={() => stepCase(-1)}
                           >
-                            <RemixIcon name="arrow-left-s-line" size={18} />
+                            <RiArrowLeftSLine size={18} />
                           </Button>
                           <Button
                             type="button"
@@ -667,7 +678,7 @@ export function ModelShowcaseGallery({
                             aria-label={t('Next showcase')}
                             onClick={() => stepCase(1)}
                           >
-                            <RemixIcon name="arrow-right-s-line" size={18} />
+                            <RiArrowRightSLine size={18} />
                           </Button>
                         </div>
                       )}
@@ -678,7 +689,7 @@ export function ModelShowcaseGallery({
                         aria-label={t('Close preview')}
                         onClick={() => setActiveCaseId(null)}
                       >
-                        <RemixIcon name="close-line" size={18} />
+                        <RiCloseLine size={18} />
                       </Button>
                     </div>
                   </div>
@@ -697,7 +708,7 @@ export function ModelShowcaseGallery({
                           rel="noopener noreferrer"
                         >
                           <span>{activeCase.author}</span>
-                          <RemixIcon name="arrow-right-up-line" size={12} />
+                          <RiArrowRightUpLine size={12} />
                         </a>
                       )}
                     </div>
@@ -707,7 +718,7 @@ export function ModelShowcaseGallery({
                     <div className="om-hub-lightbox-prompt-head">
                       <span>{t('Prompt')}</span>
                       <Button type="button" variant="plain" className="om-hub-lightbox-copy" onClick={handleCopyPrompt}>
-                        <RemixIcon name="file-copy-line" size={13} />
+                        <RiFileCopyLine size={13} />
                         <span>{t('Copy')}</span>
                       </Button>
                     </div>
@@ -741,7 +752,7 @@ export function ModelShowcaseGallery({
                   aria-label={t('Next showcase')}
                   onClick={() => stepCase(1)}
                 >
-                  <RemixIcon name="arrow-right-s-line" size={22} />
+                  <RiArrowRightSLine size={22} />
                 </Button>
               )}
             </div>

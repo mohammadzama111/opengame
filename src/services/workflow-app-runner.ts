@@ -1,18 +1,21 @@
+import { dramaScene } from './workflow-app-drama-scene.ts';
 import { randomUUID } from 'node:crypto';
 import {
   workflowAssetContentPath,
   type WorkflowAppArtifactRecord,
   type WorkflowAppAtomicStepSpec,
   type WorkflowAppDefinition,
+  type WorkflowAppRunInput,
   type WorkflowAppRunRecord,
   type WorkflowAppStepStatus,
 } from '../../shared/workflow-apps.ts';
 import type { Model } from '../../shared/gateway.ts';
+import { retryDramaSplits } from '../../shared/drama-ad-video.ts';
 import type { AuthContext } from '../contracts/auth.ts';
 import type { StoragePort } from '../contracts/storage.ts';
 import type { Logger } from '../infra/logger.ts';
 import type { MediaJobPort } from '../routes/models.ts';
-import { advanceDramaAdRun } from './workflow-app-drama-ad.ts';
+import { advanceDramaAdRun, checkDramaLandscape, preflightDramaProducts, type ResolveDramaProducts } from './workflow-app-drama-ad.ts';
 import {
   DEFAULT_DRAMA_AD_CONFIG,
   authFromSnapshot,
@@ -59,7 +62,8 @@ export {
 
 export interface WorkflowAppRunnerDeps {
   readonly store: WorkflowAppsStore;
-  readonly mediaJobs: Pick<MediaJobPort, 'submitGeneration' | 'getJob' | 'cancelJob'>;
+  readonly mediaJobs: Pick<MediaJobPort, 'submitGeneration' | 'getJob' | 'cancelJob'> & Partial<Pick<MediaJobPort, 'resumeJob'>>;
+  readonly resolveProducts?: ResolveDramaProducts;
   readonly listModels?: (auth: AuthContext) => Promise<readonly Model[]>;
   readonly storage?: Pick<StoragePort, 'putObject' | 'getObjectBuffer'>;
   readonly readAssetBytes?: WorkflowAppAssetByteReader;
@@ -77,7 +81,8 @@ export interface WorkflowAppRunnerDeps {
 
 export class WorkflowAppRunner {
   private readonly store: WorkflowAppsStore;
-  private readonly mediaJobs: Pick<MediaJobPort, 'submitGeneration' | 'getJob' | 'cancelJob'>;
+  private readonly mediaJobs: WorkflowAppRunnerDeps['mediaJobs'];
+  private readonly resolveProducts?: ResolveDramaProducts;
   private readonly listModels?: (auth: AuthContext) => Promise<readonly Model[]>;
   private readonly readAssetBytes?: WorkflowAppAssetByteReader;
   private readonly llm: WorkflowAppLlmPort;
@@ -97,6 +102,7 @@ export class WorkflowAppRunner {
     this.store = deps.store;
     this.mediaJobs = deps.mediaJobs;
     this.listModels = deps.listModels;
+    this.resolveProducts = deps.resolveProducts;
     this.readAssetBytes = deps.readAssetBytes;
     this.llm = deps.llm ?? createDefaultWorkflowAppLlmPort({ logger: deps.logger });
     this.stitcher = deps.stitcher ?? createFfmpegWorkflowAppStitcher(deps.storage, deps.logger);
@@ -110,6 +116,35 @@ export class WorkflowAppRunner {
       ...(deps.onlySteps?.length ? { onlySteps: deps.onlySteps } : {}),
       ...(deps.excludeSteps?.length ? { excludeSteps: deps.excludeSteps } : {}),
     };
+  }
+
+  sceneImage(actor: AuthContext, request: Parameters<typeof dramaScene>[2]) {
+    return dramaScene({ mediaJobs: this.mediaJobs, resolveProducts: this.resolveProducts, listModels: this.listModels },
+      actor, request);
+  }
+
+  async preflightProducts(
+    actor: AuthContext,
+    app: WorkflowAppDefinition,
+    items: readonly WorkflowAppRunInput[],
+    videoOnly = false,
+  ): Promise<void> {
+    const models = await preflightDramaProducts(
+      { resolveProducts: this.resolveProducts, listModels: this.listModels }, actor, app, items, videoOnly,
+    );
+    if (items.some(item => item.aspectRatio === '16:9')) {
+      checkDramaLandscape(app, items, models.length ? models : await this.listModels?.(actor) ?? []);
+    }
+  }
+
+  async planRetrySplits(actor: AuthContext, app: WorkflowAppDefinition, run: WorkflowAppRunRecord, videoModel: string) {
+    if (app.orchestratorKind !== 'drama_ad') return undefined;
+    const models = run.input.productReference || run.input.sceneReference
+      ? await preflightDramaProducts({ resolveProducts: this.resolveProducts, listModels: this.listModels },
+        actor, app, [{ ...run.input, videoModel }], true)
+      : await this.listModels?.(actor);
+    return retryDramaSplits(run, models?.find(m => m.modality === 'video' &&
+      (m.modelId === videoModel || m.id === videoModel)));
   }
 
   /** Trigger a prompt background tick after creating or confirming a run. */
@@ -176,18 +211,19 @@ export class WorkflowAppRunner {
       await this.advanceClaimedRun(claimed);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger?.error('Workflow app run failed during advancement', {
-        runId: claimed.run.runId,
-        appSlug: claimed.run.appSlug,
-        step: claimed.run.currentStep,
-        error: message,
-      });
-      await this.store.updateRunProgress(claimed.run.workspaceId, claimed.run.runId, {
+      // Keep the planning checkpoint and any paid clip receipts persisted after the claim.
+      const latest = ['queued', 'plan', 'shots'].includes(claimed.run.currentStep)
+        ? await this.store.getRun(claimed.run, claimed.run.appSlug, claimed.run.runId)
+        : claimed.run;
+      if (latest?.status !== 'running') return true;
+      const { runId, appSlug, currentStep, state } = latest;
+      this.logger?.error('Workflow app run failed during advancement', { runId, appSlug, step: currentStep, error: message });
+      await this.store.updateRunProgress(latest.workspaceId, runId, {
         status: 'failed',
         errorMessage: message.slice(0, 1000),
         state: {
-          ...claimed.run.state,
-          steps: upsertStep(claimed.run.state.steps, claimed.run.currentStep, {
+          ...state,
+          steps: upsertStep(state.steps, currentStep, {
             status: 'failed',
             finishedAt: new Date().toISOString(),
             error: message.slice(0, 500),
@@ -254,6 +290,10 @@ export class WorkflowAppRunner {
       return;
     }
 
+    if ((run.input.productReference || run.input.sceneReference) && (!actorSnapshot?.scopes?.length ||
+      actorSnapshot.workspaceId !== run.workspaceId || actorSnapshot.userId !== run.userId)) {
+      throw new Error('Missing or inconsistent product photo authorization.');
+    }
     const actor = authFromSnapshot(run, actorSnapshot);
     if (app.orchestratorKind === 'drama_ad') {
       await advanceDramaAdRun(
@@ -261,6 +301,7 @@ export class WorkflowAppRunner {
           store: this.store,
           mediaJobs: this.mediaJobs,
           listModels: this.listModels,
+          resolveProducts: this.resolveProducts,
           readAssetBytes: this.readAssetBytes,
           llm: this.llm,
           stitcher: this.stitcher,

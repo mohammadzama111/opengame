@@ -1,5 +1,12 @@
+import { isSaveAbort } from "../../../shared/editor-stability";
 import { trackStudioEvent } from "./studioTelemetry";
 import { reportSaveFailure } from "../motion/editorTracking";
+import {
+  extractEditorSaveStatusCode,
+  markEditorSaveFailureReported,
+  reportEditorSaveFailed,
+  wasEditorSaveFailureReported,
+} from "../motion/editorStability";
 
 type StudioTelemetryValue = string | number | boolean | null | undefined;
 const STUDIO_SAVE_ATTEMPT_PROPERTY = "__studioSaveAttempt";
@@ -182,12 +189,8 @@ function getStudioSaveAttempt(error: unknown): number | undefined {
   return undefined;
 }
 
-function isStudioSaveAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
 function isRetryableStudioSaveError(error: unknown): boolean {
-  if (isStudioSaveAbortError(error)) return false;
+  if (isSaveAbort(error)) return false;
   if (error instanceof StudioSaveNetworkError) return true;
   const statusCode = getStudioSaveStatusCode(error);
   if (statusCode == null) return false;
@@ -225,10 +228,39 @@ function gsapBlockDetail(error: unknown): string | undefined {
   return typeof detail === "string" ? detail : undefined;
 }
 
+export function isPersistedStudioSaveFailure(
+  error: unknown,
+  explicitStatusCode?: number | null,
+): boolean {
+  if (isSaveAbort(error)) return false;
+  if (error instanceof RejectedCanvasGesture) return false;
+  if (error instanceof StudioSaveHttpError || error instanceof StudioSaveNetworkError) return true;
+  if (
+    typeof explicitStatusCode === "number" &&
+    Number.isInteger(explicitStatusCode) &&
+    explicitStatusCode >= 100 &&
+    explicitStatusCode <= 599
+  ) {
+    return true;
+  }
+  return extractEditorSaveStatusCode(error) !== undefined;
+}
+
 export function trackStudioSaveFailure(input: StudioSaveFailureInput): void {
+  const statusCode = input.statusCode ?? getStudioSaveStatusCode(input.error);
   trackStudioEvent("save_failure", buildStudioSaveFailureProperties(input));
   // Category and status class only: never the message, path, selector or target.
-  reportSaveFailure(input.label ?? undefined, input.statusCode ?? getStudioSaveStatusCode(input.error));
+  reportSaveFailure(input.label ?? undefined, statusCode);
+  if (isPersistedStudioSaveFailure(input.error, statusCode) && !wasEditorSaveFailureReported(input.error)) {
+    markEditorSaveFailureReported(input.error);
+    reportEditorSaveFailed({
+      studio: "motion",
+      saveMode: input.source === "code_editor" ? "autosave" : "commit",
+      statusCode,
+      error: input.error,
+      unsavedChangesLost: false,
+    });
+  }
 }
 
 export function trackStudioEditBlocked(input: StudioSaveFailureInput): void {

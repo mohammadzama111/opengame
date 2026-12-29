@@ -346,6 +346,34 @@ describe('CreationModelPicker locked account model gating', () => {
     expect(Boolean(trigger.querySelector('[data-testid="picker-free-badge"]'))).toBe(free);
     expect(Boolean(trigger.querySelector('[data-testid="picker-lock-upgrade"]'))).toBe(locked);
     expect(trigger.textContent).not.toMatch(/Plus|Pro \/ Max/);
+    await act(async () => { trigger.click(); });
+    const option = document.querySelector<HTMLButtonElement>('button[role="option"]')!;
+    expect(Boolean(option.querySelector('[data-testid="picker-free-badge"]'))).toBe(free);
+    expect(option.getAttribute('data-locked') === 'true').toBe(locked);
+  });
+
+  it('allows wallet catalog images without unlocking expired grant-only images', async () => {
+    const paid: Model = {
+      id: 'opendesign:paid', provider: 'opendesign', modelId: 'paid', label: 'Paid',
+      modality: 'image', mode: 'text-to-image', source: 'live', imageAccess: 'catalog',
+    };
+    const expired: Model = { ...paid, id: 'opendesign:expired', modelId: 'expired', label: 'Expired', imageAccess: 'grant' };
+    const providers: ProviderState[] = [{
+      id: 'opendesign', label: 'OpenDesign', available: true, configured: true, credentialSource: 'environment',
+      plan: 'free', hasWalletBalance: true, mediaEntitlement: 'not-included',
+      entitledModelIds: [paid.id, expired.id], signupGrantOnlyModelIds: [expired.id], signupGrantState: 'expired',
+    }];
+    await act(async () => root.render(
+      <I18nProvider initialLocale="en">
+        <CreationModelPicker models={[paid, expired]} providers={providers} selected={paid}
+          modelHeading={<span>Model</span>} disabled={false} onChoose={vi.fn()} />
+      </I18nProvider>,
+    ));
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Generation model"]')!.click(); });
+    const options = [...document.querySelectorAll<HTMLButtonElement>('button[role="option"]')];
+    expect(options.find(option => option.textContent?.includes('Paid'))!.getAttribute('data-locked')).toBeNull();
+    expect(options.find(option => option.textContent?.includes('Expired'))!.getAttribute('data-locked')).toBe('true');
+    expect(document.querySelector('[data-testid="picker-free-badge"]')).toBeNull();
   });
 
   it('shows Plus lock badge and invokes onLockedModelClick for non-image cloud video/audio models on Free accounts', async () => {

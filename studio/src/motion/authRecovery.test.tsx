@@ -21,9 +21,21 @@ import {
 import {
   retireUnclaimedStudioIntent,
   armGuestStudioAutoSubmit,
+  clearAuthReturnExpectation,
   clearGuestStudioAutoSubmit,
+  clearPersistedStudioDraft,
   hasPendingGuestStudioAutoSubmit,
+  matchesAuthReturnPath,
+  readAuthReturnExpectation,
+  recordAuthReturnExpectation,
 } from './authRecoveryStore';
+import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
+import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { safeSessionStorage } from '../utils/safeStorage';
+import { normalizeRoutePathForTelemetry, sendAuthReturnStabilitySignal } from './authReturnMonitoring';
+import { resetMotionTrackingForTests, setMotionTrackingEnabled } from './tracking';
+import { startPublishSignIn } from '../gameHostBoundary/account';
+import * as tracertClient from './tracertClient';
 import { getPrivateStorageEpoch, setPrivateSwrIdentity } from './swrCache';
 import { WORKSPACE_LOCATION_CHANGED } from '../utils/workspaceHistory';
 import { assetRequest } from './assetClient';
@@ -425,5 +437,238 @@ describe('authRecovery (A01 / A03)', () => {
       prompt: 'drone shot over neon city',
       capabilityOptions: { camera: 'fpv' },
     });
+  });
+
+  it('verifies matched, redirect_drift, draft_lost, and cancelled auth returns with Lens + allowlisted stability signals (OPEND-8239)', async () => {
+    setCachedCloudDisklessMode(true);
+    const captureSpy = vi.spyOn(tracertClient, 'captureTracertEvent').mockImplementation(() => {});
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }));
+    const stabilityCalls = () => fetchSpy.mock.calls.filter(([url]) => url === '/cloud-api/tracking/stability-signal');
+    const remountSignedIn = async () => {
+      act(() => root.unmount());
+      root = createRoot(host);
+      await act(async () => { root.render(<I18nProvider initialLocale="en"><AuthRecoveryNotice signedIn /></I18nProvider>); });
+    };
+    try {
+      // 1. Matched return on intended route with studio draft intact.
+      window.history.replaceState({}, '', '/studios/game?tab=featured');
+      savePersistedStudioDraft('game/create', { modality: 'game', prompt: 'neon runner', references: [] });
+      recordAuthReturnExpectation({ returnTo: '/studios/game?tab=featured', hookId: 'studio_generate' });
+      await remountSignedIn();
+      expect(readAuthReturnExpectation()).toBeNull();
+      expect(captureSpy).toHaveBeenLastCalledWith('auth_return_verified', expect.objectContaining({
+        outcome: 'matched', entry_type: 'studio_generate', expected_path: '/studios/game', actual_path: '/studios/game',
+        had_draft: true, draft_preserved: true, attachment_dropped: false, stability_module: 'auth',
+      }), expect.any(Object));
+      expect(stabilityCalls().at(-1)?.[1]).toMatchObject({ credentials: 'omit', keepalive: true, body: JSON.stringify({ signal: 'auth_return_matched' }) });
+
+      // 2. Redirect drift: expected /studios/game?token=secret, landed on '/'.
+      recordAuthReturnExpectation({ returnTo: '/studios/game?token=secret', hookId: 'studio_generate' });
+      window.history.replaceState({}, '', '/');
+      await remountSignedIn();
+      expect(captureSpy).toHaveBeenLastCalledWith('auth_return_verified', expect.objectContaining({
+        outcome: 'redirect_drift', expected_path: '/studios/game', actual_path: '/',
+      }), expect.any(Object));
+      expect(String(captureSpy.mock.calls.at(-1)?.[1]?.expected_path)).not.toContain('secret');
+      expect(stabilityCalls().at(-1)?.[1]).toMatchObject({ body: JSON.stringify({ signal: 'auth_return_redirect_drift' }) });
+
+      // 3. Draft & attachment lost for one studio key is NOT masked by an unrelated studio draft.
+      window.history.replaceState({}, '', '/create/image');
+      savePersistedStudioDraft('game/create', { modality: 'game', prompt: 'unrelated game draft', references: [] });
+      savePersistedStudioDraft('design/text-to-image', {
+        modality: 'image', prompt: 'studio portrait',
+        references: [{ name: 'ref.png', reference: { assetId: 'a1', versionId: 'v1' } }],
+      });
+      recordAuthReturnExpectation({ returnTo: '/create/image', hookId: 'studio_generate' });
+      clearPersistedStudioDraft('design/text-to-image');
+      await remountSignedIn();
+      expect(captureSpy).toHaveBeenLastCalledWith('auth_return_verified', expect.objectContaining({
+        outcome: 'draft_lost', had_draft: true, draft_preserved: false, attachment_dropped: true,
+      }), expect.any(Object));
+      expect(stabilityCalls().at(-1)?.[1]).toMatchObject({ body: JSON.stringify({ signal: 'auth_return_draft_lost' }) });
+
+      // 4. Route template allowlist strips emails/dynamic segments and malformed snapshots never throw.
+      expect(normalizeRoutePathForTelemetry('/studios/tv/projects/alice%40example.com/Abc-123_XYZ')).toBe('/studios/tv/*');
+      expect(normalizeRoutePathForTelemetry('/studios/design?scene=deck')).toBe('/studios/design');
+      expect(normalizeRoutePathForTelemetry('/studios/motion?template=promo')).toBe('/studios/motion');
+      expect(normalizeRoutePathForTelemetry('/studios/ads')).toBe('/studios/ads');
+      expect(normalizeRoutePathForTelemetry('/unknown-private/secret@corp.com')).toBe('other');
+      expect(recordAuthReturnExpectation({ returnTo: '/studios/design?scene=deck' })?.entryType).toBe('design');
+      clearAuthReturnExpectation();
+      safeSessionStorage()?.setItem(
+        AUTH_PENDING_DRAFT_KEY,
+        JSON.stringify({ idempotencyKey: 'k1', action: 'generic', returnTo: '/explore', homeDraftSnapshot: { bad: true }, savedAt: Date.now() }),
+      );
+      expect(recordAuthReturnExpectation({ returnTo: '/explore', hookId: 'header_signin' })?.hadHomeDraft).toBe(false);
+
+      // 5. Cancelled sign-in (?auth_cancelled=1) clears expectation and emits no false alert.
+      const priorCaptures = captureSpy.mock.calls.length;
+      const priorSignals = stabilityCalls().length;
+      recordAuthReturnExpectation({ returnTo: '/studios/game', hookId: 'studio_generate' });
+      window.history.replaceState({}, '', '/?auth_cancelled=1');
+      await remountSignedIn();
+      expect(readAuthReturnExpectation()).toBeNull();
+      expect(captureSpy.mock.calls.length).toBe(priorCaptures);
+      expect(stabilityCalls().length).toBe(priorSignals);
+    } finally {
+      clearAuthReturnExpectation();
+      setCachedCloudDisklessMode(null);
+    }
+  });
+
+  it('honors DNT, GPC, and Studio tracking opt-out on stability beacons', () => {
+    setCachedCloudDisklessMode(true);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }));
+    const origDnt = Object.getOwnPropertyDescriptor(navigator, 'doNotTrack');
+    const origGpc = Object.getOwnPropertyDescriptor(navigator, 'globalPrivacyControl');
+    try {
+      // DNT=1 suppresses beacon.
+      Object.defineProperty(navigator, 'doNotTrack', { configurable: true, value: '1' });
+      sendAuthReturnStabilitySignal('auth_return_matched');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // GPC=true suppresses beacon even when DNT is off.
+      Object.defineProperty(navigator, 'doNotTrack', { configurable: true, value: '0' });
+      Object.defineProperty(navigator, 'globalPrivacyControl', { configurable: true, value: true });
+      sendAuthReturnStabilitySignal('auth_return_matched');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Studio tracking opt-out suppresses beacon even when DNT/GPC are off.
+      Object.defineProperty(navigator, 'globalPrivacyControl', { configurable: true, value: false });
+      setMotionTrackingEnabled(false);
+      sendAuthReturnStabilitySignal('auth_return_matched');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Re-enabling tracking restores beacon delivery.
+      resetMotionTrackingForTests();
+      sendAuthReturnStabilitySignal('auth_return_matched');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (origDnt) Object.defineProperty(navigator, 'doNotTrack', origDnt);
+      else Reflect.deleteProperty(navigator, 'doNotTrack');
+      if (origGpc) Object.defineProperty(navigator, 'globalPrivacyControl', origGpc);
+      else Reflect.deleteProperty(navigator, 'globalPrivacyControl');
+      resetMotionTrackingForTests();
+      setCachedCloudDisklessMode(null);
+    }
+  });
+
+  it('records expectations from alternate full-page callers, clears back-forward cancellations before inline sign-in, and classifies guest vs expired banners', async () => {
+    setCachedCloudDisklessMode(true);
+    const captureSpy = vi.spyOn(tracertClient, 'captureTracertEvent').mockImplementation(() => {});
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }));
+    const assignSpy = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+    try {
+      // 1. Alternate full-page caller (startPublishSignIn) records expectation before navigation.
+      window.history.replaceState({}, '', '/studios/game');
+      startPublishSignIn({ hookId: 'publish_signin', entryId: 'e1', studio: 'game', workType: 'game' });
+      expect(assignSpy).toHaveBeenCalledTimes(1);
+      expect(readAuthReturnExpectation()).toMatchObject({ returnTo: '/studios/game' });
+
+      // 2. Back-forward reload while signed out clears the stale expectation so later inline sign-in emits no false report.
+      const navSpy = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'back_forward' } as PerformanceEntry]);
+      act(() => root.unmount());
+      root = createRoot(host);
+      await act(async () => { root.render(<I18nProvider initialLocale="en"><AuthRecoveryNotice signedIn={false} /></I18nProvider>); });
+      expect(readAuthReturnExpectation()).toBeNull();
+      navSpy.mockReturnValue([{ type: 'navigate' } as PerformanceEntry]);
+      await act(async () => { root.render(<I18nProvider initialLocale="en"><AuthRecoveryNotice signedIn /></I18nProvider>); });
+      expect(captureSpy).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      navSpy.mockRestore();
+
+      // 3. Guest auth_required banner classifies as header_signin (not session_expired), while expired banner classifies as session_expired.
+      const navigated: string[] = [];
+      act(() => root.unmount());
+      root = createRoot(host);
+      await act(async () => {
+        root.render(<I18nProvider initialLocale="en"><AuthRecoveryNotice signedIn={false} onLoginNavigate={(u) => navigated.push(u)} /></I18nProvider>);
+      });
+      await act(async () => {
+        notifyAuthRecovery({ kind: 'auth_required', status: 401, message: 'Sign in required.', sessionExpired: false, returnTo: '/explore' });
+      });
+      const guestBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Sign in with OpenDesign'))!;
+      await act(async () => { guestBtn.click(); });
+      expect(readAuthReturnExpectation()).toMatchObject({ entryType: 'header_signin', returnTo: '/explore' });
+
+      clearAuthReturnExpectation();
+      await act(async () => {
+        notifyAuthRecovery({ kind: 'auth_required', status: 401, message: 'Session expired.', sessionExpired: true, returnTo: '/explore' });
+      });
+      const expiredBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Sign in again'))!;
+      await act(async () => { expiredBtn.click(); });
+      expect(readAuthReturnExpectation()).toMatchObject({ entryType: 'session_expired', returnTo: '/explore' });
+      expect(navigated.length).toBe(2);
+    } finally {
+      clearAuthReturnExpectation();
+      setCachedCloudDisklessMode(null);
+    }
+  });
+
+  it('matches canonical redirect equivalents in matchesAuthReturnPath while preserving resource IDs and exemptions', () => {
+    const original = location.pathname + location.search + location.hash;
+    try {
+      setCachedCloudDisklessMode(true);
+      setCloudFeatureOverridesForTest({ opentvCloud: false });
+
+      // Positive canonical equivalence cases
+      const positiveCases: readonly [string, string, { ignoreHash?: boolean }?][] = [
+        ['/design', '/studios/design'],
+        ['/design/prototype', '/studios/design'],
+        ['/design/website?utm=1', '/studios/design?utm=1'],
+        ['/design/deck', '/studios/design?scene=deck'],
+        ['/design/slides?utm=1', '/studios/design?utm=1&scene=deck'],
+        ['/agent?mode=design&scene=deck&utm=1', '/studios/design?utm=1&scene=deck'],
+        ['/agent?mode=design&scene=prototype', '/studios/design'],
+        ['/motion?template=promo', '/studios/motion?template=promo'],
+        ['/agent?mode=motion&template=promo', '/studios/motion?template=promo'],
+        ['/agent?mode=game&game=g1', '/studios/game?game=g1'],
+        ['/agent?b=2&mode=game&game=g1&a=1&auth_cancelled=1', '/studios/game?a=1&game=g1&b=2'],
+        ['/game?id=g1&utm=1', '/studios/game?utm=1&game=g1'],
+        ['/agent?mode=game&game=g1', '/studios/game?game=g1#comments', { ignoreHash: true }],
+        ['/cinema/text-to-video?model=seedance', '/create/text-to-video?model=seedance'],
+        ['/sound/sfx?utm=1', '/audio/sfx?utm=1'],
+        ['/studios/marketing?utm=1', '/studios/ads?utm=1'],
+        ['/studios/3d?skill=three-js', '/skills/three-js'],
+        ['/studios/design/projects/proj-1', '/design/projects/proj-1'],
+        ['/super-agent/chat-1?a=1', '/agent/chat-1?a=1'],
+      ];
+      for (const [returnTo, actual, options] of positiveCases) {
+        history.replaceState(null, '', actual);
+        expect(matchesAuthReturnPath(returnTo, options), `${returnTo} <-> ${actual}`).toBe(true);
+      }
+
+      // Negative cases: distinct resource IDs, scenes, hashes, origins, and Tier B exemptions must NOT match
+      const negativeCases: readonly [string, string][] = [
+        ['/design/projects/a', '/design/projects/b'],
+        ['/studios/design/projects/a', '/design/projects/b'],
+        ['/studios/game?game=a', '/studios/game?game=b'],
+        ['/agent?mode=game&game=a', '/studios/game?game=b'],
+        ['/design/deck', '/studios/design'],
+        ['/design/deck', '/studios/design?scene=document'],
+        ['/agent?mode=game&chat=chat-1', '/studios/game'],
+        ['/agent?mode=game&chat=&chat=chat-1', '/studios/game'],
+        ['/agent?mode=game&prompt=build+tetris', '/studios/game'],
+        ['/agent?mode=game&prompt=&prompt=build+tetris', '/studios/game'],
+        ['/agent?mode=game&game=g1', '/studios/game?game=g1#comments'],
+        ['/short-drama', '/studios/tv'],
+        ['/agent?mode=tv', '/studios/tv'],
+        ['https://evil.example/studios/game', '/studios/game'],
+      ];
+      for (const [returnTo, actual] of negativeCases) {
+        history.replaceState(null, '', actual);
+        expect(matchesAuthReturnPath(returnTo), `${returnTo} !~ ${actual}`).toBe(false);
+      }
+
+      // `/short-drama` and `/agent?mode=tv` match `/studios/tv` ONLY when opentvCloud is enabled
+      setCloudFeatureOverridesForTest({ opentvCloud: true });
+      history.replaceState(null, '', '/studios/tv?utm=1');
+      expect(matchesAuthReturnPath('/short-drama?utm=1')).toBe(true);
+      expect(matchesAuthReturnPath('/agent?mode=tv&utm=1')).toBe(true);
+    } finally {
+      setCloudFeatureOverridesForTest(null);
+      setCachedCloudDisklessMode(null);
+      history.replaceState(null, '', original);
+    }
   });
 });

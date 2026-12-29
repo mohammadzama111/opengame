@@ -1,4 +1,5 @@
-import type { Modality, Model } from './gateway.ts';
+import { isFlareImage } from './amr-media-contract.ts';
+import { modelReferenceLimit, type Modality, type Model } from './gateway.ts';
 import { isSfxModel } from './audio-kind.ts';
 import { modelCapabilities } from './model-capabilities.ts';
 import { ToolInputError } from './tool-input-error.ts';
@@ -34,7 +35,7 @@ export function defaultCapabilityControlChoice(control: CapabilityControl): Capa
 export type CapabilityExecutor =
   | {
       kind: 'model';
-      mode?: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+      mode?: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
     }
   | {
       kind: 'prompt-preset';
@@ -42,7 +43,7 @@ export type CapabilityExecutor =
       models?: readonly string[];
       modelRequires?: CapabilityModelRequirement;
       recommendedModel?: string;
-      mode?: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+      mode?: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
       defaultParameters?: Record<string, unknown>;
       defaultDuration?: number;
       forceAudio?: boolean;
@@ -52,7 +53,7 @@ export type CapabilityExecutor =
       providers: readonly string[];
       models: readonly string[];
       recommendedModel: string;
-      mode?: 'text-to-image' | 'text-to-video' | 'text-to-audio' | 'text-to-speech';
+      mode?: 'text-to-image' | 'text-to-video' | 'image-to-video' | 'text-to-audio' | 'text-to-speech';
       defaultParameters?: Record<string, unknown>;
       optionToParameter?: Record<string, string>;
     }
@@ -522,7 +523,7 @@ export const defaultCapabilities: readonly CapabilityDefinition[] = [
   {
     id: 'image-to-video',
     title: 'Image to video',
-    summary: 'Animate pinned first/end frames or reference image assets into a motion video clip.',
+    summary: 'Animate pinned first/end frames or multi-image character/scene references into a motion video clip (up to 9 references depending on model max_input_images).',
     modality: 'video',
     category: 'generate',
     icon: 'movie-line',
@@ -530,7 +531,7 @@ export const defaultCapabilities: readonly CapabilityDefinition[] = [
     channels: { gui: true, mcp: true },
     costTier: 'medium',
     requiresExplicitApproval: true,
-    input: { promptRequired: true, minReferences: 1, maxReferences: 5 },
+    input: { promptRequired: true, minReferences: 1, maxReferences: 9 },
     executor: { kind: 'model', mode: 'text-to-video' },
   },
   {
@@ -731,7 +732,7 @@ export const defaultCapabilities: readonly CapabilityDefinition[] = [
   {
     id: 'speech',
     title: 'Text to speech',
-    summary: 'Synthesize spoken narration or dialogue from text with a selected voice model.',
+    summary: 'Synthesize spoken narration or dialogue from pure spoken text only. Pass voice, emotion, and speed via options/parameters—never embed acting or voice-direction notes inside the spoken prompt.',
     modality: 'audio',
     category: 'audio-voice',
     icon: 'voiceprint-line',
@@ -739,7 +740,50 @@ export const defaultCapabilities: readonly CapabilityDefinition[] = [
     channels: { gui: true, mcp: true },
     costTier: 'low',
     requiresExplicitApproval: true,
-    input: { promptRequired: true, minReferences: 0, maxReferences: 0 },
+    input: {
+      promptRequired: true,
+      minReferences: 0,
+      maxReferences: 0,
+      controls: [
+        {
+          key: 'voice',
+          label: 'Voice profile',
+          defaultValue: 'narrator_elder',
+          choices: [
+            { value: 'narrator_elder', label: 'Elder narrator (Chinese/bilingual)', prompt: '' },
+            { value: 'male_deep', label: 'Deep authoritative male', prompt: '' },
+            { value: 'male_warm', label: 'Warm young/adult male', prompt: '' },
+            { value: 'female_young', label: 'Clear young female', prompt: '' },
+            { value: 'female_warm', label: 'Warm mature female', prompt: '' },
+            { value: 'narrator_en', label: 'English cinematic narrator', prompt: '' },
+            { value: 'male_en', label: 'English male voice', prompt: '' },
+            { value: 'female_en', label: 'English female voice', prompt: '' },
+          ],
+        },
+        {
+          key: 'emotion',
+          label: 'Delivery emotion',
+          defaultValue: 'neutral',
+          choices: [
+            { value: 'neutral', label: 'Neutral / steady', prompt: '' },
+            { value: 'dramatic', label: 'Dramatic / solemn', prompt: '' },
+            { value: 'gentle', label: 'Gentle / warm', prompt: '' },
+            { value: 'tense', label: 'Tense / urgent', prompt: '' },
+            { value: 'melancholic', label: 'Melancholic / restrained', prompt: '' },
+          ],
+        },
+        {
+          key: 'speed',
+          label: 'Speaking pace',
+          defaultValue: 'normal',
+          choices: [
+            { value: 'slow', label: 'Slow (0.85x)', prompt: '' },
+            { value: 'normal', label: 'Normal (1.0x)', prompt: '' },
+            { value: 'fast', label: 'Brisk (1.15x)', prompt: '' },
+          ],
+        },
+      ],
+    },
     executor: { kind: 'model', mode: 'text-to-speech' },
   },
   {
@@ -952,6 +996,34 @@ export function capabilitySupportsModel(capability: CapabilityDefinition, model:
   return false;
 }
 
+export function imageToolReferenceRange(cap: CapabilityDefinition, model: Model) {
+  const promptOnly = isFlareImage(model) && (cap.id === 'text-to-image' || cap.id === 'shot-image');
+  return {
+    min: cap.input.minReferences,
+    max: promptOnly ? 0 : Math.min(cap.input.maxReferences, modelReferenceLimit(model)),
+  };
+}
+
+export function imageToolReferenceRanges(model: Model, catalog = defaultCapabilities) {
+  const ranges: Record<string, { min: number; max: number }> = {};
+  for (const cap of listCapabilitiesForChannel(catalog, 'mcp', { modality: 'image' })) {
+    if (!capabilitySupportsModel(cap, model)) continue;
+    const range = imageToolReferenceRange(cap, model);
+    if (range.max >= range.min) ranges[cap.id] = range;
+  }
+  return ranges;
+}
+
+export function imageReferenceHint(capabilityId: string, count: number, model?: Model): string {
+  if (count === 0) return ' Supply the required images or use text-to-image without images.';
+  if (capabilityId !== 'text-to-image' && capabilityId !== 'shot-image') return '';
+  const limit = model && modelReferenceLimit(model);
+  if (limit !== undefined && count > limit) {
+    return ` Remove the images or choose an image-edit model that accepts ${count} images.`;
+  }
+  return ' Use capabilityId "image-edit" with the images or omit them for prompt-only generation.';
+}
+
 export function resolveCapabilityOptions(
   capability: CapabilityDefinition,
   options: Record<string, unknown> = {},
@@ -982,6 +1054,16 @@ export function validateCapabilityOptions(capability: CapabilityDefinition, opti
     }
   }
   return resolveCapabilityOptions(capability, record);
+}
+
+export function missingCapabilityPromptMessage(capabilityId: string): string {
+  if (capabilityId === 'sound-effects') {
+    return `prompt is required for capability ${capabilityId}: pass the sound effect description in top-level prompt (not inside parameters.text)`;
+  }
+  if (capabilityId === 'music') {
+    return `prompt is required for capability ${capabilityId}: pass the music description in top-level prompt (not inside parameters.text)`;
+  }
+  return `prompt is required for capability ${capabilityId}`;
 }
 
 /**
@@ -1016,12 +1098,12 @@ export function checkCapabilityGenerateInput(
   const options = validateCapabilityOptions(cap, args.capabilityOptions);
   const rawPrompt = typeof args.prompt === 'string' ? args.prompt : '';
   if (cap.input.promptRequired && !rawPrompt.trim()) {
-    throw new ToolInputError(`prompt is required for capability ${cap.id}`, 'prompt', 'missing');
+    throw new ToolInputError(missingCapabilityPromptMessage(cap.id), 'prompt', 'missing');
   }
   const referenceCount = Array.isArray(args.references) ? args.references.length : 0;
   if (referenceCount < cap.input.minReferences || referenceCount > cap.input.maxReferences) {
     throw new ToolInputError(
-      `capability ${cap.id} requires ${cap.input.minReferences}..${cap.input.maxReferences} reference assets`,
+      `capability ${cap.id} requires ${cap.input.minReferences}..${cap.input.maxReferences} reference assets` + (cap.modality === 'image' ? imageReferenceHint(cap.id, referenceCount) : ''),
       'references',
       'out_of_range',
     );

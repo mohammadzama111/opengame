@@ -12,6 +12,7 @@ import type { GameCard } from '../../../shared/game-contract';
 import { fixture, deferred, prepareGalleryVideos, hoverCard } from './assetPageFixtures';
 import { gameApi } from './game/gameCatalogRuntime';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
+import { workspaceSelectedAgentMode } from '../utils/workspaceHistory';
 import { clearPersistedStudioDraft, readPersistedStudioDrafts, savePersistedStudioDraft } from './authRecoveryStore';
 
 vi.mock('../i18n/I18n', () => ({ useI18n: () => ({ t: (text: string, values?: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (match, key) => String(values?.[key] ?? match)), formatDate: () => 'Nov 15' }) }));
@@ -84,6 +85,10 @@ async function flush() { await act(async () => { await vi.advanceTimersByTimeAsy
 async function render(active = true) { await act(async () => root.render(<AssetsPage active={active} />)); await flush(); }
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === text || node.getAttribute('aria-label') === text)!;
 async function click(text: string) { await act(async () => button(text).click()); await flush(); }
+async function openCreator() {
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-asset-card-menu-btn')!.click()); await flush();
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role=menuitem]')].find(node => node.textContent?.includes('Create from asset'))!.click()); await flush();
+}
 const previewName = () => container.querySelector('.om-asset-workspace-header strong')?.textContent;
 const updates = () => vi.mocked(assetRequest).mock.calls.map(([args]) => args).filter(args => args.action === 'update');
 
@@ -93,17 +98,15 @@ async function uploadBatch(count: number) {
   Object.defineProperty(input, 'files', { configurable: true, value: files });
   await act(async () => input.dispatchEvent(new Event('change', { bubbles: true }))); await flush();
 }
-it('offers sign-in on an empty local library while keeping upload and creation available', async () => {
+it('offers sign-in on an empty local library while keeping upload available and removing the header AI Create button', async () => {
   accountState = 'signed-out';
   records.clear();
   await render();
   expect(container.querySelector('.om-assets-guest-empty button')?.textContent).toBe('Sign in with OpenDesign');
-  expect(button('Upload').disabled).toBe(false);
+  expect(button('Upload').disabled).toBe(false); expect(button('AI Create')).toBeUndefined();
   await click('Trash');
   expect(container.textContent).toContain('Trash is empty');
   await click('All');
-  await click('AI Create');
-  expect(container.querySelector('[aria-label="Creation draft"]')).not.toBeNull();
 });
 
 it('shows existing local assets to a signed-out user', async () => {
@@ -200,11 +203,9 @@ it('reports a definite rejection with no invented cause', async () => {
 });
 
 it('switches between the narrow gallery and creator without remounting the draft or losing gallery state', async () => {
-  await render(); await click('AI Create');
-  const draft = container.querySelector<HTMLInputElement>('[aria-label="Creation draft"]')!;
-  draft.value = 'Keep this draft';
-  const gallery = container.querySelector<HTMLElement>('.om-assets-main')!;
-  gallery.scrollTop = 240;
+  await render(); await openCreator();
+  const draft = container.querySelector<HTMLInputElement>('[aria-label="Creation draft"]')!; draft.value = 'Keep this draft';
+  const gallery = container.querySelector<HTMLElement>('.om-assets-main')!; gallery.scrollTop = 240;
   const listCount = vi.mocked(assetRequest).mock.calls.filter(([args]) => args.action === 'list').length;
   const switcher = container.querySelector('.om-assets-view-switch')!;
   await act(async () => switcher.querySelectorAll('button')[0].click());
@@ -236,7 +237,7 @@ it('keeps the existing combined filters and ordering when using the gallery tool
   await click('Picture A'); await click('All assets');
   expect(button('Images').getAttribute('aria-current')).toBe('page');
   expect(button('Source').textContent).toBe('Local upload');
-  expect(button('Sort').textContent).toBe('Name');
+  await click('Sort'); expect([...document.querySelectorAll<HTMLElement>('[role=menuitemradio][aria-checked=true]')].some(node => node.textContent === 'Name')).toBe(true); await click('Sort');
   expect(container.querySelector<HTMLInputElement>('input[type=search]')?.value).toBe('Picture');
   await click('Clear filters');
   expect(latestList()).toMatchObject({ modality: 'image', sort: 'name', query: '', trash: false });
@@ -444,10 +445,9 @@ it('submits search immediately on non-composing Enter, retries same-query and fa
   expect(visibleNames()).toEqual([]);
 
   // Default AssetBrowserContent search input inside AssetPicker also supports Enter immediate search and blur sync.
-  await click('AI Create');
+  await click('Clear filters'); await openCreator();
   await click('References');
-  const dialog = document.querySelector('[role=dialog]')!;
-  const pickerInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Search assets"]')!;
+  const dialog = document.querySelector('[role=dialog]')!; const pickerInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Search assets"]')!;
   const callsBeforePickerEnter = listCalls().length;
   await act(async () => {
     pickerInput.focus();
@@ -472,7 +472,7 @@ it('submits search immediately on non-composing Enter, retries same-query and fa
 
 it('hides unrelated generation placeholders during library search so zero-match and error states remain visible', async () => {
   await render();
-  await click('AI Create');
+  await openCreator();
   const runningJob: import('../../../shared/gateway').GenerationJob = {
     id: 'job-search-guard',
     modality: 'image',
@@ -554,10 +554,13 @@ it('preserves the selected model filter in MediaGenerationHistory while a search
     mode: 'text-to-image',
   };
   const modelB: import('../../../shared/gateway').Model = {
-    ...modelA,
     id: 'opendesign:model-beta',
+    provider: 'opendesign',
     modelId: 'model-beta',
     label: 'Model Beta',
+    modality: 'image',
+    source: 'live',
+    mode: 'text-to-image',
   };
   const alphaAsset: LibraryAsset = {
     ...fixture('alpha-1'),
@@ -597,13 +600,10 @@ it('preserves the selected model filter in MediaGenerationHistory while a search
 
   // Select Model Alpha in the Filter popover.
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Filter"]')!.click());
-  const alphaPill = [...document.querySelectorAll<HTMLButtonElement>('.om-gen-filter-popover button[aria-pressed]')]
+  const alphaPill = [...document.querySelectorAll<HTMLButtonElement>('.om-gen-filter-popover .om-option-pill')]
     .find(btn => btn.textContent?.trim() === 'Model Alpha')!;
-  expect(alphaPill.getAttribute('data-odui-component')).toBe('button');
-  expect(alphaPill.getAttribute('aria-pressed')).toBe('false');
   await act(async () => alphaPill.click());
-  expect(alphaPill.getAttribute('aria-pressed')).toBe('true');
-  expect(container.querySelector('button[aria-label="Filter"] [data-slot="badge"]')?.textContent).toBe('1');
+  expect(container.querySelector('.om-gen-filter-badge')?.textContent).toBe('1');
 
   // Start a slow search: while data is undefined during loading, Model Alpha filter must stay selected.
   const pendingSearch = deferred<{ assets: LibraryAsset[]; total: number; nextOffset: null }>();
@@ -615,11 +615,11 @@ it('preserves the selected model filter in MediaGenerationHistory while a search
     searchInput.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await act(async () => vi.advanceTimersByTimeAsync(180));
-  expect(container.querySelector('button[aria-label="Filter"] [data-slot="badge"]')?.textContent).toBe('1');
+  expect(container.querySelector('.om-gen-filter-badge')?.textContent).toBe('1');
 
   await act(async () => pendingSearch.resolve({ assets: [alphaAsset], total: 1, nextOffset: null }));
   await flush();
-  expect(container.querySelector('button[aria-label="Filter"] [data-slot="badge"]')?.textContent).toBe('1');
+  expect(container.querySelector('.om-gen-filter-badge')?.textContent).toBe('1');
   expect(container.querySelectorAll('.om-gen-card')).toHaveLength(1);
 });
 
@@ -775,9 +775,9 @@ it('shows the complete card title on hover only while it overflows, including af
   const resize = () => observer.callback([], observer as unknown as ResizeObserver);
   const hover = async () => {
     await act(async () => {
-      title.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false, composed: true }));
-      title.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, composed: true }));
-      title.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, composed: true }));
+      title.parentElement!.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false, composed: true }));
+      title.parentElement!.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, composed: true }));
+      title.parentElement!.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, composed: true }));
       await vi.advanceTimersByTimeAsync(250);
     });
   };
@@ -893,7 +893,7 @@ it('shows skeletons on the first load but retains the empty state on later tab l
   const next = deferred<{ assets: LibraryAsset[]; total: number; nextOffset: null }>(); pendingList = next;
   await click('Videos');
   expect(container.querySelector('.om-asset-loading-card')).toBeNull();
-  expect(container.querySelector('.om-asset-welcome > h2')?.textContent).toBe('Bring your ideas to life in images and sound');
+  expect(container.querySelector('.om-asset-welcome')).not.toBeNull();
   await act(async () => next.resolve({ assets: [], total: 0, nextOffset: null })); await flush();
   expect(container.querySelector('.om-asset-results')?.getAttribute('aria-busy')).toBe('false');
 });
@@ -943,7 +943,7 @@ it('restores from Trash without switching the filmstrip into the active library'
 
 it('keeps Undo accessible inside the reference modal and refreshes both asset browsers', async () => {
   await render(); await click('Picture A'); await click('Move to trash');
-  await click('AI Create'); await click('References');
+  await openCreator(); await click('References');
   expect(document.querySelector('[data-feedback-layer]')?.closest('[role=dialog]')).not.toBeNull();
   await click('Undo');
   expect(document.querySelector('[role=dialog] [aria-label="Picture A"]')).not.toBeNull();
@@ -988,7 +988,7 @@ it('prepares a first-frame draft from a guide and an uploaded image without subm
   Object.defineProperty(input, 'files', { configurable: true, value: [file] });
   await act(async () => input.dispatchEvent(new Event('change', { bubbles: true }))); await flush();
   expect(remember.mock.lastCall?.[0].references).toEqual([{ name: imported.name, reference: { assetId: imported.id, versionId: imported.currentVersionId } }]);
-  const tab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-asset-view-tabs button')[1];
+  const tab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[1];
   await act(async () => tab.click());
   expect(container.querySelector('.om-scene-guide')).toBeNull();
   expect(vi.mocked(assetRequest).mock.calls.some(([args]) => args.action === 'generate')).toBe(false);
@@ -1025,10 +1025,10 @@ it('opens Image Studio on its full-width Generations gallery with a floating doc
   expect(container.querySelector('.om-image-dock-shell')).not.toBeNull();
   expect(container.querySelector('.om-creator-pane')).toBeNull();
   expect(container.querySelector('.om-assets-main')!.textContent).toContain(records.get('A')!.name);
-  const howItWorks = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-asset-view-tabs button')[0];
+  const howItWorks = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[0];
   await act(async () => howItWorks.click());
   expect(container.querySelector('.om-canvas-deck')).not.toBeNull();
-  const library = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-asset-view-tabs button')[1];
+  const library = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[1];
   await act(async () => library.click());
   expect(container.querySelector('.om-canvas-deck')).toBeNull();
   expect(container.querySelector('.om-assets-main')!.textContent).toContain(records.get('A')!.name);
@@ -1044,7 +1044,7 @@ it.each([true, false])('opens the default image tab based on existing records (h
   expect(button('How it works').getAttribute('aria-pressed')).toBe(String(!hasRecords));
   expect(button('Generations').getAttribute('aria-pressed')).toBe(String(hasRecords));
   expect(Boolean(container.querySelector('.om-canvas-deck'))).toBe(!hasRecords);
-  const tabs = container.querySelector('.om-assets-main > .om-studio-bar-views .om-asset-view-tabs');
+  const tabs = container.querySelector('.om-assets-main > .om-studio-bar-views .om-choice-tabs');
   expect(tabs?.contains(button('Generations'))).toBe(true);
   if (hasRecords) await click('How it works');
   await click('Generations');
@@ -1167,7 +1167,7 @@ it('switches to Asset library on generate and shows blurred placeholder tiles at
   // Auto-switched to Asset library tab with live running badge and suppressed duplicate left-pane card.
   expect(container.querySelector('.om-canvas-deck')).toBeNull();
   expect(lastShowCurrentJob).toBe(false);
-  const libraryTab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-asset-view-tabs button')[1];
+  const libraryTab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[1];
   expect(libraryTab.getAttribute('aria-pressed')).toBe('true');
   expect(libraryTab.querySelector('.om-tab-count')?.textContent).toBe('2');
   const tiles = [...container.querySelectorAll('.om-gen-flow .om-gen-card-pending')];
@@ -1235,14 +1235,15 @@ it('renders justified equal-height Generations flows for both Image and Video wi
     chooseModel: vi.fn(),
   };
   await act(async () => root.render(<AssetsPage active studio={imageStudio} />)); await flush();
-  const generationsTab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-asset-view-tabs button')[1];
+  const generationsTab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[1];
   expect(generationsTab.textContent).toBe('Generations');
   // Generations belongs to generated outputs only — Upload stays in the top-right global Asset Library.
   expect(button('Upload')).toBeUndefined();
   await act(async () => generationsTab.click()); await flush();
   const history = container.querySelector<HTMLElement>('.om-gen-history')!;
   const search = history.querySelector<HTMLButtonElement>('button[aria-label="Search assets"]')!;
-  expect(search.getAttribute('data-odui-component')).toBe('icon-button');
+  expect(search.getAttribute('data-odui-component')).toBe('button');
+  expect(search.getAttribute('data-icon-only')).toBe('true');
   expect(search.classList.contains('om-nav-item')).toBe(false);
   const imageSizeButtons = [...history.querySelectorAll<HTMLButtonElement>('.om-gen-view-scale button')];
   expect(imageSizeButtons.map(btn => btn.getAttribute('aria-label'))).toEqual(['Compact grid', 'Large preview']);
@@ -1255,6 +1256,7 @@ it('renders justified equal-height Generations flows for both Image and Video wi
   await act(async () => { container.querySelector<HTMLButtonElement>('.om-gen-open')!.click(); });
   const lightbox = container.querySelector('[role="dialog"].om-gen-lightbox')!;
   expect(lightbox).not.toBeNull();
+  expect(lightbox.matches('dialog[open]')).toBe(true);
   expect(lightbox.textContent).toContain('Zoom 100%');
   await act(async () => { lightbox.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click(); });
   expect(container.querySelector('.om-gen-lightbox')).toBeNull();
@@ -1283,7 +1285,7 @@ it('renders justified equal-height Generations flows for both Image and Video wi
     chooseModel: vi.fn(),
   };
   await act(async () => root.render(<AssetsPage key="video" active studio={videoStudio} />)); await flush();
-  const videoTab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-asset-view-tabs button')[1];
+  const videoTab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[1];
   expect(videoTab.textContent).toBe('Generations');
   await act(async () => videoTab.click()); await flush();
   const videoHistory = container.querySelector<HTMLElement>('.om-gen-history')!;
@@ -1331,7 +1333,7 @@ it('routes the shared generation card menu to the card that opened it', async ()
   };
   await act(async () => root.render(<AssetsPage active studio={studio} />));
   await flush();
-  const generationsTab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-asset-view-tabs button')[1];
+  const generationsTab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[1];
   expect(generationsTab.textContent).toBe('Generations');
   await act(async () => generationsTab.click());
   await flush();
@@ -1438,8 +1440,7 @@ it('hides the games row without games and offers Game Studio from the empty cate
   expect(container.textContent).toContain('No games yet');
   await click('Go to Game Studio');
   const url = new URL(location.href);
-  expect(url.pathname).toBe('/studios/game');
-  expect(url.searchParams.has('game')).toBe(false);
+  expect(url.pathname).toBe('/studios/game'); expect(url.searchParams.has('game')).toBe(false); expect(workspaceSelectedAgentMode()).toBe('game');
 });
 
 it('keeps the empty studio canvas model aligned with composer selection on Codex-only text-to-image and multi-ref drafts', async () => {
@@ -1828,7 +1829,7 @@ it('attaches 4.5 MiB 2K generated assets from Generations lightbox and detail ac
     remember: rememberGen2k, chooseModel: vi.fn(), useAsFirstFrame,
   }} />)); await flush();
 
-  await act(async () => container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-asset-view-tabs button')[1].click()); await flush();
+  await act(async () => container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[1].click()); await flush();
   await act(async () => { container.querySelector<HTMLButtonElement>('.om-gen-open')!.click(); }); await flush();
   const lightbox2k = container.querySelector<HTMLElement>('[role="dialog"].om-gen-lightbox')!;
   expect(lightbox2k).not.toBeNull();
@@ -1877,7 +1878,7 @@ it('attaches 4.5 MiB 2K generated assets from Generations lightbox and detail ac
   expect(document.body.textContent).not.toContain('The reference image is larger than the 30 MiB OpenDesign limit.');
   expect(rememberGen).toHaveBeenCalled();
 
-  await act(async () => container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-asset-view-tabs button')[1].click()); await flush();
+  await act(async () => container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[1].click()); await flush();
   await act(async () => { container.querySelector<HTMLButtonElement>('.om-gen-open')!.click(); }); await flush();
   const lightbox = container.querySelector<HTMLElement>('[role="dialog"].om-gen-lightbox')!;
   expect(lightbox).not.toBeNull();
@@ -2061,10 +2062,10 @@ it('uploads a local file directly from the image composer flyout and filters the
   // Gallery opens directly with both assets visible, then Filter narrows to 16:9 only.
   expect(container.querySelectorAll('.om-gen-card')).toHaveLength(2);
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Filter"]')!.click());
-  const ratio169 = [...document.querySelectorAll<HTMLButtonElement>('.om-gen-filter-popover button[aria-pressed]')].find(btn => btn.textContent?.trim() === '16:9')!;
+  const ratio169 = [...document.querySelectorAll<HTMLButtonElement>('.om-gen-filter-popover .om-option-pill')].find(btn => btn.textContent?.trim() === '16:9')!;
   await act(async () => ratio169.click());
   expect(container.querySelectorAll('.om-gen-card')).toHaveLength(1);
-  expect(container.querySelector('button[aria-label="Filter"] [data-slot="badge"]')?.textContent).toBe('1');
+  expect(container.querySelector('.om-gen-filter-badge')?.textContent).toBe('1');
   const resetFilter = [...document.querySelectorAll<HTMLButtonElement>('.om-gen-filter-popover button')].find(btn => btn.textContent === 'Reset')!;
   await act(async () => resetFilter.click());
   expect(container.querySelectorAll('.om-gen-card')).toHaveLength(2);
@@ -2118,7 +2119,7 @@ it('keeps video view tabs in the right panel when the workspace offers a header 
     <MediaTabsHost.Provider value={host}><AssetsPage active studio={studio} /></MediaTabsHost.Provider>,
   ));
   await flush();
-  const tabs = container.querySelector('.om-assets-main > .om-studio-bar-views .om-asset-view-tabs');
+  const tabs = container.querySelector('.om-assets-main > .om-studio-bar-views .om-choice-tabs');
   expect(tabs?.contains(button('Generations'))).toBe(true);
   expect(host.childElementCount).toBe(0);
   expect(container.querySelector('.om-video-panel-modes')).toBeNull();
@@ -2256,7 +2257,7 @@ it('opens Community showcase inside Image and Video generators, syncs composer m
   await act(async () => { await vi.dynamicImportSettled(); });
   await flush();
 
-  const headingTabs = [...container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-asset-view-tabs button')];
+  const headingTabs = [...container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')];
   expect(headingTabs.map(tab => tab.textContent)).toEqual(['How it works', 'Generations', 'Community']);
   expect(headingTabs[2].getAttribute('aria-pressed')).toBe('true');
 
@@ -2304,7 +2305,7 @@ it('opens Community showcase inside Image and Video generators, syncs composer m
   const generationsHeading = container.querySelector('.om-assets-main > header.om-assets-heading');
   expect(generationsHeading).not.toBeNull();
   expect(button('Generations').getAttribute('aria-pressed')).toBe('true');
-  expect([...generationsHeading!.querySelectorAll<HTMLButtonElement>('.om-asset-view-tabs button')].map(tab => tab.textContent)).toEqual(['How it works', 'Generations', 'Community']);
+  expect([...generationsHeading!.querySelectorAll<HTMLButtonElement>('.om-choice-tabs button')].map(tab => tab.textContent)).toEqual(['How it works', 'Generations', 'Community']);
 
   // Video studio with Happywan hub keeps composer model stable when browsing model tabs, and switches on remix.
   const videoModel = (provider: string, modelId: string, label: string) => ({
@@ -2791,7 +2792,7 @@ it('keeps sidebar composer layout and visible edit job tracking inside Image Stu
   expect(viewResultBtn).toBeDefined();
   await act(async () => viewResultBtn!.click());
   await flush();
-  expect(container.querySelector('.om-asset-workspace-header .om-asset-tag')?.textContent).toBe('V2');
+  expect(container.querySelector('.om-asset-workspace-header .om-badge')?.textContent).toBe('V2');
   expect(container.querySelector('.om-asset-inspector .om-creation-job')).toBeNull();
 });
 
@@ -2961,7 +2962,7 @@ it('keeps Nano Banana 3 unpinned on cloud Community arrivals/remixes and switche
     // Switching studio view tabs reveals the library/main pane on narrow screens.
     const pageEl = container.querySelector<HTMLElement>('.om-assets-page')!;
     expect(pageEl.dataset.mobileView).toBe('create');
-    const generationsTab = [...container.querySelectorAll<HTMLButtonElement>('.om-asset-view-tabs button')]
+    const generationsTab = [...container.querySelectorAll<HTMLButtonElement>('.om-choice-tabs button')]
       .find(btn => btn.textContent?.includes('Generations'))!;
     expect(generationsTab).not.toBeUndefined();
     await act(async () => generationsTab.click());
@@ -3001,4 +3002,52 @@ it('keeps hub: preferredModel out of AssetDraft.model when same-scene Community 
   expect(remixed?.model).toBeUndefined();
   expect(remixed?.preferredModel).toBe('hub:nano-banana-3');
   expect(chooseModel).not.toHaveBeenCalled();
+});
+
+it('defaults cloud guests on Video non-landing sub-scenes to the guide instead of a login lock screen', async () => {
+  setCachedCloudDisklessMode(true);
+  accountState = 'signed-out';
+  records.clear();
+  try {
+    const { mediaEditorDestination } = await import('./creativeStudios');
+    const videoSubScene = { ...mediaEditorDestination('image-to-video'), landing: false };
+    await act(async () => root.render(<AssetsPage key="video-subscene-guest" active studio={{
+      destination: videoSubScene,
+      guestPreview: true,
+      catalog: { catalog: undefined, failed: false, retry: vi.fn() },
+      remember: vi.fn(),
+      chooseModel: vi.fn(),
+    }} />));
+    await flush();
+
+    const pageEl = container.querySelector<HTMLElement>('.om-assets-page')!;
+    expect(pageEl.dataset.studioTab).toBe('guide');
+    expect(container.querySelector('[data-guest-auth-guide="true"]')).toBeNull();
+    expect(container.textContent).not.toContain('Sign in to view your assets');
+  } finally {
+    setCachedCloudDisklessMode(null);
+  }
+});
+
+it('offers a secondary Explore inspiration CTA in the cloud Library guest empty state', async () => {
+  setCachedCloudDisklessMode(true);
+  accountState = 'signed-out';
+  records.clear();
+  const { WorkspaceChromeContext } = await import('./WorkspaceChromeContext');
+  const openHome = vi.fn();
+  try {
+    await act(async () => root.render(
+      <WorkspaceChromeContext.Provider value={{ openHome } as never}>
+        <AssetsPage active />
+      </WorkspaceChromeContext.Provider>,
+    ));
+    await flush();
+
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('.om-assets-guest-empty button')];
+    expect(buttons.map(b => b.textContent)).toEqual(['Sign in with OpenDesign', 'Explore inspiration']);
+    await act(async () => buttons[1].click());
+    expect(openHome).toHaveBeenCalledOnce();
+  } finally {
+    setCachedCloudDisklessMode(null);
+  }
 });

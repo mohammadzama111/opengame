@@ -1,7 +1,7 @@
-import { RiArrowRightLine, RiArrowRightUpLine } from 'open-design-ui-studio/icons';
-import { Button } from 'open-design-ui-studio/button';
+import { Button } from 'open-design-ui/button';
 import { useI18n } from '../i18n/I18n';
 import { GITHUB_REPOSITORY } from './githubRepository';
+import { RiArrowRightLine, RiArrowRightUpLine } from 'open-design-ui/icons';
 
 export function McpSiteFooter({
   community,

@@ -23,6 +23,7 @@ import { cloudTrackingLockReason } from '../cloud-tracking.ts';
 import { normalizeTemplateFrameAncestors } from './game-play-csp.ts';
 import { normalizeStrictHttpsCspOrigin, studioCspEnforced } from './studio-csp.ts';
 import { mergedSiteEnvSchema, mergedSiteOrigins, validateMergedSiteConfig } from './merged-site.ts';
+import { MAX_MEDIA_SAVE_PENDING_RETRIES } from '../contracts/jobs.ts';
 
 const booleanEnv = z.preprocess((value) => {
   if (typeof value === 'boolean') return value;
@@ -108,6 +109,7 @@ const rawConfigSchema = z.object({
   BIND_HOST: z.string().min(1).default('0.0.0.0'),
   WORKER_METRICS_PORT: z.coerce.number().int().min(0).max(65535).default(9090),
   METRICS_AUTH_TOKEN: optionalNonEmptyString,
+  SYNTHETIC_PROBE_TOKEN: optionalNonEmptyString,
   // Optional outbound feedback delivery. Supply only to media workers.
   FEISHU_APP_ID: optionalNonEmptyString,
   FEISHU_APP_SECRET: optionalNonEmptyString,
@@ -117,10 +119,16 @@ const rawConfigSchema = z.object({
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
     z.enum(['development', 'test', 'production']).default('development'),
   ),
-  WORKER_ROLE: z.enum(['api', 'media', 'render']).default('api'),
+  WORKER_ROLE: z.enum(['api', 'media', 'render', 'channels']).default('api'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 
   // Use at least 32 random bytes for the credential secret. All API replicas share it.
+  CHANNEL_CREDENTIAL_ENCRYPTION_KEY: optionalNonEmptyString.pipe(z.string().min(32).optional()),
+  CHANNEL_CREDENTIAL_ENCRYPTION_KEYS: optionalNonEmptyString,
+  CHANNEL_CREDENTIAL_ACTIVE_KEY_VERSION: z.preprocess(
+    (value) => (value === undefined || value === null || (typeof value === 'string' && value.trim() === '') ? undefined : value),
+    z.coerce.number().int().positive().optional(),
+  ),
   WECHAT_CREDENTIAL_ENCRYPTION_KEY: optionalNonEmptyString.pipe(z.string().min(32).optional()),
   // At least 32 random bytes; seals the Pilot grants of running cloud turns in PostgreSQL. All API replicas share it.
   PILOT_GRANT_ENCRYPTION_KEY: optionalNonEmptyString.pipe(z.string().min(32).optional()),
@@ -182,6 +190,16 @@ const rawConfigSchema = z.object({
   PILOT_URLS: optionalNonEmptyString,
   AMR_API_INTERNAL_URL: optionalUrl,
   OPENGAME_INTERNAL_API_TOKEN: optionalNonEmptyString.pipe(z.string().min(32).optional()),
+  // Contract 1: Internal session resolution token shared across opengame-api, opendesign-api, and opentv-api.
+  OPENGAME_SESSION_RESOLVE_TOKEN: optionalNonEmptyString.pipe(z.string().min(16).optional()),
+  // Contract 2: Internal SuperAgent Design HTTP API base URL and dedicated token (opengame-api -> opendesign-api).
+  OPENDESIGN_INTERNAL_BASE_URL: optionalUrl,
+  OPENDESIGN_SUPERAGENT_SERVICE_TOKEN: optionalNonEmptyString.pipe(z.string().min(16).optional()),
+  // Optional cutover latch to block legacy `/motion-api/design/*` writes once `/api/design/*` traffic has cut over.
+  OPENDESIGN_DISABLE_LEGACY_MOTION_DESIGN_WRITES: booleanEnv.default(false),
+  // Contract 2 (TV): SuperAgent internal HTTP bridge to independent `services/opentv-api` (`/api/internal/opentv/*`).
+  OPENTV_INTERNAL_BASE_URL: optionalUrl,
+  OPENTV_SUPERAGENT_SERVICE_TOKEN: optionalNonEmptyString.pipe(z.string().min(16).optional()),
   // Pilot's confidential OAuth client: it refreshes each turn's OpenGame MCP tokens at `POST /oauth/token` (OPEND-6188).
   PILOT_OAUTH_CLIENT_ID: optionalNonEmptyString.pipe(z.string().max(128).optional()),
   PILOT_OAUTH_CLIENT_SECRET: optionalNonEmptyString.pipe(z.string().min(32).optional()),
@@ -235,6 +253,15 @@ const rawConfigSchema = z.object({
   MEDIA_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(20),
   MEDIA_INGEST_CONCURRENCY: z.coerce.number().int().min(1).max(100).optional(),
   MEDIA_GENERATE_CONCURRENCY: z.coerce.number().int().min(1).max(200).optional(),
+  MEDIA_SAVE_PENDING_RETRY_DELAYS_MS: z.preprocess((value) => {
+    if (Array.isArray(value)) return value;
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) return undefined;
+      return trimmed.split(',').map((part) => Number.parseInt(part.trim(), 10));
+    }
+    return value;
+  }, z.array(z.number().int().min(0).max(3_600_000)).min(0).max(MAX_MEDIA_SAVE_PENDING_RETRIES).default([2_000, 10_000, 30_000])),
   APP_MEDIA_QUEUED_CAP_PER_WORKSPACE: z.coerce.number().int().min(1).max(1000).default(100),
   APP_MEDIA_RUNNING_CAP_PER_WORKSPACE: z.coerce.number().int().min(1).max(100).default(12),
   APP_MEDIA_BUSY_QUEUE_WINDOW_MS: z.coerce.number().int().min(1000).max(24 * 60 * 60_000).default(75 * 60_000),
@@ -250,7 +277,14 @@ const rawConfigSchema = z.object({
   SENTRY_WEB_DSN: optionalUrl,
   SENTRY_ENVIRONMENT: optionalNonEmptyString,
   SENTRY_RELEASE: optionalNonEmptyString,
-  SENTRY_TRACES_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(DEFAULT_TRACES_SAMPLE_RATE),
+  SENTRY_TRACES_SAMPLE_RATE: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().min(0).max(1).default(DEFAULT_TRACES_SAMPLE_RATE),
+  ),
+  SENTRY_ERROR_SAMPLE_RATE: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().min(0).max(1).optional(),
+  ),
 
   // Backend OTLP/HTTP trace export -> Tempo (e.g. http://otel-collector-opentelemetry-collector.refly-observability.svc:4318/v1/traces; empty = disabled)
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: optionalUrl,
@@ -296,6 +330,8 @@ export type AppConfig = z.infer<typeof rawConfigSchema> & {
   readonly objectStorageConfigured?: boolean;
   /** Shelf, where cloud games and their media are kept, is configured; it enables the cloud game routes. */
   readonly gameShelfConfigured?: boolean;
+  /** Fail-closed production cloud latch resolved from deployment, tracking environment, and NODE_ENV. */
+  readonly isProductionCloud?: boolean;
 };
 
 /**
@@ -322,6 +358,7 @@ function cloudInput(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     APP_GAME_ARCHIVE_IMPORT_ENABLED: runtime.raw('gameArchiveImportEnabled'),
     APP_TRACERT_SPM_A: runtime.get('tracertSpmA'),
     APP_TRACERT_ENDPOINT: runtime.get('tracertEndpoint'),
+    OPENGAME_SESSION_RESOLVE_TOKEN: env.OPENGAME_SESSION_RESOLVE_TOKEN || runtime.get('sessionResolveToken'),
   };
 }
 
@@ -335,6 +372,10 @@ export function parseConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   const config = parsed.data;
+  const channelKeyring = parseChannelCredentialKeyring(config.CHANNEL_CREDENTIAL_ENCRYPTION_KEYS, config.CHANNEL_CREDENTIAL_ENCRYPTION_KEY);
+  if (config.WORKER_ROLE === 'channels' && channelKeyring.size === 0) {
+    throw new Error('INVALID_CONFIG: WORKER_ROLE=channels requires CHANNEL_CREDENTIAL_ENCRYPTION_KEY or CHANNEL_CREDENTIAL_ENCRYPTION_KEYS.');
+  }
   if (config.APP_TRACKING_PILOT_REPORT_TOKEN &&
     [config.OPENGAME_INTERNAL_API_TOKEN, config.OPENDESIGN_INTERNAL_API_TOKEN].includes(config.APP_TRACKING_PILOT_REPORT_TOKEN)) {
     throw new Error('INVALID_CONFIG: APP_TRACKING_PILOT_REPORT_TOKEN must be a dedicated credential.');
@@ -345,6 +386,53 @@ export function parseConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
       throw new Error('AMR_API_INTERNAL_URL must be an HTTP(S) URL without credentials.');
     }
+  }
+
+  if (Boolean(config.OPENDESIGN_INTERNAL_BASE_URL) !== Boolean(config.OPENDESIGN_SUPERAGENT_SERVICE_TOKEN)) {
+    throw new Error('INVALID_CONFIG: OPENDESIGN_INTERNAL_BASE_URL and OPENDESIGN_SUPERAGENT_SERVICE_TOKEN must be set together.');
+  }
+  if (
+    config.OPENGAME_SESSION_RESOLVE_TOKEN &&
+    config.OPENDESIGN_SUPERAGENT_SERVICE_TOKEN &&
+    config.OPENGAME_SESSION_RESOLVE_TOKEN === config.OPENDESIGN_SUPERAGENT_SERVICE_TOKEN
+  ) {
+    throw new Error('INVALID_CONFIG: OPENGAME_SESSION_RESOLVE_TOKEN and OPENDESIGN_SUPERAGENT_SERVICE_TOKEN must be independent credentials.');
+  }
+  if (
+    config.OPENGAME_SESSION_RESOLVE_TOKEN &&
+    [config.OPENGAME_INTERNAL_API_TOKEN, config.OPENDESIGN_INTERNAL_API_TOKEN].includes(config.OPENGAME_SESSION_RESOLVE_TOKEN)
+  ) {
+    throw new Error('INVALID_CONFIG: OPENGAME_SESSION_RESOLVE_TOKEN must be a dedicated credential.');
+  }
+  if (
+    config.OPENDESIGN_SUPERAGENT_SERVICE_TOKEN &&
+    [config.OPENGAME_INTERNAL_API_TOKEN, config.OPENDESIGN_INTERNAL_API_TOKEN].includes(config.OPENDESIGN_SUPERAGENT_SERVICE_TOKEN)
+  ) {
+    throw new Error('INVALID_CONFIG: OPENDESIGN_SUPERAGENT_SERVICE_TOKEN must be a dedicated credential.');
+  }
+
+  if (Boolean(config.OPENTV_INTERNAL_BASE_URL) !== Boolean(config.OPENTV_SUPERAGENT_SERVICE_TOKEN)) {
+    throw new Error('INVALID_CONFIG: OPENTV_INTERNAL_BASE_URL and OPENTV_SUPERAGENT_SERVICE_TOKEN must be set together.');
+  }
+  if (
+    config.OPENGAME_SESSION_RESOLVE_TOKEN &&
+    config.OPENTV_SUPERAGENT_SERVICE_TOKEN &&
+    config.OPENGAME_SESSION_RESOLVE_TOKEN === config.OPENTV_SUPERAGENT_SERVICE_TOKEN
+  ) {
+    throw new Error('INVALID_CONFIG: OPENGAME_SESSION_RESOLVE_TOKEN and OPENTV_SUPERAGENT_SERVICE_TOKEN must be independent credentials.');
+  }
+  if (
+    config.OPENDESIGN_SUPERAGENT_SERVICE_TOKEN &&
+    config.OPENTV_SUPERAGENT_SERVICE_TOKEN &&
+    config.OPENDESIGN_SUPERAGENT_SERVICE_TOKEN === config.OPENTV_SUPERAGENT_SERVICE_TOKEN
+  ) {
+    throw new Error('INVALID_CONFIG: OPENDESIGN_SUPERAGENT_SERVICE_TOKEN and OPENTV_SUPERAGENT_SERVICE_TOKEN must be independent credentials.');
+  }
+  if (
+    config.OPENTV_SUPERAGENT_SERVICE_TOKEN &&
+    [config.OPENGAME_INTERNAL_API_TOKEN, config.OPENDESIGN_INTERNAL_API_TOKEN].includes(config.OPENTV_SUPERAGENT_SERVICE_TOKEN)
+  ) {
+    throw new Error('INVALID_CONFIG: OPENTV_SUPERAGENT_SERVICE_TOKEN must be a dedicated credential.');
   }
 
   if (Boolean(config.PILOT_OAUTH_CLIENT_ID) !== Boolean(config.PILOT_OAUTH_CLIENT_SECRET)) {
@@ -593,6 +681,12 @@ export function parseConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   });
 }
 
+export function isProductionCloudConfig(config: Pick<AppConfig, 'APP_DEPLOYMENT_MODE' | 'APP_TRACKING_ENV' | 'NODE_ENV' | 'isProductionCloud'>): boolean {
+  if (typeof config.isProductionCloud === 'boolean') return config.isProductionCloud;
+  const tracking = (config.APP_TRACKING_ENV ?? '').trim().toLowerCase();
+  return config.APP_DEPLOYMENT_MODE === 'cloud' && (tracking === 'production' || tracking === 'prod' || (!NON_PROD_CLOUD_TRACKING_ENVS.has(tracking) && config.NODE_ENV === 'production'));
+}
+
 export function gamePlayOrigins(config: AppConfig) {
   return {
     appOrigin: config.APP_PUBLIC_ORIGIN,
@@ -630,6 +724,24 @@ export function cloudDataRoot(config: Pick<AppConfig, 'APP_DATA_DIR'>): string {
 }
 
 let cachedConfig: AppConfig | null = null;
+
+function parseChannelCredentialKeyring(raw: string | undefined, legacy: string | undefined): Map<number, string> {
+  const entries = new Map<number, string>();
+  if (legacy) entries.set(1, legacy);
+  if (!raw) return entries;
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    for (const [version, key] of Object.entries(value)) if (/^[0-9]+$/.test(version) && typeof key === 'string' && key.length >= 32) entries.set(Number(version), key);
+    return entries;
+  } catch {
+    // fail-open: accept compact v1:key,v2:key format when JSON parsing fails.
+  }
+  for (const item of raw.split(',')) {
+    const match = item.trim().match(/^(?:v)?(\d+):(.{32,})$/);
+    if (match) entries.set(Number(match[1]), match[2]);
+  }
+  return entries;
+}
 
 export function getConfig(): AppConfig {
   if (!cachedConfig) {

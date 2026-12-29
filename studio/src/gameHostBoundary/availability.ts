@@ -1,6 +1,5 @@
 import { useEffect } from 'react';
 import { guardLaneDraft } from '../utils/motionLane';
-export { useUnsentContent } from '../motion/unsentContent';
 
 export const modelCatalogAvailable = true;
 

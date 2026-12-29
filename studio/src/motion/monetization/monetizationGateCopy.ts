@@ -22,8 +22,8 @@ export function adsBalanceDescription(t: Translate, options: { isPastDue?: boole
 
 export function gateHighResPerk(gate: Pick<MonetizationGateRequest, 'studioId'>, t: Translate): string {
   return isMarketingStudioGate(gate.studioId)
-    ? t('Unlock 4K / 8K product posters & 1080p promo videos')
-    : t('Unlock 4K / 8K game art, 3D models & 1080p trailers');
+    ? t('Unlock 4K product posters & 1080p promo videos')
+    : t('Unlock 4K images, video, 3D & audio across all studios');
 }
 
 export function gateBundlePerk(gate: Pick<MonetizationGateRequest, 'studioId'>, campaign: boolean, t: Translate): string {
@@ -31,15 +31,15 @@ export function gateBundlePerk(gate: Pick<MonetizationGateRequest, 'studioId'>, 
     return t('Marketing posters, landing pages & promo videos in one plan');
   }
   return campaign
-    ? t('3D models, game art, trailers & SFX in one plan')
-    : t('3D models, game sprites, SFX, and music bundled in one plan');
+    ? t('Flagship image, video, audio & coding models in one plan')
+    : t('All-in-one image, video, audio & 3D creation across studios');
 }
 
 export function gateYearEndPromoCopy(gate: Pick<MonetizationGateRequest, 'studioId'>, isMax: boolean, t: Translate): string {
   if (isMax) return t('Year-End 60% off · Ultra from $200/mo');
   return isMarketingStudioGate(gate.studioId)
     ? t('Year-End 60% off · Unlimited marketing assets up to 365 days')
-    : t('Year-End 60% off · Unlimited game assets up to 365 days');
+    : t('Year-End 60% off · 10 flagship models up to 365 days unlimited');
 }
 
 export function teamNonOwnerGateNoticeCopy(workspaceName: string | null, isPastDue: boolean, t: Translate): string {

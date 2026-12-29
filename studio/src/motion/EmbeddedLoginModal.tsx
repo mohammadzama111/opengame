@@ -2,14 +2,13 @@ import { useV2RouteContext } from '../router/V2RouteContext';
 import { reportEntitlementPrimaryClick } from './entitlementPrimaryClick';
 import { newCampaignEntryId } from './campaignAttribution';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Alert } from 'open-design-ui/alert';
 import { authCaptureAttributes } from '../../../packages/observability/auth-privacy';
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
-import { RemixIcon } from '../../../packages/design-system/react/RemixIcons';
 import { useI18n } from '../i18n/I18n';
 import { OpenDesignLoadingMark } from '../components/ui/OpenDesignLoadingMark';
 import { buildLoginUrl, probeHostedAccountAfterSignIn, useAccountSummary } from './AccountSettings';
-import { cancelAuthPendingIntent, clearGuestStudioAutoSubmit, currentReturnToPath, readAuthPendingDraft, saveAuthPendingDraft } from './authRecoveryStore';
+import { cancelAuthPendingIntent, clearAuthReturnExpectation, clearGuestStudioAutoSubmit, currentReturnToPath, readAuthPendingDraft, recordAuthReturnExpectation, saveAuthPendingDraft } from './authRecoveryStore';
 import { EmbeddedAuthForm, type EmbeddedAuthFormProps } from './EmbeddedAuthForm';
 import { stopExploreClarityForSignIn } from './exploreClarity';
 import { SignInShowcase } from './SignInShowcase';
@@ -25,6 +24,7 @@ import { directEmail } from '../api/directEmail';
 import { isCurrentPrivateStorageEpoch } from './swrCache';
 import { beginStudioLogin } from './hostedPopupLogin';
 import { publicUrl } from '../utils/publicBase';
+import { RiCloseLine } from 'open-design-ui/icons';
 
 // Keep every direct sign-in control inside the same private surface.
 const directCaptureAttributes = hostedPopupApi ? {
@@ -350,6 +350,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
     // an unrelated authoring draft with a game reaction/favorite click.
     if (keepAuto) saveInteraction();
     // The hosted login route independently invalidates the embedded and One Tap attempts.
+    recordAuthReturnExpectation({ returnTo, hookId: props.hookId, action: props.pendingRedirectDraft?.action });
     window.location.assign(publicUrl(buildLoginUrl(returnTo, { hookId: props.hookId, entryId: props.entryId })));
   };
   const authenticated = async (options: { viaGoogle?: boolean } = {}) => {
@@ -362,6 +363,8 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
     if (closed.current || committed.current) return;
     if (!confirmed) throw { code: 'AUTH_UNAVAILABLE' };
     committed.current = true;
+    // Inline / FedCM sign-in completed on-page; clear any stale full-page return expectation.
+    clearAuthReturnExpectation();
     if (activeId.current) void request('finish', {}, activeId.current).catch(() => undefined);
     const googleFinished = completeGoogleAttempt('finish', googleChallenge.current);
     // A Google sign-in may restore the AMR browser session only after the account was confirmed.
@@ -390,7 +393,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
     onCancel={event => { event.preventDefault(); close(); }}
     {...authCaptureAttributes}>
     <div className="om-embedded-auth-layout">
-      <IconButton type="button" variant="ghost" className="om-embedded-auth-close" aria-label={t('Close')} icon={<RemixIcon name="close-line" size={18} />} onClick={close} />
+      <Button size="xs" type="button" variant="ghost" className="om-embedded-auth-close" aria-label={t('Close')} icon={<RiCloseLine size={18} />} onClick={close} />
       <div className="om-embedded-auth-form-pane">
         {(!configuration || redirecting) && <div className="om-embedded-auth-heading">
           <h1>{t('Welcome to OpenDesign')}</h1>
@@ -398,13 +401,13 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
         {redirecting && <div className="om-embedded-auth-loading" role="status"><OpenDesignLoadingMark height={28} /><span>{t('Connecting…')}</span></div>}
         {!redirecting && !configuration && !failed && <div className="om-embedded-auth-loading" role="status"><OpenDesignLoadingMark height={28} /><span>{t('Connecting…')}</span></div>}
         {failed && !redirecting && direct && <div className="om-auth-surface">
-          <p role="alert">{t('Check your internet connection and try again.')}</p>
-          <Button variant="primary" type="button" onClick={() => restart(savedEmail)}>{t('Retry')}</Button>
-          <Button variant="ghost" type="button" onClick={direct.fallback}>{t('Go to sign-in page')}</Button>
+          <Alert variant="error" compact className="w-full">{t('Check your internet connection and try again.')}</Alert>
+          <Button size="sm" variant="primary" type="button" onClick={() => restart(savedEmail)}>{t('Retry')}</Button>
+          <Button size="sm" variant="ghost" type="button" onClick={direct.fallback}>{t('Go to sign-in page')}</Button>
         </div>}
         {failed && !redirecting && !direct && <>
-          <p role="alert">{t('Sign-in failed. Please try again or choose another sign-in method.')}</p>
-          <Button variant="primary" type="button" onClick={hosted}>{t('Continue on OpenDesign')}</Button>
+          <Alert variant="error" compact className="w-full">{t('Sign-in failed. Please try again or choose another sign-in method.')}</Alert>
+          <Button size="sm" variant="primary" type="button" onClick={hosted}>{t('Continue on OpenDesign')}</Button>
         </>}
         {configuration && !redirecting && <EmbeddedAuthForm key={emailExpired ? 'expired' : attemptVersion}
           expired={emailExpired} providerFailed={providerFailed} initialEmail={savedEmail} locale={locale} providers={{
@@ -447,7 +450,7 @@ export function EmbeddedLoginModal(props: EntitlementPromoModalProps) {
           renderGoogle={!emailStarted && supportsFedCM && <>
             {!googleError && <div className="om-embedded-auth-google" ref={setGoogleNode} />}
             {googleReady && !googleError && <p className="sr-only">{t('Google may open an account selection or provider window.')}</p>}
-            {googleError && <p role="alert">{t('Sign-in failed. Please try again or choose another sign-in method.')}</p>}
+            {googleError && <Alert variant="error" compact className="w-full">{t('Sign-in failed. Please try again or choose another sign-in method.')}</Alert>}
           </>} />}
         {configuration?.providers.includes('google') && googleNode && supportsFedCM && !googleError && !emailStarted && !redirecting && <MotionGoogleOneTap
           account={account} accountError={accountError} bfBannerVisible={false} stayOnPage explicitButton={googleNode}

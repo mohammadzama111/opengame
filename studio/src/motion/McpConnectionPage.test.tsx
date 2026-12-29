@@ -120,7 +120,7 @@ it('does not copy a review handoff without workspace discovery and recovers from
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   await mount();
   const card = document.querySelector('[data-mcp-scenario="review-comments"]')!;
-  const trigger = card.querySelector<HTMLButtonElement>('[data-mcp-copy-example]')!;
+  const trigger = card.querySelector<HTMLButtonElement>('.om-text-link')!;
   expect(trigger.disabled).toBe(true);
   expect(copy).not.toHaveBeenCalled();
   failed = false;
@@ -368,13 +368,13 @@ describe.each(['en', 'zh-CN'] as const)('cloud setup links in %s', locale => {
   });
 });
 
-describe('hosted OpenGame MCP onboarding', () => {
+describe('hosted OpenDesign MCP onboarding', () => {
   const origin = 'https://game.example.test';
   const examples = [
-    ['Build and preview a game', 'Make a game where I catch falling stars. Save it and open its private preview in Game Studio. If you can’t open my browser, give me a clickable Studio link.'],
-    ['Share a saved game', 'Publish the saved game version I selected and give me a public link anyone can play without signing in.'],
-    ['Find image models', 'List the image models available in my workspace.'],
-    ['Create a game cover', 'Generate a cover image for a cozy farming game and save it to my workspace Assets.'],
+    ['Build and preview a design', 'Create a clean product launch landing page in Design Studio. Save it and open its private preview. If you can’t open my browser, give me a clickable Studio link.'],
+    ['Build and preview a playable game', 'Make a game where I catch falling stars. Save it and open its private preview in Game Studio. If you can’t open my browser, give me a clickable Studio link.'],
+    ['Share a saved project', 'Publish the saved design or game version I selected and give me a public link anyone can view without signing in.'],
+    ['Generate visual assets', 'List available image models, then generate a clean editorial hero visual and save it to my workspace Assets.'],
   ] as const;
 
   beforeEach(() => {
@@ -385,6 +385,15 @@ describe('hosted OpenGame MCP onboarding', () => {
       ? Response.json(cloud) : new Response('', { status: 404 })));
   });
   afterEach(() => setCachedCloudDisklessMode(null));
+
+  it.each(languages)('names OpenDesign in supported product descriptions in $locale', async ({ locale }) => {
+    await mount(locale);
+    for (const id of ['claude', 'deepseek', 'cursor']) {
+      const description = document.querySelector<HTMLElement>(`[data-client-id="${id}"] .om-plugins-mcp-card-desc`);
+      expect(description?.textContent, id).toContain('OpenDesign');
+      expect(description?.title, id).toBe(description?.textContent);
+    }
+  });
 
   it.each(['', '/studio', '/studio/_api/site'])('keeps the advertised MCP endpoint and OpenDesign heading with prefix "%s"', async prefix => {
     const publicOrigin = 'https://design.example.test';
@@ -414,21 +423,23 @@ describe('hosted OpenGame MCP onboarding', () => {
     }
   });
 
-  it('guides the selected Agent through game and media creation, play link access, and conflict recovery', async () => {
+  it('guides the selected Agent through design, game, and media creation, share access, and conflict recovery', async () => {
     const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
     await mount('en', 'project');
+    expect(document.querySelector('#mcp-title')?.textContent).toContain('OpenDesign');
+    expect(document.querySelector('#mcp-title')?.textContent).not.toContain('OpenGame');
     expect(document.body.textContent).toContain('Connect your Agent');
     expect(document.body.textContent).toContain('Start creating in Codex');
     const faq = [...document.querySelectorAll('h2, h3, [role="heading"]')]
       .find(title => /frequently asked questions|\bFAQ\b/i.test(title.textContent ?? ''))?.closest('section, [role="region"]');
     expect(faq?.textContent).toContain('What if my Agent cannot connect?');
     expect(faq?.textContent).toContain('projects:read and projects:write');
-    expect(faq?.textContent).toContain('open your project in Game Studio and play the current save on the right');
+    expect(faq?.textContent).toContain('open your project in OpenDesign Studio and review the current save on the right');
     expect(faq?.textContent).toContain('If your Agent cannot open a browser, it gives you a clickable Studio link');
     expect(faq?.textContent).toContain('Saving and previewing are private');
     expect(faq?.textContent).toContain('check or retrieve saved results in Assets');
     expect(faq?.textContent).not.toContain('pause the batch');
-    expect(faq?.textContent).toContain('anyone with the link can play without signing in');
+    expect(faq?.textContent).toContain('anyone with the link can open it without signing in');
     expect(faq?.textContent).toContain('stop sharing to disable the link');
     expect(faq?.textContent).toContain('Resuming restores the same link and version');
     expect(faq?.textContent).toContain('Your private Studio preview stays available');
@@ -445,7 +456,7 @@ describe('hosted OpenGame MCP onboarding', () => {
     expect(document.body.textContent).not.toContain('Start creating in Codex');
     await act(async () => button('Manual setup').click());
     await act(async () => button('Copy configuration').click());
-    expect(copy).toHaveBeenLastCalledWith(expect.stringContaining('claude mcp add'));
+    expect(copy).toHaveBeenLastCalledWith(expect.stringContaining('claude mcp add --transport http --scope user opendesign'));
     expect(copy).toHaveBeenLastCalledWith(expect.stringContaining(`${origin}/mcp`));
   });
 
@@ -592,8 +603,8 @@ it('shows all twelve curated examples, filters by section and previews video, br
   expect(preview.querySelector('video')?.getAttribute('src')).toContain('https://r.open-design.ai/files/');
   await act(async () => [...preview.querySelectorAll('button')].find(node => node.textContent === 'Copy Prompt')!.click());
   expect(preview.querySelector('textarea')?.value).toBe(copy.mock.calls[0][0]);
-  expect([...preview.querySelectorAll('[data-slot="modal-footer"] button')].map(node => node.textContent)).toEqual(['Copy Prompt']);
-  await act(async () => button('Close').click());
+  expect([...preview.querySelectorAll('footer button')].map(node => node.textContent)).toEqual(['Copy Prompt']);
+  await act(async () => preview.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click());
   expect(document.querySelector('[role=dialog]')).toBeNull();
 });
 
@@ -722,7 +733,7 @@ it('plays the workflow clips through, then resumes rotation after manual selecti
 
 it.each([
   ['.om-mcp-stage-col', '.om-mcp-stage-prompt-copy'],
-  ['#band-ecom', '[data-copy-instruction]'],
+  ['#band-ecom', '.om-mcp-carousel-primary'],
 ])('offers the complete failed clipboard payload below %s and clears it on retry', async (section, selector) => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(info)));
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
@@ -755,9 +766,9 @@ it('renders the 4-step hero stage, 3 feature carousels, standalone 6-item FAQ an
   const modules = document.querySelectorAll('#showcase .om-mcp-carousel-module');
   expect(modules).toHaveLength(3);
   const firstMod = modules[0];
-  await act(async () => firstMod.querySelectorAll<HTMLButtonElement>('.om-mcp-carousel-tabs [role="tab"]')[1].click());
+  await act(async () => firstMod.querySelectorAll<HTMLButtonElement>('.om-mcp-carousel-tab')[1].click());
   expect(firstMod.querySelector('.om-mcp-carousel-title')?.textContent).toContain('Harvey II');
-  await act(async () => firstMod.querySelector<HTMLButtonElement>('[data-copy-instruction]')!.click());
+  await act(async () => firstMod.querySelector<HTMLButtonElement>('.om-mcp-carousel-primary')!.click());
   expect(copy).toHaveBeenLastCalledWith(expect.stringContaining('@OpenDesign 用「Harvey II」模板'));
   expect(copy).toHaveBeenLastCalledWith(expect.stringContaining('[OpenMotion template: motion-4cab572a-4d2a-4058-8a06-84cf3fda0df0]'));
   expect(firstMod.querySelector('.om-mcp-carousel-actions')?.textContent).toBe('已复制');

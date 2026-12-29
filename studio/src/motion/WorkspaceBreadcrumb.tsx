@@ -1,11 +1,11 @@
 import { exploreCommunities } from '../../../shared/studio-catalog';
 import { useI18n } from '../i18n/I18n';
 import { useCloudDisklessMode } from '../utils/cloudRuntime';
-import { RemixIcon } from '../icons/RemixIcons';
 import { restoreWorkspaceSource, type WorkspaceSource } from '../utils/workspaceHistory';
 import { findScenarioRouting, modelHubLatestModel } from './routingMeta';
 import { settingsSectionLabel } from './settingsMeta';
 import { readWorkspacePage, type WorkspacePage } from './workspacePageRouting';
+import { RiArrowRightSLine } from 'open-design-ui/icons';
 
 export function isSeedanceFromCreate(page: WorkspacePage, source: WorkspaceSource) {
   if (!page.studio?.workspaceRail || page.studioTab !== 'community' || page.communityHub !== 'seedance-2-6') return false;
@@ -28,7 +28,7 @@ function sourceLabel(href: string, cloudDiskless: boolean): string {
   if (page.modelHub) return modelHubLatestModel(page.modelHub) ?? 'Model details';
   if (page.modelOverview) return 'Model details';
   if (page.specialty) return page.specialty.title;
-  if (page.motion) return 'Motion Studio';
+  if (page.motion || (page.superAgent && !page.superAgentChat && page.superAgentMode === 'motion')) return 'Motion Studio';
   if (page.skills) return 'Skills';
   if (page.assets) return 'Workspace assets';
   if (page.explore) return exploreCommunities.find(community => community.id === page.community)?.label ?? 'Explore';
@@ -43,7 +43,7 @@ export function WorkspaceBreadcrumb({ source, destination }: { source: Workspace
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       if (restoreWorkspaceSource(source)) event.preventDefault();
     }}>{t(sourceLabel(source.href, cloudDiskless))}</a>
-    <RemixIcon name="arrow-right-s-line" size={14} aria-hidden="true" />
+    <RiArrowRightSLine size={14} aria-hidden="true" />
     <span aria-current="page">{destination}</span>
   </nav>;
 }

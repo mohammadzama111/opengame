@@ -2,41 +2,22 @@ import { aspectRatioLabel } from './showcaseAspectRatio';
 import './nanoBananaHub.css';
 import { createPortal } from 'react-dom';
 import { Button } from 'open-design-ui/button';
+import { Input } from 'open-design-ui/input';
 import { Slider } from 'open-design-ui/slider';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDialogBehavior } from '../components/ui/useDialogBehavior';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useToast } from '../hooks/useToast';
 import { useI18n } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
 import { findMediaStudio } from '../../../shared/studio-catalog';
 import { sceneDestination, studioDestination, type StudioDestination } from './creativeStudios';
 import type { AssetDraft } from './AssetComposer';
 import type { ModelHub } from './modelHubs';
-import catalogData from './model-hubs/nano-banana-3/catalog.json';
+import { useNanoPrompts } from './model-hubs/useNanoPrompts';
+import catalog from './model-hubs/nano-banana-3/catalog.json';
+import { RiArrowLeftLine, RiArrowLeftSLine, RiArrowRightLine, RiArrowRightSLine, RiArrowRightUpLine, RiCloseLine, RiFileCopyLine, RiImageLine, RiSearchLine, RiSparklingLine } from 'open-design-ui/icons';
 
-interface CategoryDef {
-  id: string;
-  en: string;
-}
-
-interface AestheticTemplate {
-  id: string;
-  category: string;
-  aspectRatio: number;
-  titleZh: string;
-  titleEn: string;
-  subtitleZh: string;
-  subtitleEn: string;
-  imageUrl: string;
-  prompt: string;
-}
-
-const catalog = catalogData as {
-  aestheticCategories: CategoryDef[];
-  aestheticTemplates: AestheticTemplate[];
-  colorTextSwatches: string[];
-};
+type AestheticTemplate = typeof catalog.aestheticTemplates[number];
 
 const design = findMediaStudio('design')!;
 const defaultImageDestination = studioDestination(design, 'text-to-image');
@@ -144,7 +125,8 @@ export function NanoBananaModelHubView({
   const [aestheticLimit, setAestheticLimit] = useState(INITIAL_AESTHETIC_VISIBLE);
 
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [lightboxPrompt, setLightboxPrompt] = useState('');
+  const { prompts, withPrompt } = useNanoPrompts(locale, `${aestheticCat}:${aestheticQuery}`, true);
+  const [edit, setEdit] = useState<{ id: string; text: string }>();
 
   const toast = useToast();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -152,7 +134,7 @@ export function NanoBananaModelHubView({
   const [masonryCount, setMasonryCount] = useState(() => columnsForWidth(typeof window !== 'undefined' ? window.innerWidth : 1280));
 
   useDialogBehavior({
-    open: Boolean(activeId),
+    open: Boolean(activeId && prompts),
     containerRef: dialogRef,
     onClose: () => setActiveId(null),
   });
@@ -190,9 +172,10 @@ export function NanoBananaModelHubView({
         || item.subtitleZh.toLowerCase().includes(q)
         || item.subtitleEn.toLowerCase().includes(q)
         || item.prompt.toLowerCase().includes(q)
+        || prompts?.[item.id]?.toLowerCase().includes(q)
       );
     });
-  }, [aestheticCat, aestheticQuery]);
+  }, [aestheticCat, aestheticQuery, prompts]);
 
   const visibleAesthetics = useMemo(
     () => filteredAesthetics.slice(0, aestheticLimit),
@@ -207,11 +190,9 @@ export function NanoBananaModelHubView({
   const activeIndex = activeId ? visibleAesthetics.findIndex(item => item.id === activeId) : -1;
   const activeItem = activeIndex >= 0 ? visibleAesthetics[activeIndex] : null;
 
-  useEffect(() => {
-    if (activeItem) {
-      setLightboxPrompt(activeItem.prompt);
-    }
-  }, [activeItem]);
+  const originalPrompt = activeItem && (prompts?.[activeItem.id] || activeItem.prompt);
+  const lightboxPrompt = edit && edit.id === activeId ? edit.text : originalPrompt ?? '';
+  useEffect(() => setEdit(undefined), [activeId]);
 
   useEffect(() => {
     if (!activeId || visibleAesthetics.length <= 1) return;
@@ -240,11 +221,11 @@ export function NanoBananaModelHubView({
     }
   };
 
-  const launchRemix = (item: AestheticTemplate, promptOverride?: string) => {
+  const launchRemix = (item: AestheticTemplate, text: string) => {
     const destination = pinDestinationModel && preferredModelId
       ? sceneDestination(defaultImageDestination.scene, defaultImageDestination, preferredModelId)
       : defaultImageDestination;
-    const prompt = (promptOverride ?? item.prompt).trim();
+    const prompt = text.trim();
     const title = templateTitle(item);
     const draft: AssetDraft = {
       modality: 'image',
@@ -342,8 +323,8 @@ export function NanoBananaModelHubView({
                   </div>
                   <div className="om-nb3-compare-divider" style={{ left: `${inpaintSplit}%` }} aria-hidden="true">
                     <span className="om-nb3-compare-handle">
-                      <RemixIcon name="arrow-left-line" size={11} />
-                      <RemixIcon name="arrow-right-line" size={11} />
+                      <RiArrowLeftLine size={11} />
+                      <RiArrowRightLine size={11} />
                     </span>
                   </div>
                   <span className="om-nb3-stage-pill om-nb3-stage-pill-left">{t('Original image')}</span>
@@ -384,7 +365,7 @@ export function NanoBananaModelHubView({
                         'image-edit',
                       )}
                     >
-                      <RemixIcon name="sparkling-line" size={15} />
+                      <RiSparklingLine size={15} />
                       <span>{t('Try now')}</span>
                     </Button>
                   </div>
@@ -438,7 +419,7 @@ export function NanoBananaModelHubView({
                         activeLayer.sceneId,
                       )}
                     >
-                      <RemixIcon name="sparkling-line" size={15} />
+                      <RiSparklingLine size={15} />
                       <span>{t('Try now')}</span>
                     </Button>
                   </div>
@@ -477,10 +458,12 @@ export function NanoBananaModelHubView({
                       <span>{t('Headline')}</span>
                       <small>{t('Editable')}</small>
                     </span>
-                    <input
+                    <Input
+                      size="large"
                       type="text"
                       value={brandTitle}
                       className="om-nb3-text-input"
+                      inputClassName="px-0"
                       onChange={event => setBrandTitle(event.target.value)}
                     />
                   </label>
@@ -517,7 +500,7 @@ export function NanoBananaModelHubView({
                         'text-to-image',
                       )}
                     >
-                      <RemixIcon name="sparkling-line" size={15} />
+                      <RiSparklingLine size={15} />
                       <span>{t('Generate')}</span>
                     </Button>
                   </div>
@@ -590,7 +573,7 @@ export function NanoBananaModelHubView({
                         'text-to-image',
                       )}
                     >
-                      <RemixIcon name="sparkling-line" size={15} />
+                      <RiSparklingLine size={15} />
                       <span>{t('Try now')}</span>
                     </Button>
                   </div>
@@ -622,21 +605,19 @@ export function NanoBananaModelHubView({
                 </Button>
               ))}
             </div>
-            <label className="om-nb3-search">
-              <span className="om-nb3-search-icon" aria-hidden="true">
-                <RemixIcon name="search-line" size={14} />
-              </span>
-              <input
-                type="search"
-                className="om-nb3-search-input"
-                value={aestheticQuery}
-                placeholder={t('Search visual templates…')}
-                onChange={event => {
-                  setAestheticQuery(event.target.value);
-                  setAestheticLimit(INITIAL_AESTHETIC_VISIBLE);
-                }}
-              />
-            </label>
+            <Input
+              size="default"
+              type="search"
+              className="om-nb3-search rounded-full"
+              prefix={<RiSearchLine size={14} className="text-text-muted" />}
+              value={aestheticQuery}
+              placeholder={t('Search visual templates…')}
+              aria-label={t('Search visual templates')}
+              onChange={event => {
+                setAestheticQuery(event.target.value);
+                setAestheticLimit(INITIAL_AESTHETIC_VISIBLE);
+              }}
+            />
           </div>
 
           <div ref={masonryRef}>
@@ -662,7 +643,7 @@ export function NanoBananaModelHubView({
                               variant="plain"
                               className="om-hub-showcase-open"
                               aria-label={title}
-                              onClick={() => setActiveId(item.id)}
+                              onClick={() => withPrompt(item.id, item.prompt, () => setActiveId(item.id))}
                             >
                               <img src={item.imageUrl} alt={title} loading="lazy" referrerPolicy="no-referrer" />
                               <span
@@ -670,7 +651,7 @@ export function NanoBananaModelHubView({
                                 data-kind="image"
                                 title={t('Image template')}
                               >
-                                <RemixIcon name="image-line" size={11} />
+                                <RiImageLine size={11} />
                               </span>
                             </Button>
                             <div className="om-hub-showcase-overlay">
@@ -679,10 +660,10 @@ export function NanoBananaModelHubView({
                                 type="button"
                                 variant="plain"
                                 className="om-hub-showcase-cta"
-                                onClick={() => launchRemix(item)}
+                                onClick={() => withPrompt(item.id, item.prompt, prompt => launchRemix(item, prompt))}
                               >
                                 <span>{t('Remix this')}</span>
-                                <RemixIcon name="arrow-right-up-line" size={13} />
+                                <RiArrowRightUpLine size={13} />
                               </Button>
                             </div>
                           </div>
@@ -712,7 +693,7 @@ export function NanoBananaModelHubView({
         </section>
       </div>
 
-      {activeItem && createPortal(
+      {activeItem && prompts && createPortal(
         <div
           ref={dialogRef}
           tabIndex={-1}
@@ -741,7 +722,7 @@ export function NanoBananaModelHubView({
                   setActiveId(visibleAesthetics[nextIdx].id);
                 }}
               >
-                <RemixIcon name="arrow-left-s-line" size={22} />
+                <RiArrowLeftSLine size={22} />
               </Button>
             )}
 
@@ -778,7 +759,7 @@ export function NanoBananaModelHubView({
                       aria-label={t('Close preview')}
                       onClick={() => setActiveId(null)}
                     >
-                      <RemixIcon name="close-line" size={18} />
+                      <RiCloseLine size={18} />
                     </Button>
                   </div>
                 </div>
@@ -804,7 +785,7 @@ export function NanoBananaModelHubView({
                       className="om-hub-lightbox-copy"
                       onClick={() => void copyPrompt(lightboxPrompt)}
                     >
-                      <RemixIcon name="file-copy-line" size={13} />
+                      <RiFileCopyLine size={13} />
                       <span>{t('Copy')}</span>
                     </Button>
                   </div>
@@ -821,7 +802,7 @@ export function NanoBananaModelHubView({
                       className="om-hub-lightbox-prompt"
                       aria-label={t('Prompt')}
                       value={lightboxPrompt}
-                      onChange={event => setLightboxPrompt(event.target.value)}
+                      onChange={event => setEdit({ id: activeItem.id, text: event.target.value })}
                       rows={6}
                     />
                   </div>
@@ -851,7 +832,7 @@ export function NanoBananaModelHubView({
                   setActiveId(visibleAesthetics[nextIdx].id);
                 }}
               >
-                <RemixIcon name="arrow-right-s-line" size={22} />
+                <RiArrowRightSLine size={22} />
               </Button>
             )}
           </div>

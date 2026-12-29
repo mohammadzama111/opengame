@@ -35,19 +35,11 @@ import {
   WAIT_UPSELL_EXPOSURE_COOLDOWN_MS,
 } from './GenerationWaitUpsellBar';
 import {
-  ANNUAL_NUDGE_COOLDOWN_MS,
-  ANNUAL_NUDGE_DISMISS_MS,
   resolveHeaderBalanceStatus,
   resetAccountTierUpgradeStateForTest,
-  resetAnnualNudgeStateForTest,
 } from './highArpuUpsell';
-import { MonthlyToAnnualNudgeBar } from './MonthlyToAnnualNudgeBar';
 import { MonetizationGateModal } from './MonetizationGateModal';
 import { closeMonetizationGate, openPlanGate } from './monetizationGateBus';
-import {
-  ReturningUserUpsellBar,
-  resetReturningUpsellCooldown,
-} from './ReturningUserUpsellBar';
 import {
   AccountAvatar,
   BalanceMenuItem,
@@ -115,7 +107,7 @@ function unmount() {
   }
 }
 
-describe('Wave 2 clean pack: E21 / E22 / E25 / E26 + Top-bar Balance Capsule', () => {
+describe('Wave 2 curated pack (D1/D2-left/D3/D6/D16/D19): E21 / E22 badge / E26 + Slim Balance Ring', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(BLACK_FRIDAY_STARTS_AT + 60_000);
@@ -125,8 +117,6 @@ describe('Wave 2 clean pack: E21 / E22 / E25 / E26 + Top-bar Balance Capsule', (
     mocks.openPlansDialogWith.mockClear();
     resetGenerationWaitUpsellDismissal();
     resetTemplateUsageForTests();
-    resetReturningUpsellCooldown();
-    resetAnnualNudgeStateForTest();
     resetAccountTierUpgradeStateForTest();
   });
 
@@ -136,7 +126,7 @@ describe('Wave 2 clean pack: E21 / E22 / E25 / E26 + Top-bar Balance Capsule', (
     vi.useRealTimers();
   });
 
-  it('E21 GenerationWaitUpsellBar shows once every 3 days per account, silences 7 days on dismiss, and hides for Team non-Owner', () => {
+  it('D16 E21 GenerationWaitUpsellBar shows once every 3 days per account, silences 7 days on dismiss, and hides for Team non-Owner', () => {
     mocks.account = { state: 'signed-in', plan: 'plus', appUserId: 'u-e21-cap', balance: '12.00', user: { name: 'Alex' } };
     const el = mount(
       <GenerationWaitUpsellBar
@@ -201,7 +191,7 @@ describe('Wave 2 clean pack: E21 / E22 / E25 / E26 + Top-bar Balance Capsule', (
     expect(teamEl.querySelector('[data-testid="e21-wait-upsell-bar"]')).toBeNull();
   });
 
-  it('E22 TemplateUsageBadge increments deterministically and ReturningUserUpsellBar gates on Free/Go >=2 sessions', () => {
+  it('D19 E22 TemplateUsageBadge increments deterministically on template usage', () => {
     const before = getTemplateUsageCount('cyber-runner');
     expect(before).toBeGreaterThanOrEqual(160);
     const el = mount(<TemplateUsageBadge templateId="cyber-runner" />);
@@ -210,72 +200,9 @@ describe('Wave 2 clean pack: E21 / E22 / E25 / E26 + Top-bar Balance Capsule', (
       recordTemplateUsage('cyber-runner');
     });
     expect(el.querySelector('[data-testid="template-usage-count"]')?.getAttribute('data-usage-count')).toBe(String(before + 1));
-
-    unmount();
-    mocks.account = { state: 'signed-in', plan: 'free', appUserId: 'u-free-1', balance: '0.10' };
-    const ret1 = mount(<ReturningUserUpsellBar historyCount={1} />);
-    expect(ret1.querySelector('[data-testid="e22-returning-upsell-bar"]')).toBeNull();
-
-    unmount();
-    const ret2 = mount(<ReturningUserUpsellBar historyCount={3} />);
-    expect(ret2.querySelector('[data-testid="e22-returning-upsell-bar"]')).not.toBeNull();
   });
 
-  it('E25 MonthlyToAnnualNudgeBar targets monthly paid subscribers only, caps at once per 7 days, silences 14 days on dismiss, and routes Cloud Web to AMR Plans', () => {
-    mocks.account = { state: 'signed-in', plan: 'pro', billingInterval: 'month', appUserId: 'u-pro-m', balance: '25.00' };
-    const el = mount(
-      <MonthlyToAnnualNudgeBar artifactId="art-1" artifactKind="design-project" pageName="creative_studio" />,
-    );
-    const bar = el.querySelector('[data-testid="e25-monthly-to-annual-bar"]');
-    expect(bar).not.toBeNull();
-    const cta = bar!.querySelector('a')!;
-    act(() => {
-      cta.click();
-    });
-    expect(mocks.openPlansDialogWith).toHaveBeenCalledWith(expect.objectContaining({
-      hookId: 'deliverable_annual_nudge',
-      billing: 'plan',
-      recommendedPlan: 'pro',
-      billingCycle: 'yearly',
-      placementId: 'cloud_web__deliverable_upsell__design__all__e25_switch_annual',
-    }));
-
-    // Second deliverable within 7 days must NOT show again
-    unmount();
-    expect(
-      mount(<MonthlyToAnnualNudgeBar artifactId="art-second" artifactKind="game-project" pageName="creative_studio" />)
-        .querySelector('[data-testid="e25-monthly-to-annual-bar"]'),
-    ).toBeNull();
-
-    // After 7 days it shows once; dismissing silences for 14 days
-    unmount();
-    vi.advanceTimersByTime(ANNUAL_NUDGE_COOLDOWN_MS + 1000);
-    const elWeek2 = mount(<MonthlyToAnnualNudgeBar artifactId="art-w2" artifactKind="design-project" pageName="creative_studio" />);
-    const dismissBtn = elWeek2.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]');
-    expect(dismissBtn).not.toBeNull();
-    act(() => { dismissBtn!.click(); });
-    unmount();
-    vi.advanceTimersByTime(ANNUAL_NUDGE_COOLDOWN_MS + 1000);
-    expect(
-      mount(<MonthlyToAnnualNudgeBar artifactId="art-w3" artifactKind="design-project" pageName="creative_studio" />)
-        .querySelector('[data-testid="e25-monthly-to-annual-bar"]'),
-    ).toBeNull();
-    unmount();
-    vi.advanceTimersByTime(ANNUAL_NUDGE_DISMISS_MS);
-    expect(
-      mount(<MonthlyToAnnualNudgeBar artifactId="art-w4" artifactKind="design-project" pageName="creative_studio" />)
-        .querySelector('[data-testid="e25-monthly-to-annual-bar"]'),
-    ).not.toBeNull();
-
-    unmount();
-    mocks.account = { state: 'signed-in', plan: 'pro', billingInterval: 'year', appUserId: 'u-pro-y', balance: '25.00' };
-    const annualEl = mount(
-      <MonthlyToAnnualNudgeBar artifactId="art-2" artifactKind="design-project" pageName="creative_studio" />,
-    );
-    expect(annualEl.querySelector('[data-testid="e25-monthly-to-annual-bar"]')).toBeNull();
-  });
-
-  it('E26 AccountTierUpgradeBar recommends exact next tier (Plus->Pro, Pro->Max, Max->Ultra) and hides for Free/Ultra/Team non-Owner', () => {
+  it('D6 E26 AccountTierUpgradeBar recommends exact next tier (Plus->Pro, Pro->Max, Max->Ultra) and hides for Free/Ultra/Team non-Owner', () => {
     const plusAcc: CloudAccountSummary = { state: 'signed-in', plan: 'plus', appUserId: 'u-plus', balance: '10.00' };
     const el = mount(<AccountTierUpgradeBar account={plusAcc} />);
     const bar = el.querySelector('[data-testid="e26-account-tier-upgrade-bar"]');
@@ -288,7 +215,7 @@ describe('Wave 2 clean pack: E21 / E22 / E25 / E26 + Top-bar Balance Capsule', (
     expect(mount(<AccountTierUpgradeBar account={ultraAcc} />).querySelector('[data-testid="e26-account-tier-upgrade-bar"]')).toBeNull();
   });
 
-  it('E26 Top-bar Slim Ringed Avatar & Hover Card cover wallet-only accounts ($128.14) and flip red on low/depleted balance without outside text badges', () => {
+  it('D1 Slim Ringed Neutral Avatar covers wallet-only accounts ($128.14) and flips red on low/depleted balance, while D2 BalanceMenuItem keeps clean single-line meter without 20-dot card', () => {
     const tomStatus = resolveHeaderBalanceStatus({ balance: '128.14', quota: undefined, plan: 'pro' });
     expect(tomStatus).not.toBeNull();
     expect(tomStatus!.low).toBe(false);
@@ -302,23 +229,26 @@ describe('Wave 2 clean pack: E21 / E22 / E25 / E26 + Top-bar Balance Capsule', (
     const emptyStatus = resolveHeaderBalanceStatus({ balance: '0.00', quota: undefined, plan: 'free' });
     expect(emptyStatus!.low).toBe(true);
     expect(emptyStatus!.depleted).toBe(true);
-    expect(emptyStatus!.filledDots).toBe(0);
 
     mocks.account = { state: 'signed-in', plan: 'pro', balance: '0.45' };
     const el = mount(
       <>
-        <AccountAvatar initial="雅" share={lowStatus!.ringShare} low={lowStatus!.low} depleted={lowStatus!.depleted} />
+        <AccountAvatar initial="Alex Chen" share={lowStatus!.ringShare} low={lowStatus!.low} depleted={lowStatus!.depleted} />
         <BalanceRing share={emptyStatus!.ringShare} low={emptyStatus!.low} depleted={emptyStatus!.depleted} />
         <Menu open trigger={<button type="button">open</button>}>
-          <BalanceMenuItem balance="0.45" plan="pro" openUsage={() => {}} />
+          <BalanceMenuItem balance="0.45" quota={{ kind: '7d', remainingPercent: 18, resetsAt: null }} plan="pro" openUsage={() => {}} />
         </Menu>
       </>,
     );
     expect(el.querySelector('[data-testid="header-balance-pill"]')).toBeNull();
     expect(el.querySelector('svg[data-low="true"]')).not.toBeNull();
     expect(el.querySelector('svg[data-depleted="true"]')).not.toBeNull();
-    expect(document.querySelector('[data-testid="account-balance-card"]')?.getAttribute('data-low')).toBe('true');
-    expect(document.querySelector('[data-testid="account-balance-urgency"]')).not.toBeNull();
+    // D1: neutral disc renders single uppercase initial
+    expect(el.querySelector('span')?.textContent).toBe('A');
+    // D2 (kept from cloud/opendesign): single solid progress bar, no 20-dot card or red warning banner
+    expect(document.querySelector('[data-testid="account-balance-card"]')).toBeNull();
+    expect(document.querySelector('[data-testid="account-balance-urgency"]')).toBeNull();
+    expect(document.querySelector('[style*="width: 18%"]')).not.toBeNull();
   });
 });
 
@@ -356,8 +286,6 @@ describe('Wave 2 standardized 2.0 tracking & end-to-end exposure-to-payment attr
     closeMonetizationGate();
     resetTrackingV2ForTests();
     resetGenerationWaitUpsellDismissal();
-    resetReturningUpsellCooldown();
-    resetAnnualNudgeStateForTest();
     resetAccountTierUpgradeStateForTest();
     mocks.account = null;
     mocks.openPlanGate.mockClear();
@@ -394,7 +322,7 @@ describe('Wave 2 standardized 2.0 tracking & end-to-end exposure-to-payment attr
     vi.useRealTimers();
   });
 
-  it('E21 preserves exact entry_id, hook_id=plan_tier_gate, od_entry_source, and 5-segment od_placement_id from exposure through MonetizationGateModal to checkout URL', async () => {
+  it('D16 E21 preserves exact entry_id, hook_id=plan_tier_gate, od_entry_source, and 5-segment od_placement_id from exposure through MonetizationGateModal to checkout URL', async () => {
     mocks.account = { state: 'signed-in', plan: 'plus', appUserId: 'u-track-e21', balance: '12.00' };
     const el = mount(
       <GenerationWaitUpsellBar
@@ -450,74 +378,7 @@ describe('Wave 2 standardized 2.0 tracking & end-to-end exposure-to-payment attr
     expect(checkoutParams.get('plan')).toBe('pro');
   });
 
-  it('E22 ReturningUserUpsellBar pairs exposure, click, dismiss, and 5-segment placementId under hook_id=workspace_upgrade', async () => {
-    mocks.account = { state: 'signed-in', plan: 'free', appUserId: 'u-track-e22', balance: '0.10' };
-    const el = mount(<ReturningUserUpsellBar historyCount={3} studioId="super_agent" />);
-    const cta = el.querySelector<HTMLButtonElement>('[data-testid="e22-returning-upsell-bar"] button.om-wave2-upsell-cta')!;
-    const dismiss = el.querySelector<HTMLButtonElement>('[data-testid="e22-returning-upsell-bar"] button[aria-label="Dismiss"]')!;
-    act(() => { cta.click(); });
-    act(() => { dismiss.click(); });
-    await flushTrackingV2();
-
-    const view = captured.find(e => e.event_name === 'element_viewed' && e.properties.element === 'returning_upsell')!;
-    const click = captured.find(e => e.event_name === 'element_clicked' && e.properties.element === 'upgrade')!;
-    const dismissEvt = captured.find(e => e.event_name === 'element_clicked' && e.properties.element === 'dismiss')!;
-    [view, click, dismissEvt].forEach(assertCanonicalV2Event);
-    expect(click.properties).toMatchObject({
-      page: 'home',
-      area: 'entitlement_gate',
-      element: 'upgrade',
-      option_value: 'returning_upsell_plus',
-      hook_id: 'workspace_upgrade',
-      entry_id: view.properties.entry_id,
-    });
-    expect(dismissEvt.properties).toMatchObject({
-      element: 'dismiss',
-      option_value: 'returning_upsell',
-      hook_id: 'workspace_upgrade',
-      entry_id: view.properties.entry_id,
-    });
-    expect(mocks.openPlanGate).toHaveBeenCalledWith(expect.objectContaining({
-      entryId: view.properties.entry_id,
-      hookId: 'returning_user_upsell',
-      placementId: 'cloud_web__returning_upsell__super_agent__all__e22_upgrade_plus',
-      recommendedPlan: 'plus',
-    }));
-  });
-
-  it('E25 & E26 A pair exposure -> click -> AMR handoff URL with unbroken hook_id, entry_id, od_entry_source, and od_placement_id', async () => {
-    // E25: Monthly Pro deliverable annual switch
-    mocks.account = { state: 'signed-in', plan: 'pro', billingInterval: 'month', appUserId: 'u-track-e25', balance: '25.00' };
-    const e25El = mount(<MonthlyToAnnualNudgeBar artifactId="art-track-1" artifactKind="design-project" pageName="creative_studio" />);
-    act(() => { e25El.querySelector<HTMLAnchorElement>('[data-testid="e25-monthly-to-annual-bar"] a')!.click(); });
-    await flushTrackingV2();
-
-    const e25View = captured.find(e => e.event_name === 'element_viewed' && e.properties.element === 'annual_switch_nudge')!;
-    const e25Click = captured.find(e => e.event_name === 'element_clicked' && e.properties.option_value === 'annual_switch_pro')!;
-    [e25View, e25Click].forEach(assertCanonicalV2Event);
-    expect(e25View.properties.hook_id).toBe('artifact_upgrade');
-    expect(e25Click.properties).toMatchObject({
-      area: 'entitlement_gate',
-      element: 'upgrade',
-      option_value: 'annual_switch_pro',
-      hook_id: 'artifact_upgrade',
-      entry_id: e25View.properties.entry_id,
-    });
-    const e25Attr = mocks.openPlansDialogWith.mock.calls[0]![0] as Parameters<typeof buildCloudSubscriptionUrl>[0] & { recommendedPlan?: 'pro'; billingCycle?: 'yearly' };
-    const e25CheckoutUrl = new URL(buildCloudSubscriptionUrl(e25Attr, mocks.account, {
-      requireAuth: true,
-      recommendedPlan: e25Attr.recommendedPlan,
-      billingCycle: e25Attr.billingCycle,
-    }));
-    expect(e25CheckoutUrl.searchParams.get('hook_id')).toBe('artifact_upgrade');
-    expect(e25CheckoutUrl.searchParams.get('entry_id')).toBe(e25View.properties.entry_id);
-    expect(e25CheckoutUrl.searchParams.get('od_entry_source')).toBe('deliverable_annual_nudge');
-    expect(e25CheckoutUrl.searchParams.get('od_placement_id')).toBe('cloud_web__deliverable_upsell__design__all__e25_switch_annual');
-    expect(e25CheckoutUrl.searchParams.get('billing_cycle')).toBe('yearly');
-
-    // E26 A: /settings/subscription Plus -> Pro ladder
-    unmount();
-    mocks.openPlansDialogWith.mockClear();
+  it('D6 E26 A pairs exposure -> click -> AMR handoff URL with unbroken hook_id, entry_id, od_entry_source, and od_placement_id', async () => {
     const plusAcc: CloudAccountSummary = { state: 'signed-in', plan: 'plus', appUserId: 'u-track-e26a', balance: '10.00' };
     const e26El = mount(<AccountTierUpgradeBar account={plusAcc} />);
     act(() => { e26El.querySelector<HTMLAnchorElement>('[data-testid="e26-account-tier-upgrade-bar"] a')!.click(); });
@@ -541,29 +402,22 @@ describe('Wave 2 standardized 2.0 tracking & end-to-end exposure-to-payment attr
     expect(e26CheckoutUrl.searchParams.get('plan')).toBe('pro');
   });
 
-  it('E26 header dropdown emits paired exposures & clicks for BalanceMenuItem, low-balance YearEndAccountMenuItem, and UltraLowBalanceTopUpMenuItem', async () => {
-    // 1. Pro low-balance dropdown (20-dot card + low-balance Pro->Max upgrade)
+  it('D3 E26 header dropdown emits paired exposures & clicks for low-balance YearEndAccountMenuItem and UltraLowBalanceTopUpMenuItem', async () => {
+    // 1. Pro low-balance dropdown (low-balance Pro->Max purple upgrade)
     mocks.account = { state: 'signed-in', plan: 'pro', appUserId: 'u-track-pro-low', balance: '0.45' };
     mount(
       <Menu open trigger={<button type="button">menu</button>}>
-        <BalanceMenuItem balance="0.45" plan="pro" trackingPage="explore" openUsage={() => {}} />
         <YearEndAccountMenuItem plan="pro" share={null} balance="0.45" trackingPage="explore" />
       </Menu>,
     );
-    const card = document.querySelector<HTMLElement>('[data-testid="account-balance-card"]')!;
     const upgradeRow = document.querySelector<HTMLAnchorElement>('[data-testid="account-yearend-offer"]')!;
     upgradeRow.addEventListener('click', e => e.preventDefault());
-    act(() => { card.click(); });
     act(() => { upgradeRow.click(); });
     await flushTrackingV2();
 
-    const cardView = captured.find(e => e.event_name === 'element_viewed' && e.properties.element === 'balance_card')!;
-    const cardClick = captured.find(e => e.event_name === 'element_clicked' && e.properties.element === 'balance_card')!;
     const lowUpView = captured.find(e => e.event_name === 'element_viewed' && e.properties.element === 'low_balance_upgrade')!;
     const lowUpClick = captured.find(e => e.event_name === 'element_clicked' && e.properties.option_value === 'low_balance_upgrade_max')!;
-    [cardView, cardClick, lowUpView, lowUpClick].forEach(assertCanonicalV2Event);
-    expect(cardView.properties).toMatchObject({ area: 'user_menu', element: 'balance_card', hook_id: 'insufficient_balance_gate' });
-    expect(cardClick.properties).toMatchObject({ area: 'user_menu', element: 'balance_card', option_value: 'low', nav_target: 'account', hook_id: 'insufficient_balance_gate', entry_id: cardView.properties.entry_id });
+    [lowUpView, lowUpClick].forEach(assertCanonicalV2Event);
     expect(lowUpClick.properties).toMatchObject({ area: 'user_menu', element: 'upgrade', option_value: 'low_balance_upgrade_max', hook_id: 'insufficient_balance_gate', entry_id: lowUpView.properties.entry_id });
     const upgradeParams = new URL(upgradeRow.href).searchParams;
     expect(upgradeParams.get('hook_id')).toBe('insufficient_balance_gate');

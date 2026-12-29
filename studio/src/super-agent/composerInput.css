@@ -59,7 +59,10 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
-  color: var(--motion-muted);
+  color: light-dark(
+    var(--motion-placeholder),
+    color-mix(in srgb, var(--motion-neutral-n7) 75%, var(--motion-neutral-n8))
+  );
   font: inherit;
   font-size: var(--motion-text-body);
   line-height: 1.55;
@@ -77,13 +80,15 @@
   isolation: isolate;
   max-width: var(--sa-composer-max-width);
   border-color: var(--od-outline-border);
-  background: var(--od-outline-border);
+  border-radius: var(--r6);
+  background: var(--od-bg);
 }
 
 .om-sa-motion-tabs + .om-sa-dock-slot .om-sa-motion-prompt {
   border-width: 1px;
 
   & > div {
+    padding: var(--motion-space-16);
     border-radius: calc(var(--r6) - 1px);
   }
 }

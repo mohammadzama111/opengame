@@ -4,8 +4,8 @@ import { assetMediaUrl } from '../../../shared/asset-library';
 import type { PoolItem } from '../../../shared/scenario-runs';
 import type { ScenarioStepDefinition } from '../../../shared/scenarios';
 import { useI18n } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
 import { mediaEditorDestination, type StudioDestination } from '../motion/creativeStudios';
+import { RiArrowLeftSLine, RiArrowRightSLine, RiArrowRightUpLine, RiCloseLine, RiDownload2Line, RiPlayFill } from 'open-design-ui/icons';
 import { reportAdsClick, reportAdsDismiss, reportAdsWorkbenchSurfaceShown } from './adsTracking';
 
 export type CinemaMediaItem = {
@@ -162,7 +162,7 @@ export function AdsCinemaLightbox({
               position: state.index,
             })}
           >
-            <RemixIcon name="download-2-line" size={16} />
+            <RiDownload2Line size={16} />
           </a>
           {onOpenStudioScene && (
             <Button
@@ -188,7 +188,7 @@ export function AdsCinemaLightbox({
               }}
             >
               <span>{activeMedia.isVideo ? t('Edit in Video Studio') : t('Edit in Image Studio')}</span>
-              <RemixIcon name="arrow-right-up-line" size={13} className="om-ads-cinema-studio-arrow" aria-hidden="true" />
+              <RiArrowRightUpLine size={13} className="om-ads-cinema-studio-arrow" aria-hidden="true" />
             </Button>
           )}
           <Button
@@ -201,7 +201,7 @@ export function AdsCinemaLightbox({
               onChange(null);
             }}
           >
-            <RemixIcon name="close-line" size={18} />
+            <RiCloseLine size={18} />
           </Button>
         </div>
       </header>
@@ -218,7 +218,7 @@ export function AdsCinemaLightbox({
               goPrev();
             }}
           >
-            <RemixIcon name="arrow-left-s-line" size={20} />
+            <RiArrowLeftSLine size={20} />
           </Button>
         )}
 
@@ -254,7 +254,7 @@ export function AdsCinemaLightbox({
               goNext();
             }}
           >
-            <RemixIcon name="arrow-right-s-line" size={20} />
+            <RiArrowRightSLine size={20} />
           </Button>
         )}
       </div>
@@ -285,7 +285,7 @@ export function AdsCinemaLightbox({
                 <img src={item.poster || item.src} alt="" draggable={false} />
                 {item.isVideo && (
                   <span className="om-ads-cinema-thumb-play" aria-hidden="true">
-                    <RemixIcon name="play-fill" size={10} />
+                    <RiPlayFill size={10} />
                   </span>
                 )}
               </Button>

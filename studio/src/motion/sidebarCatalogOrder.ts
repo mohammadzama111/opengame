@@ -5,21 +5,20 @@ export const WORKSPACE_STUDIO_ICONS: Partial<Record<string, string>> = {
   ads: 'ads-studio-line',
   motion: 'film-ai-line',
   design: 'pencil-ruler-2-line',
+  tv: 'clapperboard-line',
 };
 
 /** Same studios, same order as the cloud sidebar. Design Studio stays routable but is not listed yet. */
 export const SIDEBAR_STUDIO_ORDER: readonly string[] = [
   'ads',
+  'tv',
   'motion',
   'game',
-  'cinema',
-  'shorts',
-  'marketing',
-  'explainer',
 ];
 
 export const SIDEBAR_STUDIO_LABELS: Partial<Record<string, string>> = {
   ads: 'Marketing & Ads',
+  tv: 'Film & Drama',
   motion: 'Motion Studio',
   design: 'Design Studio',
   game: 'Game Studio',

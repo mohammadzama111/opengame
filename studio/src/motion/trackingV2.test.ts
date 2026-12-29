@@ -47,7 +47,7 @@ import {
 } from './tracking';
 import { getBrowserTrackingDeviceId } from './trackingDeviceId';
 import { resetMotionTrackingIdentity, syncMotionTrackingIdentity } from './trackingIdentity';
-import { resolveV2PageArrival, resolveWorkspaceRouteRedirect } from '../router/routeRegistry';
+import { resolveNavTrackingPage, resolveV2PageArrival, resolveWorkspaceRouteRedirect } from '../router/routeRegistry';
 import { V2RouteContext, useV2RouteContext, type V2RouteContextValue } from '../router/V2RouteContext';
 import { KeepAliveSlot } from '../router/KeepAliveOutlet';
 import { readWorkspacePage } from './workspacePageRouting';
@@ -1861,6 +1861,38 @@ describe('OpenDesign Tracking v2 — Frontend SDK, Cookies, Direct Replacement &
       scene: 'overview',
       arrivalKey: 'explore:model-overview:video',
     });
+
+    // Odi (/odi) maps to chat/odi with studio='odi' and Channels (/channels, /settings/channels) maps to settings/channels
+    const odiPage = readWorkspacePage('', '', '/odi');
+    expect(resolveNavTrackingPage(odiPage, baseCtx)).toBe('creative_studio');
+    expect(resolveV2PageArrival(odiPage, { ...baseCtx, pathname: '/odi' })).toEqual({
+      arrivalKey: 'chat:odi',
+      page: 'chat',
+      scene: 'odi',
+      studio: 'odi',
+      workType: 'none',
+    });
+    expect(
+      resolveV2PageArrival(readWorkspacePage('', '', '/channels'), { ...baseCtx, pathname: '/channels' }),
+    ).toEqual({
+      arrivalKey: 'settings:channels',
+      page: 'settings',
+      scene: 'channels',
+      studio: 'none',
+      workType: 'none',
+    });
+    expect(
+      resolveV2PageArrival(readWorkspacePage('', '', '/settings/channels'), {
+        ...baseCtx,
+        pathname: '/settings/channels',
+      }),
+    ).toEqual({
+      arrivalKey: 'settings:channels',
+      page: 'settings',
+      scene: 'channels',
+      studio: 'none',
+      workType: 'none',
+    });
   });
 });
 
@@ -2067,7 +2099,7 @@ describe('OpenDesign Tracking v2 — OPEND-6953 Track 2 regressions (R1, R2, R5,
         { value: ctx },
         createElement(
           KeepAliveSlot,
-          { routeId: 'explore', active, visited, className: '' },
+          { routeId: 'explore', active, visited, keepMounted: true, suspendWhenHidden: true, className: '' },
           createElement(FrozenChild),
         ),
       );

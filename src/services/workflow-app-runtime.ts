@@ -87,7 +87,7 @@ export function mountWorkflowAppsApi(
     readonly config?: PilotWorkflowAppLlmDeps['config'];
     readonly authenticate: MiddlewareHandler<AuthEnv>;
     readonly db: Database;
-    readonly assets: Pick<AssetLibraryService, 'openAssetVersionFile'>;
+    readonly assets: Pick<AssetLibraryService, 'openAssetVersionFile' | 'resolveReferences' | 'createUploadTicket' | 'abortUploadTicket'>;
     readonly mediaJobs: Pick<MediaJobPort, 'submitGeneration' | 'getJob' | 'cancelJob'>;
     readonly listModels: (auth: AuthContext) => Promise<readonly Model[]>;
     readonly storage: Pick<StoragePort, 'putObject' | 'getObjectBuffer'> &
@@ -101,7 +101,7 @@ export function mountWorkflowAppsApi(
     : undefined;
   if (deps.startBackgroundLoop && deps.config && !llm) {
     deps.logger.warn(
-      'Workflow apps Pilot LLM planner is not configured (missing PILOT_URLS or internal auth token); falling back to deterministic planner',
+      'Workflow apps Pilot LLM planner is not configured (missing PILOT_URLS or internal auth token); the director requires Pilot for all new drama scripts',
       { hasPilotUrls: Boolean(deps.config.PILOT_URLS?.trim()) },
     );
   }
@@ -110,8 +110,16 @@ export function mountWorkflowAppsApi(
     db: deps.db,
     mediaJobs: deps.mediaJobs,
     listModels: deps.listModels,
+    assets: deps.assets,
+    resolveProducts: (actor, references) => deps.assets.resolveReferences(actor, references),
     storage: deps.storage,
-    ...(llm ? { llm } : {}),
+    // Never send a mock storyboard to paid generation if the planner is offline.
+    llm: llm ?? {
+      commerceDirector: true,
+      async planDramaAd() {
+        throw new Error('The drama director requires AMR Pilot. No images or videos were submitted.');
+      },
+    },
     logger: deps.logger,
     startBackgroundLoop: deps.startBackgroundLoop,
     readAssetBytes: createWorkflowAppAssetByteReader({

@@ -49,13 +49,15 @@ export function hasDocumentCloudAuthMeta(): boolean {
   return Boolean(document.head?.querySelector('meta[name="openmotion-auth"]'));
 }
 
-function readDocumentCloudAuthHint(): CloudAuthHint {
-  if (typeof document === "undefined") return "unknown";
-  const content = document.head
+function readDocumentCloudAuthContent(): string | null {
+  if (typeof document === "undefined") return null;
+  return document.head
     ?.querySelector('meta[name="openmotion-auth"]')
-    ?.getAttribute("content");
-  if (content === "guest") return "guest";
-  return "unknown";
+    ?.getAttribute("content") ?? null;
+}
+
+function readDocumentCloudAuthHint(): CloudAuthHint {
+  return readDocumentCloudAuthContent() === "guest" ? "guest" : "unknown";
 }
 
 /** Current cloud auth hint: runtime transition state if set, otherwise the server-injected HTML meta tag. */
@@ -84,6 +86,17 @@ export function isKnownCloudGuest(): boolean {
   return getCachedCloudDisklessMode() && getCloudAuthHint() === "guest";
 }
 
+/**
+ * True in cloud-diskless mode when the serving document declared OIDC auth
+ * (`guest` or `unknown`, not `session` or `dev`) and the runtime auth hint is
+ * currently `unknown` (still hydrating or re-checking after an account event).
+ */
+export function isCloudAuthHintHydrating(): boolean {
+  if (!getCachedCloudDisklessMode() || getCloudAuthHint() !== "unknown") return false;
+  const content = readDocumentCloudAuthContent();
+  return content === "unknown" || content === "guest";
+}
+
 /** React hook tracking whether the current cloud visitor is a known unauthenticated guest. */
 export function useIsKnownCloudGuest(): boolean {
   const [guest, setGuest] = useState<boolean>(() => isKnownCloudGuest());
@@ -100,20 +113,115 @@ export function useIsKnownCloudGuest(): boolean {
   return guest;
 }
 
+/** React hook tracking whether cloud OIDC auth state is currently hydrating or re-checking. */
+export function useIsCloudAuthHydrating(): boolean {
+  const [hydrating, setHydrating] = useState<boolean>(() => isCloudAuthHintHydrating());
+  useEffect(() => {
+    const sync = () => setHydrating(isCloudAuthHintHydrating());
+    sync();
+    const unsubCloud = subscribeCloudDisklessMode(sync);
+    const unsubAuth = subscribeCloudAuthHint(sync);
+    return () => {
+      unsubCloud();
+      unsubAuth();
+    };
+  }, []);
+  return hydrating;
+}
+
+type StudioWindowEventName =
+  | "motion:account-changed"
+  | "motion:account-resync"
+  | "motion:gateway-changed";
+type StudioWindowEventListener = (event: Event) => void;
+const studioWindowEventBuckets = new Map<StudioWindowEventName, {
+  listeners: Set<StudioWindowEventListener>;
+  dispatch: StudioWindowEventListener;
+}>();
+
+/**
+ * Subscribe to a shared studio window event using at most one DOM listener per event name,
+ * avoiding O(mounted components) window listener accumulation across route switches.
+ */
+export function subscribeStudioWindowEvent(
+  eventName: StudioWindowEventName,
+  listener: StudioWindowEventListener,
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  let bucket = studioWindowEventBuckets.get(eventName);
+  if (!bucket) {
+    const subscribers = new Set<StudioWindowEventListener>();
+    const dispatch: StudioWindowEventListener = (event) => {
+      for (const fn of Array.from(subscribers)) {
+        if (!subscribers.has(fn)) continue;
+        try {
+          fn(event);
+        } catch {
+          // fail-open: isolate independent studio window event subscribers
+        }
+      }
+    };
+    bucket = { listeners: subscribers, dispatch };
+    studioWindowEventBuckets.set(eventName, bucket);
+    window.addEventListener(eventName, dispatch);
+  }
+  const ownedBucket = bucket;
+  ownedBucket.listeners.add(listener);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    const current = studioWindowEventBuckets.get(eventName);
+    if (!current || current !== ownedBucket) return;
+    current.listeners.delete(listener);
+    if (current.listeners.size === 0) {
+      studioWindowEventBuckets.delete(eventName);
+      window.removeEventListener(eventName, current.dispatch);
+    }
+  };
+}
+
+let cloudAccountEpoch = 0;
+const cloudAccountEpochListeners = new Set<() => void>();
+let unsubscribeCloudAccountEpoch: (() => void) | null = null;
+
+function handleSharedCloudAccountChanged(): void {
+  cloudAccountEpoch += 1;
+  for (const listener of Array.from(cloudAccountEpochListeners)) {
+    try {
+      listener();
+    } catch {
+      // fail-open: isolate independent cloud account epoch subscribers
+    }
+  }
+}
+
+function subscribeCloudAccountEpoch(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  cloudAccountEpochListeners.add(listener);
+  if (!unsubscribeCloudAccountEpoch) {
+    unsubscribeCloudAccountEpoch = subscribeStudioWindowEvent(
+      "motion:account-changed",
+      handleSharedCloudAccountChanged,
+    );
+  }
+  return () => {
+    cloudAccountEpochListeners.delete(listener);
+    if (cloudAccountEpochListeners.size === 0 && unsubscribeCloudAccountEpoch) {
+      const cleanup = unsubscribeCloudAccountEpoch;
+      unsubscribeCloudAccountEpoch = null;
+      cleanup();
+    }
+  };
+}
+
 /**
  * Monotonic counter that changes on every `motion:account-changed` event: popup or One Tap
  * sign-in, in-place sign-out and account switches. Depend on it to re-read per-account data
  * in components the shell keeps mounted (KeepAliveSlot), where a stale effect never re-runs.
  */
 export function useCloudAccountEpoch(): number {
-  const [epoch, setEpoch] = useState(0);
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const bump = () => setEpoch((value) => value + 1);
-    window.addEventListener("motion:account-changed", bump);
-    return () => window.removeEventListener("motion:account-changed", bump);
-  }, []);
-  return epoch;
+  return useSyncExternalStore(subscribeCloudAccountEpoch, () => cloudAccountEpoch, () => 0);
 }
 
 /** Cache generation for retained private views that must reset sources at the account boundary. */

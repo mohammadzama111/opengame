@@ -661,8 +661,7 @@ export function mergeAttributedPlacementHref(
       try {
         const refUrl = new URL(options.fallbackAttributedUrl, base.origin);
         const isHostedUpgradeHandoff =
-          refUrl.origin === base.origin &&
-          (refUrl.pathname === '/auth/upgrade-handoff' || refUrl.pathname.endsWith('/auth/upgrade-handoff'));
+          refUrl.origin === base.origin && refUrl.pathname === '/auth/upgrade-handoff';
         const isOpenDesignHost =
           cmsTarget.origin === base.origin || /(^|\.)open-design\.ai$/i.test(cmsTarget.hostname);
 

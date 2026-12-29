@@ -256,11 +256,15 @@ export type SuperAgentHandoffPayload = {
   /** Concise mode/skill and parameter tags displayed above the user message bubble. */
   contextTags?: SuperAgentContextTag[];
   initialArtifact?: Partial<SuperAgentArtifact>;
-  mode?: 'game' | 'design' | 'website' | 'motion' | 'deck' | 'image' | 'media' | 'audio';
+  mode?: 'game' | 'design' | 'website' | 'motion' | 'tv' | 'deck' | 'image' | 'media' | 'audio';
   /** Originating studio surface for monetization gate copy and attribution when `mode` delegates to another runtime domain (e.g. Marketing Studio launching `design-full-chain`). */
   sourceStudio?: 'ads' | 'game' | 'motion' | 'design';
   designModule?: SuperAgentDesignModuleId;
   motionOptions?: SuperAgentMotionHandoffOptions;
+  /** Optional per-handoff permission mode override (e.g. TV Studio home handoff). */
+  permissionMode?: 'on-request' | 'auto';
+  /** Optional per-handoff cloud Agent LLM model override chosen in a Studio home composer (OPEND-8768). */
+  modelId?: string;
   title?: string;
   autoSend?: boolean;
   /** Caller-owned idempotency key for deduplicating new-chat sends and manual retries. */

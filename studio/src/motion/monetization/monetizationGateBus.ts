@@ -7,6 +7,7 @@
  * plan or balance refusal reveals stale client state.
  */
 import { useSyncExternalStore } from 'react';
+import { requiredPlanForResolution } from '../../../../shared/image-resolution-cap';
 import type { GenerationJob, Modality } from '../../../../shared/gateway';
 import {
   classifyMonetizationGateError,
@@ -15,13 +16,14 @@ import {
   type MonetizationGateReason,
 } from '../../../../shared/monetization-gate';
 import type { EntitlementHookId } from '../../../../tracking/events.ts';
-import { getHostedSubscriptionAccount, type HostedSubscriptionAccount } from '../accountOffer';
+import { buildCloudSubscriptionUrl, getHostedSubscriptionAccount, type HostedSubscriptionAccount } from '../accountOffer';
 import type { CloudAccountSummary, CloudWorkspaceSummary } from '../cloudAccountTypes';
 import { readGenerationJobErrorCode } from '../../../../shared/failure-card-gate';
 import type { Fields } from '../reporting';
 import * as trackingV2 from '../trackingV2';
 import { notifyProvidersChanged } from '../useProviderDirectory';
 
+export { buildCloudSubscriptionUrl, getHostedSubscriptionAccount, type HostedSubscriptionAccount };
 export type { MonetizationGateClassification, MonetizationGateKind, MonetizationGateReason };
 
 export interface MonetizationGateRequest {
@@ -37,7 +39,6 @@ export interface MonetizationGateRequest {
   hubId?: string;
   skillId?: string;
   subGate?: string;
-  /** Optional explicit 5-segment `od_placement_id` preserved through checkout attribution links. */
   placementId?: string;
   /** Optional contextual detail from a failed generation or publish call (never raw stack traces). */
   reason?: MonetizationGateReason;
@@ -144,8 +145,17 @@ export function openConcurrencyGate(options: Omit<MonetizationGateRequest, 'kind
   openMonetizationGate({ kind: 'concurrency', pageName: 'creative_studio', studioId: resolveDefaultGateStudioId(), ...options });
 }
 
+export { requiredPlanForResolution };
+
 export function openResolutionGate(options: Omit<MonetizationGateRequest, 'kind'> = {}) {
-  openMonetizationGate({ kind: 'resolution', reason: 'high_resolution', pageName: 'creative_studio', ...options });
+  const requiredPlan = options.requiredPlan ?? requiredPlanForResolution(options.resolutionLabel);
+  openMonetizationGate({
+    kind: 'resolution',
+    reason: 'high_resolution',
+    pageName: 'creative_studio',
+    requiredPlan,
+    ...options,
+  });
 }
 
 export function closeMonetizationGate() {

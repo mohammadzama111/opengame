@@ -14,11 +14,13 @@
  */
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import type { ShelfClient } from '../../gateway/cloud/shelf/client.ts';
 import { loadShelfSdk, readRecordedShelfFile } from '../../gateway/cloud/shelf/client.ts';
+import { isShelfFileBytesLimit, SHELF_MAX_FILE_BYTES } from '../../shared/asset-limits.ts';
 import { CloudError } from '../contracts/errors.ts';
 import type { StoragePort } from '../contracts/storage.ts';
 import { applyWorkspaceBlobRefDeltas } from '../db/cas.ts';
@@ -37,6 +39,8 @@ import {
 /** Shelf reads are made in pieces of this size, so a large video never sits whole in memory. */
 export const LIBRARY_READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
+export { isShelfFileBytesLimit, SHELF_MAX_FILE_BYTES };
+
 /** Where a version's file is in Shelf. `size` is the recorded byte length. */
 export type LibraryFileLocation = { projectId: string; path: string; revision: string; etag?: string; size: number };
 
@@ -53,6 +57,8 @@ export interface LibraryFilePutFileInput {
   sha256: string;
   sizeBytes: number;
   contentType: string;
+  /** Optional Shelf commit idempotency key override (defaults to `og-library-put:<versionId>`). */
+  requestId?: string;
 }
 
 export interface LibraryFileStore {
@@ -64,6 +70,8 @@ export interface LibraryFileStore {
     filename: string;
     body: Uint8Array;
     contentType: string;
+    /** Optional Shelf commit idempotency key override (defaults to `og-library-put:<versionId>`). */
+    requestId?: string;
   }): Promise<LibraryFileLocation>;
   /**
    * Streams a file on disk into Shelf CAS (`headBlob` + `uploadBlob`) and commits it by `blobSha256`, avoiding
@@ -73,7 +81,12 @@ export interface LibraryFileStore {
   /** The file's bytes in order, in pieces of at most `LIBRARY_READ_CHUNK_BYTES`; only `range` when given. */
   read(location: LibraryFileLocation, range?: LibraryByteRange): AsyncIterable<Uint8Array>;
   /** Removes a file from the workspace's library project. Files of games and attachments are never removed. */
-  remove(workspaceId: string, location: Pick<LibraryFileLocation, 'projectId' | 'path'>, versionId: string): Promise<void>;
+  remove(
+    workspaceId: string,
+    location: Pick<LibraryFileLocation, 'projectId' | 'path'>,
+    versionId: string,
+    options?: { requestId?: string },
+  ): Promise<void>;
 }
 
 /** The Shelf create request ID of a workspace's library project; a retried create never makes two. */
@@ -154,6 +167,24 @@ export function libraryStorageLimit(cause?: unknown, quotaReason?: string): Clou
     details: { reason: 'shelf_limit', ...(quotaReason ? { quotaReason } : {}) },
     cause,
   });
+}
+
+/**
+ * Streams a local media file into the workspace S3 CAS store without buffering large videos in RAM when
+ * `putBlobIfAbsentStream` is available (fallback path for library assets exceeding Shelf's per-file cap).
+ */
+export async function uploadLocalFileToWorkspaceBlob(
+  storage: Pick<StoragePort, 'putBlobIfAbsent' | 'putBlobIfAbsentStream'>,
+  key: string,
+  filePath: string,
+  sizeBytes: number,
+  contentType: string,
+): Promise<void> {
+  if (storage.putBlobIfAbsentStream) {
+    await storage.putBlobIfAbsentStream(key, () => createReadStream(filePath), sizeBytes, contentType);
+    return;
+  }
+  await storage.putBlobIfAbsent(key, await readFile(filePath), contentType);
 }
 
 function libraryShelfFailure(error: unknown, isShelfError: (err: unknown) => boolean = defaultIsShelfError): Error {
@@ -245,6 +276,9 @@ export async function moveVersionToShelf(
 ): Promise<VersionMoveResult> {
   const recorded = versionLocation(row);
   if (recorded) return { status: 'already', location: recorded };
+  if (row.sizeBytes !== undefined && row.sizeBytes !== null && Number(row.sizeBytes) > SHELF_MAX_FILE_BYTES) {
+    throw libraryStorageLimit(undefined, 'file_bytes');
+  }
   const body = await deps.storage.getObjectBuffer(workspaceBlobKey(row.workspaceId, row.sha256));
   if (createHash('sha256').update(body).digest('hex') !== row.sha256) {
     throw new CloudError('STORAGE_ERROR', 'The S3 blob of this asset version does not match its recorded SHA-256', {
@@ -316,7 +350,7 @@ export class ShelfLibraryFileStore implements LibraryFileStore {
   }
 
   private async commitPut(
-    input: { workspaceId: string; assetId: string; versionId: string; filename: string },
+    input: { workspaceId: string; assetId: string; versionId: string; filename: string; requestId?: string },
     fallbackSize: number,
     buildCommitFields: (path: string) => Pick<Parameters<ShelfClient['commit']>[0], 'puts' | 'wirePuts'>,
   ): Promise<LibraryFileLocation> {
@@ -333,7 +367,7 @@ export class ShelfLibraryFileStore implements LibraryFileStore {
       commitFn: async (projectId) => {
         const result = await shelf.commit({
           projectId,
-          requestId: `og-library-put:${input.versionId}`,
+          requestId: input.requestId ?? `og-library-put:${input.versionId}`,
           ...buildCommitFields(path),
         });
         const file = result.files.find(entry => entry.path === path);
@@ -403,13 +437,18 @@ export class ShelfLibraryFileStore implements LibraryFileStore {
     }
   }
 
-  async remove(workspaceId: string, location: Pick<LibraryFileLocation, 'projectId' | 'path'>, versionId: string): Promise<void> {
+  async remove(
+    workspaceId: string,
+    location: Pick<LibraryFileLocation, 'projectId' | 'path'>,
+    versionId: string,
+    options?: { requestId?: string },
+  ): Promise<void> {
     const owned = await workspaceOwnsLibraryProject(this.db, workspaceId, location.projectId);
     if (!owned) return;
     try {
       await this.shelf().commit({
         projectId: location.projectId,
-        requestId: `og-library-delete:${versionId}`,
+        requestId: options?.requestId ?? `og-library-delete:${versionId}`,
         deletes: [location.path],
       });
     } catch (error) {

@@ -1,5 +1,6 @@
 import { Button } from 'open-design-ui/button';
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Input } from 'open-design-ui/input';
+import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { designScenarios, findDesignScenario, type DesignScenarioId } from '../../../shared/design-project';
 import {
   gameGenres,
@@ -11,12 +12,13 @@ import {
   type GameStyle,
 } from '../../../shared/game-contract';
 import { formatResolutionLabel } from '../../../shared/generation-options';
-import { type GatewayStatus, type Modality, type Model } from '../../../shared/gateway';
+import type { GatewayStatus, Modality, Model } from '../../../shared/gateway';
 import type { SuperAgentContextTag, SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { cn } from '../components/ui/cn';
 import { Popover } from '../components/ui/Popover';
 import { Tooltip } from '../components/ui/Tooltip';
 import { PlayableAdPreview } from './PlayableAdPreview';
+import { DesignSystemPalettePopover } from './DesignSystemPalettePopover';
 import { useI18n, type Translate } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
@@ -29,6 +31,7 @@ import {
   styleLabels,
   worldSettingLabels,
 } from '../motion/game/gameCatalogRuntime';
+import { localizedGameTitle } from '../motion/game/gameSuperAgent';
 import { providerRank, providerReady } from '../motion/imageMenuModels';
 import { MediaModelPopover, type ImageSettings } from '../motion/MediaModelPopover';
 import { findPreferredTemplateModel } from '../motion/creationModels';
@@ -53,25 +56,9 @@ import type { SuperAgentCreationModeId, SuperAgentModeSpec } from './ModeResourc
 import { DESIGN_DECK_ITEMS, DesignDeckArtwork } from './DesignModuleDeck';
 import type { ResourceCategoryTab } from './ResourcePickerDialog';
 
-export type DesignModeFormat = 'html' | 'image';
-export type DesignViewportTarget = 'responsive' | 'desktop' | 'tablet' | 'mobile';
-export type ImageDesignScene = 'text-to-image' | 'image-edit' | 'remove-background' | 'relight' | 'image-blend';
-export type ImageDesignStyle = 'auto' | 'photorealistic' | 'editorial' | '3d-render' | 'illustration' | 'poster' | 'minimalist';
-export type ImageDesignLighting = 'auto' | 'studio' | 'natural' | 'dramatic' | 'neon' | 'warm';
-export type ImageDesignBackground = 'auto' | 'transparent' | 'solid';
-export type HtmlDesignStyle = 'auto' | 'minimal' | 'editorial' | 'saas' | 'bento' | 'brutalist';
-export type HtmlDesignTheme = 'auto' | 'light' | 'dark' | 'both';
-export type HtmlDesignMotion = 'subtle' | 'expressive';
-export type DocPaperFormat = 'a4' | 'letter' | 'report';
-export type WebCloneFidelity = 'faithful' | 'brand-remix' | 'responsive-refresh';
-export type LiveArtifactView = 'kpi' | 'charts' | 'table';
-export type WebglSceneType = 'particles' | 'product-3d' | 'shader' | 'hero';
-export type WebglInteractionType = 'pointer' | 'orbit' | 'scroll';
-export type ResearchDeliverableFormat = 'report' | 'decision-room' | 'deck' | 'memo';
-export type ResearchDepth = 'quick' | 'balanced' | 'deep';
-export type VisualizationType = 'dashboard' | 'chart' | 'infographic' | 'diagram' | 'webgl';
-export type VisualizationEngine = 'html-svg' | 'd3' | 'webgl';
-export type VisualizationStyle = 'editorial' | 'minimal' | 'dark-terminal' | 'bento';
+import type { DesignModeFormat, DesignViewportTarget, DocPaperFormat, HtmlDesignMotion, HtmlDesignStyle, HtmlDesignTheme, ImageDesignBackground, ImageDesignLighting, ImageDesignScene, ImageDesignStyle, LiveArtifactView, ResearchDeliverableFormat, ResearchDepth, VisualizationEngine, VisualizationStyle, VisualizationType, WebCloneFidelity, WebglInteractionType, WebglSceneType } from './modeComposerTypes';
+import { RiArrowDownSLine, RiArrowRightUpLine, RiBarChartBoxLine, RiBookOpenLine, RiBrushLine, RiCheckLine, RiClapperboardLine, RiCodeSSlashLine, RiFileTextLine, RiFocus3Line, RiFolderLine, RiGlobalLine, RiImageLine, RiLandscapeLine, RiLayout2Line, RiLayoutLine, RiMovieLine, RiPaletteLine, RiSettings3Line, RiSlideshowLine, RiStackLine } from 'open-design-ui/icons';
+export type { DesignModeFormat, DesignViewportTarget, DocPaperFormat, HtmlDesignMotion, HtmlDesignStyle, HtmlDesignTheme, ImageDesignBackground, ImageDesignLighting, ImageDesignScene, ImageDesignStyle, LiveArtifactView, ResearchDeliverableFormat, ResearchDepth, VisualizationEngine, VisualizationStyle, VisualizationType, WebCloneFidelity, WebglInteractionType, WebglSceneType } from './modeComposerTypes';
 
 const MOTION_DURATIONS = ['5s', '8s', '10s', '12s', '15s', '20s', '30s'] as const;
 
@@ -81,11 +68,14 @@ export type ModeComposerOptions = {
   /** GUI choices confirmed by the user, including choices equal to their defaults. */
   explicitOptionKeys?: string[];
   // Design Studio (unified Image design + HTML Design)
+  designSceneExplicit?: boolean;
   designFormat: DesignModeFormat;
   designScenario: DesignScenarioId;
   designViewport: DesignViewportTarget;
   designStyle: HtmlDesignStyle;
   designTheme: HtmlDesignTheme;
+  designSystemId: string | null;
+  designSystemName: string | null;
   designMotion: HtmlDesignMotion;
   deckSpeakerNotes: boolean;
   docPaper: DocPaperFormat;
@@ -227,11 +217,14 @@ export function effectiveGameOrientation(options: Pick<ModeComposerOptions, 'gam
 }
 
 export const DEFAULT_MODE_COMPOSER_OPTIONS: ModeComposerOptions = {
+  designSceneExplicit: false,
   designFormat: 'image',
   designScenario: 'prototype',
   designViewport: 'responsive',
   designStyle: 'auto',
   designTheme: 'auto',
+  designSystemId: null,
+  designSystemName: null,
   designMotion: 'subtle',
   deckSpeakerNotes: true,
   docPaper: 'a4',
@@ -633,6 +626,7 @@ export function buildDesignHiddenDirective(
   const detailNotes: string[] = [];
   if (options.designStyle !== 'auto') detailNotes.push(`style=${HTML_DESIGN_STYLE_LABELS[options.designStyle]}`);
   if (options.designTheme !== 'auto') detailNotes.push(`theme=${HTML_DESIGN_THEME_LABELS[options.designTheme]}`);
+  if (options.designSystemId) detailNotes.push(`designSystemId="${options.designSystemId}"`);
   if (hasDesignMotion(options.designScenario)) {
     detailNotes.push(`motion=${HTML_DESIGN_MOTION_LABELS[options.designMotion]}`);
   } else if (options.designScenario === 'deck') {
@@ -647,7 +641,7 @@ export function buildDesignHiddenDirective(
     detailNotes.push(`webglScene=${WEBGL_SCENE_LABELS[options.webglScene]}`);
     detailNotes.push(`interaction=${WEBGL_INTERACTION_LABELS[options.webglInteraction]}`);
   }
-  return `Design Studio HTML mode (scenario="${options.designScenario}"): read opendesign://workflow/design/start and the scenario guide via opendesign_catalog(kind="workflows"|"skills", studio="design") if needed; if a design-project is already attached or open in this conversation, edit that existing project directly with opendesign_file_write(action="write", studio="design") instead of creating a duplicate, otherwise create via opendesign_project_write(action="create", studio="design", scenario="${options.designScenario}") and opendesign_file_write(action="write", studio="design")${detailNotes.length ? ` (${detailNotes.join(', ')})` : ''}${refUrl ? `, inspect reference URL ${refUrl} when adapting layout/brand` : ''}, and ensure opendesign_present(target="artifact", studio="design", projectId=...) is presented so it stays live in the Artifact Viewer.`;
+  return `Design Studio HTML mode (scenario="${options.designScenario}"): load the matching in-memory Skill via read_skill if needed (do not browse full catalogs when an attachment already gives the templateId or designSystemId); if the active or attached design-project is mounted read-only (writable=false), do not overwrite it or fall back to editing a different project—explain clearly that it is read-only and instruct the user to click Fork first; otherwise if a writable design-project is already attached or open in this conversation, edit its mounted files directly instead of creating a duplicate, or create via opendesign_project_write(action="create", studio="design", scenario="${options.designScenario}") passing any attached templateId/designSystemId directly${detailNotes.length ? ` (${detailNotes.join(', ')})` : ''}${refUrl ? `, inspect reference URL ${refUrl} when adapting layout/brand` : ''}; call opendesign_present(target="artifact", studio="design", projectId=...) right after writing your initial complete entry file so the live preview opens immediately.`;
 }
 
 export function buildModeHiddenDirective(
@@ -1112,7 +1106,7 @@ export function buildModeContextTags(
     if (layout) add('gameOrientation', layout === 'portrait' ? '9:16' : '16:9');
     if (canChoosePlayableAd(options)) add('gamePlayableAd', t(options.gamePlayableAd ? 'Ad-revenue game' : 'Viral game'));
     if (options.gameTemplate) {
-      const title = options.gameTemplate.i18n?.[locale]?.title || options.gameTemplate.title;
+      const title = localizedGameTitle(options.gameTemplate, locale);
       add('gameTemplate', `${t('Remix', undefined, 'game')} · ${title}`);
     }
   } else if (mode.id === 'design' && options.designFormat === 'html') {
@@ -1145,6 +1139,15 @@ export function buildModeContextTags(
     }
     addChoice('designStyle', HTML_DESIGN_STYLE_LABELS[options.designStyle]);
     addChoice('designTheme', HTML_DESIGN_THEME_LABELS[options.designTheme]);
+    if (options.designSystemId) {
+      tags.push({
+        kind: 'param',
+        optionKey: 'designSystemId',
+        label: options.designSystemName || options.designSystemId,
+        designSystemId: options.designSystemId,
+        source: source('designSystemId'),
+      });
+    }
     add('webReferenceUrl', designReferenceUrl(options));
   } else if (mode.id === 'design' || mode.id === 'image') {
     if (mode.id === 'design') add('designFormat', t('Image design'));
@@ -1255,6 +1258,7 @@ export function ModeComposerTopBar({
     | 'design-viewport'
     | 'design-deck'
     | 'design-style'
+    | 'design-system-palette'
     | 'design-image-scene'
     | 'design-image-style'
     | 'research-format'
@@ -1354,7 +1358,7 @@ export function ModeComposerTopBar({
         onOpenResourcePicker('asset');
       }}
     >
-      <RemixIcon name="image-line" size={13} />
+      <RiImageLine size={13} />
       <span className="om-sa-composer-top-pill-label">{refImageLabel}</span>
     </Button>
   );
@@ -1444,6 +1448,9 @@ export function ModeComposerTopBar({
         fallbackLabel={fallbackLabel}
         disabled={disabled}
         imageSettings={imageSettings && { ...imageSettings, advancedCount: imageParameters.activeAdvancedCount }}
+        triggerAriaLabel={imageSettings
+          ? [t('Parameter settings'), (selectedModel ?? defaultRouteModel)?.label ?? fallbackLabel, imageSettings.summary].filter(Boolean).join(' · ')
+          : undefined}
         modelTier={modelTierFor}
         onSelect={interceptModelSelect(modality, list, onSelect)}
         onOpenModelSettings={modelProvidersEnabled ? onOpenModelSettings : undefined}
@@ -1473,10 +1480,11 @@ export function ModeComposerTopBar({
       <div className="om-sa-mode-field">
         <span className="om-sa-popover-label">{t('Reference website URL')}</span>
         <div className="om-sa-mode-url-row">
-          <input
+          <Input
             type="url"
             aria-label={t('Reference website URL')}
-            className="om-sa-mode-url-input"
+            className="h-auto min-w-0 flex-1 overflow-visible rounded-none border-0 bg-transparent ring-0 focus-within:ring-0"
+            inputClassName="om-sa-mode-url-input px-0"
             aria-invalid={(isWebClone && hasUrl && !cloneHost) || undefined}
             value={isWebClone ? options.webReferenceUrl : urlDraft}
             placeholder="https://example.com"
@@ -1534,9 +1542,9 @@ export function ModeComposerTopBar({
           data-open={openMenu === 'import' || undefined}
           disabled={disabled}
         >
-          <RemixIcon name="global-line" size={13} />
+          <RiGlobalLine size={13} />
           <span className="om-sa-composer-top-pill-label">{buildUrlShortLabel(t('Import from…'))}</span>
-          <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+          <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
         </Button>
       }
     >
@@ -1552,9 +1560,9 @@ export function ModeComposerTopBar({
               onOpenResourcePicker('design-template');
             }}
           >
-            <RemixIcon name="layout-line" size={15} />
+            <RiLayoutLine size={15} />
             <span>{t('Attach Design Template')}</span>
-            <RemixIcon name="arrow-right-up-line" size={14} />
+            <RiArrowRightUpLine size={14} />
           </Button>
           <Button
             variant="plain"
@@ -1565,9 +1573,9 @@ export function ModeComposerTopBar({
               onOpenResourcePicker('skills');
             }}
           >
-            <RemixIcon name="book-open-line" size={15} />
+            <RiBookOpenLine size={15} />
             <span>{t('Attach Design Skill')}</span>
-            <RemixIcon name="arrow-right-up-line" size={14} />
+            <RiArrowRightUpLine size={14} />
           </Button>
         </div>
       </div>
@@ -1586,7 +1594,7 @@ export function ModeComposerTopBar({
         onOpenResourcePicker('brand-kit');
       }}
     >
-      <RemixIcon name="palette-line" size={13} />
+      <RiPaletteLine size={13} />
       <span className="om-sa-composer-top-pill-label">{brandKitLabel}</span>
     </Button>
   );
@@ -1652,6 +1660,8 @@ export function ModeComposerTopBar({
       'om-sa-two-column-choices',
     );
 
+    const renderDesignSystemMenu = () => <DesignSystemPalettePopover selectedId={options.designSystemId} selectedName={options.designSystemName} disabled={disabled} open={openMenu === 'design-system-palette'} onOpenChange={next => setOpenMenu(next ? 'design-system-palette' : null)} onSelect={sys => onChange({ designSystemId: sys?.id ?? null, designSystemName: sys?.name ?? null }, sys ? ['designSystemId'] : [])} />;
+
     const renderStyleMenu = () => (
       <Popover
         open={openMenu === styleMenuKey}
@@ -1671,9 +1681,9 @@ export function ModeComposerTopBar({
             data-open={openMenu === styleMenuKey || undefined} data-style-trigger=""
             disabled={disabled}
           >
-            <RemixIcon name="brush-line" size={13} />
+            <RiBrushLine size={13} />
             <span className="om-sa-composer-top-pill-label">{styleSummary}</span>
-            <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+            <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
           </Button>
         }
       >
@@ -1749,7 +1759,7 @@ export function ModeComposerTopBar({
                 {cloneHost && ' · '}{htmlModuleOptionsSummary}
               </span>
             </span>
-            <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+            <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
           </Button>
         }
       >
@@ -1810,7 +1820,7 @@ export function ModeComposerTopBar({
               <RemixIcon name={activeImageScene.icon} size={13} />
               <span className="om-sa-composer-top-pill-label">{t(activeImageScene.label)}</span>
             </span>
-            <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+            <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
           </Button>
         }
       >
@@ -1867,7 +1877,7 @@ export function ModeComposerTopBar({
                     <span>{t(sc.description)}</span>
                   </span>
                   <span className="om-sa-game-choice-check" aria-hidden="true">
-                    {selected && <RemixIcon name="check-line" size={15} />}
+                    {selected && <RiCheckLine size={15} />}
                   </span>
                 </Button>
               );
@@ -1901,7 +1911,7 @@ export function ModeComposerTopBar({
               {designSlot !== 'header' && <RemixIcon name={isHtml ? activeScenario.icon : 'image-line'} size={13} />}
               <span className="om-sa-composer-top-pill-label">{t(isHtml ? activeScenario.label : 'Image design')}</span>
             </span>
-            <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+            <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
           </Button>
         }
       >
@@ -1937,7 +1947,7 @@ export function ModeComposerTopBar({
                     <span>{t(sc.hint)}</span>
                   </span>
                   <span className="om-sa-game-choice-check" aria-hidden="true">
-                    {selected && <RemixIcon name="check-line" size={15} />}
+                    {selected && <RiCheckLine size={15} />}
                   </span>
                 </Button>
               );
@@ -2035,13 +2045,13 @@ export function ModeComposerTopBar({
                   data-open={openMenu === 'design-deck' || undefined}
                   disabled={disabled}
                 >
-                  <RemixIcon name={activeScenario.id === 'deck' ? 'slideshow-line' : 'file-text-line'} size={13} />
+                  {activeScenario.id === 'deck' ? <RiSlideshowLine size={13} /> : <RiFileTextLine size={13} />}
                   <span className="om-sa-composer-top-pill-label">
                     {activeScenario.id === 'deck'
                       ? `${t('Slides')} · ${slidesLabel}`
                       : `${t(docFormatLabel)} · ${t(DECK_DENSITY_LABELS[options.deckDensity])}`}
                   </span>
-                  <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+                  <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
                 </Button>
               }
             >
@@ -2079,6 +2089,7 @@ export function ModeComposerTopBar({
           ) : renderViewportMenu()}
 
           {renderStyleMenu()}
+          {renderDesignSystemMenu()}
         </div>
       );
     }
@@ -2106,12 +2117,12 @@ export function ModeComposerTopBar({
               disabled={disabled}
             >
               <span key={options.designFormat} className="om-sa-pill-swap">
-                <RemixIcon name={isHtml ? 'layout-2-line' : 'image-line'} size={13} />
+                {isHtml ? <RiLayout2Line size={13} /> : <RiImageLine size={13} />}
                 <span className="om-sa-composer-top-pill-label">
                   {t(isHtml ? 'HTML Design' : 'Image design')}
                 </span>
               </span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -2162,7 +2173,7 @@ export function ModeComposerTopBar({
                       <span>{t(item.description)}</span>
                     </span>
                     <span className="om-sa-game-choice-check" aria-hidden="true">
-                      {selected && <RemixIcon name="check-line" size={15} />}
+                      {selected && <RiCheckLine size={15} />}
                     </span>
                   </Button>
                 );
@@ -2197,7 +2208,7 @@ export function ModeComposerTopBar({
                     <RemixIcon name={activeScenario.icon} size={13} />
                     <span className="om-sa-composer-top-pill-label">{t(activeScenario.label)}</span>
                   </span>
-                  <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+                  <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
                 </Button>
               }
             >
@@ -2232,7 +2243,7 @@ export function ModeComposerTopBar({
                           <span>{t(sc.hint)}</span>
                         </span>
                         <span className="om-sa-game-choice-check" aria-hidden="true">
-                          {selected && <RemixIcon name="check-line" size={15} />}
+                          {selected && <RiCheckLine size={15} />}
                         </span>
                       </Button>
                     );
@@ -2260,13 +2271,13 @@ export function ModeComposerTopBar({
                     data-open={openMenu === 'design-deck' || undefined}
                     disabled={disabled}
                   >
-                    <RemixIcon name={activeScenario.id === 'deck' ? 'slideshow-line' : 'file-text-line'} size={13} />
+                    {activeScenario.id === 'deck' ? <RiSlideshowLine size={13} /> : <RiFileTextLine size={13} />}
                     <span className="om-sa-composer-top-pill-label">
                       {activeScenario.id === 'deck'
                         ? `${t('Slides')} · ${slidesLabel}`
                         : `${t(docFormatLabel)} · ${t(DECK_DENSITY_LABELS[options.deckDensity])}`}
                     </span>
-                    <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+                    <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
                   </Button>
                 }
               >
@@ -2354,6 +2365,7 @@ export function ModeComposerTopBar({
 
             {/* Pill 4: Visual style & Theme */}
             {renderStyleMenu()}
+            {renderDesignSystemMenu()}
           </>
         ) : (
           <>
@@ -2444,7 +2456,7 @@ export function ModeComposerTopBar({
                 <RemixIcon name={activeFormat.icon} size={13} />
                 <span className="om-sa-composer-top-pill-label">{t(activeFormat.label)}</span>
               </span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -2479,7 +2491,7 @@ export function ModeComposerTopBar({
                       <span>{t(item.description)}</span>
                     </span>
                     <span className="om-sa-game-choice-check" aria-hidden="true">
-                      {selected && <RemixIcon name="check-line" size={15} />}
+                      {selected && <RiCheckLine size={15} />}
                     </span>
                   </Button>
                 );
@@ -2507,9 +2519,9 @@ export function ModeComposerTopBar({
               aria-expanded={openMenu === 'research-depth'}
               disabled={disabled}
             >
-              <RemixIcon name="focus-3-line" size={13} />
+              <RiFocus3Line size={13} />
               <span className="om-sa-composer-top-pill-label">{t(activeDepth.label)}</span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -2535,7 +2547,7 @@ export function ModeComposerTopBar({
                     }}
                   >
                     <span className="om-sa-game-choice-visual" aria-hidden="true">
-                      <RemixIcon name="focus-3-line" size={15} />
+                      <RiFocus3Line size={15} />
                     </span>
                     <span className="om-sa-game-choice-copy">
                       <span className="om-sa-game-choice-title">
@@ -2544,7 +2556,7 @@ export function ModeComposerTopBar({
                       <span>{t(item.description)}</span>
                     </span>
                     <span className="om-sa-game-choice-check" aria-hidden="true">
-                      {selected && <RemixIcon name="check-line" size={15} />}
+                      {selected && <RiCheckLine size={15} />}
                     </span>
                   </Button>
                 );
@@ -2570,9 +2582,9 @@ export function ModeComposerTopBar({
               data-open={openMenu === 'research-options' || undefined}
               disabled={disabled}
             >
-              <RemixIcon name="bar-chart-box-line" size={13} />
+              <RiBarChartBoxLine size={13} />
               <span className="om-sa-composer-top-pill-label">{visualsSummary}</span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -2638,7 +2650,7 @@ export function ModeComposerTopBar({
                 <RemixIcon name={activeVizType.icon} size={13} />
                 <span className="om-sa-composer-top-pill-label">{t(activeVizType.label)}</span>
               </span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -2673,7 +2685,7 @@ export function ModeComposerTopBar({
                       <span>{t(item.description)}</span>
                     </span>
                     <span className="om-sa-game-choice-check" aria-hidden="true">
-                      {selected && <RemixIcon name="check-line" size={15} />}
+                      {selected && <RiCheckLine size={15} />}
                     </span>
                   </Button>
                 );
@@ -2699,9 +2711,9 @@ export function ModeComposerTopBar({
               data-open={openMenu === 'viz-engine' || undefined}
               disabled={disabled}
             >
-              <RemixIcon name="settings-3-line" size={13} />
+              <RiSettings3Line size={13} />
               <span className="om-sa-composer-top-pill-label">{t(VIZ_ENGINE_LABELS[options.vizEngine])}</span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -2759,9 +2771,9 @@ export function ModeComposerTopBar({
               data-open={openMenu === 'viz-style' || undefined}
               disabled={disabled}
             >
-              <RemixIcon name="brush-line" size={13} />
+              <RiBrushLine size={13} />
               <span className="om-sa-composer-top-pill-label">{t(VIZ_STYLE_LABELS[options.vizStyle])}</span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -2845,11 +2857,11 @@ export function ModeComposerTopBar({
               data-open={openMenu === 'video-engine' || undefined}
               disabled={disabled}
             >
-              <RemixIcon name={isVideoModel ? 'clapperboard-line' : 'movie-line'} size={13} />
+              {isVideoModel ? <RiClapperboardLine size={13} /> : <RiMovieLine size={13} />}
               <span className="om-sa-composer-top-pill-label">
                 {t(isVideoModel ? 'AI Video' : 'Motion graphics')}
               </span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -2880,7 +2892,7 @@ export function ModeComposerTopBar({
                       <span>{choice.description}</span>
                     </span>
                     <span className="inline-flex w-4 shrink-0 justify-center" aria-hidden="true">
-                      {selected && <RemixIcon name="check-line" size={15} />}
+                      {selected && <RiCheckLine size={15} />}
                     </span>
                   </Button>
                 );
@@ -2940,7 +2952,7 @@ export function ModeComposerTopBar({
                 onOpenResourcePicker('asset');
               }}
             >
-              <RemixIcon name="image-line" size={13} />
+              <RiImageLine size={13} />
               <span className="om-sa-composer-top-pill-label">{t('First frame')}</span>
             </Button>
           </>
@@ -2987,7 +2999,7 @@ export function ModeComposerTopBar({
             >
               <RemixIcon name={audioTypeIcon} size={13} />
               <span className="om-sa-composer-top-pill-label">{t(AUDIO_TYPE_LABELS[options.audioType])}</span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -3129,11 +3141,11 @@ export function ModeComposerTopBar({
               data-active={hasUrl || openMenu === 'import' || undefined}
               disabled={disabled}
             >
-              <RemixIcon name="global-line" size={13} />
+              <RiGlobalLine size={13} />
               <span className="om-sa-composer-top-pill-label">
                 {hasUrl ? options.webReferenceUrl.replace(/^https?:\/\//, '').slice(0, 26) : t('Import from…')}
               </span>
-              <RemixIcon name="arrow-down-s-line" size={14} />
+              <RiArrowDownSLine size={14} />
             </Button>
           }
         >
@@ -3141,9 +3153,11 @@ export function ModeComposerTopBar({
             <div className="om-sa-mode-field">
               <span className="om-sa-popover-label">{t('Reference website URL')}</span>
               <div className="om-sa-mode-url-row">
-                <input
+                <Input
                   type="url"
-                  className="om-sa-mode-url-input"
+                  aria-label={t('Reference website URL')}
+                  className="h-auto min-w-0 flex-1 overflow-visible rounded-none border-0 bg-transparent ring-0 focus-within:ring-0"
+                  inputClassName="om-sa-mode-url-input px-0"
                   value={urlDraft}
                   placeholder="https://example.com"
                   onChange={event => setUrlDraft(event.target.value)}
@@ -3193,9 +3207,9 @@ export function ModeComposerTopBar({
                   onOpenResourcePicker('brand-kit');
                 }}
               >
-                <RemixIcon name="palette-line" size={15} />
+                <RiPaletteLine size={15} />
                 <span>{t('Attach Brand Kit')}</span>
-                <RemixIcon name="arrow-right-up-line" size={14} />
+                <RiArrowRightUpLine size={14} />
               </Button>
               <Button
                 variant="plain"
@@ -3206,9 +3220,9 @@ export function ModeComposerTopBar({
                   onOpenResourcePicker('design-template');
                 }}
               >
-                <RemixIcon name="layout-line" size={15} />
+                <RiLayoutLine size={15} />
                 <span>{t('Attach Design Template')}</span>
-                <RemixIcon name="arrow-right-up-line" size={14} />
+                <RiArrowRightUpLine size={14} />
               </Button>
             </div>
           </div>
@@ -3237,11 +3251,11 @@ export function ModeComposerTopBar({
               data-active={Boolean(trimmed) || openMenu === 'coding-workdir' || undefined}
               disabled={disabled}
             >
-              <RemixIcon name="folder-line" size={13} />
+              <RiFolderLine size={13} />
               <span className="om-sa-composer-top-pill-label" title={trimmed || undefined}>
                 {shortDir || t('Workspace folder')}
               </span>
-              <RemixIcon name="arrow-down-s-line" size={14} />
+              <RiArrowDownSLine size={14} />
             </Button>
           }
         >
@@ -3249,9 +3263,11 @@ export function ModeComposerTopBar({
             <div className="om-sa-mode-field">
               <span className="om-sa-popover-label">{t('Local project folder path')}</span>
               <div className="om-sa-mode-url-row">
-                <input
+                <Input
                   type="text"
-                  className="om-sa-mode-url-input"
+                  aria-label={t('Local project folder path')}
+                  className="h-auto min-w-0 flex-1 overflow-visible rounded-none border-0 bg-transparent ring-0 focus-within:ring-0"
+                  inputClassName="om-sa-mode-url-input px-0"
                   value={workdirDraft}
                   placeholder="/path/to/repo"
                   onChange={event => setWorkdirDraft(event.target.value)}
@@ -3350,7 +3366,7 @@ export function ModeComposerTopBar({
                   {selectedId ? t(labels[selectedId]) : label}
                 </span>
               </span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -3398,7 +3414,7 @@ export function ModeComposerTopBar({
                     <span>{t(labels[id])}</span>
                     {isWorldSetting && (
                       <span className="om-sa-game-choice-check" aria-hidden="true">
-                        {activeItem && <RemixIcon name="check-line" size={15} />}
+                        {activeItem && <RiCheckLine size={15} />}
                       </span>
                     )}
                   </Button>
@@ -3414,7 +3430,7 @@ export function ModeComposerTopBar({
       <div className={isGameFooter ? 'om-sa-game-footer-controls' : 'om-sa-composer-top-bar'} role="group" aria-label={t('Game studio options')}>
         {!isGameFooter && renderGameArtPicker({
           menuKey: 'game-genre',
-          fallbackIcon: size => <RemixIcon name="stack-line" size={size} />,
+          fallbackIcon: size => <RiStackLine size={size} />,
           label: t('Genre'),
           clearLabel: t('Any genre'),
           selectedId: options.gameGenre,
@@ -3425,7 +3441,7 @@ export function ModeComposerTopBar({
         })}
         {renderGameArtPicker({
           menuKey: 'game-style',
-          fallbackIcon: size => <RemixIcon name="brush-line" size={size} />,
+          fallbackIcon: size => <RiBrushLine size={size} />,
           label: t('Art style'),
           clearLabel: t('Any style'),
           selectedId: options.gameStyle,
@@ -3436,7 +3452,7 @@ export function ModeComposerTopBar({
         })}
         {renderGameArtPicker({
           menuKey: 'game-setting',
-          fallbackIcon: size => <RemixIcon name="landscape-line" size={size} />,
+          fallbackIcon: size => <RiLandscapeLine size={size} />,
           label: t('Setting', undefined, 'game world'),
           clearLabel: t('Any setting', undefined, 'game world'),
           selectedId: options.gameSetting,
@@ -3470,7 +3486,7 @@ export function ModeComposerTopBar({
                 </span>
                 <span className="om-sa-composer-top-pill-label">{orientationLabel}</span>
               </span>
-              <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              <RiArrowDownSLine size={14} className="om-sa-pill-chevron" />
             </Button>
           }
         >
@@ -3532,7 +3548,7 @@ export function ModeComposerTopBar({
                       <span>{t(item.description)}</span>
                     </span>
                     <span className="om-sa-game-choice-check" aria-hidden="true">
-                      {selected && <RemixIcon name="check-line" size={15} />}
+                      {selected && <RiCheckLine size={15} />}
                     </span>
                   </Button>
                 );
@@ -3664,9 +3680,9 @@ export function ModeComposerControls({
           >
             {modeId === 'motion'
               ? <RemixIcon name="equalizer-line" size={16} />
-              : <RemixIcon name="movie-line" size={13} />}
+              : <RiMovieLine size={13} />}
             <span className="om-sa-mode-param-label">{parameterLabel}</span>
-            {modeId !== 'motion' && <RemixIcon name="arrow-down-s-line" size={14} />}
+            {modeId !== 'motion' && <RiArrowDownSLine size={14} />}
           </Button>
         }
       >
@@ -3712,9 +3728,9 @@ export function ModeComposerControls({
               data-active={openMenu === 'params' || undefined}
               disabled={disabled}
             >
-              <RemixIcon name="slideshow-line" size={13} />
+              <RiSlideshowLine size={13} />
               <span className="om-sa-mode-param-label">{`${t(DECK_FORMAT_LABELS[options.deckFormat])} · ${slidesLabel}`}</span>
-              <RemixIcon name="arrow-down-s-line" size={14} />
+              <RiArrowDownSLine size={14} />
             </Button>
           }
         >
@@ -3797,9 +3813,9 @@ export function ModeComposerControls({
               data-active={openMenu === 'params' || undefined}
               disabled={disabled}
             >
-              <RemixIcon name="code-s-slash-line" size={13} />
+              <RiCodeSSlashLine size={13} />
               <span className="om-sa-mode-param-label">{t(CODING_FOCUS_LABELS[options.codingFocus])}</span>
-              <RemixIcon name="arrow-down-s-line" size={14} />
+              <RiArrowDownSLine size={14} />
             </Button>
           }
         >
@@ -3849,9 +3865,9 @@ export function ModeComposerControls({
               data-active={openMenu === 'params' || undefined}
               disabled={disabled}
             >
-              <RemixIcon name="layout-line" size={13} />
+              <RiLayoutLine size={13} />
               <span className="om-sa-mode-param-label">{t(WEB_TARGET_LABELS[options.webTarget])}</span>
-              <RemixIcon name="arrow-down-s-line" size={14} />
+              <RiArrowDownSLine size={14} />
             </Button>
           }
         >

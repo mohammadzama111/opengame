@@ -66,6 +66,7 @@ export const I18N_EXTENSION_SOURCES: readonly I18nExtensionSource[] = [
   { kind: 'multi-locale-json', path: 'studio/src/i18n/error-ui.json', namespace: 'core' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/template-ui.json', namespace: 'core' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/template-search-ui.json', namespace: 'core' },
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/channels-ui.json', namespace: 'core' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/settings-ui.json', namespace: 'settings' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/feedback-ui.json', namespace: 'core' },
   { kind: 'multi-locale-json', path: 'shared/github-email-ui.json', namespace: 'core' },
@@ -129,6 +130,8 @@ export const I18N_EXTENSION_SOURCES: readonly I18nExtensionSource[] = [
  * `studio/src/i18n/lazyLocaleLoading.test.tsx`.
  */
 export const CORE_SHELL_PROMOTED_KEYS: readonly string[] = [
+  // The chat viewer and the editor both offer recovery of unsaved changes.
+  'Unsaved changes', 'Discard changes',
   // The top-bar feedback dialog shares these labels with lazy feature modules.
   'Bilibili', 'Other', 'Sending…',
   // Shared by the Design Studio and image creation pickers.
@@ -140,6 +143,19 @@ export const CORE_SHELL_PROMOTED_KEYS: readonly string[] = [
   'Parameter settings',
   'Reset to defaults',
   'Default parameters',
+  'Needs approval',
+  'New updates',
+  'Proactive updates are paused. Click to open or resume.',
+  '{count} task waiting for your confirmation.',
+  '{count} background task running.',
+  '{count} proactive update waiting for you.',
+  'Personal companion · {count} messaging app(s) connected.',
+  'Your personal companion for tasks, memory, and messaging apps.',
+  'Write to {name}',
+  'Not connected',
+  'Paused',
+  'Running',
+  'Waiting',
   'Check account & plan',
   'Connect MCP',
   'Copy link',
@@ -511,6 +527,17 @@ export const CORE_SHELL_PROMOTED_KEYS: readonly string[] = [
   '{title} is building · {time}',
   '{title} is ready',
   '{title} stopped building',
+  'Could not load design projects',
+  'Dashboard',
+  'Design project',
+  'Design projects',
+  'Design system',
+  'Motion project',
+  'Rename asset',
+  'Restore',
+  'Select all',
+  'Invite',
+  'Invite teammates',
 ];
 
 /**

@@ -1655,6 +1655,38 @@ export function gameRoomEntryErrors(source:string):string[] {
 }
 function readsRoomQuery(source:string) {return /(?:URLSearchParams|searchParams)/.test(source)&&/(?:\.get\s*\(\s*["'`]room["'`]|\broom\s*[:},])/.test(source);}
 
+export async function runGameSelfTests(page: Pick<Page, 'evaluate'>, required: boolean) {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      page.evaluate(async (strict) => {
+        // Keep exceptions from the game's own suite separate from browser transport errors.
+        try {
+          const hook = (window as any).__omGame;
+          const fn = typeof hook?.runSelfTests === 'function' ? hook.runSelfTests : !strict && typeof hook?.runSelfTest === 'function' ? hook.runSelfTest : null;
+          if (!fn) return null;
+          const raw = await fn.call(hook);
+          const json = JSON.stringify(raw);
+          if (!json || json.length > 65536) throw Error('Return a serializable self-test result under 64 KiB');
+          if (strict && json === 'null') throw Error('Return named self-test checks instead of null');
+          return JSON.parse(json);
+        } catch (error) {
+          return { __error: String(error).slice(0, 1600) };
+        }
+      }, required),
+      new Promise((resolve) => {
+        timeout = setTimeout(() => resolve({ __error: 'Error: window.__omGame.runSelfTests() timed out after 10000ms' }), 10000);
+      }),
+    ]);
+  } catch (error) {
+    if (!required) return { __error: String(error) };
+    if (error instanceof GameError) throw error;
+    throw new GameError('Browser could not evaluate the game self-tests. Retry playtest.', 500, 'GAME_BROWSER_EXECUTION_FAILED', false);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export function normalizeSelfTestAssertions(raw: unknown, required = false): Array<{ name: string; passed: boolean; expected: string; actual: unknown; reason?: string }> {
   const failure = (reason: string, actual: unknown = null) =>
     [{ name: 'selfTest', passed: false, expected: '1–50 named checks from window.__omGame.runSelfTests()', actual, reason }];
@@ -6351,6 +6383,8 @@ server.listen(port, '127.0.0.1', () => {
     try {
       result = await this.runBrowser(id,clients,scripts,duration,options.room,false,{...options,queryParams,viewport,explicitScriptInputs});
     } catch (error) {
+      // A failed check can quote browser diagnostics in its game-authored detail.
+      if (error instanceof GameError && error.code === 'GAME_SELF_TEST_FAILED') throw error;
       if (isChromiumDegradedError(error)) {
         const rawMessage = error instanceof Error ? error.message : String(error);
         const reason = rawMessage.slice(0, 400);
@@ -6396,7 +6430,7 @@ server.listen(port, '127.0.0.1', () => {
           || game.updatedAt !== started.revision
           || currentGameVisualRevision(game) !== started.visualRevision
         ) {
-          throw new GameError('The game changed or a newer playtest started. Pass playtest with requireSelfTests=true on the latest version.', 409, 'GAME_SELF_TEST_FAILED', false);
+          throw new GameError('The game changed or a newer playtest started. Pass playtest with requireSelfTests=true on the latest version.', 409, 'VERSION_CONFLICT', false);
         }
         game.localSelfTestGate = { checkId: started.checkId, passed: true };
         game.visualVerification = {
@@ -6749,30 +6783,6 @@ server.listen(port, '127.0.0.1', () => {
       phaseDone('game_start',{style:game.style??'unknown'});const readHook=async(page:Page)=>{
         try{return await page.evaluate(async()=>{const hook=(window as any).__omGame;const readState=typeof hook?.getState==='function'?()=>hook.getState():typeof hook?.state==='function'?()=>hook.state():null;if(!readState)return null;const value={state:await readState(),stats:typeof hook.getStats==='function'?await hook.getStats():null};const json=JSON.stringify(value);if(json.length>65536)throw Error('Test hook state exceeds 64 KiB');return JSON.parse(json);});}
         catch(error){return {state:null,error:String(error)};}
-      };
-      const runSelfTests = async (page: Page) => {
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        try {
-          return await Promise.race([
-            page.evaluate(async (required) => {
-              const hook = (window as any).__omGame;
-              const fn = typeof hook?.runSelfTests === 'function' ? hook.runSelfTests : !required && typeof hook?.runSelfTest === 'function' ? hook.runSelfTest : null;
-              if (!fn) return null;
-              const raw = await fn.call(hook);
-              const json = JSON.stringify(raw);
-              if (!json || json.length > 65536) throw Error('Return a serializable self-test result under 64 KiB');
-              if (required && json === 'null') throw Error('Return named self-test checks instead of null');
-              return JSON.parse(json);
-            }, expectations.requireSelfTests === true),
-            new Promise((_, reject) => {
-              timeout = setTimeout(() => reject(new Error('window.__omGame.runSelfTests() timed out after 10000ms')), 10000);
-            }),
-          ]);
-        } catch (error) {
-          return { __error: String(error) };
-        } finally {
-          clearTimeout(timeout);
-        }
       };
       await Promise.all(pages.map(page=>page.waitForFunction(()=>{const hook=(window as any).__omGame;if(!hook)return true;const state=typeof hook.getState==='function'?hook.getState():typeof hook.state==='function'?hook.state():undefined;return state!==null;},{timeout:timeouts.hookStateTimeoutMs}).catch(()=>{})));
       const before=await Promise.all(pages.map(readHook));
@@ -7133,7 +7143,7 @@ server.listen(port, '127.0.0.1', () => {
         const finalPageFrame: Buffer | null = !cover && !recording
           ? await page.screenshot({ type: 'png' }).then(buf => Buffer.from(buf)).catch(() => null)
           : null;
-        const selfTests = cover ? null : await runSelfTests(page);
+        const selfTests = cover ? null : await runGameSelfTests(page, expectations.requireSelfTests === true);
         const selected = await selectVisibleCaptureTarget(page);
         if (!selected) throw new GameError('Game has no visible canvas or root container to capture', 422, 'GAME_ROOT_NOT_FOUND', false);
         const { target, fallback } = selected;
@@ -7895,7 +7905,15 @@ export async function gameHttp(req: IncomingMessage, res: ServerResponse, url: U
     if (action === 'load-reset' && !rest.length && req.method === 'POST') {
       return json(200, { reset: await service.resetLoad(id) });
     }
-    if (parts.length === 1) { if (req.method === 'GET') return json(200,await service.get(id)); if (req.method === 'DELETE') return json(200,await service.delete(id)); }
+    if (parts.length === 1) {
+      if (req.method === 'GET') return json(200, await service.get(id));
+      if (req.method === 'PATCH') {
+        const body = await input(req, 8 * 1024);
+        if (typeof body?.title !== 'string' || !body.title.trim()) throw new GameError('Title is required', 400);
+        return json(200, await service.rename(id, body.title.trim()));
+      }
+      if (req.method === 'DELETE') return json(200, await service.delete(id));
+    }
     if (action === 'compliance-audit' && !rest.length && req.method === 'GET') {
       const chinaStore = ['1', 'true'].includes(url.searchParams.get('chinaStore') ?? '');
       const refresh = ['1', 'true'].includes(url.searchParams.get('refresh') ?? '');

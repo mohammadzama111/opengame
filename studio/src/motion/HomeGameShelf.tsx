@@ -1,5 +1,5 @@
 import { Button } from 'open-design-ui/button';
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import type { GameCard } from '../../../shared/game-contract';
 import { gameBadge, gameTag, gameTagLabel } from '../../../shared/game-tags';
 import { isHomepageEligibleGame } from '../../../shared/template-display-policy';
@@ -8,9 +8,9 @@ import { ensureLocaleNamespaces, useI18n } from '../i18n/I18n';
 import { CoverPlaceholder } from '../components/ui/CoverPlaceholder';
 import { Skeleton } from '../components/ui/Skeleton';
 import { Tab, TabPanel, Tabs, TabsList } from '../components/ui/Tabs';
-import { RemixIcon } from '../icons/RemixIcons';
 import { AssetHoverVideo } from './AssetHoverVideo';
 import { ExploreShelf } from './ExploreShelf';
+import { useExploreViewField, type ExploreViewState } from './exploreViewState';
 import { TemplateUsageBadge } from './TemplateUsageBadge';
 import { recordTemplateUsage } from './templateUsageCount';
 import {
@@ -35,6 +35,7 @@ import { trackV2ElementClicked, trackV2ElementViewed } from './trackingV2';
 import { sanitizeSnakeEnum, sanitizeV2EntityId } from '../../../tracking/v2/contract';
 import { send, slugField } from './reporting';
 import './homeLanding.css';
+import { RiArrowRightSLine, RiGamepadLine } from 'open-design-ui/icons';
 
 /** One screen on home: three rows of the four-column 4:3 card grid (with left-side 2x2 leaderboard on All). */
 const PAGE = 8;
@@ -487,7 +488,7 @@ function HomeGameLeaderboardCard({
                     }}
                   >
                     <span>{viewAll}</span>
-                    <RemixIcon name="arrow-right-s-line" size={16} aria-hidden="true" />
+                    <RiArrowRightSLine size={16} aria-hidden="true" />
                   </Button>
                 </div>
               </div>
@@ -600,7 +601,7 @@ export function HomeGameCard({
         <TemplateUsageBadge templateId={game.id} />
       </div>
       <span className="om-home-game-play-cue" ref={playCue} aria-hidden="true">
-        <RemixIcon name="gamepad-line" size={15} />
+        <RiGamepadLine size={15} />
         {t('Play now', undefined, 'Explore game')}
       </span>
     </article>
@@ -608,19 +609,20 @@ export function HomeGameCard({
 }
 
 /**
- * Game templates on home, in the same shelf as Motion templates: title + "All templates",
+ * Game templates on home, in the same shelf as Motion templates: title + "View all",
  * fine-grained genre chips, and a four-column 4:3 grid with the embedded left-side 2x2 game leaderboard.
  */
-export function HomeGameShelf({ active = true, leaderboardConfig, onOpenGame, onOpenAll }: {
+export function HomeGameShelf({ active = true, leaderboardConfig, viewStateRef, onOpenGame, onOpenAll }: {
   active?: boolean;
   /** `undefined` = Prism not loaded (keep default); `null` or `enabled === false` = hide leaderboard card. */
   leaderboardConfig?: ExploreGameLeaderboardConfig | null;
+  viewStateRef?: RefObject<ExploreViewState>;
   onOpenGame: (id: string) => void;
   onOpenAll: () => void;
 }) {
   const { t, locale, formatNumber } = useI18n();
   const [catalog, setCatalog] = useState<GameCard[] | null>(null);
-  const [category, setCategory] = useState<HomeGameCategoryId>('all');
+  const [category, setCategory] = useExploreViewField(viewStateRef, 'gameCategory', 'all');
   const limit = PAGE;
   useEffect(() => {
     let active = true;
@@ -662,14 +664,18 @@ export function HomeGameShelf({ active = true, leaderboardConfig, onOpenGame, on
     () => buildHomeGameCategories(games, locale, t),
     [games, locale, t],
   );
+  const effectiveCategory: HomeGameCategoryId =
+    catalog && category !== 'all' && !categories.some(([id]) => id === category)
+      ? 'all'
+      : category;
   const matches = useMemo(() => {
-    if (category === 'all') return games;
-    return games.filter(game => resolveGameGenreId(game) === category);
-  }, [games, category]);
+    if (effectiveCategory === 'all') return games;
+    return games.filter(game => resolveGameGenreId(game) === effectiveCategory);
+  }, [games, effectiveCategory]);
   const leaderboardEnabled = leaderboardConfig === undefined
     ? true
     : Boolean(leaderboardConfig && leaderboardConfig.enabled !== false);
-  const showLeaderboard = category === 'all' && leaderboardEnabled;
+  const showLeaderboard = effectiveCategory === 'all' && leaderboardEnabled;
   useEffect(() => {
     if (!active || !catalog || games.length === 0) return;
     trackV2ElementViewed(
@@ -678,7 +684,7 @@ export function HomeGameShelf({ active = true, leaderboardConfig, onOpenGame, on
     );
   }, [active, catalog, games.length]);
 
-  return <ExploreShelf<HomeGameCategoryId> title="Game templates" categoriesLabel="Game genres" categories={categories} selected={category}
+  return <ExploreShelf<HomeGameCategoryId> title="Game templates" categoriesLabel="Game genres" categories={categories} selected={effectiveCategory}
     renderCategory={value => value === 'all' && catalog ? <>{t('All')}<span className="om-filter-pill-count" aria-hidden="true">{formatNumber(games.length)}</span></> : undefined}
     onCategory={next => {
       setCategory(next);
@@ -690,7 +696,7 @@ export function HomeGameShelf({ active = true, leaderboardConfig, onOpenGame, on
         option_value: sanitizeSnakeEnum(next) ?? 'all',
       }, { studio: 'game' });
     }}
-    action="All templates" onOpen={() => {
+    action="View all" onOpen={() => {
       send('ui_click', { page_name: 'explore', area: 'explore_featured', element: 'open_studio', studio_id: 'game' });
       trackV2ElementClicked({
         page: 'explore',
@@ -732,10 +738,5 @@ export function HomeGameShelf({ active = true, leaderboardConfig, onOpenGame, on
         />
       ))}
     </div>
-    {catalog && matches.length > PAGE && <Button variant="ghost" className="om-button h-auto om-home-more" onClick={() => {
-      send('ui_click', { page_name: 'explore', area: 'explore_featured', element: 'open_studio', studio_id: 'game' });
-      trackV2ElementClicked({ page: 'explore', area: 'game_gallery', element: 'cta_secondary', option_value: 'view_all' }, { studio: 'game' });
-      onOpenAll();
-    }}>{t('View all')}<RemixIcon name="arrow-right-line" size={16} /></Button>}
   </ExploreShelf>;
 }

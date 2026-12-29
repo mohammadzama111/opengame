@@ -8,11 +8,13 @@ import { creativeStudios } from '../../../shared/studio-catalog';
 import { setCachedCloudDisklessMode, setCloudAuthHint } from '../utils/cloudRuntime';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { clearAuthPendingDraft, readAuthPendingDraft } from './authRecoveryStore';
-import { subscribeEntitlementModal } from './entitlementModalBus';
+import { subscribeEntitlementModal, type EntitlementModalRequest } from './entitlementModalBus';
 import { GalleryFilterPopover } from './GalleryFilters';
 import { StudioPromptBox } from './HomePromptBox';
 import { MotionStudioPage } from './MotionStudioPage';
 import { SiteFooter } from './SiteFooter';
+import { setPrivateSwrIdentity } from './swrCache';
+import { requestTemplateSuperAgent } from './templateHandoff';
 import { WorkspaceChromeContext, type WorkspaceChrome } from './WorkspaceChromeContext';
 import { prepareStudioSearchCatalog } from './workspaceSearchCatalog';
 
@@ -25,6 +27,7 @@ beforeEach(() => {
   safeSessionStorage()?.clear();
   safeLocalStorage()?.clear();
   clearAuthPendingDraft();
+  setPrivateSwrIdentity(null);
   setCachedCloudDisklessMode(null);
   setCloudAuthHint(null);
   host = document.createElement('div');
@@ -38,6 +41,7 @@ afterEach(() => {
   document.querySelector('meta[name="od-public-base"]')?.remove();
   resetPublicBaseCache();
   clearAuthPendingDraft();
+  setPrivateSwrIdentity(null);
   setCachedCloudDisklessMode(null);
   setCloudAuthHint(null);
   safeSessionStorage()?.clear();
@@ -86,7 +90,7 @@ describe('12/22 site-merge dogfooding Studio frontend fixes', () => {
     setCachedCloudDisklessMode(true);
     setCloudAuthHint('guest');
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ items: [], total: 0, next: null })));
-    const modalRequests: Array<{ mode?: string; hookId?: string; preferPopup?: boolean }> = [];
+    const modalRequests: EntitlementModalRequest[] = [];
     const unsubscribe = subscribeEntitlementModal(req => modalRequests.push(req));
     const onOpenAgent = vi.fn();
     const chrome = {
@@ -111,6 +115,44 @@ describe('12/22 site-merge dogfooding Studio frontend fixes', () => {
       expect(onOpenAgent).not.toHaveBeenCalled();
       expect(modalRequests).toHaveLength(1);
       expect(modalRequests[0]).toMatchObject({ mode: 'guest', hookId: 'studio_generate', preferPopup: true });
+      expect(readAuthPendingDraft()?.action).toBe('create_brief');
+
+      // Completing popup sign-in establishes the signed-in scope, replays the scene handoff, and clears the pending draft.
+      setCloudAuthHint('authenticated');
+      setPrivateSwrIdentity({ userId: 'user-1', workspaceId: 'ws-1' });
+      await act(async () => { await modalRequests[0]?.onAuthSuccess?.(); });
+      expect(onOpenAgent).toHaveBeenCalledTimes(1);
+      expect(readAuthPendingDraft()).toBeNull();
+    } finally {
+      setPrivateSwrIdentity(null);
+      unsubscribe();
+    }
+  });
+
+  it('continues template Run in Super Agent after popup sign-in and defers redirect draft save', async () => {
+    setCachedCloudDisklessMode(true);
+    setCloudAuthHint('guest');
+    const modalRequests: EntitlementModalRequest[] = [];
+    const unsubscribe = subscribeEntitlementModal(req => modalRequests.push(req));
+    const onOpen = vi.fn();
+
+    try {
+      requestTemplateSuperAgent({ guestMode: true, templateId: 'tpl-hero', onOpen });
+      expect(onOpen).not.toHaveBeenCalled();
+      expect(modalRequests).toHaveLength(1);
+      expect(modalRequests[0]).toMatchObject({
+        mode: 'guest',
+        hookId: 'template_use',
+        preferPopup: true,
+        pendingRedirectDraft: { action: 'use_template', templateId: 'tpl-hero' },
+      });
+      expect(readAuthPendingDraft()).toBeNull();
+
+      await modalRequests[0]?.onAuthSuccess?.();
+      expect(onOpen).toHaveBeenCalledTimes(1);
+
+      modalRequests[0]?.onBeforeAuthRedirect?.();
+      expect(readAuthPendingDraft()).toMatchObject({ action: 'use_template', templateId: 'tpl-hero' });
     } finally {
       unsubscribe();
     }
@@ -178,7 +220,7 @@ describe('12/22 site-merge dogfooding Studio frontend fixes', () => {
     expect(useOption?.textContent).toBe(translatedUse);
   });
 
-  it('resolves Marketing Studio label collisions to primary ads studio regardless of catalog order and falls back when openAds is disabled', () => {
+  it('resolves Marketing Studio label collisions to primary ads studio regardless of catalog order and excludes retired marketing when openAds is disabled', () => {
     const zh = (key: string) => translate('zh-CN', key);
     const marketing = creativeStudios.find(s => s.id === 'marketing')!;
     const ads = creativeStudios.find(s => s.id === 'ads')!;
@@ -190,6 +232,6 @@ describe('12/22 site-merge dogfooding Studio frontend fixes', () => {
     }
 
     const disabledCatalog = prepareStudioSearchCatalog(zh, { openAdsEnabled: false, studios: [marketing, ads] });
-    expect(disabledCatalog.items.map(s => s.id)).toEqual(['marketing']);
+    expect(disabledCatalog.items.map(s => s.id)).toEqual([]);
   });
 });

@@ -4,6 +4,8 @@ import * as campaign from '../motion/campaignAttribution';
 import * as yearEnd from '../motion/yearEndTracking';
 import * as tracking from '../motion/trackingV2';
 import { closeMonetizationGate, getMonetizationGateSnapshot } from '../motion/monetization/monetizationGateBus';
+import * as upgradeRouting from '../motion/upgradeRouting';
+import * as modelPickerMenu from '../motion/ModelPickerMenu';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -250,6 +252,7 @@ it('shows the Year-End upgrade bar during the campaign and hides it for Ultra su
 it.each(['super_agent', 'game', 'motion', 'design'] as const)('routes locked rows in %s without changing selection', async studioId => {
   const track = vi.spyOn(tracking, 'trackV2ElementClicked').mockImplementation(() => undefined);
   const promo = vi.spyOn(campaign, 'useBlackFridayActive');
+  const openPlansSpy = vi.spyOn(upgradeRouting, 'openPlansDialogWith').mockResolvedValue(undefined);
   const onChangeSelection = vi.fn();
   const alpha = { id: 'p/a', label: 'Alpha' };
   const beta = { id: 'p/b', label: 'Beta' };
@@ -257,6 +260,7 @@ it.each(['super_agent', 'game', 'motion', 'design'] as const)('routes locked row
     promo.mockReturnValue(active);
     for (const tier of ['guest', 'free', 'go', 'plus'] as const) {
       closeMonetizationGate();
+      openPlansSpy.mockClear();
       const onGuestPick = tier === 'guest' ? vi.fn() : undefined;
       const locked = tier === 'plus' ? 'pro' : tier === 'go' ? 'plus' : 'go';
       await mount({ studioId, onChangeSelection, onGuestPick, locked, models: onGuestPick ? [beta, alpha] : [alpha] }, Boolean(document.querySelector('.om-sa-model-trigger')));
@@ -273,8 +277,10 @@ it.each(['super_agent', 'game', 'motion', 'design'] as const)('routes locked row
         await act(async () => rows[0].click());
         expect(onGuestPick).toHaveBeenCalledTimes(2);
         expect(getMonetizationGateSnapshot()).toBeNull();
+        expect(openPlansSpy).not.toHaveBeenCalled();
       } else {
-        expect(getMonetizationGateSnapshot()).toMatchObject({ requiredPlan: locked, studioId, hookId: 'model_picker_upgrade' });
+        expect(getMonetizationGateSnapshot()).toBeNull();
+        expect(openPlansSpy).toHaveBeenCalledWith(expect.objectContaining({ studioId, hookId: 'model_picker_upgrade' }));
       }
       expect(onChangeSelection).not.toHaveBeenCalled();
     }
@@ -316,6 +322,7 @@ it('hides Year-End and locked upgrade footer bars for team non-owners while keep
 });
 
 it('keeps guest previews locked when the local session still appears signed in', async () => {
+  const openPricingSpy = vi.spyOn(modelPickerMenu, 'openModelPickerPricing').mockReturnValue('https://console.example.invalid');
   const onChangeSelection = vi.fn();
   const models = [{ id: 'p/a', label: 'Alpha' }, { id: 'p/b', label: 'Beta' }];
   await mount({ locked: 'plus', models, onChangeSelection });
@@ -325,7 +332,8 @@ it('keeps guest previews locked when the local session still appears signed in',
   expect(rows[0].closest('[data-locked]')).not.toBeNull();
   await act(async () => rows[0].click());
   expect(onChangeSelection).not.toHaveBeenCalled();
-  expect(getMonetizationGateSnapshot()).toMatchObject({ requiredPlan: 'plus' });
+  expect(getMonetizationGateSnapshot()).toBeNull();
+  expect(openPricingSpy).toHaveBeenCalledWith(expect.objectContaining({ recommendedPlan: 'plus' }));
   closeMonetizationGate();
 });
 
@@ -373,14 +381,17 @@ async function searchModels(query: string) {
 }
 
 it('matches the footer to visible locked rows as the search changes', async () => {
+  const openPricingSpy = vi.spyOn(modelPickerMenu, 'openModelPickerPricing').mockReturnValue('https://console.example.invalid');
   const onChangeSelection = vi.fn();
   await mount({ locked: mixedPreviews, onChangeSelection });
-  for (const [query, requiredPlan] of [['claude-opus-5.6', 'pro'], ['Haiku', 'go'], ['opus', 'pro']]) {
+  for (const [query, recommendedPlan] of [['claude-opus-5.6', 'pro'], ['Haiku', 'plus'], ['opus', 'pro']]) {
     await searchModels(query);
     for (const action of [footer(), document.querySelector<HTMLElement>('[data-locked] [role="option"]')]) {
+      openPricingSpy.mockClear();
       closeMonetizationGate();
       await act(async () => action!.click());
-      expect(getMonetizationGateSnapshot()).toMatchObject({ requiredPlan });
+      expect(getMonetizationGateSnapshot()).toBeNull();
+      expect(openPricingSpy).toHaveBeenCalledWith(expect.objectContaining({ recommendedPlan }));
     }
   }
   closeMonetizationGate();
@@ -415,7 +426,7 @@ it.each([true, false])('opens pricing without a selected tier for mixed results 
     expect(url.searchParams.get('studio_id')).toBe('game');
     expect(url.pathname).toBe('/auth/upgrade-handoff');
     expect(url.searchParams.get('targetPath')).toBe('/pricing');
-    expect(url.searchParams.get('od_entry_source')).toContain('header_pricing');
+    expect(url.searchParams.get('od_entry_source')).toBe('model_picker_upgrade');
     expect(track).toHaveBeenCalledWith(expect.objectContaining({ hook_id: 'model_switcher_gate', element: 'upgrade' }), { studio: 'game' });
     expect(url.href).not.toMatch(/requiredPlan|recommendedPlan|required_plan|recommended_plan/);
     expect(getMonetizationGateSnapshot()).toBeNull();
@@ -456,7 +467,7 @@ it('reports one Year-End exposure and click for the actual campaign link', async
   const legacy = vi.spyOn(yearEnd, 'reportYearEndClick');
   await mount({ controlled: true, locked: [], models: [{ id: 'p/a', label: 'Alpha' }] });
   const link = footer()!;
-  expect(link.textContent).toContain('Year-End');
+  expect(link.textContent).toContain('60% off');
   link.addEventListener('click', event => event.preventDefault(), { once: true });
   await act(async () => link.click());
   // Run after the click's queued entry-ID rotation, with the popover already closed.

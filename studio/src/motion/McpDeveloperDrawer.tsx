@@ -1,66 +1,19 @@
-import { RiAdvertisementLine, RiArrowDownSLine, RiBookOpenLine, RiBox3Line, RiCameraLine, RiChat1Line, RiCheckLine, RiClapperboardLine, RiClipboardLine, RiCodeSSlashLine, RiDownload2Line, RiEditLine, RiExternalLinkLine, RiFileCopyLine, RiFileTextLine, RiFilmLine, RiFireLine, RiFlashlightLine, RiFolderOpenLine, RiFullscreenLine, RiGamepadLine, RiGlobalLine, RiHistoryLine, RiImageLine, RiLayout2Line, RiLayoutGridLine, RiLayoutLine, RiMovieLine, RiMusic2Line, RiPaletteLine, RiPlayFill, RiPlugLine, RiRefreshLine, RiRouteLine, RiScissorsCutLine, RiSearchLine, RiSlideshowLine, RiSparklingLine, RiStackLine, RiSunLine, RiText, RiUpload2Line, RiVoiceprintLine, RiVolumeUpLine } from 'open-design-ui-studio/icons';
-import { Button } from 'open-design-ui-studio/button';
+import { Button } from 'open-design-ui/button';
 import { useEffect, useState } from 'react';
 import { canvasPresets } from '../../../shared/composition-canvas';
 import { platformExportTargets } from '../../../shared/platform-export';
 import { isStreamableHttpTransport, type IntegrationInfo } from '../../../shared/integration';
-import { designSystemAsset, platformIcons } from '../../../packages/design-system/index.js';
-import { Tab, TabPanel, Tabs, TabsList } from 'open-design-ui-studio/tabs';
+import { PlatformIcon } from '../../../packages/design-system/react/PlatformIcon';
+import { Tab, TabPanel, Tabs, TabsList } from '../components/ui/Tabs';
 import { useI18n } from '../i18n/I18n';
+import { RemixIcon } from '../icons/RemixIcons';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
 import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { GITHUB_REPOSITORY } from './githubRepository';
 import { mcpCapabilities, mcpClientComparison, mcpFaq, mcpReviewGuide, mcpScenarios, mcpWorkflowComparison } from './mcpCapabilities';
 import { cloudMcpCapabilities, cloudMcpClientComparison, cloudMcpFaq, cloudMcpReviewGuide, cloudMcpWorkflowComparison } from './mcpCloudGuide';
-import { McpError } from './McpLoadState';
-
-const capabilityIcons = new Map([
-  ['ads-studio-line', RiAdvertisementLine],
-  ['book-open-line', RiBookOpenLine],
-  ['box-3-line', RiBox3Line],
-  ['camera-line', RiCameraLine],
-  ['chat-1-line', RiChat1Line],
-  ['clapperboard-line', RiClapperboardLine],
-  ['clipboard-line', RiClipboardLine],
-  ['code-s-slash-line', RiCodeSSlashLine],
-  ['download-2-line', RiDownload2Line],
-  ['edit-line', RiEditLine],
-  ['file-text-line', RiFileTextLine],
-  ['film-line', RiFilmLine],
-  ['fire-line', RiFireLine],
-  ['flashlight-line', RiFlashlightLine],
-  ['folder-open-line', RiFolderOpenLine],
-  ['fullscreen-line', RiFullscreenLine],
-  ['gamepad-line', RiGamepadLine],
-  ['global-line', RiGlobalLine],
-  ['history-line', RiHistoryLine],
-  ['image-line', RiImageLine],
-  ['layout-2-line', RiLayout2Line],
-  ['layout-grid-line', RiLayoutGridLine],
-  ['layout-line', RiLayoutLine],
-  ['movie-line', RiMovieLine],
-  ['music-2-line', RiMusic2Line],
-  ['palette-line', RiPaletteLine],
-  ['play-fill', RiPlayFill],
-  ['plug-line', RiPlugLine],
-  ['refresh-line', RiRefreshLine],
-  ['remove-background-line', RiScissorsCutLine],
-  ['route-line', RiRouteLine],
-  ['search-line', RiSearchLine],
-  ['slideshow-line', RiSlideshowLine],
-  ['sparkling-line', RiSparklingLine],
-  ['stack-line', RiStackLine],
-  ['sun-line', RiSunLine],
-  ['text', RiText],
-  ['upload-2-line', RiUpload2Line],
-  ['voiceprint-line', RiVoiceprintLine],
-  ['volume-up-line', RiVolumeUpLine],
-]);
-
-function CapabilityIcon({ name }: { name: string }) {
-  const Icon = capabilityIcons.get(name) ?? RiPlugLine;
-  return <Icon size={22} />;
-}
+import { SettingsError } from './settingsPrimitives';
+import { RiArrowDownSLine, RiCheckLine, RiExternalLinkLine, RiFileCopyLine, RiSparklingLine } from 'open-design-ui/icons';
 
 type DevTab = 'tools' | 'compat' | 'privacy' | 'faq';
 
@@ -157,6 +110,7 @@ export function McpDeveloperDrawer({
   const isHttp = isStreamableHttpTransport(info?.transport);
   const cloudDiskless = useCloudDisklessMode();
   const designStudio = useCloudFeatureEnabled('designStudio');
+  const opentvCloudEnabled = useCloudFeatureEnabled('opentvCloud');
   const workflows = useCloudFeatureEnabled('workflows');
   const reviewComments = useCloudFeatureEnabled('reviewComments');
   const brandKit = useCloudFeatureEnabled('brandKit');
@@ -166,6 +120,7 @@ export function McpDeveloperDrawer({
     : mcpCapabilities;
   const visibleExamples = [...examples, ...mcpScenarios].filter(({ id }) => {
     if (id === 'timeline-hover' || id === 'fullscreen') return false;
+    if (!opentvCloudEnabled && id === 'tv') return false;
     if (!designStudio && id.startsWith('design-')) return false;
     if (!workflows && id.startsWith('scenario-')) return false;
     if (!reviewComments && id === 'review-comments') return false;
@@ -215,10 +170,10 @@ export function McpDeveloperDrawer({
 
   return (
     <section className="om-mcp-dev-section" id="dev-ref" aria-label={t('Developer technical reference')}>
-      <div className="om-mcp-dev-drawer" data-odui-surface="mcp" id="dev-drawer" data-open={open || undefined}>
+      <div className="om-mcp-dev-drawer" id="dev-drawer" data-open={open || undefined}>
         <Button
-          variant="ghost"
-          className="om-mcp-dev-toggle text-start"
+          variant="plain"
+          className="om-mcp-dev-toggle"
           aria-expanded={open}
           onClick={() => {
             const next = !open;
@@ -236,18 +191,18 @@ export function McpDeveloperDrawer({
           </span>
         </Button>
 
-        <Tabs variant="capsule" value={tab} onValueChange={value => setTab(value as DevTab)} className="om-mcp-dev-body" data-open={open || undefined}>
-          <TabsList activateOnFocus className="om-mcp-dev-tabs" aria-label={t('Developer technical reference')}>
-            <Tab value="tools" data-active={tab === 'tools' || undefined}>
+        <Tabs value={tab} onValueChange={value => setTab(value as DevTab)} className="om-mcp-dev-body" data-open={open || undefined}>
+          <TabsList className="om-mcp-dev-tabs bg-transparent" aria-label={t('Developer technical reference')}>
+            <Tab value="tools" className="om-mcp-dev-tab" data-active={tab === 'tools' || undefined}>
               {t('MCP tool catalog')}
             </Tab>
-            <Tab value="compat" data-active={tab === 'compat' || undefined}>
+            <Tab value="compat" className="om-mcp-dev-tab" data-active={tab === 'compat' || undefined}>
               {t('Client compatibility')}
             </Tab>
-            <Tab value="privacy" data-active={tab === 'privacy' || undefined}>
+            <Tab value="privacy" className="om-mcp-dev-tab" data-active={tab === 'privacy' || undefined}>
               {t('Costs & local permissions')}
             </Tab>
-            <Tab value="faq" data-active={tab === 'faq' || undefined}>
+            <Tab value="faq" className="om-mcp-dev-tab" data-active={tab === 'faq' || undefined}>
               {t('More troubleshooting Q&A')}
             </Tab>
           </TabsList>
@@ -272,7 +227,7 @@ export function McpDeveloperDrawer({
 
             <div className="om-mcp-dev-subhead">
               <h3>{t('Your visual MCP guide')}</h3>
-              <p className="text-(--od-muted)">{t(isHttp
+              <p className="om-muted">{t(isHttp
                 ? 'Choose a task and copy its example into your connected Agent. Projects and assets stay in your cloud workspace; media generation uses OpenDesign Cloud models.'
                 : 'Choose a task and copy its example into your connected Agent. Projects and assets stay in your workspace; media generation uses your configured providers.')}</p>
             </div>
@@ -280,18 +235,18 @@ export function McpDeveloperDrawer({
             <div className="om-mcp-capability-grid">
               {visibleExamples.map(item => (
                 <article className="om-mcp-feature" key={item.id} id={'mcp-example-' + item.id} tabIndex={-1} data-mcp-scenario={item.id}>
-                  <CapabilityIcon name={item.icon} />
+                  <RemixIcon name={item.icon} size={22} />
                   <h3>{t(item.title)}</h3>
                   {item.id === 'platform-export' && (
                     <div className="flex flex-wrap gap-1.5">
                       {platformExportTargets.map(platform => (
-                        <span key={platform.id} title={t(platform.label)}><img className="om-mcp-platform-art" src={designSystemAsset(platformIcons[platform.id])} alt="" draggable={false} /></span>
+                        <span key={platform.id} title={t(platform.label)}><PlatformIcon platform={platform.id} /></span>
                       ))}
                     </div>
                   )}
                   <p>{t(item.description)}</p>
                   {item.id === 'canvas-captions' && (
-                    <p className="text-(--od-muted)">{t('Aspect ratio')}: {canvasPresets.map(preset => preset.ratio).join(' · ')}</p>
+                    <p className="om-muted">{t('Aspect ratio')}: {canvasPresets.map(preset => preset.ratio).join(' · ')}</p>
                   )}
                   {item.id === 'review-comments' && (
                     <details className="om-mcp-tool-details w-full" data-review-guide>
@@ -307,10 +262,10 @@ export function McpDeveloperDrawer({
                       </div>
                     </details>
                   )}
-                  {item.id === 'review-comments' && failed && <McpError retry={retry} />}
+                  {item.id === 'review-comments' && failed && <SettingsError retry={retry} />}
                   <Button
-                    variant="ghost" size="sm"
-                    data-mcp-copy-example
+                    variant="plain"
+                    className="om-text-link"
                     disabled={item.id === 'review-comments' && !info}
                     onClick={() => void onCopyCapability(item)}
                   >
@@ -319,7 +274,7 @@ export function McpDeveloperDrawer({
                   </Button>
                   {manualScenario?.id === item.id && (
                     <textarea
-                      className="om-mcp-copy-text"
+                      className="om-field w-full"
                       aria-label={t(
                         item.id === 'search-recovery'
                           ? 'Creation instruction'
@@ -367,7 +322,7 @@ export function McpDeveloperDrawer({
                 <ul>
                   {costs.map(text => <li key={text}>{t(text)}</li>)}
                 </ul>
-                <Button variant="outline" onClick={onOpenProviders}>
+                <Button size="sm" variant="ghost" className="om-button h-auto" onClick={onOpenProviders}>
                   <RiSparklingLine size={16} />
                   {t(isHttp ? 'Model settings' : 'Manage providers')}
                 </Button>
@@ -391,11 +346,11 @@ export function McpDeveloperDrawer({
                   : ['code-s-slash-line', 'Local API & CLI', 'For local development and automation. Use the documented application boundary and project safeguards; no hosted public API is provided here.', 'docs/agent-adapters.md'],
               ] as const).map(([icon, title, body, doc]) => (
                 <article className="om-mcp-feature" key={title}>
-                  <CapabilityIcon name={icon} />
+                  <RemixIcon name={icon} size={22} />
                   <h3>{t(title)}</h3>
                   <p>{t(body)}</p>
                   <a
-                    className="text-(--od-strong) hover:underline"
+                    className="om-text-link"
                     href={`${GITHUB_REPOSITORY}/blob/main/${doc}`}
                     target="_blank"
                     rel="noreferrer"

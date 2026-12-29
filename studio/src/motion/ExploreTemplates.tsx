@@ -6,13 +6,14 @@ import { aiTechnologyIndustry, purposeOrder } from './templateDiscoveryTaxonomy'
 import { useCoveredTemplates, validTemplatePage } from './useCoveredTemplates';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { GalleryTemplate, TemplatePage } from '../../../shared/catalog';
+import { motionTemplatePrompt } from '../super-agent/motionTemplatePrompt';
 import { useI18n } from '../i18n/I18n';
-import { RemixIcon } from '../icons/RemixIcons';
 import { retryOnTimeout, runWithRequestTimeout } from './requestTimeout';
 import { TemplateGalleryCard } from './TemplateGalleryCard';
 import { motionApi } from './useWorkspace';
 import { useWorkspaceChrome } from './WorkspaceChromeContext';
 import './sceneDiscovery.css';
+import { RiArrowRightLine } from 'open-design-ui/icons';
 
 // Each Explore collection owns its loaded pages. New pages append to the existing collection.
 interface ExploreTemplateQuery {
@@ -132,7 +133,7 @@ export function useExploreTemplateShelf(filter: ExploreTemplateFilter, locale: s
 
 export function ExploreActionLabel({ label }: { label: 'Use this prompt' | 'Use Skill' }) {
   const { t } = useI18n();
-  return <>{t(label)}<RemixIcon name="arrow-right-line" size={15} /></>;
+  return <>{t(label)}<RiArrowRightLine size={15} /></>;
 }
 
 export const TemplatePromptAction = memo(function TemplatePromptAction({
@@ -142,7 +143,7 @@ export const TemplatePromptAction = memo(function TemplatePromptAction({
   item: GalleryTemplate;
   onTry: (prompt: string, item: GalleryTemplate) => void;
 }) {
-  const prompt = [item.description?.trim(), item.styleDescription?.trim()].filter(Boolean).join('\n\n');
+  const prompt = motionTemplatePrompt(item);
   if (!prompt) return null;
   return <Button variant="plain" className="om-nav-item om-feed-prompt-action" onClick={() => onTry(prompt, item)}>
     <ExploreActionLabel label="Use this prompt" />

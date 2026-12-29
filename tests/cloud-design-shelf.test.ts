@@ -11,6 +11,7 @@ import { loadShelfSdk, type ShelfClient } from '../gateway/cloud/shelf/client.ts
 import { shelfDesignAssets, shelfDesignFiles } from '../gateway/cloud/shelf/design-files.ts';
 import { shelfDesignExports } from '../gateway/cloud/shelf/design-exports.ts';
 import type { DesignExportIndex, StoredDesignExport } from '../src/contracts/design-store.ts';
+import { libraryStorageLimit } from '../src/services/shelf-asset-store.ts';
 
 /** A Shelf stand-in with revisions, request deduplication and base-revision checks, as Shelf has. */
 function fakeShelf() {
@@ -379,4 +380,15 @@ test('cloud design applyDesignSystem commits DESIGN.md + tokens.css + linked ent
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('OPEND-9284: shelfDesignAssets maps Shelf file_bytes 413 to DesignError INVALID_ARGUMENT 413 instead of 503', async () => {
+  const reader = shelfDesignAssets({
+    client: {} as ShelfClient,
+    versionFile: async () => { throw libraryStorageLimit(undefined, 'file_bytes'); },
+  });
+  await assert.rejects(
+    () => reader({ assetId: '66666666-6666-4666-8666-666666666666', versionId: '77777777-7777-4777-8777-777777777777' }),
+    (error: unknown) => error instanceof DesignError && error.code === 'INVALID_ARGUMENT' && error.status === 413,
+  );
 });

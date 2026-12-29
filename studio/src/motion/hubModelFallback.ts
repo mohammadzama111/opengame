@@ -220,7 +220,6 @@ export function useUnavailableHubModelFallback(options: {
             model: resolution.resolvedModelId,
             preferredModel: undefined,
             parameters: modelChanged ? undefined : current.parameters,
-            chosenParameterKeys: modelChanged ? undefined : current.chosenParameterKeys,
           };
         });
       }
@@ -252,7 +251,6 @@ export function useUnavailableHubModelFallback(options: {
           model: shouldClearDraftModel ? undefined : current.model,
           preferredModel: targetPreferred,
           parameters: shouldClearParameters ? undefined : current.parameters,
-          chosenParameterKeys: shouldClearParameters ? undefined : current.chosenParameterKeys,
         };
       });
     }

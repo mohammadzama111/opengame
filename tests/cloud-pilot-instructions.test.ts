@@ -36,6 +36,7 @@ describe('Pilot generalized System Prompt (L1 + Cloud L2)', () => {
 
   it('tells the Agent to create a design project from the attached template and design system (OPEND-6489)', () => {
     const l2 = buildCloudHostEnvironment();
+    assert.match(l2, /opendesign_project_write\(action="create", studio="design", requestId=<unique ID>, title=<title>, scenario="prototype"\)/);
     assert.match(l2, /design project takes `title` and `scenario` instead of `prompt`/);
     assert.match(l2, /`templateId` of an attached `design-template`/);
     assert.match(l2, /`designSystemId` of an attached `design-system`/);
@@ -101,7 +102,7 @@ describe('Pilot generalized System Prompt (L1 + Cloud L2)', () => {
     assert.match(l2, /Never promise local-only `\.pptx`\/`\.pdf` exports for cloud design projects/);
     assert.match(l2, /share raw `\/workspace\/\.\.\.` sandbox paths/);
     assert.match(l2, /deliverable card preview and cloud-supported HTML\/ZIP exports/);
-    assert.match(l2, /explicit `studio` \(`"game"`, `"design"`, or `"motion"`\) and `projectId`/);
+    assert.match(l2, /explicit `studio` \(`"game"`, `"design"`, `"motion"`, or `"tv"`\) and `projectId`/);
     assert.match(l2, /3D assets/);
     assert.match(l2, /video clips/);
     assert.match(l2, /opendesign_discover/);
@@ -284,7 +285,7 @@ describe('Pilot generalized System Prompt (L1 + Cloud L2)', () => {
 
     assert.ok(PILOT_INSTRUCTIONS_VERSION >= 40);
     assert.ok(Buffer.byteLength(full, 'utf8') < PILOT_INSTRUCTIONS_MAX_BYTES);
-    assert.match(l2, /project-scoped tools take explicit `studio` \(`"game"`, `"design"`, or `"motion"`\) and `projectId`/);
+    assert.match(l2, /project-scoped tools take explicit `studio` \(`"game"`, `"design"`, `"motion"`, or `"tv"`\) and `projectId`/);
     assert.match(l2, /`opendesign_asset_read` is workspace-wide and omits `projectId`/);
     assert.match(l2, /pass a target project in `params\.projectId` only on project-targeting `opendesign_asset_write` actions/i);
     assert.match(l2, /motion project takes `title` and `requirements` \(or `prompt`\), or `templateId` to clone a template/i);

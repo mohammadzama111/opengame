@@ -1,5 +1,7 @@
 import { Readable } from 'node:stream';
 import type { Context } from 'hono';
+import { detectRasterImageMime } from '../../shared/raster-image-mime.ts';
+import { isUuid } from '../../shared/project-validation.ts';
 import {
   workflowAssetContentPath,
   type CreateWorkflowAppInput,
@@ -15,6 +17,7 @@ import type { AuthContext } from '../contracts/auth.ts';
 import { CloudError, isCloudError } from '../contracts/errors.ts';
 import type { StoragePort } from '../contracts/storage.ts';
 import { singleByteRange } from '../infra/byte-range.ts';
+import { validateSafeFilename } from '../services/asset-library-validation.ts';
 import type { WorkflowAppAssetByteReader } from '../services/workflow-app-runner.ts';
 import {
   WORKFLOW_APP_LIMITS,
@@ -235,6 +238,63 @@ function normalizeRequestedModelId(raw: unknown): string | undefined {
   return bare ? bare.slice(0, 120) : undefined;
 }
 
+const MAX_PRODUCT_PHOTO_BYTES = 10 * 1024 * 1024;
+
+export async function readDramaProductPhoto(request: Request) {
+  const mimeType = request.headers.get('content-type')?.trim().toLowerCase();
+  if (!mimeType || !['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+    throw new CloudError('INVALID_ARGUMENT', 'Use a JPEG, PNG or WebP product photo.', { status: 415 });
+  }
+  let filename: string;
+  try {
+    filename = decodeURIComponent(request.headers.get('x-file-name') ?? '');
+  } catch (cause) {
+    throw new CloudError('INVALID_ARGUMENT', 'Invalid product photo filename.', { status: 400, cause });
+  }
+  filename = validateSafeFilename(filename);
+
+  const tooLarge = () => new CloudError('ASSET_TOO_LARGE', 'Product photo exceeds 10 MB.', { status: 413 });
+  if (Number(request.headers.get('content-length')) > MAX_PRODUCT_PHOTO_BYTES) throw tooLarge();
+  if (!request.body) throw new CloudError('INVALID_ARGUMENT', 'A product photo is required.', { status: 400 });
+  // Bound actual bytes even for a missing or understated Content-Length.
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_PRODUCT_PHOTO_BYTES) {
+        await reader.cancel().catch(() => {
+          // fail-open: The oversized stream may already have been closed.
+        });
+        throw tooLarge();
+      }
+      if (value.byteLength) chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const buffer = Buffer.concat(chunks, size);
+  if (detectRasterImageMime(buffer) !== mimeType) {
+    throw new CloudError('INVALID_ARGUMENT', 'Product photo does not match its content type.', { status: 400 });
+  }
+  return { filename, mimeType, buffer };
+}
+
+function parseImageReference(raw: unknown, index: number, field: 'productReference' | 'sceneReference'): WorkflowAppRunInput['productReference'] {
+  if (raw === undefined) return undefined;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const ref = raw as Record<string, unknown>;
+    if (Object.keys(ref).length === 2 && isUuid(ref.assetId) && isUuid(ref.versionId)) {
+      return { assetId: ref.assetId.toLowerCase(), versionId: ref.versionId.toLowerCase() };
+    }
+  }
+  throw new CloudError('INVALID_ARGUMENT',
+    `items[${index}].${field} requires only assetId and versionId UUIDs`, { status: 400 });
+}
+
 export function parseCreateBatchInput(raw: unknown): {
   mode: WorkflowAppRunMode;
   modelPresetId?: string;
@@ -260,6 +320,12 @@ export function parseCreateBatchInput(raw: unknown): {
       ? obj.adaptationNote.trim().slice(0, WORKFLOW_APP_LIMITS.maxNoteChars)
       : '';
 
+  const frame = (value: unknown, field: string): WorkflowAppRunInput['aspectRatio'] => {
+    if (value === undefined) return undefined;
+    if (value === '9:16' || value === '16:9') return value;
+    throw new CloudError('INVALID_ARGUMENT', field + ' must be 9:16 or 16:9', { status: 400 });
+  };
+  const defaultRatio = frame(obj.aspectRatio, 'aspectRatio');
   const rawItems = Array.isArray(obj.items)
     ? obj.items
     : obj.input && typeof obj.input === 'object'
@@ -267,6 +333,13 @@ export function parseCreateBatchInput(raw: unknown): {
       : typeof obj.title === 'string' || typeof obj.script === 'string' || (obj.values && typeof obj.values === 'object')
         ? [obj]
         : [];
+
+  if (obj.sceneReference !== undefined && rawItems[0] !== obj) {
+    throw new CloudError('INVALID_ARGUMENT', 'Attach sceneReference to an individual script.', { status: 400 });
+  }
+  if (obj.productReference !== undefined && rawItems[0] !== obj) {
+    throw new CloudError('INVALID_ARGUMENT', 'Attach productReference to an individual script.', { status: 400 });
+  }
 
   if (rawItems.length === 0 || rawItems.length > WORKFLOW_APP_LIMITS.maxBatchItems) {
     throw new CloudError(
@@ -283,6 +356,13 @@ export function parseCreateBatchInput(raw: unknown): {
       throw new CloudError('INVALID_ARGUMENT', `items[${i}] must be an object`, { status: 400 });
     }
     const item = entry as Record<string, unknown>;
+    const productReference = parseImageReference(item.productReference, i, 'productReference');
+    const sceneReference = parseImageReference(item.sceneReference, i, 'sceneReference');
+    const aspectRatio = frame(item.aspectRatio, `items[${i}].aspectRatio`) ?? defaultRatio;
+    const timingMode = item.timingMode;
+    if (timingMode !== undefined && timingMode !== 'smart' && timingMode !== 'original') {
+      throw new CloudError('INVALID_ARGUMENT', `items[${i}].timingMode must be smart or original`, { status: 400 });
+    }
     const rawScript = typeof item.script === 'string' ? item.script.trim() : undefined;
     if (rawScript && rawScript.length > WORKFLOW_APP_LIMITS.maxScriptChars) {
       throw new CloudError(
@@ -309,6 +389,12 @@ export function parseCreateBatchInput(raw: unknown): {
         : modelPresetId;
     const itemImageModel = normalizeRequestedModelId(item.imageModel) ?? imageModel;
     const itemVideoModel = normalizeRequestedModelId(item.videoModel) ?? videoModel;
+    const adapted = item.adaptedDurationsSec;
+    if (adapted !== undefined && (!itemVideoModel || !rawScript ||
+        !Array.isArray(adapted) || adapted.length < 1 || adapted.length > 12 ||
+        adapted.some(sec => !Number.isInteger(sec) || sec < 4 || sec > 10))) {
+      throw new CloudError('INVALID_ARGUMENT', `items[${i}] requires an explicit model and a valid smart clip estimate`, { status: 400 });
+    }
     const title = (
       typeof item.title === 'string' && item.title.trim()
         ? item.title.trim()
@@ -317,7 +403,12 @@ export function parseCreateBatchInput(raw: unknown): {
 
     items.push({
       title,
+      ...(aspectRatio && { aspectRatio }),
+      ...(Array.isArray(adapted) ? { adaptedDurationsSec: adapted } : {}),
+      ...(timingMode === 'original' || timingMode === 'smart' ? { timingMode } : {}),
       ...(rawScript ? { script: rawScript } : {}),
+      ...(productReference ? { productReference } : {}),
+      ...(sceneReference ? { sceneReference } : {}),
       ...(itemNote ? { adaptationNote: itemNote } : {}),
       ...(itemModelPreset ? { modelPresetId: itemModelPreset } : {}),
       ...(itemImageModel ? { imageModel: itemImageModel } : {}),

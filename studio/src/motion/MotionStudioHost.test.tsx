@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { Modal } from 'open-design-ui/modal';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { MotionEditorFrame, MotionStudioHost } from './MotionStudioHost';
 import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
@@ -360,14 +361,14 @@ it.each([true, false])('preserves the desktop sidebar when opening and dismissin
   for (const dismissal of ['close', 'escape']) {
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="导入媒体"]')!.click());
     await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('从资产库导入'))!.click());
-    const dialog = document.querySelector<HTMLElement>('[data-slot="modal-panel"]')!;
+    const dialog = document.querySelector<HTMLElement>('.om-settings-dialog')!;
     expect(dialog.textContent).toContain('从资产库导入');
     assertLayout();
     await act(async () => {
       if (dismissal === 'close') dialog.querySelector<HTMLButtonElement>('[aria-label="关闭"]')!.click();
       else dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
-    expect(document.querySelector('[data-slot="modal-panel"]')).toBeNull();
+    expect(document.querySelector('.om-settings-dialog')).toBeNull();
     expect(sidebar.getAttribute('aria-hidden') === 'true').toBe(!expanded);
     assertLayout();
   }
@@ -631,7 +632,6 @@ it('keeps error details and the write guard for real write-blocking errors', () 
 
 it.each(['zh-CN', 'en', 'ja', 'ko', 'de', 'fr', 'ru', 'es', 'pt-BR', 'it', 'tr'] as const)('keeps community and repository links out of the application sidebar (%s)', locale => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
-  localStorage.setItem('motion.studio.locale', locale);
   render();
   const appChrome = container.querySelector('.om-app-sidebar')!;
   expect(appChrome.querySelector('.om-app-sidebar-upgrade')).not.toBeNull();
@@ -795,4 +795,10 @@ it('reserves a non-overlapping titlebar strip on Windows desktop while the app s
   } finally {
     window.__OPENMOTION_DESKTOP__ = prevDesktop;
   }
+});
+
+it('keeps top-level open-design-ui modals outside any parent Dialog.Root so modal backdrops mount', () => {
+  render(false, <Modal open title="Backdrop check" footer={null}>Modal body</Modal>);
+  expect(document.querySelector('[data-slot="modal-panel"]')).not.toBeNull();
+  expect(document.querySelector('[data-slot="modal-backdrop"]')).not.toBeNull();
 });

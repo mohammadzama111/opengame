@@ -17,9 +17,7 @@ export const SILENT_SESSION_COOKIE_NAME = 'om_sso_session';
 export const OIDC_TX_COOKIE_NAME = 'om_oidc_tx';
 export const ONETAP_CTX_COOKIE_NAME = 'om_onetap_ctx';
 export const ONETAP_CTX_COOKIE_PREFIX = 'om_onetap_ctx_';
-// Post-exchange confirmation and logout barriers have independent lifetimes.
 export const ONETAP_CTX_TTL_SEC = 300;
-const ONETAP_BINDING_MAX_TTL_SEC = 900;
 export const DESKTOP_OIDC_CTX_COOKIE_NAME = 'om_desktop_oidc_ctx';
 export const DEFAULT_SESSION_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
 const SESSION_CACHE_TTL_SEC = 60;
@@ -56,11 +54,6 @@ export function readBrowserSessionToken(cookies: Record<string, string>): string
   if (!secret || (intent && sha256Hex(intent).slice(0, 32) !== sessionIntent)) return explicit;
   if (explicit && primaryBinding !== sha256Hex(explicit).slice(0, 32)) return explicit;
   return silent;
-}
-
-export function oneTapBindingTtlSec(expiresAt: string, issuedAt: number): number | null {
-  const seconds = Math.floor((Date.parse(expiresAt) - issuedAt) / 1000);
-  return Number.isFinite(seconds) && seconds >= 1 ? Math.min(ONETAP_BINDING_MAX_TTL_SEC, seconds) : null;
 }
 
 export function oneTapChallengeCookieName(challengeId: string): string {
@@ -259,6 +252,7 @@ export async function resolveBrowserSession(
     authMode: AuthMode;
     requestedWorkspaceId?: string | null;
     cache?: AuthKeyValueCache;
+    onMissingSelection?: (userId: string, workspaceId: string) => Promise<string | undefined>;
   },
 ): Promise<ResolvedBrowserSession | null> {
   if (!rawToken || rawToken.length < 24 || rawToken.length > 256) return null;
@@ -273,6 +267,7 @@ export async function resolveBrowserSessionByTokenHash(
     authMode: AuthMode;
     requestedWorkspaceId?: string | null;
     cache?: AuthKeyValueCache;
+    onMissingSelection?: (userId: string, workspaceId: string) => Promise<string | undefined>;
   },
 ): Promise<ResolvedBrowserSession | null> {
   const cacheKey = sessionCacheKey(tokenHash);
@@ -364,7 +359,11 @@ export async function resolveBrowserSessionByTokenHash(
     targetWorkspaceId = options.requestedWorkspaceId;
   }
 
-  const membership = await store.findMembership(targetWorkspaceId, sessionMeta.userId);
+  let membership = await store.findMembership(targetWorkspaceId, sessionMeta.userId);
+  if (!membership && !options.requestedWorkspaceId && options.onMissingSelection) {
+    const replacement = await options.onMissingSelection(sessionMeta.userId, targetWorkspaceId);
+    if (replacement) membership = await store.findMembership(replacement, sessionMeta.userId);
+  }
   if (!membership) {
     if (options.requestedWorkspaceId && options.requestedWorkspaceId !== sessionMeta.workspaceId) {
       throw new CloudError(
@@ -417,7 +416,16 @@ export async function hasActiveBrowserSessionToken(
   },
 ): Promise<boolean> {
   try {
-    return Boolean(await resolveBrowserSession(store, rawToken, options));
+    return Boolean(
+      await resolveBrowserSession(store, rawToken, {
+        ...options,
+        // Never treat a signed-in user as logged out just because their last active team workspace was removed (OPEND-8359).
+        onMissingSelection: async (userId) => {
+          const remaining = await store.listUserWorkspaces(userId);
+          return (remaining.find((w) => w.workspaceType !== 'team') ?? remaining[0])?.id;
+        },
+      }),
+    );
   } catch {
     return false;
   }

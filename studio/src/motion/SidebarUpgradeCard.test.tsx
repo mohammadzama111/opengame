@@ -248,6 +248,43 @@ it('suppresses ghost exposure on redirecting routes while V2RouteContext is supp
   expect(vi.mocked(trackMotion).mock.calls.filter(([name]) => name === 'surface_view')).toHaveLength(1);
 });
 
+it('suppresses the free-tier upgrade card on Cloud Web while account summary fetch is pending (OPEND-8532)', async () => {
+  setCachedCloudDisklessMode(true);
+  let resolveFetch!: (res: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { resolveFetch = resolve; })));
+
+  await render(<SidebarUpgradeCard trackingPage="explore" />);
+  // Must stay hidden during cold hydration so paid users never see a Go $7/mo flash.
+  expect(container.querySelector('section[data-campaign="year-end"]')).toBeNull();
+
+  await act(async () => {
+    resolveFetch(Response.json({ state: 'signed-in', plan: 'ultra_400', billingInterval: 'year', user: { email: 'ultra@example.test' } }));
+    await Promise.resolve();
+  });
+  // Ultra annual stays hidden with zero flash.
+  expect(container.querySelector('section[data-campaign="year-end"]')).toBeNull();
+});
+
+it('hides the sidebar upgrade card for team workspace non-owners (OPEND-9135)', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    state: 'signed-in',
+    plan: 'free',
+    user: { email: 'member@example.test' },
+    activeWorkspace: {
+      id: 'ws-team-1',
+      slug: 'team-plus',
+      name: 'Team plus',
+      role: 'editor',
+      workspaceType: 'team',
+    },
+  })));
+
+  await render(<SidebarUpgradeCard trackingPage="explore" />);
+  await act(async () => { await Promise.resolve(); });
+  expect(container.querySelector('section[data-campaign="year-end"]')).toBeNull();
+  expect(container.textContent).toBe('');
+});
+
 it('stays mutually exclusive with active post-login $0.1 signup grant card and reappears on dismiss or exhaustion', async () => {
   setCachedCloudDisklessMode(true);
   const activeAccountPayload = {
