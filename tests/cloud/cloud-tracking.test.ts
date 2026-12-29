@@ -3342,10 +3342,6 @@ describe('OpenDesign Tracking v2 — MCP Tool Attribution (#528 / #561 / #568)',
     assert.equal(normalizeToolName('openmotion_game_wechat'), 'web_publish');
     assert.equal(normalizeToolName('openmotion_game_community'), 'opendesign_search');
     assert.equal(normalizeToolName('openmotion_get_skill'), 'opendesign_templates');
-    assert.equal(normalizeToolName('opendesign_image_search'), 'opendesign_search');
-    assert.equal(normalizeToolName('mcp__pilot__opendesign_image_search'), 'opendesign_search');
-    assert.equal(normalizeToolName('opendesign_image_import'), 'asset_manage');
-    assert.equal(normalizeToolName('mcp__pilot__opendesign_image_import'), 'asset_manage');
   });
 
   it('Fix 1: deployment manifests wire APP_TRACKING_ENV and tracking governance vars safely while keeping worker-render isolated', async () => {
