@@ -842,6 +842,7 @@ export function gameRemixIntent(game: Pick<GameCard, 'id' | 'templatePublication
     },
   };
 }
+export { useExploreMarketGameCatalog } from './useExploreMarketGameCatalog';
 const inflightGameCatalog = new Map<string, Promise<GameCatalog>>();
 
 export const gameApi = {
@@ -849,10 +850,8 @@ export const gameApi = {
   catalog: async (locale?: string) => {
     const cloud = getCachedCloudDisklessMode();
     const localeKey = locale?.trim() || '';
-    if (!cloud) {
-      const existing = inflightGameCatalog.get(localeKey);
-      if (existing) return existing;
-    }
+    const key = `${getPrivateCacheEpoch()}:${localeKey}`;
+    if (!cloud && inflightGameCatalog.has(key)) return inflightGameCatalog.get(key)!;
     const path = localeKey ? `/games?locale=${encodeURIComponent(localeKey)}` : '/games';
     const run = retryOnTimeout(
       () => runWithRequestTimeout(
@@ -862,9 +861,9 @@ export const gameApi = {
       { retries: 1 },
     ).then(normalizeGameCatalog);
     if (cloud) return run;
-    inflightGameCatalog.set(localeKey, run);
+    inflightGameCatalog.set(key, run);
     return run.finally(() => {
-      if (inflightGameCatalog.get(localeKey) === run) inflightGameCatalog.delete(localeKey);
+      if (inflightGameCatalog.get(key) === run) inflightGameCatalog.delete(key);
     });
   },
   cloudCard: (id: string, signal?: AbortSignal) =>
