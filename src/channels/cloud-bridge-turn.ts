@@ -130,6 +130,9 @@ function summarizeManagedChat(chat: SuperAgentChat): ManagedSessionSummary {
   return {
     chatId: chat.id,
     ...(chat.intent ? { intent: chat.intent } : {}),
+    ...(chat.projectKind === 'design' || chat.projectKind === 'game' || chat.projectKind === 'motion'
+      ? { projectKind: chat.projectKind }
+      : {}),
     title: chat.title || 'Untitled session',
     state: chat.state,
     updatedAt: new Date(chat.updatedAt || Date.now()).toISOString(),
