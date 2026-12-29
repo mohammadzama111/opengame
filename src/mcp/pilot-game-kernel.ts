@@ -138,8 +138,8 @@ export const PILOT_RESERVED_MEDIA_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 /**
  * Unified OpenDesign Kernel v2 tools exposed on every cloud Pilot turn.
- * Exposes all 11 cloud-safe workspace Kernel v2 tools (15 base tools minus the 4 Pilot-owned built-in media/job tools)
- * while strictly excluding Pilot-owned media/job tools, local-only automation, BYOK setup, host FS import, and sandbox-mounted file read/write.
+ * Exposes all 11 cloud-safe workspace Kernel v2 tools (excluding the 6 Pilot-owned built-in media/job/image-search tools)
+ * while strictly excluding Pilot-owned media/job/image-search tools, local-only automation, BYOK setup, host FS import, and sandbox-mounted file read/write.
  */
 export const pilotTurnKernelTools: readonly KernelToolDefinition[] = [
   buildScopedKernelTool(
