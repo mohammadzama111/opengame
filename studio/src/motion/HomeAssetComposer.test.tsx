@@ -162,9 +162,13 @@ it('submits a reference clip without converting it into a first frame or sending
   ]);
   expect(container.querySelector('video')).not.toBeNull();
   expect(container.querySelector('.om-sa-motion-video-play')).not.toBeNull();
+  expect(container.querySelector('.om-home-media-params')?.textContent).toContain('16:9');
+  await openImageSettings();
+  await act(async () => imageOptions('Aspect ratio').find(option => option.textContent === '9:16')!.click());
   await act(async () => send.click());
   expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     modality: 'video', references: [{ assetId: 'clip', versionId: 'v1', role: 'reference' }],
+    parameters: expect.objectContaining({ ratio: '9:16' }),
   }));
   expect(generate.mock.calls[0][0]).not.toHaveProperty('capabilityId');
 });

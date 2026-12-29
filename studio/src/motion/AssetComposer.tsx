@@ -402,7 +402,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
   };
   const rawParameters = parameterModel ? parameterDrafts[parameterKey] ?? restoredParameters(parameterModel) : emptyParameters;
   const parameters = parameterModel ? sanitizeParameterDraft(rawParameters, parameterModel, draft.references.length > 0) : emptyParameters;
-  const submittedReferences: AssetReference[] = videoWorkspace
+  const submittedReferences: (AssetReference & { isVideo?: boolean })[] = videoWorkspace
     ? (videoMediaMode === 'frames'
         ? [
             ...(videoFirstFrameItem
@@ -423,6 +423,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         : draft.references.map(r => ({
             assetId: r.reference.assetId,
             versionId: r.reference.versionId,
+            ...(r.isVideo ? { isVideo: true } : {}),
             ...(clipCount || referenceLimit > 1 ? { role: 'reference' as const } : {}),
           })))
     : draft.references.map(r => r.reference);
@@ -535,7 +536,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         ...(submittedCapabilityId ? { capabilityId: submittedCapabilityId } : {}),
         ...(Object.keys(effectiveCapabilityOptions).length ? { capabilityOptions: effectiveCapabilityOptions } : {}),
         ...(draft.target ? { assetId: draft.target.asset.id, parentVersionId: draft.target.versionId } : {}),
-        references: submittedReferences,
+        references: clipCount ? submittedReferences.map(({ isVideo: _clip, ...pin }) => pin) : submittedReferences,
       };
       const requestIds = Array.from({ length: runCount }, () => crypto.randomUUID());
       if (!autoRetry && draft.modality === 'video') reportSeedanceRequests(requestIds, selected.modelId, sourceContext, v2Page, v2Scene, v2StudioCtx);
