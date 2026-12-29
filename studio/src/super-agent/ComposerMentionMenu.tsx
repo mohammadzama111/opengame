@@ -348,8 +348,7 @@ async function enrichCloudMentionCatalog(
 type MentionMenuProps = {
   open: boolean;
   source: ComposerMentionMenuSource;
-  hideBrandKit?: boolean;
-  hideSkills?: boolean;
+  toolbarAction?: 'brand-kit' | 'skills';
   anchorRef: React.RefObject<HTMLElement | null>;
   query: string;
   category?: MentionMenuCategory;
@@ -417,8 +416,7 @@ const MentionPanel = forwardRef<ComposerMentionMenuHandle, MentionMenuProps & {
   const {
     open,
     source,
-    hideBrandKit = false,
-    hideSkills = false,
+    toolbarAction,
     anchorRef,
     query: searchQuery,
     category: requestedCategory = 'all',
@@ -599,9 +597,9 @@ const MentionPanel = forwardRef<ComposerMentionMenuHandle, MentionMenuProps & {
       const entries: MenuActionEntry[] = [
         { entryType: 'action', id: 'upload-files', label: t('Local upload'), icon: 'file-add-line' },
         { entryType: 'action', id: 'asset', label: t('From asset library'), icon: 'image-line' },
-        ...(!hideBrandKit ? [{ entryType: 'action', id: 'brand-kit', label: t('Brand Kit'), icon: 'palette-line' } as const] : []),
+        ...(toolbarAction !== 'brand-kit' ? [{ entryType: 'action', id: 'brand-kit', label: t('Brand Kit'), icon: 'palette-line' } as const] : []),
         { entryType: 'action', id: 'projects', label: t('Reference other projects'), icon: 'folder-line' },
-        ...(!hideSkills ? [{ entryType: 'action', id: 'skills', label: t('Skills & Workflows'), icon: 'sparkling-line' } as const] : []),
+        ...(toolbarAction !== 'skills' ? [{ entryType: 'action', id: 'skills', label: t('Skills & Workflows'), icon: 'sparkling-line' } as const] : []),
         { entryType: 'action', id: 'templates', label: t('Templates'), icon: 'layout-grid-line' },
       ];
       return [{ id: 'design-attachments', title: '', topScore: -1, entries }];
@@ -854,7 +852,7 @@ const MentionPanel = forwardRef<ComposerMentionMenuHandle, MentionMenuProps & {
     }
 
     return built;
-  }, [open, source, isDesignMenu, hideBrandKit, hideSkills, isAttachmentMenu, category, queryLower, terms, activeArtifacts, workspaceFiles, conversations, currentChatId, catalog, onRunCommand, t]);
+  }, [open, source, isDesignMenu, toolbarAction, isAttachmentMenu, category, queryLower, terms, activeArtifacts, workspaceFiles, conversations, currentChatId, catalog, onRunCommand, t]);
 
   const flatEntries = useMemo(
     () => sections.flatMap(sec => sec.entries),

@@ -6,7 +6,7 @@ import { applyFullDraftSeed, applyPreservedDraftSeed, buildSocialTemplateHiddenD
 import { SessionActions } from '../contexts/SessionActions';
 import { buildResendTurnOptions, resolveFallbackCloudModel, type TurnRecoveryMode } from './pilotFallbackModel';
 import { ComposerAttachmentChip } from './ComposerAttachmentChip';
-import { ComposerSubmenu, SkillIcon } from './ComposerSubmenu';
+import { HomeSkillButton } from './HomeSkillButton';
 import { resolveCreationModeEntry, keepLatestDesignTemplate, gameStarterOptions, canPreScaffoldForEngine } from './composerCreation';
 export { resolveCreationModeEntry, canPreScaffoldForEngine } from './composerCreation';
 import { buildMarketingKitExpandPrompt, DIRECT_KEEP_ATTACHMENTS_OPTS } from './marketingKitExpand';
@@ -594,7 +594,6 @@ export function ConversationStream({
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
   const [mentionMenuSource, setMentionMenuSource] = useState<ComposerMentionMenuSource>('plus');
   const [mentionQuery, setMentionQuery] = useState('');
-  const [skillsOpen, setSkillsOpen] = useState(false);
   const [mentionCategory, setMentionCategory] = useState<MentionMenuCategory>('all');
   const mentionMenuOpenRef = useRef(mentionMenuOpen);
   mentionMenuOpenRef.current = mentionMenuOpen;
@@ -1810,6 +1809,14 @@ export function ConversationStream({
       setMentionMenuOpen(false);
     }
   }, []);
+
+  function dismissMentionMenu() {
+    if (mentionMenuSourceRef.current === 'at' || mentionMenuSourceRef.current === 'slash') {
+      composerRef.current?.clearTrigger();
+    }
+    setMentionMenuOpen(false);
+    setMentionQuery('');
+  }
 
   const handleSelectMentionItem = useCallback(
     (item: SuperAgentResourceAttachment) => {
@@ -4219,8 +4226,7 @@ export function ConversationStream({
             ref={mentionMenuRef}
             open={mentionMenuOpen && !hasPendingApproval}
             source={mentionMenuSource}
-            hideBrandKit={designIntegratedComposer}
-            hideSkills={isHomeComposer}
+            toolbarAction={isHomeComposer ? 'skills' : designIntegratedComposer ? 'brand-kit' : undefined}
             anchorRef={anchorsToAttachmentButton(mentionMenuSource) ? attachmentTriggerRef : composerShellRef}
             query={mentionQuery}
             category={mentionCategory}
@@ -4241,34 +4247,12 @@ export function ConversationStream({
               setMentionMenuSource(view);
             }}
             onSelectItem={handleSelectMentionItem}
-            onUploadFiles={() => {
-              if (mentionMenuSourceRef.current === 'at' || mentionMenuSourceRef.current === 'slash') {
-                composerRef.current?.clearTrigger();
-              }
-              setMentionMenuOpen(false);
-              setMentionQuery('');
-              uploadInputRef.current?.click();
-            }}
-            onUploadFolder={() => {
-              if (mentionMenuSourceRef.current === 'at' || mentionMenuSourceRef.current === 'slash') {
-                composerRef.current?.clearTrigger();
-              }
-              setMentionMenuOpen(false);
-              setMentionQuery('');
-              folderInputRef.current?.click();
-            }}
-            onRunCommand={
-              onRunCommand
-                ? command => {
-                    if (mentionMenuSourceRef.current === 'at' || mentionMenuSourceRef.current === 'slash') {
-                      composerRef.current?.clearTrigger();
-                    }
-                    setMentionMenuOpen(false);
-                    setMentionQuery('');
-                    onRunCommand(command);
-                  }
-                : undefined
-            }
+            onUploadFiles={() => { dismissMentionMenu(); uploadInputRef.current?.click(); }}
+            onUploadFolder={() => { dismissMentionMenu(); folderInputRef.current?.click(); }}
+            onRunCommand={onRunCommand ? command => {
+              dismissMentionMenu();
+              onRunCommand(command);
+            } : undefined}
             onClose={(refocus = true) => {
               setMentionMenuOpen(false);
               if (refocus) requestAnimationFrame(() => composerRef.current?.focus());
@@ -4554,24 +4538,13 @@ export function ConversationStream({
               )}
 
               {isHomeComposer && (
-                <ComposerSubmenu
-                  kind="skills"
-                  label={t('Skills & Workflows')}
-                  trigger={(
-                    <Button type="button" variant="plain" className="om-sa-skill-btn" disabled={uploading || loading || hasPendingApproval}>
-                      <SkillIcon />
-                      <span>Skill</span>
-                    </Button>
-                  )}
-                  open={skillsOpen}
-                  onOpenChange={next => {
-                    if (next) {
-                      setMentionMenuOpen(false);
-                      setMentionMenuSource('plus');
-                    }
-                    setSkillsOpen(next);
+                <HomeSkillButton
+                  disabled={uploading || loading || hasPendingApproval}
+                  selected={attachments}
+                  onOpen={() => {
+                    setMentionMenuOpen(false);
+                    setMentionMenuSource('plus');
                   }}
-                  selectedKeys={new Set(attachments.map(resourceKey))}
                   onSelect={handleSelectMentionItem}
                 />
               )}

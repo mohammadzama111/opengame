@@ -1096,20 +1096,15 @@ it('renders Super Agent empty home with the Design Studio attachment menu and ad
 it('opens the home Skill picker and inserts a selected skill into the Agent draft', async () => {
   setupDesignStudioMocks();
   await renderNewConversation(null, vi.fn());
-
   const trigger = container.querySelector<HTMLButtonElement>('.om-sa-composer-tools .om-sa-skill-btn')!;
   expect(trigger.textContent).toBe('Skill');
   await act(async () => trigger.click());
-  const picker = () => document.querySelector<HTMLElement>('[data-composer-submenu][data-source="skills"]');
-  await vi.waitFor(async () => {
-    await flush();
-    expect(picker()?.textContent).toContain('Editorial Layout Skill');
-  }, { timeout: 3000 });
-  const option = [...picker()!.querySelectorAll<HTMLElement>('[role="option"]')]
+  const picker = '[data-composer-submenu][data-source="skills"]';
+  await vi.waitFor(() => expect(document.querySelector(picker)?.textContent).toContain('Editorial Layout Skill'));
+  const option = [...document.querySelectorAll<HTMLElement>(`${picker} [role="option"]`)]
     .find(item => item.textContent?.includes('Editorial Layout Skill'))!;
   await act(async () => option.click());
-  await flush();
-  expect(picker()).toBeNull();
+  expect(document.querySelector(picker)).toBeNull();
   expect(getComposerEditor(container).querySelector('.om-sa-inline-mention')?.textContent).toContain('Editorial Layout Skill');
 });
 
@@ -7334,24 +7329,7 @@ it('keeps Skill handoff instructions out of visible user messages and renders hu
     },
   ));
 
-  await act(async () => {
-    root.render(
-      <I18nProvider initialLocale="en">
-        <SuperAgentWorkspace
-          active
-          chatId={null}
-          onChatIdChange={vi.fn()}
-          onOpenDesignProject={vi.fn()}
-          onOpenMotionProject={vi.fn()}
-          onOpenAsset={vi.fn()}
-          onOpenBrandKit={vi.fn()}
-          onOpenAgentSettings={vi.fn()}
-          onOpenMcp={vi.fn()}
-        />
-      </I18nProvider>,
-    );
-  });
-  await flush();
+  await renderNewConversation(null, vi.fn());
   await flush();
 
   // Hidden Skill instructions go to the backend turn payload, never into the visible user bubble
