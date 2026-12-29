@@ -19,8 +19,17 @@ export function applyLoginAttributionHandoff(
     const val = sanitizeV2EntityId(readQuery(key) ?? returnToParams.get(key) ?? undefined);
     if (val) target[key] = val;
   }
+  const topLevelUtm: Record<string, string> = {};
   for (const key of LOGIN_UTM_KEYS) {
-    const val = sanitizeV2ShortText(readQuery(key) ?? returnToParams.get(key) ?? undefined, 256);
+    const val = sanitizeV2ShortText(readQuery(key), 256);
+    if (val) topLevelUtm[key] = val;
+  }
+  if (Object.keys(topLevelUtm).length > 0) {
+    Object.assign(target, topLevelUtm);
+    return;
+  }
+  for (const key of LOGIN_UTM_KEYS) {
+    const val = sanitizeV2ShortText(returnToParams.get(key) ?? undefined, 256);
     if (val) target[key] = val;
   }
 }

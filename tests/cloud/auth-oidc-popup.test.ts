@@ -1153,12 +1153,14 @@ it('recovers utm_* and ref from returnTo query on /auth/login when top-level par
   assert.equal(location.searchParams.get('utm_content'), 'test11');
   assert.equal(location.searchParams.get('ref'), '0f7f422d29904df3a1765acb0bb4cfba');
 
-  // Top-level query wins over returnTo query
+  // Top-level query wins as a coherent UTM group over returnTo query (no per-key stitching)
   const overrideRes = await app.request(`/auth/login?returnTo=${returnTo}&ref=top_level_ref&utm_source=x`);
   assert.equal(overrideRes.status, 302);
   const overrideLoc = new URL(overrideRes.headers.get('location') ?? '');
   assert.equal(overrideLoc.searchParams.get('ref'), 'top_level_ref');
   assert.equal(overrideLoc.searchParams.get('utm_source'), 'x');
+  assert.equal(overrideLoc.searchParams.get('utm_medium'), null);
+  assert.equal(overrideLoc.searchParams.get('utm_campaign'), null);
 
   // DNT=1 drops all attribution params from both top-level and returnTo
   const dntRes = await app.request(`/auth/login?returnTo=${returnTo}`, { headers: { dnt: '1' } });

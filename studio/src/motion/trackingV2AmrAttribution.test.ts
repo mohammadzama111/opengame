@@ -258,4 +258,42 @@ describe('Tracking v2 — AMR root-domain cookies & returning-browser referral h
       else delete (document as { cookie?: string }).cookie;
     }
   });
+
+  it('keeps UTM and ref coherent from the active creator visit without stitching an older first-touch UTM', () => {
+    configureTrackingV2(v2RuntimeConfig());
+
+    // Returning browser with an earlier paid-search first touch
+    document.cookie = `od_first_touch=${encodeURIComponent(
+      JSON.stringify({
+        utm_source: 'google',
+        utm_medium: 'cpc',
+        utm_campaign: 'old_search',
+        at: '2026-12-20T00:00:00.000Z',
+      }),
+    )}; Path=/`;
+
+    const nowMs = Date.now();
+    captureV2AttributionFromLocation(
+      '?utm_source=youtube&utm_medium=creator&utm_campaign=creator_launch&ref=creator_b_ref',
+      '',
+      new Date(nowMs - 60 * 1000),
+    );
+    const params = new URLSearchParams();
+    appendV2AuthHandoffParams(params, { hookId: 'header_signin', entryId: 'entry_coherent' });
+    expect(params.get('utm_source')).toBe('youtube');
+    expect(params.get('utm_medium')).toBe('creator');
+    expect(params.get('utm_campaign')).toBe('creator_launch');
+    expect(params.get('ref')).toBe('creator_b_ref');
+
+    // A fresh visit with only a ref must not stitch the older google/cpc UTM onto it
+    resetTrackingV2ForTests();
+    safeSessionStorage()?.clear();
+    configureTrackingV2(v2RuntimeConfig());
+    captureV2AttributionFromLocation('?ref=only_ref_b', '', new Date(nowMs));
+    const refOnlyParams = new URLSearchParams();
+    appendV2AuthHandoffParams(refOnlyParams, { hookId: 'header_signin', entryId: 'entry_ref_only' });
+    expect(refOnlyParams.get('ref')).toBe('only_ref_b');
+    expect(refOnlyParams.get('utm_source')).toBeNull();
+    expect(refOnlyParams.get('utm_medium')).toBeNull();
+  });
 });

@@ -398,14 +398,20 @@ export function appendAmrAttributionHandoffParams(
     : undefined;
   const refShare = urlRefShare ?? lastTouch?.ref_share_id ?? firstTouch?.ref_share_id;
   const refWork = urlRefWork ?? lastTouch?.ref_work_id ?? firstTouch?.ref_work_id;
-  const referralCode = urlRef ?? visitRef ?? firstTouchRef;
-  const effectiveUtm = hasAnyUtm(firstTouchUtm)
-    ? firstTouchUtm
-    : hasAnyUtm(urlUtm)
-      ? urlUtm
-      : hasAnyUtm(visitUtmTuple)
-        ? visitUtmTuple
-        : undefined;
+
+  // Keep UTM and referral code coherent from the same campaign tier
+  // (current URL -> active visit -> firstTouch) so a returning visitor arriving
+  // via a new creator/referral link never stitches an older first-touch UTM
+  // onto the new ref.
+  const hasUrlUtm = hasAnyUtm(urlUtm);
+  const hasVisitUtm = hasAnyUtm(visitUtmTuple);
+  const hasActiveCampaign = hasUrlUtm || Boolean(urlRef) || hasVisitUtm || Boolean(visitRef);
+  const referralCode = hasActiveCampaign
+    ? (urlRef ?? visitRef)
+    : firstTouchRef;
+  const effectiveUtm = hasActiveCampaign
+    ? (hasUrlUtm ? urlUtm : hasVisitUtm ? visitUtmTuple : undefined)
+    : (hasAnyUtm(firstTouchUtm) ? firstTouchUtm : undefined);
 
   if (refShare && !params.has('od_ref_share')) params.set('od_ref_share', refShare);
   if (refWork && !params.has('od_ref_work')) params.set('od_ref_work', refWork);
