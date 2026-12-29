@@ -614,6 +614,8 @@ test('legacy AMR billing preflight blocks 2xx responses that do not explicitly a
     JSON.stringify({ allowed: null }),
     JSON.stringify({ balanceUsd: '5.00', funding: 'wallet' }),
     JSON.stringify({ error: 'billing_upstream_error' }),
+    JSON.stringify({ fundingCheck: 'unknown' }),
+    JSON.stringify({ error: 'billing_upstream_error', fundingCheck: 'available' }),
     JSON.stringify({ error: { code: 'unknown_failure', message: 'upstream detail' } }),
   ];
   for (const body of unrecognized) {
@@ -625,6 +627,8 @@ test('legacy AMR billing preflight blocks 2xx responses that do not explicitly a
   }
 
   assert.equal((await check(JSON.stringify({ allowed: true }))).allowed, true);
+  assert.equal((await check(JSON.stringify({ fundingCheck: 'available' }))).allowed, true);
+  assert.equal((await check(JSON.stringify({ allowed: false, fundingCheck: 'available' }))).allowed, false);
   const denied = await check(JSON.stringify({ allowed: false }));
   assert.equal(denied.allowed, false);
   assert.equal(denied.status, 403);

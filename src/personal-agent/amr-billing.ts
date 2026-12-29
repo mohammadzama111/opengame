@@ -215,8 +215,12 @@ export async function preflightWorkspaceBilling(
       : undefined;
 
     let status = response.status;
-    // Only an explicit `allowed: true` admits the turn; the internal summary recomputes this below.
-    let allowed = response.ok && payload.allowed === true;
+    // Admit only on an explicit signal: `allowed: true`, or a funding check that reports available funds.
+    // The internal summary recomputes this below.
+    let allowed = response.ok && (
+      payload.allowed === true
+      || (payload.allowed === undefined && code === undefined && payload.fundingCheck === 'available')
+    );
     let plan: string | undefined = typeof payload.plan === 'string' ? payload.plan : undefined;
 
     if (response.ok && useInternalSummary) {
