@@ -118,6 +118,31 @@ describe('HtmlCommunityUploadDialog ceremony and launch choreography', () => {
     expect(document.querySelector('.om-html-alt-panel')).toBeNull();
   });
 
+  it('stays on the paste step for plain text and accepts the corrected fragment immediately', async () => {
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<I18nProvider initialLocale="zh-CN">
+        <HtmlCommunityUploadDialog open initialHtml="hello world not html"
+          onClose={() => {}} onUploaded={() => {}} onOpenProfile={() => {}} />
+      </I18nProvider>);
+    });
+    const dialog = document.querySelector('.om-html-upload-popup')!;
+    const next = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent === '下一步')!;
+    await act(async () => next.click());
+    expect(dialog.getAttribute('data-step')).toBe('1');
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('至少一个有效的 HTML 标签');
+    expect(dialog.querySelector('iframe')).toBeNull();
+    const editor = dialog.querySelector('textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, '<div></div>');
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => next.click());
+    expect(dialog.getAttribute('data-step')).toBe('2');
+    expect(dialog.querySelector('iframe')?.getAttribute('srcdoc')).toContain('<div></div>');
+  });
+
   it.each([false, true])('refreshes the file title unless manually edited (%s)', async edited => {
     await act(async () => {
       root = createRoot(container);
