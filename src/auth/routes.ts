@@ -13,7 +13,7 @@ import { Hono, type Context } from 'hono';
 import { CloudError, isCloudError } from '../contracts/errors.ts';
 import { sanitizeBrowserDeviceId, sanitizeEntryId, sanitizeHookId, type CloudTrackingHandle } from '../cloud-tracking.ts';
 import { V2_COOKIE_NAMES, V2_HEADER_NAMES } from '../../tracking/v2/enums.ts';
-import { normalizeStudio, normalizeWorkType, sanitizeV2EntityId, sanitizeV2ShortText, sanitizeV2Uuid } from '../../tracking/v2/contract.ts';
+import { normalizeStudio, normalizeWorkType, sanitizeV2EntityId, sanitizeV2Uuid } from '../../tracking/v2/contract.ts';
 import type { AppConfig } from '../infra/config.ts';
 import { createLogger } from '../infra/logger.ts';
 import { resolveTrustedClientIp, type WindowedRateLimiter } from '../infra/request-rate-limit.ts';
@@ -119,6 +119,7 @@ import { internalReturnTo, mergedSiteCallbackUrl, publicBillingReturn, publicPag
 import {
   buildReproofReturnToPath, isTerminalSessionProofRejection, readReproofStage, REPROOF_QUERY_KEYS, restoreReproofWorkspace,
 } from './upgrade-reproof.ts';
+import { applyLoginAttributionHandoff } from './login-attribution.ts';
 
 const OIDC_RESTART_COOKIE = 'om_oidc_restart';
 const OAUTH_CONSENT_TTL_SEC = 600;
@@ -583,23 +584,8 @@ export function createAuthRoutes(deps: AuthRoutesDeps): Hono<AuthEnv> {
     if (rawStudio) v2Handoff.studio = normalizeStudio(rawStudio);
     const rawWorkType = c.req.query('work_type') ?? c.req.header(V2_HEADER_NAMES.workType);
     if (rawWorkType) v2Handoff.work_type = normalizeWorkType(rawWorkType);
-    const returnToParams = (() => {
-      try {
-        return new URL(returnTo, 'https://example.invalid').searchParams;
-      } catch {
-        // fail-open: ignore malformed returnTo when extracting optional attribution query params.
-        return new URLSearchParams();
-      }
-    })();
     if (!dntSuppressed) {
-      for (const key of ['od_ref_share', 'od_ref_work', 'ref'] as const) {
-        const val = sanitizeV2EntityId(c.req.query(key) ?? returnToParams.get(key) ?? undefined);
-        if (val) v2Handoff[key] = val;
-      }
-      for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const) {
-        const val = sanitizeV2ShortText(c.req.query(key) ?? returnToParams.get(key) ?? undefined, 256);
-        if (val) v2Handoff[key] = val;
-      }
+      applyLoginAttributionHandoff(v2Handoff, (key) => c.req.query(key), returnTo);
     }
     const testRunId =
       sanitizeV2Uuid(c.req.query('test_run_id')) ??
