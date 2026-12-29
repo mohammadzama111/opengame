@@ -6470,15 +6470,11 @@ export function createApiApp(deps: CreateApiAppDeps): {
         && (!sessionId || isUuid(sessionId)) && requestUrl.searchParams.get('templates') !== '1'
         ? `<link rel="preload" as="fetch" crossorigin data-editor-bootstrap href="/api/projects/${projectId}?view=editor" fetchpriority="high"><link rel="preload" as="fetch" crossorigin data-editor-bootstrap href="${projectSourceReadUrl(projectId, 'index.html')}">`
         : '';
+      const opendesignCloudPreload = designStudioEnabled && externalOpenDesignConfigured(config);
       const routePreloadManifest = notFoundRoute ? null : await loadRoutePreloadManifest(studioBuildDir);
       const routePreloadHints = renderRoutePreloadHints(
-        routePreloadManifest, notFoundRoute ? null : routePreloadKeyForPath(pathname, requestUrl.searchParams),
-        renderedHtml,
-        {
-          acceptLanguage: c.req.header('accept-language'),
-          pathname: notFoundRoute ? undefined : pathname,
-          query: notFoundRoute ? undefined : requestUrl.searchParams,
-        },
+        routePreloadManifest, notFoundRoute ? null : routePreloadKeyForPath(pathname, requestUrl.searchParams, { opendesignCloud: opendesignCloudPreload }),
+        renderedHtml, { acceptLanguage: c.req.header('accept-language'), pathname: notFoundRoute ? undefined : pathname, query: notFoundRoute ? undefined : requestUrl.searchParams, opendesignCloud: opendesignCloudPreload },
       );
       const productScript = runtimeProductTag(runtimeProductId);
       const studioHtml = renderedHtml.replace('</head>',

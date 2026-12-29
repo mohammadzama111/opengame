@@ -39,7 +39,9 @@ import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useCheckoutReturnRefresh } from '../motion/entitlementAttribution';
 import { WorkspaceBreadcrumb, isSeedanceFromCreate } from '../motion/WorkspaceBreadcrumb';
 import type { WorkspaceChrome } from '../motion/WorkspaceChromeContext';
-import type { ExploreFilters, SettingsSection, WorkspacePage, WorkspacePagePatch } from '../motion/workspacePageRouting';
+import { motionStudioEntry, type ExploreFilters, type SettingsSection, type StudioRouteFlags, type WorkspacePage, type WorkspacePagePatch } from '../motion/workspacePageRouting';
+import { resolveGameStudioLaunchPatch, resolveViewportBackStudioName, resolveViewportModeChange, useStableSuperAgentChatIdChange } from './routeViewportRouting';
+import { gameShellEnabled } from '../utils/gameShell';
 import type { ProviderSetupEntry } from '../../../shared/workspace-url';
 import type { FableAgentSelectionMatch } from '../motion/model-hubs/fableCollection';
 import { restoreWorkspaceSource, type WorkspaceSource } from '../utils/workspaceHistory';
@@ -77,10 +79,12 @@ function studioProductDomain(studioId: string | undefined): ProductDomain {
 }
 export type RouteViewportProps = {
   page: WorkspacePage;
+  routeTransitionPending?: boolean;
   projectId?: string;
   source: WorkspaceSource | null;
   fromExplore: boolean;
   fromSuperAgent: boolean;
+  fromSuperAgentStudio?: 'game' | 'motion' | 'design' | 'tv' | 'agent' | null;
   hostChrome: boolean;
   templatesPage: boolean;
   connectionsOpen: boolean;
@@ -126,10 +130,12 @@ export type RouteViewportProps = {
 
 export function RouteViewport({
   page,
+  routeTransitionPending = false,
   projectId,
   source,
   fromExplore,
   fromSuperAgent,
+  fromSuperAgentStudio = null,
   hostChrome,
   templatesPage,
   connectionsOpen,
@@ -179,9 +185,12 @@ export function RouteViewport({
   const openAdsEnabled = useCloudFeatureEnabled('openAds');
   const designStudioEnabled = useCloudFeatureEnabled('designStudio');
   const cloudDiskless = useCloudDisklessMode();
-  const opendesignCloudEnabled = cloudDiskless && useCloudFeatureEnabled('opendesignCloud');
+  const opendesignCloudFeatureEnabled = useCloudFeatureEnabled('opendesignCloud');
+  const opendesignCloudEnabled = cloudDiskless && opendesignCloudFeatureEnabled;
   const brandKitEnabled = useCloudFeatureEnabled('brandKit');
+  const studioRouteFlags: StudioRouteFlags = { cloudDiskless, designStudioEnabled, opendesignCloudEnabled, gameStudioEnabled, opentvCloudEnabled, openAdsEnabled, gameShellEnabled: gameShellEnabled() };
   const { t, locale } = useI18n();
+  const backToStudioName = resolveViewportBackStudioName(fromSuperAgentStudio, t);
   const { account } = useAccountSummary({ eager: false });
   const activeTvWorkspaceId = readValidTvWorkspaceId(
     account?.activeWorkspace?.externalWorkspaceId ?? account?.activeWorkspace?.id ?? null,
@@ -287,6 +296,10 @@ export function RouteViewport({
   }), [accountEpoch]);
   const designProjectCompanionActive = Boolean(designStudioCloudActive && page.designProject);
   const unifiedSuperAgentActive = superAgentActive || gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive;
+  const handleSuperAgentChatIdChange = useStableSuperAgentChatIdChange({
+    navigatePage, page, studioRouteFlags, lastExplore,
+    isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive,
+  });
   const exploreActive = page.explore && !templatesPage;
   const assetsActive = assetsOpen && !settings && !templatesPage;
   const hostedSharedDomain: ProductDomain = gameStudioActive
@@ -363,7 +376,13 @@ export function RouteViewport({
             onMcp={externalAgentSetup ? (client, example) => openMcp(client, example, true) : undefined}
             onSelectDesignScene={
               designStudioEnabled
-                ? designScene => navigatePage({ designScene, designProject: null, templates: false, ...lastExplore })
+                ? designScene => navigatePage({
+                    designScene,
+                    designProject: null,
+                    ...(designScene !== 'projects' ? { selectedAgentMode: 'design' as const } : {}),
+                    templates: false,
+                    ...lastExplore,
+                  })
                 : undefined
             }
             onOpenDesignProject={
@@ -387,7 +406,7 @@ export function RouteViewport({
                   autoSend: true,
                 });
               }
-              navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'game', selectedAgentMode: 'game', templates: false });
+              navigatePage(resolveGameStudioLaunchPatch(studioRouteFlags, lastExplore, Boolean(trimmed)));
             }}
             filters={lastExplore}
             onChooseStudio={studio => chooseStudio(studio, undefined, 'from-page')}
@@ -525,7 +544,7 @@ export function RouteViewport({
               editorDisabled={motionEditorDisabled}
               onOpenSkill={openSkill}
               onBackToExplore={fromExplore ? returnToExplore : undefined}
-              onOpenAgent={() => navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'motion', selectedAgentMode: 'motion', templates: false })}
+              onOpenAgent={() => navigatePage(motionStudioEntry)}
             />
           </RouteSurface>
         </div>
@@ -537,7 +556,7 @@ export function RouteViewport({
             <LazyModelHub
               id={page.modelHub}
               hasProject={Boolean(projectId)}
-              backLabel={fromSuperAgent ? t('Back to {studio}', { studio: t('Game Studio') }) : undefined}
+              backLabel={fromSuperAgent ? t('Back to {studio}', { studio: backToStudioName ?? t('Game Studio') }) : undefined}
               onExplore={fromSuperAgent ? returnToSuperAgent : returnToExplore}
               onModel={openModelFromPage}
               onSettings={openSettings}
@@ -550,16 +569,12 @@ export function RouteViewport({
               }
               onPlayGame={game => openGameStudioDetail(game.id)}
               onBuildGame={preferredSelection => {
-                setExternalSelectionSeed({
-                  id: ++remixSeedSeqRef.current,
-                  preferredSelection,
-                  targetLabel: 'Claude Fable 5.2',
-                });
-                navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'game', selectedAgentMode: 'game', templates: false });
+                setExternalSelectionSeed({ id: ++remixSeedSeqRef.current, preferredSelection, targetLabel: 'Claude Fable 5.2' });
+                navigatePage(resolveGameStudioLaunchPatch(studioRouteFlags, lastExplore, true));
               }}
               onRemixGame={game => {
                 setExternalGameRemixSeed({ id: ++remixSeedSeqRef.current, game });
-                navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'game', selectedAgentMode: 'game', templates: false });
+                navigatePage(resolveGameStudioLaunchPatch(studioRouteFlags, lastExplore, true));
               }}
             />
           </RouteSurface>
@@ -609,7 +624,13 @@ export function RouteViewport({
               }
               onSelectDesignScene={
                 designStudioEnabled
-                  ? designScene => navigatePage({ designScene, designProject: null, templates: false, ...lastExplore })
+                  ? designScene => navigatePage({
+                    designScene,
+                    designProject: null,
+                    selectedAgentMode: 'design',
+                    templates: false,
+                    ...lastExplore,
+                  })
                   : undefined
               }
               breadcrumb={
@@ -712,7 +733,7 @@ export function RouteViewport({
             onOpenStudio={openStudioFromPage}
             requestedTab={libraryTabRequest}
             onOpenBrandKit={brandKitEnabled ? openLibraryBrandKit : undefined}
-            backLabel={fromSuperAgent ? t('Back to {studio}', { studio: 'Super Agent' }) : undefined}
+            backLabel={fromSuperAgent ? t('Back to {studio}', { studio: backToStudioName ?? 'Super Agent' }) : undefined}
             onBackToSource={fromSuperAgent ? returnToSuperAgent : undefined}
           />
         </RouteSurface>
@@ -727,6 +748,7 @@ export function RouteViewport({
         <RouteSurface surface="agent" keepAlive domain={sharedBoundaryDomain} routeTemplate={sharedHiddenRouteTemplate}>
           <LazySuperAgentWorkspace
             active={unifiedSuperAgentActive}
+            handoffDeferred={routeTransitionPending}
             onKeepAliveStateChange={setAgentRetained}
             chatId={gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive ? null : page.superAgentChat}
             homeVisit={agentHomeVisit}
@@ -763,36 +785,10 @@ export function RouteViewport({
             browseGameNews={page.gameNews}
             isGameStudioRoute={gameStudioActive}
             onChangeRequestedMode={(mode, designModule) => {
-              navigatePage(
-                {
-                  superAgent: true,
-                  superAgentChat: gameStudioActive ? null : page.superAgentChat,
-                  superAgentMode: mode,
-                  selectedAgentMode: mode ?? undefined,
-                  superAgentDesignModule: mode === 'design' ? (designModule ?? page.superAgentDesignModule ?? null) : null,
-                  templates: false,
-                },
-                !gameStudioActive && mode === null,
-              );
+              const { patch, replace } = resolveViewportModeChange({ mode, designModule, page, studioRouteFlags, isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive, lastExplore });
+              navigatePage(patch, replace);
             }}
-            onChatIdChange={(chat, replace, mode) => {
-              navigatePage(
-                {
-                  superAgent: true,
-                  superAgentChat: chat,
-                  superAgentMode: chat
-                    ? null
-                    : (mode !== undefined ? mode : (gameStudioActive ? null : page.superAgentMode ?? null)),
-                  superAgentDesignModule: chat
-                    ? null
-                    : (mode !== undefined
-                      ? null
-                      : (gameStudioActive ? null : (page.superAgentMode === 'design' ? page.superAgentDesignModule ?? null : null))),
-                  templates: false,
-                },
-                replace,
-              );
-            }}
+            onChatIdChange={handleSuperAgentChatIdChange}
             onOpenDesignProject={id => navigatePage({ designScene: 'projects', designProject: id, templates: false })}
             onOpenMotionProject={id => { void openMotionProject(id); }}
             onOpenMotionEditor={openMotionEditor}
@@ -1053,7 +1049,7 @@ export function RouteViewport({
     </Suspense>
     {gameStudioEnabled && <GameBuildReadyNotice
       viewingChatId={superAgentActive ? page.superAgentChat ?? null : null}
-      onOpenChat={chat => navigatePage({ superAgent: true, superAgentChat: chat, superAgentMode: 'game', templates: false })}
+      onOpenChat={chat => navigatePage({ superAgent: true, superAgentChat: chat, superAgentMode: null, templates: false })}
     />}
     <StudioToastViewport toasts={toasts} dismissToast={dismissToast} />
     </>

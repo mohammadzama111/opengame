@@ -249,7 +249,7 @@ function inferAuthReturnEntryType(input?: {
   if (input?.hookId === 'studio_generate') return 'studio_generate';
   if (input?.hookId === 'session_expired_401') return 'session_expired';
   if (input?.hookId === 'header_signin') return 'header_signin';
-  if (input?.returnTo?.startsWith('/design')) return 'design';
+  if (input?.returnTo?.startsWith('/design') || input?.returnTo?.startsWith('/studios/design')) return 'design';
   if (input?.returnTo?.startsWith('/studios/tv')) return 'tv';
   return 'other';
 }

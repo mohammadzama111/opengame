@@ -17,6 +17,7 @@ import { navigateToHostedLogin } from './accountLogin';
 import { buildLoginUrl, useAccountSummary } from './AccountSettings';
 import { ArtifactViewActive } from './ArtifactViewState';
 import { isCloudFeatureEnabled, useCloudFeatureEnabled } from '../utils/cloudFeatures';
+import { gameShellEnabled } from '../utils/gameShell';
 import { useCloudDisklessMode } from '../utils/cloudRuntime';
 import { parseProjectIdFromHash } from '../utils/projectRouting';
 import type { WorkspaceRoute } from './workspaceRouting';
@@ -78,7 +79,8 @@ import { dismissBannerToday, shouldShowBlackFridayBanner, useExploreCampaign, us
 import { reportSignInClick, type McpEntry } from './pageTracking';
 import { WorkspaceProjectsButton } from './WorkspaceProjectsButton';
 import { resolveCollapsedPageTitle, resolveWorkspaceActivePage } from './workspaceFrameTitles';
-import { changesWorkspaceDestination, defaultDesignScene, isLegacyWorkspaceHref, isUnsettledModelHubHref, readWorkspacePage, shouldDeferSuperAgentHandoffAnnounce, unresolvedCreateSceneId, workspacePageHref, type SettingsSection, type SuperAgentRouteMode, type WorkspacePage, type WorkspacePagePatch } from './workspacePageRouting';
+import { changesWorkspaceDestination, isLegacyWorkspaceHref, isUnsettledModelHubHref, readWorkspacePage, resolveAgentModeRoutePatch, shouldDeferSuperAgentHandoffAnnounce, unresolvedCreateSceneId, workspacePageHref, type DesignSceneTarget, type SettingsSection, type StudioRouteFlags, type SuperAgentRouteMode, type WorkspacePage, type WorkspacePagePatch } from './workspacePageRouting';
+import { deriveSuperAgentReturnSource, resolveChooseStudioCanonicalPatch, resolveOpenDesignScenePatch, resolveSuperAgentReturnPatch } from './workspaceFrameRouting';
 import { peekCachedGateway } from './gatewayClient';
 import { useCheckoutReturnRefresh } from './entitlementAttribution';
 import { studioHref } from '../utils/publicBase';
@@ -145,6 +147,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const opendesignCloudEnabled = cloudDiskless && opendesignCloudFeatureEnabled;
   const brandKitEnabled = useCloudFeatureEnabled('brandKit');
   const soundEffectsEnabled = useCloudFeatureEnabled('soundEffects');
+  const studioRouteFlags: StudioRouteFlags = { cloudDiskless, designStudioEnabled, opendesignCloudEnabled, gameStudioEnabled, opentvCloudEnabled, openAdsEnabled, gameShellEnabled: gameShellEnabled() };
   const routerLocation = useLocation();
   const pendingCreateScene = unresolvedCreateSceneId(routerLocation.search, routerLocation.hash, routerLocation.pathname);
   const dynamicRouteCatalog = useMediaCatalog(Boolean(pendingCreateScene));
@@ -156,10 +159,12 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const [selectedAgentMode, setSelectedAgentMode] = useState<string | null>(() => routerLocation.state?.selectedAgentMode ?? null);
   const [source, setSource] = useState(() => readLocationWorkspaceSource(routerLocation.state));
   const [isRoutePending, startRouteTransition] = useTransition();
+  const routeTransitionPending = isRoutePending || (navPage !== page && JSON.stringify(navPage) !== JSON.stringify(page));
   const sourceUrl = source ? new URL(source.href) : null;
   const sourcePage = sourceUrl && readWorkspacePage(sourceUrl.search, sourceUrl.hash, sourceUrl.pathname, routeCapabilities);
   const fromExplore = sourcePage?.explore && !sourcePage.templates && !sourcePage.template;
-  const fromSuperAgent = Boolean(sourcePage?.superAgent && !sourcePage.templates && !sourcePage.template);
+  const returnSource = deriveSuperAgentReturnSource(sourcePage, studioRouteFlags);
+  const { fromSuperAgent, fromSuperAgentStudio } = returnSource;
   const { settings, assets: assetsOpen, skills: skillsOpen, templates: libraryRequested } = page;
   const standaloneMcp = settings === 'mcp' && !page.mcpInSettings;
   const detailOnly = Boolean(page.template) && !libraryRequested;
@@ -177,8 +182,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   if (page.explore) lastExplore.current = { community: page.community, medium: page.medium };
   const lastAgentChat = useRef<string | null>(page.superAgentChat);
   if (page.superAgent) lastAgentChat.current = page.superAgentChat ?? null;
-  const agentRouteSnapshot = useRef({ page, templatesPage, gameStudioEnabled });
-  agentRouteSnapshot.current = { page, templatesPage, gameStudioEnabled };
+  const agentRouteSnapshot = useRef({ page, templatesPage, gameStudioEnabled, designStudioEnabled, opendesignCloudEnabled, opentvCloudEnabled });
+  agentRouteSnapshot.current = { page, templatesPage, gameStudioEnabled, designStudioEnabled, opendesignCloudEnabled, opentvCloudEnabled };
   const skillBriefs = useRef(new Map<string, SkillParameters>());
   const { setStudioVisit, ...draftBoundary } = useStudioDraftBoundary(routerLocation.pathname);
   const [communityHubArrival, setCommunityHubArrival] = useState(0);
@@ -886,20 +891,9 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   };
   const openStudioFromPage = (studio: StudioDestination, seed?: string | AssetDraft) => openStudio(studio, seed, 'from-page');
   const chooseStudio = (entry: CreativeStudio, kind?: Modality, mode?: 'from-page' | 'sidebar-search') => {
-    if ((entry.id === 'tv' && !opentvCloudEnabled) || (entry.id === 'ads' && !openAdsEnabled) || (entry.id === 'game' && !gameStudioEnabled)) return;
-    if (entry.surface === 'techniques') navigatePage({ specialty: entry, skill: null, templates: false, ...lastExplore.current, ...(entry.id === 'game' ? { selectedAgentMode: 'game' } : {}) }, false, mode);
-    // Motion Studio opens Super Agent in its motion mode directly (scenes + composer on top, templates below).
-    else if (entry.surface === 'editor') navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'motion', selectedAgentMode: 'motion', settings: null, templates: false }, false, mode);
-    // Design Studio opens the integrated OpenDesign Cloud Studio in cloud mode (and falls back to SuperAgent/image studio otherwise).
-    else if (entry.id === 'design' && !kind) {
-      if (designStudioEnabled && opendesignCloudEnabled) {
-        navigatePage({ designScene: defaultDesignScene, designProject: null, settings: null, templates: false }, false, mode);
-      } else if (designStudioEnabled) {
-        navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'design', selectedAgentMode: 'design', superAgentDesignModule: defaultDesignScene, settings: null, templates: false }, false, mode);
-      } else {
-        openStudio(studioDestination(entry, 'text-to-image'), undefined, mode);
-      }
-    }
+    const canonical = resolveChooseStudioCanonicalPatch(entry, kind, studioRouteFlags, lastExplore.current);
+    if (canonical.handled || entry.surface === 'editor') { if (canonical.patch) navigatePage(canonical.patch, false, mode); return; }
+    if (entry.surface === 'techniques') navigatePage({ specialty: entry, skill: null, templates: false, ...lastExplore.current }, false, mode);
     else if (entry.id === 'cinema' && !kind) navigatePage({ cinemaLanding: true, templates: false, ...lastExplore.current }, false, mode);
     else if (!kind && hasStudioHome(entry)) openStudio({ ...studioDestination(entry, page.studio?.studio.id === entry.id ? page.studio.scene.id : null), home: true }, undefined, mode);
     else if (kind === 'audio') {
@@ -1069,13 +1063,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   };
   const returnToSuperAgent = () => {
     if (source && fromSuperAgent && restoreWorkspaceSource(source)) return;
-    const chat = sourcePage?.superAgentChat ?? lastAgentChat.current;
-    navigatePage({
-      superAgent: true,
-      superAgentChat: chat,
-      superAgentMode: chat ? null : (sourcePage?.superAgentMode ?? null),
-      templates: false,
-    });
+    navigatePage(resolveSuperAgentReturnPatch(sourcePage, returnSource, lastAgentChat.current));
   };
   const closeSkills = () => {
     skillsReturnFocus.current = skillsTrigger.current;
@@ -1107,7 +1095,12 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     openMcp(client, example, false, navCurrentPage === 'mcp' ? Boolean(navPage.workspaceRail) : dockWorkspaceRail);
   };
   const openAgentStart = (mode: SuperAgentRouteMode | null) => {
-    navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: mode, selectedAgentMode: mode ?? undefined, settings: null, templates: false });
+    navigatePage(
+      resolveAgentModeRoutePatch(mode, studioRouteFlags, {
+        explicit: true,
+        exploreFilters: lastExplore.current,
+      }),
+    );
   };
   const desktopMenuHandlerRef = useRef<(action: DesktopMenuAction) => void>(() => {});
   desktopMenuHandlerRef.current = action => {
@@ -1294,6 +1287,10 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       template: null,
     }, false, mode);
   };
+  const openDesignScene = (designScene: DesignSceneTarget, mode?: 'sidebar-search') => {
+    const patch = resolveOpenDesignScenePatch(designScene, studioRouteFlags, lastExplore.current);
+    if (patch) navigatePage(patch, false, mode);
+  };
   // Only the rail and its narrow drawer override the shared top navigation search actions.
   const sidebarSearchNavigation: Partial<WorkspaceSearchProps> = {
     onBrowseTemplates: openLibraryFrom(true),
@@ -1309,7 +1306,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     },
     onOpenScenario: workflowsEnabled ? scenario => navigatePage({ scenario, templates: false, ...lastExplore.current }, false, 'sidebar-search') : undefined,
     onOpenScenarioHub: workflowsEnabled ? () => navigatePage({ scenarioHub: true, templates: false, ...lastExplore.current }, false, 'sidebar-search') : () => openPage('inspiration'),
-    onOpenDesignScene: designScene => navigatePage({ designScene, templates: false, ...lastExplore.current }, false, 'sidebar-search'),
+    onOpenDesignScene: designScene => openDesignScene(designScene, 'sidebar-search'),
   };
   const appNavProps: AppNavigationProps = {
     currentPage: navCurrentPage,
@@ -1343,7 +1340,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     openAsset,
     onCommunity: feed => navigatePage({ explore: true, workspaceRail: dockWorkspaceRail, community: feed.id, medium: null, templates: false }),
     onSkill: openSkill,
-    onOpenDesignScene: designScene => navigatePage({ designScene, designProject: null, templates: false, ...lastExplore.current }),
+    onOpenDesignScene: openDesignScene,
     onOpenDesignProject: (id, designScene = 'projects') => navigatePage({ designScene, designProject: id, templates: false, ...lastExplore.current }),
     onOpenMotionProject: id => { void workspace.open('projects', id); },
     onOpenGame: openGame,
@@ -1508,10 +1505,12 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       <MediaTabsHost.Provider value={mediaTabsHost}>
       {checkingLogin ? <RouteLoadingFallback /> : <RouteViewport
         page={page}
+        routeTransitionPending={routeTransitionPending}
         projectId={projectId}
         source={source}
         fromExplore={Boolean(fromExplore)}
         fromSuperAgent={fromSuperAgent}
+        fromSuperAgentStudio={fromSuperAgentStudio}
         hostChrome={hostChrome}
         templatesPage={templatesPage}
         connectionsOpen={connectionsOpen}
