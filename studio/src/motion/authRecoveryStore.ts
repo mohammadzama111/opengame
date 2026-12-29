@@ -9,11 +9,13 @@ if (typeof window !== 'undefined') takeGuestLoginReturn();
 export const AUTH_PENDING_DRAFT_KEY = 'openmotion.auth.pending-draft.v1';
 export const AUTH_RETURN_EXPECTATION_KEY = 'opendesign.auth.return-expectation.v1';
 export const SA_GUEST_SEND_DRAFT_KEY = 'om:sa-guest-send-draft';
+export const ODI_LOGIN_INTENT_KEY = 'om:odi-login-intent';
 export const HOME_DRAFT_STORAGE_KEY = 'motion.home.draft.v1';
 export { STUDIO_DRAFTS_STORAGE_KEY };
 export const HAD_AUTH_SESSION_KEY = 'openmotion.auth.had-session.v1';
 export const AUTH_RECOVERY_EVENT = 'motion:auth-recovery';
 export const AUTH_PENDING_DRAFT_CHANGED_EVENT = 'motion:auth-pending-draft-changed';
+export const AUTH_INTENT_CANCELLED_EVENT = 'motion:auth-intent-cancelled';
 export const PENDING_DRAFT_TTL_MS = 30 * 60_000;
 
 function notifyAuthPendingDraftChanged(): void {
@@ -436,6 +438,18 @@ export function cancelAuthPendingIntent(): void {
   revokeGuestAction();
   clearGuestStudioAutoSubmit();
   disarmGuestSendDraftAutoSend();
+  try {
+    safeSessionStorage()?.removeItem(ODI_LOGIN_INTENT_KEY);
+  } catch {
+    // fail-open: ignore restricted session storage.
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new Event(AUTH_INTENT_CANCELLED_EVENT));
+    } catch {
+      // Ignore event dispatch failures.
+    }
+  }
   const existing = readAuthPendingDraft();
   if (!existing) return;
   if (existing.instruction?.trim() || existing.homeDraftSnapshot?.trim()) {

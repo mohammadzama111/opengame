@@ -7,6 +7,7 @@ import { isDesktopApp } from '../utils/platformHost';
 import { publicUrl } from '../utils/publicBase';
 import { buildLoginUrl, probeHostedAccountAfterSignIn, syncHostedAccountAfterSignIn } from './AccountSettings';
 import {
+  cancelAuthPendingIntent,
   clearAuthPendingDraft,
   clearAuthReturnExpectation,
   isHomeBriefDraftAction,
@@ -178,7 +179,12 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
     }
   };
 
-  const fullPageUrl = () => buildLoginUrl(returnTo, { hookId, entryId });
+  const fullPageUrl = () => buildLoginUrl(returnTo, {
+    hookId,
+    entryId,
+    studio: attribution?.studioId,
+    workType: attribution?.workType,
+  });
 
   if (preferPopup && !isDesktopApp()) {
     const attemptId = createAuthPopupAttemptId();
@@ -203,7 +209,14 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
       // The lane callback already published the cross-tab result, including same-account retries.
       dispatchPrivateAccountChanged(false, motionLaneEnabled());
     };
-    const popupUrl = buildLoginUrl(returnTo, { hookId, entryId, popup: true, popupAttemptId: attemptId });
+    const popupUrl = buildLoginUrl(returnTo, {
+      hookId,
+      entryId,
+      studio: attribution?.studioId,
+      workType: attribution?.workType,
+      popup: true,
+      popupAttemptId: attemptId,
+    });
     void openAuthPopup(popupUrl, {
       attemptId,
       signal: controller.signal,
@@ -254,8 +267,9 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
         }
         // A close/focus probe can see an unrelated tab's first session.
         const autoResume = pendingRedirectDraft?.action === 'create_brief' || pendingRedirectDraft?.action === 'remix_game'
-          || pendingRedirectDraft?.action === 'use_template' || hookId === 'studio_generate';
+          || pendingRedirectDraft?.action === 'use_template' || hookId === 'studio_generate' || hookId === 'odi_signin';
         const confirmed = ownsIntent && isCurrent() && !(autoResume && outcome.verifiedViaSession);
+        if (!confirmed && hookId === 'odi_signin') cancelAuthPendingIntent();
         announceSession(confirmed);
         if (confirmed) {
           try {
