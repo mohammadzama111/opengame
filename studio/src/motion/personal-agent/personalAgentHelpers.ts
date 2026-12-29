@@ -3,8 +3,6 @@ import {
   RECOMMENDED_SCHEDULE_PRESETS,
   resolvePersonalAgentIdentity,
   type ManagedSessionState,
-  type ManagedSessionSummary,
-  type PersonalAgentActivityItem,
   type PersonalAgentMessage,
   type PersonalAgentScheduledTask,
   type PersonalAgentStateSnapshot,
@@ -14,7 +12,7 @@ import type { AgentExpression } from '../PersonalAgentAvatar';
 
 export const DEFAULT_STOCK_PERSONA_TEMPLATE = [
   "I'm {name}, the Personal AI Creative Agent of OpenDesign (Open. by design) — the open-source full-stack AI-native creative suite.",
-  'I keep one continuous memory across Web, Desktop, MCP, and your connected messaging apps (Feishu / Lark, Discord, and Slack), coordinate parallel Work Agent tasks across Design Studio, Motion Studio & Audio, and Game Studio, and publish live share links when you are ready.',
+  "I keep one continuous memory across Web, Desktop, MCP, and your connected messaging apps (Feishu / Lark, Discord, and Slack), coordinate parallel Work Agent tasks across OpenDesign's creative capabilities (Design Studio, TV Studio, standalone AI media, Motion Studio, and Game Studio), and publish live share links when you are ready.",
   'I reply in your language with concise, structured answers — one clear sentence when one is enough, and proactive suggestions when a project needs your call.',
 ].join('\n\n');
 
@@ -221,14 +219,10 @@ export function resolveAgentPresence(args: {
   hasState: boolean;
   sending: boolean;
   busySessionId: string | null;
-  approval: ManagedSessionSummary | undefined;
-  pendingApprovalTotal: number;
-  activeSession: ManagedSessionSummary | null;
-  waiting: ManagedSessionSummary | undefined;
-  pendingActivities: PersonalAgentActivityItem[];
-  running: ManagedSessionSummary | undefined;
-  runningSessions: number | undefined;
-  enabledChannelCount: number;
+  hasApproval: boolean;
+  failed: boolean;
+  isWaiting: boolean;
+  isRunning: boolean;
   t: (key: string, params?: Record<string, string | number>) => string;
 }): { mood: AgentExpression; text: string; dot: string } {
   const {
@@ -239,14 +233,10 @@ export function resolveAgentPresence(args: {
     hasState,
     sending,
     busySessionId,
-    approval,
-    pendingApprovalTotal,
-    activeSession,
-    waiting,
-    pendingActivities,
-    running,
-    runningSessions,
-    enabledChannelCount,
+    hasApproval,
+    failed,
+    isWaiting,
+    isRunning,
     t,
   } = args;
   if (authRequired) return { mood: 'resting', text: t('Sign in required'), dot: 'failed' };
@@ -255,20 +245,9 @@ export function resolveAgentPresence(args: {
   if (loading && !hasState) return { mood: 'working', text: t('Loading…'), dot: 'running' };
   if (sending) return { mood: 'working', text: t('Replying…'), dot: 'running' };
   if (busySessionId) return { mood: 'working', text: t('Working…'), dot: 'running' };
-  const titled = (label: string, title?: string) => (title ? `${label} · ${title}` : label);
-  if (approval || pendingApprovalTotal > 0) {
-    return { mood: 'waiting', text: titled(t('Waiting for approval'), approval?.title), dot: 'waiting' };
-  }
-  if (activeSession?.state === 'failed') {
-    return { mood: 'concerned', text: titled(t('Failed'), activeSession.title), dot: 'failed' };
-  }
-  const needsInput = waiting ?? pendingActivities.find((a) => a.status === 'waiting');
-  if (needsInput) return { mood: 'waiting', text: titled(t('Waiting'), needsInput.title), dot: 'waiting' };
-  if (running) return { mood: 'working', text: titled(t('Running'), running.title), dot: 'running' };
-  const count = pendingActivities.length || runningSessions;
-  if (count) return { mood: 'working', text: `${count} ${t('Running tasks')}`, dot: 'running' };
-  const text = activeSession?.title || (enabledChannelCount
-    ? t('{count} connected', { count: enabledChannelCount })
-    : t('Ready'));
-  return { mood: 'idle', text, dot: activeSession?.state ?? 'connected' };
+  if (hasApproval) return { mood: 'waiting', text: t('Waiting for approval'), dot: 'waiting' };
+  if (failed) return { mood: 'concerned', text: t('Failed'), dot: 'failed' };
+  if (isWaiting) return { mood: 'waiting', text: t('Waiting'), dot: 'waiting' };
+  if (isRunning) return { mood: 'working', text: t('Working…'), dot: 'running' };
+  return { mood: 'idle', text: t('Ready'), dot: 'connected' };
 }

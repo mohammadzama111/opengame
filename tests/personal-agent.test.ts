@@ -30,7 +30,10 @@ import {
 } from '../src/personal-agent/llm-client.ts';
 import { buildMemoryDigest } from '../src/personal-agent/memory-digest.ts';
 import { createMemoryPersonalAgentStore } from '../src/personal-agent/memory-store.ts';
-import { buildSessionLinks, toolSessionsControl } from '../src/personal-agent/meta-tools.ts';
+import { buildSessionLinks, extractAssetArtifactsFromText, mapArtifactsForMessage, toolSessionsControl } from '../src/personal-agent/meta-tools.ts';
+import { mapChatToTurnResult } from '../src/channels/cloud-bridge-turn.ts';
+import { assetMediaUrl } from '../shared/asset-library.ts';
+import { SUPER_AGENT_API, type SuperAgentChat } from '../shared/super-agent.ts';
 import { createPersonalAgentRoutes } from '../src/personal-agent/routes.ts';
 import { createPersonalAgentRuntime } from '../src/personal-agent/runtime.ts';
 import {
@@ -1623,4 +1626,229 @@ test('B7: brain workspace_publish returns error on unresolved explicit target in
   assert.equal(capturedToolResult?.ok, false);
   assert.match(String((capturedToolResult?.output as { error?: string })?.error ?? ''), /Could not find/i);
   assert.equal(turn.assistantMessage.toolCalls?.[0]?.ok, false);
+});
+
+test('mapArtifactsForMessage promotes confirmed library URLs over internal file-content reads and preserves dimensions', () => {
+  const assetId = 'asset-brand-bg-01';
+  const versionId = 'ver-brand-bg-01';
+  const canonicalFile = assetMediaUrl(assetId, versionId);
+  const fileContentUrl = `${SUPER_AGENT_API}/file-content?chatId=chat-bg&rootKey=workspace%3Achat-bg&path=assets%2Fwallpaper.png&raw=1&v=rev-4`;
+
+  const mapped = mapArtifactsForMessage([
+    {
+      id: 'pilot-asset:chat-bg:assets/wallpaper.png',
+      kind: 'asset-image',
+      title: 'OpenDesign brand wallpaper 16:9',
+      mimeType: 'image/png',
+      width: 2752,
+      height: 1536,
+      url: fileContentUrl,
+      previewUrl: fileContentUrl,
+      downloadUrl: `${canonicalFile}?download=1`,
+    },
+    {
+      id: 'ext-image',
+      kind: 'asset-image',
+      title: 'External preview',
+      url: `https://cdn.other-origin.example${canonicalFile}`,
+      previewUrl: `https://cdn.other-origin.example${canonicalFile}`,
+    },
+    {
+      id: 'legacy-media-artifact',
+      kind: 'asset-image',
+      title: 'Legacy media alias',
+      assetId: 'asset-legacy-02',
+      versionId: 'ver-legacy-02',
+      url: '/cloud-api/assets/asset-legacy-02/versions/ver-legacy-02/media',
+      previewUrl: '/cloud-api/assets/asset-legacy-02/versions/ver-legacy-02/media',
+      downloadUrl: `${fileContentUrl}&download=1`,
+    },
+  ]);
+
+  assert.equal(mapped.length, 3);
+  assert.equal(mapped[0]?.assetId, assetId);
+  assert.equal(mapped[0]?.versionId, versionId);
+  assert.equal(mapped[0]?.previewUrl, canonicalFile);
+  assert.equal(mapped[0]?.url, canonicalFile);
+  assert.equal(mapped[0]?.downloadUrl, `${canonicalFile}?download=1`);
+  assert.equal(mapped[0]?.width, 2752);
+  assert.equal(mapped[0]?.height, 1536);
+
+  assert.equal(mapped[1]?.assetId, undefined);
+  assert.equal(mapped[1]?.versionId, undefined);
+  assert.equal(mapped[1]?.previewUrl, `https://cdn.other-origin.example${canonicalFile}`);
+
+  const legacyCanonical = assetMediaUrl('asset-legacy-02', 'ver-legacy-02');
+  assert.equal(mapped[2]?.previewUrl, legacyCanonical);
+  assert.equal(mapped[2]?.url, legacyCanonical);
+  assert.equal(mapped[2]?.downloadUrl, `${legacyCanonical}?download=1`);
+});
+
+test('mapArtifactsForMessage preserves distinct library preview and download refs for asset-3d cover images', () => {
+  const modelId = 'asset-model-3d-01';
+  const modelVersionId = 'ver-model-3d-01';
+  const coverId = 'asset-cover-image-01';
+  const coverVersionId = 'ver-cover-image-01';
+  const modelFile = assetMediaUrl(modelId, modelVersionId);
+  const coverFile = assetMediaUrl(coverId, coverVersionId);
+
+  const secondModelId = 'asset-model-3d-02';
+  const secondModelVersionId = 'ver-model-3d-02';
+
+  const mapped = mapArtifactsForMessage([
+    {
+      id: `asset:${modelId}:${modelVersionId}`,
+      kind: 'asset-3d',
+      title: 'Sculpted robot',
+      assetId: modelId,
+      versionId: modelVersionId,
+      url: modelFile,
+      previewUrl: coverFile,
+      downloadUrl: `${modelFile}?download=1`,
+    },
+    {
+      id: `asset:${secondModelId}:${secondModelVersionId}:cover-download`,
+      kind: 'asset-3d',
+      title: 'Sculpted robot cover download',
+      assetId: secondModelId,
+      versionId: secondModelVersionId,
+      url: assetMediaUrl(secondModelId, secondModelVersionId),
+      previewUrl: coverFile,
+      downloadUrl: `${coverFile}?download=1`,
+    },
+  ]);
+
+  assert.equal(mapped.length, 2);
+  assert.equal(mapped[0]?.previewUrl, coverFile);
+  assert.equal(mapped[0]?.previewUrl, assetMediaUrl(coverId, coverVersionId));
+  assert.equal(mapped[0]?.downloadUrl, `${modelFile}?download=1`);
+  assert.equal(mapped[1]?.previewUrl, coverFile);
+  assert.equal(mapped[1]?.downloadUrl, `${coverFile}?download=1`);
+});
+
+test('extractAssetArtifactsFromText rejects cross-origin asset URLs and accepts root-relative or allowed-origin URLs', () => {
+  const rootId = 'asset-root-img-01';
+  const rootVersionId = 'ver-root-img-01';
+  const allowedId = 'asset-allowed-img-01';
+  const allowedVersionId = 'ver-allowed-img-01';
+  const evilId = 'asset-evil-img-01';
+  const evilVersionId = 'ver-evil-img-01';
+  const protocolRelativeId = 'asset-protorel-img-01';
+  const protocolRelativeVersionId = 'ver-protorel-img-01';
+
+  const text = [
+    `Root /motion-api/assets/${rootId}/versions/${rootVersionId}/file`,
+    `Allowed https://app.example.com/motion-api/assets/${allowedId}/versions/${allowedVersionId}/file`,
+    `Evil https://evil.example/motion-api/assets/${evilId}/versions/${evilVersionId}/file`,
+    `Protocol relative //evil.example/motion-api/assets/${protocolRelativeId}/versions/${protocolRelativeVersionId}/file`,
+  ].join('\n');
+
+  const found = extractAssetArtifactsFromText(text, 'https://app.example.com');
+  assert.deepEqual(
+    found.map((art) => `${art.assetId}:${art.versionId}`),
+    [`${rootId}:${rootVersionId}`, `${allowedId}:${allowedVersionId}`],
+  );
+
+  const absoluteWithoutAllowedOrigin = extractAssetArtifactsFromText(
+    `https://app.example.com/motion-api/assets/${allowedId}/versions/${allowedVersionId}/file`,
+  );
+  assert.equal(absoluteWithoutAllowedOrigin.length, 0);
+
+  const mapped = mapArtifactsForMessage(
+    [],
+    `https://evil.example/motion-api/assets/${evilId}/versions/${evilVersionId}/file /motion-api/assets/${rootId}/versions/${rootVersionId}/file`,
+    'https://app.example.com',
+  );
+  assert.deepEqual(mapped.map((art) => `${art.assetId}:${art.versionId}`), [`${rootId}:${rootVersionId}`]);
+});
+
+test('extractAssetArtifactsFromText accepts CJK punctuation boundaries and rejects URL/host/path prefixes', () => {
+  const cjkColonId = 'asset-cjk-colon-01';
+  const cjkColonVersionId = 'ver-cjk-colon-01';
+  const cjkParenId = 'asset-cjk-paren-01';
+  const cjkParenVersionId = 'ver-cjk-paren-01';
+  const markdownId = 'asset-markdown-01';
+  const markdownVersionId = 'ver-markdown-01';
+  const hostId = 'asset-host-prefix-01';
+  const hostVersionId = 'ver-host-prefix-01';
+  const protocolHostId = 'asset-protorel-host-01';
+  const protocolHostVersionId = 'ver-protorel-host-01';
+  const protocolRootId = 'asset-protorel-root-01';
+  const protocolRootVersionId = 'ver-protorel-root-01';
+  const pathId = 'asset-path-prefix-01';
+  const pathVersionId = 'ver-path-prefix-01';
+  const schemeId = 'asset-scheme-prefix-01';
+  const schemeVersionId = 'ver-scheme-prefix-01';
+
+  const text = [
+    `图片：/motion-api/assets/${cjkColonId}/versions/${cjkColonVersionId}/file`,
+    `见（/motion-api/assets/${cjkParenId}/versions/${cjkParenVersionId}/file）`,
+    `![img](/motion-api/assets/${markdownId}/versions/${markdownVersionId}/file)`,
+    `evil.example/motion-api/assets/${hostId}/versions/${hostVersionId}/file`,
+    `//evil.example/motion-api/assets/${protocolHostId}/versions/${protocolHostVersionId}/file`,
+    `//motion-api/assets/${protocolRootId}/versions/${protocolRootVersionId}/file`,
+    `foo/motion-api/assets/${pathId}/versions/${pathVersionId}/file`,
+    `file:/motion-api/assets/${schemeId}/versions/${schemeVersionId}/file`,
+  ].join('\n');
+
+  const found = extractAssetArtifactsFromText(text, 'https://app.example.com');
+  assert.deepEqual(
+    found.map((art) => `${art.assetId}:${art.versionId}`),
+    [
+      `${cjkColonId}:${cjkColonVersionId}`,
+      `${cjkParenId}:${cjkParenVersionId}`,
+      `${markdownId}:${markdownVersionId}`,
+    ],
+  );
+});
+
+test('mapChatToTurnResult preserves image and media dimensions (width, height, durationSec)', () => {
+  const chat = {
+    id: 'chat-dims-1',
+    title: 'Brand Wallpaper',
+    state: 'idle',
+    updatedAt: 1_700_000_000_000,
+    messages: [
+      { id: 'u1', role: 'user', text: 'Make a 16:9 wallpaper', createdAt: 1 },
+      { id: 'a1', role: 'assistant', text: 'Done.', createdAt: 2 },
+    ],
+    artifacts: [
+      {
+        id: 'asset:a1:v1',
+        kind: 'asset-image',
+        title: 'OpenDesign brand wallpaper 16:9',
+        assetId: 'a1',
+        versionId: 'v1',
+        mimeType: 'image/png',
+        width: 2752,
+        height: 1536,
+        url: assetMediaUrl('a1', 'v1'),
+        downloadUrl: `${assetMediaUrl('a1', 'v1')}?download=1`,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+      {
+        id: 'asset:a2:v2',
+        kind: 'asset-video',
+        title: 'Launch teaser',
+        assetId: 'a2',
+        versionId: 'v2',
+        mimeType: 'video/mp4',
+        width: 1920,
+        height: 1080,
+        durationSec: 12.5,
+        url: assetMediaUrl('a2', 'v2'),
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    ],
+    approvals: [],
+  } as unknown as SuperAgentChat;
+
+  const result = mapChatToTurnResult(chat);
+  assert.equal(result.artifacts[0]?.width, 2752);
+  assert.equal(result.artifacts[0]?.height, 1536);
+  assert.equal(result.artifacts[1]?.width, 1920);
+  assert.equal(result.artifacts[1]?.height, 1080);
+  assert.equal(result.artifacts[1]?.durationSec, 12.5);
 });

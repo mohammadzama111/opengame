@@ -1,4 +1,8 @@
 import { readFileSync } from 'node:fs';
+import {
+  formatStudioCapabilityBullets,
+  formatStudioCapabilityPromptSummary,
+} from '../../shared/studio-capabilities.ts';
 
 export type ChannelLocaleMessages = {
   brandTagline: string;
@@ -106,8 +110,37 @@ export type ChannelLocaleMessages = {
   pairingRequiredTitle: string;
   pairingRequiredSubtitle: string;
   pairingRequiredStatus: string;
+  pairingRequiredOwnerText: string;
+  pairingRequiredOwnerFooter: string;
+  pairingOpenChannelsBtn: string;
+  pairingRequiredCollabTitle: string;
+  pairingRequiredCollabSubtitle: string;
+  pairingRequiredCollabNotifiedText: string;
   pairingRequiredText: string;
   pairingRequiredFooter: string;
+  pairingApproveBtn: string;
+  pairingSetupOwnBtn: string;
+  pairingOwnerNotifyTitle: string;
+  pairingOwnerNotifyText: string;
+  pairingOwnerNotifyFooter: string;
+  pairingSourceDm: string;
+  pairingSourceGroup: string;
+  pairingBtnApprove: string;
+  pairingBtnReject: string;
+  pairingWebFallbackBtn: string;
+  pairingOwnerOnlyAction: string;
+  pairingNotFound: string;
+  pairingAlreadyProcessed: string;
+  pairingStatusApproved: string;
+  pairingStatusRejected: string;
+  pairingStatusExpired: string;
+  pairingDecidedApprovedTitle: string;
+  pairingDecidedApprovedText: string;
+  pairingDecidedRejectedTitle: string;
+  pairingDecidedRejectedText: string;
+  pairingDecidedExpiredTitle: string;
+  pairingDecidedExpiredText: string;
+  pairingDecidedFooter: string;
   helpHeader: string;
   helpIntroLines: string[];
   helpTitle: string;
@@ -134,6 +167,11 @@ export type ChannelLocaleMessages = {
   inviteDryRun: string;
   inviteLines: string[];
   inviteWorkspaceLine: string;
+  workspaceMarkdownLine: string;
+  channelWithWorkspaceSubtitle: string;
+  unknownRequester: string;
+  localeCode: string;
+  shortLocaleCode: string;
   inviteManageMembers: string;
   inviteStatusValid: string;
   inviteFooter: string;
@@ -230,13 +268,30 @@ export const CHANNEL_LINK_ALIASES = {
   motionEditorLower: CATALOG.aliases.motionEditorLower,
 };
 
-export const CHANNEL_HIDDEN_INSTRUCTIONS = CATALOG.hiddenInstructions;
+const CHANNEL_CAPABILITY_SUMMARY = formatStudioCapabilityPromptSummary();
+const CHANNEL_CAPABILITY_BULLETS_ZH = formatStudioCapabilityBullets('zh');
+const CHANNEL_CAPABILITY_BULLETS_EN = formatStudioCapabilityBullets('en');
+
+function expandHelpIntroLines(lines: readonly string[], bullets: readonly string[]): string[] {
+  return lines.flatMap((line) => (line === '{capabilityBullets}' ? [...bullets] : [line]));
+}
+
+export const CHANNEL_HIDDEN_INSTRUCTIONS = {
+  ...CATALOG.hiddenInstructions,
+  suiteSummary: CATALOG.hiddenInstructions.suiteSummary.replace(/\{capabilities\}/g, CHANNEL_CAPABILITY_SUMMARY),
+};
 export const CHANNEL_STATIC_COPY = CATALOG.static;
-export const CHANNEL_MESSAGES_ZH = CATALOG.zh;
-export const CHANNEL_MESSAGES_EN = CATALOG.en;
+export const CHANNEL_MESSAGES_ZH: ChannelLocaleMessages = {
+  ...CATALOG.zh,
+  helpIntroLines: expandHelpIntroLines(CATALOG.zh.helpIntroLines, CHANNEL_CAPABILITY_BULLETS_ZH),
+};
+export const CHANNEL_MESSAGES_EN: ChannelLocaleMessages = {
+  ...CATALOG.en,
+  helpIntroLines: expandHelpIntroLines(CATALOG.en.helpIntroLines, CHANNEL_CAPABILITY_BULLETS_EN),
+};
 
 export function channelMessages(isZh: boolean): ChannelLocaleMessages {
-  return isZh ? CATALOG.zh : CATALOG.en;
+  return isZh ? CHANNEL_MESSAGES_ZH : CHANNEL_MESSAGES_EN;
 }
 
 export function formatChannelTemplate(

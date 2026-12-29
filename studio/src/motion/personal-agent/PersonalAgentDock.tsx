@@ -1,12 +1,11 @@
 import { useEffect, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { CHANNEL_PLATFORM_CATALOG, type ChannelPlatform } from '../../../../shared/channels';
+import type { ChannelPlatform } from '../../../../shared/channels';
 import type {
   ManagedSessionSummary,
   PersonalAgentMessageReplyRef,
 } from '../../../../shared/personal-agent';
-import { Popover } from '../../components/ui/Popover';
 import { Tooltip } from '../../components/ui/Tooltip';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
@@ -31,7 +30,6 @@ type PersonalAgentDockProps = {
   isEmpty?: boolean;
   composerFocused?: boolean;
   showChannelBanner: boolean;
-  hideChannelMenu?: boolean;
   onDismissBanner: () => void;
   activeWorkerChatId: string | null;
   activeSession: ManagedSessionSummary | null;
@@ -52,10 +50,6 @@ type PersonalAgentDockProps = {
   onComposerFocus: () => void;
   onComposerBlur: () => void;
   onOpenTriggerButton: (symbol: '/' | '@') => void;
-  channelMenuOpen: boolean;
-  onChannelMenuOpenChange: (open: boolean) => void;
-  enabledChannelCount: number;
-  connectedPlatforms: Map<ChannelPlatform, number>;
   onPickPlatform: (platform: ChannelPlatform) => void;
   onManageChannels: () => void;
   sending: boolean;
@@ -70,7 +64,6 @@ export function PersonalAgentDock({
   isEmpty = false,
   composerFocused = false,
   showChannelBanner,
-  hideChannelMenu = false,
   onDismissBanner,
   activeWorkerChatId,
   activeSession,
@@ -91,10 +84,6 @@ export function PersonalAgentDock({
   onComposerFocus,
   onComposerBlur,
   onOpenTriggerButton,
-  channelMenuOpen,
-  onChannelMenuOpenChange,
-  enabledChannelCount,
-  connectedPlatforms,
   onPickPlatform,
   onManageChannels,
   sending,
@@ -104,11 +93,12 @@ export function PersonalAgentDock({
   const [promptIndex, setPromptIndex] = useState(0);
   const composerLocked = authRequired || authPending;
   const taskStudio = resolveActiveStudioContext({ activeChatIntent: activeSession?.intent })
+    ?? activeSession?.projectKind
     ?? activeSession?.latestProjectKind;
   const openTaskLabel = taskStudio === 'design' ? t('Open task in Design')
     : taskStudio === 'game' ? t('Open task in Games')
     : taskStudio === 'motion' ? t('Open task in Motion')
-    : t('Open task workspace');
+    : t('Open task chat');
 
   useEffect(() => {
     if (composerLocked || !isEmpty || composerFocused || composerText.length > 0) return;
@@ -378,67 +368,6 @@ export function PersonalAgentDock({
                   @
                 </Button>
               </Tooltip>
-              {!hideChannelMenu && (
-                <Popover
-                  open={channelMenuOpen}
-                  onOpenChange={onChannelMenuOpenChange}
-                  side="top"
-                  align="start"
-                  className="p-0"
-                  initialFocus={false}
-                  aria-label={t('Connect a messaging app')}
-                  tooltip={t('Connect a messaging app')}
-                  data-tooltip-description={t('Quick-pick Feishu, Discord, or Slack')}
-                  trigger={
-                    <Button variant="plain" type="button" className="om-pa-composer-action-btn">
-                      <ChannelsHubIcon size={14} />
-                      <span>
-                        {enabledChannelCount > 0
-                          ? t('Channels ({count})', { count: enabledChannelCount })
-                          : t('Connect channel')}
-                      </span>
-                      <RemixIcon name="arrow-down-s-line" size={13} />
-                    </Button>
-                  }
-                >
-                  <div className="om-pa-ch-popover">
-                    <div className="om-pa-ch-popover-title">{t('Connect a messaging app')}</div>
-                    {CHANNEL_PLATFORM_CATALOG.map((spec) => {
-                      const count = connectedPlatforms.get(spec.id) ?? 0;
-                      return (
-                        <Button
-                          key={spec.id}
-                          variant="plain"
-                          type="button"
-                          className="om-pa-ch-row"
-                          onClick={() => onPickPlatform(spec.id)}
-                        >
-                          <span className="om-pa-ch-row-lead">
-                            <ChannelPlatformIcon platform={spec.id} size={18} badge />
-                            <span>{t(spec.name)}</span>
-                          </span>
-                          <span className="om-pa-ch-row-meta" data-connected={count > 0 ? 'true' : undefined}>
-                            {count > 0 ? (
-                              <>
-                                <span className="om-pa-state-dot" data-state="connected" aria-hidden="true" />
-                                <span>{t('Connected')}</span>
-                              </>
-                            ) : (
-                              <span>{t('+ Connect')}</span>
-                            )}
-                          </span>
-                        </Button>
-                      );
-                    })}
-                    <div className="om-pa-ch-popover-foot">
-                      <Button variant="plain" type="button" className="om-pa-ch-manage-btn" onClick={onManageChannels}>
-                        <span>{t('Manage all channels')}</span>
-                        <RemixIcon name="arrow-right-s-line" size={14} />
-                      </Button>
-                    </div>
-                  </div>
-                </Popover>
-              )}
             </div>
 
             <Tooltip label={authRequired ? t('Sign in') : t('Send')} side="top">

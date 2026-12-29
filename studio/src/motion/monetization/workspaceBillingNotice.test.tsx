@@ -424,7 +424,7 @@ describe('Team non-owner monetization boundaries across MonetizationGateModal, P
 
     let triggerGate: ((model: typeof lockedModel, modality: 'image' | 'video') => void) | null = null;
     function Harness() {
-      const models = useDramaAdModels(undefined, []);
+      const models = useDramaAdModels(true, undefined, []);
       triggerGate = models.openLockedModelGate;
       return null;
     }

@@ -420,6 +420,7 @@ export function usePersonalAgentActions({
   };
 
   const handleJumpToMessage = async (messageId: string) => {
+    const requestEpoch = sendEpochRef.current;
     setDrawerOpen(false);
     const existingEl = streamRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
     if (existingEl) {
@@ -431,6 +432,7 @@ export function usePersonalAgentActions({
         `personal-agent/messages/around/${encodeURIComponent(messageId)}?radius=6`,
         'GET',
       );
+      if (requestEpoch !== sendEpochRef.current) return;
       if (around?.targetFound && Array.isArray(around.messages) && around.messages.length > 0) {
         skipNextAutoScrollRef.current = true;
         mergeArchivedMessages(around.messages);
@@ -438,12 +440,14 @@ export function usePersonalAgentActions({
         highlightMessageWhenReady(messageId);
       }
     } catch (err) {
+      if (requestEpoch !== sendEpochRef.current) return;
       showToast(err instanceof Error ? err.message : t('Could not load earlier messages.'), 'error');
     }
   };
 
   const handleLoadOlderMessages = async () => {
     if (loadingOlder) return;
+    const requestEpoch = sendEpochRef.current;
     const liveIds = new Set((state?.messages ?? []).map((m) => m.id));
     const mergedFirst = archivedPrefix.find((m) => !liveIds.has(m.id)) ?? state?.messages?.[0];
     if (!mergedFirst) return;
@@ -456,6 +460,7 @@ export function usePersonalAgentActions({
         `personal-agent/messages?before=${encodeURIComponent(mergedFirst.id)}&limit=40`,
         'GET',
       );
+      if (requestEpoch !== sendEpochRef.current) return;
       if (page?.messages?.length > 0) {
         skipNextAutoScrollRef.current = true;
         mergeArchivedMessages(page.messages);
@@ -469,6 +474,7 @@ export function usePersonalAgentActions({
       }
       setArchivedHasMore(Boolean(page?.hasMore));
     } catch (err) {
+      if (requestEpoch !== sendEpochRef.current) return;
       showToast(err instanceof Error ? err.message : t('Could not load earlier messages.'), 'error');
     } finally {
       setLoadingOlder(false);
@@ -477,6 +483,7 @@ export function usePersonalAgentActions({
 
   const handleCompactContext = async (focus?: string) => {
     if (compacting) return;
+    const requestEpoch = sendEpochRef.current;
     setCompacting(true);
     try {
       const res = await odiRequest<PersonalAgentCompactResult>(
@@ -484,6 +491,7 @@ export function usePersonalAgentActions({
         'POST',
         focus?.trim() ? { focus: focus.trim() } : {},
       );
+      if (requestEpoch !== sendEpochRef.current) return;
       if (res?.state) applySnapshot(res.state);
       if (res?.compacted) {
         showToast(t('Compacted {count} earlier messages', { count: res.coveredCount }), 'info');
@@ -491,6 +499,7 @@ export function usePersonalAgentActions({
         showToast(t('Context is already compact'), 'info');
       }
     } catch (err) {
+      if (requestEpoch !== sendEpochRef.current) return;
       showToast(err instanceof Error ? err.message : t('Could not compact context.'), 'error');
     } finally {
       setCompacting(false);

@@ -141,3 +141,30 @@ test('LFS pointer detection distinguishes pointer stubs from downloaded media by
   f.write('demo.mp4', Buffer.from([0, 1, 2, 255]));
   assert.equal(lfsPointer(readFileSync(path.join(f.root, 'demo.mp4'))), null, 'real media bytes are not a pointer');
 });
+
+test('storage checks report the same files when the project is a subdirectory of the repository', t => {
+  const { root, write, stage, base } = fixture(t);
+  write('products/opengame/large.txt', 'a'.repeat(1024 * 1024 + 1)); stage();
+  assert.deepEqual(checkRepositoryStorage(path.join(root, 'products/opengame'), base).errors,
+    ['large.txt: staged ordinary Git file exceeds 1 MiB; use Git LFS before merging']);
+});
+
+test('history checks ignore other projects in the same repository', t => {
+  const { root, write, stage, base } = fixture(t);
+  const project = path.join(root, 'products/opengame');
+  write('products/other/large.txt', 'b'.repeat(1024 * 1024 + 1)); write('products/opengame/small.txt', 'ok'); stage();
+  git(root, ['commit', '-qm', 'Add a large file to another project']);
+  assert.deepEqual(checkRepositoryStorage(project, base).errors, []);
+  write('products/opengame/large.txt', 'a'.repeat(1024 * 1024 + 1)); stage(); git(root, ['commit', '-qm', 'Add a large file']);
+  rmSync(path.join(project, 'large.txt')); stage(); git(root, ['commit', '-qm', 'Remove the large file']);
+  const { errors } = checkRepositoryStorage(project, base);
+  assert.equal(errors.length, 1); assert.match(errors[0], /^History blob .* exceeds 1 MiB, even if later deleted/);
+});
+
+test('LFS rules do not depend on root-only attribute macros', () => {
+  const root = path.join(import.meta.dirname, '..');
+  const files = git(root, ['ls-files', '--', '.gitattributes', '**/.gitattributes']).split('\n');
+  assert.ok(files.length > 1);
+  // Git ignores [attr] outside the top-level .gitattributes.
+  for (const file of files) assert.doesNotMatch(readFileSync(path.join(root, file), 'utf8'), /^\[attr\]/m, file);
+});

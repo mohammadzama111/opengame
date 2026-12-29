@@ -19,7 +19,7 @@ import {
   syncHostedAccountAfterSignIn,
 } from './AccountSettings';
 import { PersonalAgentPanel } from './PersonalAgentPanel';
-import { clearPrivateSwrCache, dispatchPrivateAccountChanged } from './swrCache';
+import { clearPrivateSwrCache, dispatchPrivateAccountChanged, setPrivateSwrIdentity } from './swrCache';
 import { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } from './trackingV2';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -205,6 +205,89 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     expect(filter.isConnected).toBe(false);
   });
 
+  it.each([
+    [{ projectKind: 'design' }, '前往设计工作室'],
+    [{ latestProjectKind: 'game' }, '前往游戏工作室'],
+    [{ intent: 'video' }, '前往 Motion 工作室'],
+    [{}, '打开任务对话'],
+  ] as const)('labels the task destination for %o', async (metadata, label) => {
+    const snapshot = makeSnapshot();
+    Object.assign(snapshot.sessions[0]!, metadata);
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(snapshot)));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('.om-pa-status-pill-open')?.textContent).toContain(label);
+  });
+
+  it.each([
+    ['idle', 0, 'Ready'],
+    ['running', 0, 'Working…'],
+    ['waiting', 0, 'Waiting'],
+    ['waiting', 1, 'Waiting for approval'],
+    ['failed', 0, 'Failed'],
+  ] as const)('keeps the task title in the composer when Odi is %s with %i approvals', async (state, pending, status) => {
+    const snapshot = makeSnapshot();
+    const session = snapshot.sessions[0]!;
+    session.state = state;
+    session.pendingApprovalCount = pending;
+    snapshot.workspaceSummary.pendingApprovals = pending;
+    snapshot.workspaceSummary.runningSessions = Number(state === 'running');
+    snapshot.activities = [];
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(snapshot)));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="en"><PersonalAgentPanel channels={[]} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('.om-pa-identity-meta')?.textContent).toBe(status);
+    expect(container.querySelector('.om-pa-status-pill-title')?.textContent).toBe(session.title);
+  });
+
+  it('keeps channel management in the header and only command and mention shortcuts in the composer', async () => {
+    const onOpenChannels = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(makeSnapshot())));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="en"><PersonalAgentPanel channels={[]} onOpenChannels={onOpenChannels} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    const shortcuts = container.querySelectorAll('.om-pa-composer-left button');
+    expect(Array.from(shortcuts, button => button.textContent)).toEqual(['/', '@']);
+    await act(async () => container.querySelector<HTMLButtonElement>('.om-pa-top-ch-btn')!.click());
+    expect(onOpenChannels).toHaveBeenCalledOnce();
+  });
+
+  it('offers continuation only for other tasks and moves the action when focus changes', async () => {
+    const snapshot = makeSnapshot();
+    const current = snapshot.messages[0]!;
+    current.actions = [{ id: 'focus-1', chatId: 'chat_active_1', kind: 'focus', label: 'Continue here' }];
+    snapshot.messages.push({
+      ...current, id: 'msg_other', text: 'Other task',
+      actions: [
+        { id: 'focus-2', chatId: 'other', kind: 'focus', label: 'Continue here' },
+        { id: 'open-2', chatId: 'other', kind: 'open', label: 'View task' },
+      ],
+    });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/sessions/other/action') && JSON.parse(String(init?.body)).action === 'focus') {
+        snapshot.profile.activeWorkerChatId = 'other';
+      }
+      return jsonResponse(snapshot);
+    }));
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>);
+    });
+    await flushMicrotasks();
+    const row = (id: string) => container.querySelector(`[data-message-id="${id}"] .om-pa-action-row`);
+    expect(row(current.id)).toBeNull();
+    const resume = row('msg_other')!.querySelector<HTMLButtonElement>('button')!;
+    expect(resume.textContent).toBe('继续此任务');
+    await act(async () => resume.click());
+    await flushMicrotasks();
+    expect(row(current.id)?.textContent).toBe('继续此任务');
+    expect(row('msg_other')?.textContent).toBe('查看任务');
+  });
+
   it('names the destination and only deletes a saved memory after confirmation', async () => {
     const snapshot = makeSnapshot();
     snapshot.sessions[0]!.intent = 'design';
@@ -220,7 +303,7 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
       root.render(<I18nProvider initialLocale="zh-CN"><PersonalAgentPanel channels={[]} /></I18nProvider>);
     });
     await flushMicrotasks();
-    expect(container.querySelector('.om-pa-status-pill-open')?.textContent).toContain('在设计中打开');
+    expect(container.querySelector('.om-pa-status-pill-open')?.textContent).toContain('前往设计工作室');
     await act(async () => container.querySelector<HTMLButtonElement>('.om-pa-drawer-trigger-wrap button')!.click());
     await act(async () => container.querySelectorAll<HTMLButtonElement>('.om-pa-drawer-tab')[2]!.click());
     const remove = container.querySelector<HTMLButtonElement>('.om-pa-memory-item button')!;
@@ -529,6 +612,9 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
     const personaProse = container.querySelector('.om-pa-persona-prose')?.textContent ?? '';
     expect(personaProse).toContain('我是 Odi');
     expect(personaProse).toContain('飞书 / Lark');
+    expect(personaProse).toContain('TV Studio');
+    expect(personaProse).toContain('独立 AI 素材');
+    expect(personaProse).not.toContain('Motion 工作室与音频');
     expect(personaProse).not.toContain("I'm Odi, the Personal AI Creative Agent");
     expect(container.textContent).toContain('飞书 / Lark');
     expect(container.textContent).not.toContain('Feishu / Lark');
@@ -1338,6 +1424,70 @@ describe('PersonalAgentPanel pure-cloud UI and locale forwarding', () => {
       { studio: 'odi', page: 'chat', scene: 'odi', area: 'odi_chat', element: 'odi_approval_reject' },
       { studio: 'odi', page: 'chat', scene: 'odi', area: 'odi_chat', element: 'odi_artifact_download' },
     ]);
+  });
+
+  it('clears stale Odi state and reloads fresh workspace data immediately on workspace switch (OPEND-9153)', async () => {
+    let activeWorkspaceId = 'ws_alpha';
+    const snapAlpha = makeSnapshot();
+    snapAlpha.profile.name = 'Alpha Odi';
+    snapAlpha.messages = [
+      {
+        id: 'm_alpha_1',
+        role: 'assistant',
+        text: 'Alpha workspace greeting from Odi.',
+        source: { kind: 'web' },
+        proactive: false,
+        createdAt: '2026-04-01T10:00:00.000Z',
+      },
+    ];
+    const snapBeta = makeSnapshot();
+    snapBeta.profile.name = 'Beta Odi';
+    snapBeta.messages = [
+      {
+        id: 'm_beta_1',
+        role: 'assistant',
+        text: 'Beta workspace clean slate.',
+        source: { kind: 'web' },
+        proactive: false,
+        createdAt: '2026-04-01T10:05:00.000Z',
+      },
+    ];
+
+    setPrivateSwrIdentity({ userId: 'user_1', workspaceId: 'ws_alpha' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse(activeWorkspaceId === 'ws_alpha' ? snapAlpha : snapBeta)),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="zh-CN">
+          <PersonalAgentPanel />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(container.textContent).toContain('Alpha workspace greeting from Odi.');
+
+    // Open drawer in ws_alpha, then switch workspace -> drawer closes and Beta Odi loads cleanly
+    const drawerTrigger = container.querySelector<HTMLButtonElement>('.om-pa-drawer-trigger-wrap button');
+    await act(async () => {
+      drawerTrigger?.click();
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('.om-pa-drawer-tab')).not.toBeNull();
+
+    activeWorkspaceId = 'ws_beta';
+    await act(async () => {
+      setPrivateSwrIdentity({ userId: 'user_1', workspaceId: 'ws_beta' });
+      dispatchPrivateAccountChanged(false);
+    });
+    await flushMicrotasks();
+
+    expect(container.textContent).toContain('Beta workspace clean slate.');
+    expect(container.textContent).not.toContain('Alpha workspace greeting from Odi.');
+    expect(container.querySelector('.om-pa-drawer-tab')).toBeNull();
+    setPrivateSwrIdentity(null);
   });
 
 });

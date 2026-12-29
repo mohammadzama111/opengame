@@ -12,6 +12,7 @@ import { generatePairingCode } from './crypto.ts';
 import { channelMessages, formatChannelTemplate } from './i18n.ts';
 import { isChinesePrompt } from './interaction.ts';
 import { logChannelStructured } from './observability.ts';
+import { handlePairingRequiredPolicy } from './pairing-approval.ts';
 import {
   type ChannelActorAction,
   type ChannelRouterDeps,
@@ -223,45 +224,14 @@ export async function enforceChannelAccessPolicy(params: {
   }
 
   if (channel.config.accessPolicy === 'pairing') {
-    let pairing = await store.findPendingPairingBySender(channel.id, event.senderId);
-    if (!pairing || Date.parse(pairing.expiresAt) < Date.now()) {
-      const hasExistingOwner = hasBoundChannelOwner(channel.config);
-      pairing = await store.createPairing({
-        channelId: channel.id,
-        kind: 'pairing_request',
-        code: generatePairingCode(8),
-        externalSenderId: event.senderId,
-        externalSenderName: event.senderName ?? null,
-        role: hasExistingOwner ? 'collaborator' : 'owner',
-        expiresAt: new Date(Date.now() + PAIRING_TTL_MS).toISOString(),
-      });
-      recordChannelPairing({ platform: channel.platform, outcome: 'requested' });
-    }
-    recordChannelInbound({ platform: channel.platform, outcome: 'rejected', reason: 'pairing_required' });
-    logChannelStructured('info', {
-      component: 'channels-router',
-      event: 'channel_inbound_pairing_required',
-      platform: channel.platform,
-      channel_id: channel.id,
-      workspace_id: channel.workspaceId,
-      error_code: 'PAIRING_REQUIRED',
-      reason: 'pairing_required',
+    return handlePairingRequiredPolicy({
+      deps,
+      fetchImpl,
+      channel,
+      event,
+      dryRun,
+      adapter,
     });
-    const isZh = isChinesePrompt(event.text);
-    const copy = channelMessages(isZh);
-    const replies = await emitChannelReplies(deps, fetchImpl, channel, event, [{
-      chatId: event.chatId,
-      threadId: event.threadId,
-      replyToMessageId: event.messageId,
-      title: copy.pairingRequiredTitle,
-      subtitle: copy.pairingRequiredSubtitle,
-      statusLabel: copy.pairingRequiredStatus,
-      cardTone: 'approval',
-      text: formatChannelTemplate(copy.pairingRequiredText, { code: pairing.code }),
-      footer: copy.pairingRequiredFooter,
-      contextMeta: event.contextMeta,
-    }], dryRun, adapter);
-    return { handled: false, ignoredReason: 'pairing_required', replies };
   }
 
   return null;

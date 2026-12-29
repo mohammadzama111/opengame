@@ -138,6 +138,9 @@ export function PersonalAgentMessageBubble({
   const isChannelSource = msg.source.kind === 'channel' && Boolean(msg.source.platform);
   const isWorkerSource = msg.source.kind === 'worker';
   const isProactive = Boolean(msg.proactive || msg.source.kind === 'schedule');
+  const visibleActions = msg.actions?.filter(
+    (action) => action.kind !== 'focus' || action.chatId !== activeWorkerChatId,
+  );
   const reactionGroups = useMemo(() => groupReactions(msg.reactions), [msg.reactions]);
   const userSelectedEmojis = useMemo(
     () => new Set(reactionGroups.filter((g) => g.selectedByUser).map((g) => g.emoji)),
@@ -296,15 +299,12 @@ export function PersonalAgentMessageBubble({
               </div>
             )}
 
-            {msg.actions && msg.actions.length > 0 && (
+            {visibleActions && visibleActions.length > 0 && (
               <div className="om-pa-action-row">
-                {msg.actions.map((btn) => {
-                  const isCurrentFocus = btn.kind === 'focus' && activeWorkerChatId === btn.chatId;
-                  const label = btn.kind === 'focus'
-                    ? (isCurrentFocus ? t('Current task') : t('Continue here'))
-                    : t(btn.label);
+                {visibleActions.map((btn) => {
+                  const label = btn.kind === 'focus' ? t('Continue here') : t(btn.label);
                   const tooltipTitle = btn.kind === 'focus'
-                    ? (isCurrentFocus ? t('Current active task') : t('Set as current task'))
+                    ? t('Set as current task')
                     : btn.kind === 'approve'
                       ? t('Approve step')
                       : btn.kind === 'reject'
@@ -315,9 +315,7 @@ export function PersonalAgentMessageBubble({
                             ? t('Publish live')
                             : t('Open full task view');
                   const tooltipDesc = btn.kind === 'focus'
-                    ? (isCurrentFocus
-                        ? t('Your next messages here will continue this task. Click × above the input box to clear.')
-                        : t('Pin this task above the input box so your next messages automatically continue it'))
+                    ? t('Pin this task above the input box so your next messages automatically continue it')
                     : btn.kind === 'approve'
                       ? t('Allow this background task to proceed with the requested action')
                       : btn.kind === 'reject'
@@ -333,12 +331,10 @@ export function PersonalAgentMessageBubble({
                         variant="plain"
                         type="button"
                         className="om-pa-action-btn"
-                        data-active={isCurrentFocus ? 'true' : undefined}
                         data-tone={btn.kind === 'approve' ? 'primary' : btn.kind === 'reject' || btn.kind === 'stop' ? 'danger' : undefined}
-                        disabled={busySessionId === btn.chatId || isCurrentFocus}
+                        disabled={busySessionId === btn.chatId}
                         onClick={() => onActionButton(btn)}
                       >
-                        {isCurrentFocus && <RemixIcon name="check-line" size={12} />}
                         {label}
                       </Button>
                     </Tooltip>

@@ -353,7 +353,7 @@ export async function executeIntent(
       title = target.title;
       text = sendRes.data.assistantText
         || (sendRes.data.error ? `Task error: ${sendRes.data.error}` : `Continued session (${sendRes.data.state}).`);
-      artifacts = mapArtifactsForMessage(sendRes.data.artifacts, text);
+      artifacts = mapArtifactsForMessage(sendRes.data.artifacts, text, deps.publicOrigin);
       links = buildSessionLinks(sendRes.data.chatId, deps.publicOrigin, artifacts);
       const hasDeployable = artifacts.some(
         (a) => (a.kind === 'game-project' || a.kind === 'design-project' || a.kind === 'motion-project') && Boolean(a.projectId),
@@ -716,6 +716,7 @@ export async function executeIntent(
     activeWorkerChatId = null;
     text = 'Ready for a fresh task — tell me what you want to make and I will run it in the background.';
   } else if (intent.kind === 'clarify_task') {
+    command = 'clarify';
     text = paRuntimeMessages(hasChineseChars(intent.prompt)).clarifyTask;
   } else if (intent.kind === 'casual_chat') {
     const [sessionsList, memList] = await Promise.all([
@@ -735,7 +736,7 @@ export async function executeIntent(
       owner,
       isContinue
         ? { mode: 'continue', chatId: profile.activeWorkerChatId ?? undefined, prompt }
-        : { mode: 'new', prompt },
+        : { mode: 'new', prompt, ...(intent.kind === 'run_task' && intent.title ? { title: intent.title } : {}) },
       source,
       options,
     );

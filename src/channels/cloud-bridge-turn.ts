@@ -91,6 +91,9 @@ export function mapChatToTurnResult(chat: SuperAgentChat): ChannelSuperAgentTurn
       previewUrl: art.previewUrl,
       downloadUrl: art.downloadUrl,
       mimeType: art.mimeType,
+      width: art.width,
+      height: art.height,
+      durationSec: art.durationSec,
     })),
     approvals: (chat.approvals ?? []).map((a) => ({
       id: a.id,
@@ -130,6 +133,9 @@ function summarizeManagedChat(chat: SuperAgentChat): ManagedSessionSummary {
   return {
     chatId: chat.id,
     ...(chat.intent ? { intent: chat.intent } : {}),
+    ...(chat.projectKind === 'design' || chat.projectKind === 'game' || chat.projectKind === 'motion'
+      ? { projectKind: chat.projectKind }
+      : {}),
     title: chat.title || 'Untitled session',
     state: chat.state,
     updatedAt: new Date(chat.updatedAt || Date.now()).toISOString(),
@@ -472,6 +478,10 @@ export function createCloudChannelBridgeMethods(deps: {
             url: art.url,
             previewUrl: art.previewUrl,
             downloadUrl: art.downloadUrl,
+            mimeType: art.mimeType,
+            width: art.width,
+            height: art.height,
+            durationSec: art.durationSec,
           })),
           approvals: (chat.approvals ?? []).map((a) => ({
             id: a.id,

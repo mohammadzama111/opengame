@@ -122,7 +122,6 @@ export function PersonalAgentPanel({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('activity');
 
-  const [channelMenuOpen, setChannelMenuOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [scheduleComposerOpen, setScheduleComposerOpen] = useState(false);
   const [archivedPrefix, setArchivedPrefix] = useState<PersonalAgentMessage[]>([]);
@@ -334,16 +333,22 @@ export function PersonalAgentPanel({
       setArchivedHasMore(null);
       setReplyTarget(null);
       setAttachedTarget(null);
+      setError(null);
+      setDrawerOpen(false);
+      setAlertsOpen(false);
+      setScheduleComposerOpen(false);
+      setBusySessionId(null);
+      setNameDraft(DEFAULT_PERSONAL_AGENT_NAME);
       if (signedOut || authGate.guest) {
         setState(null);
         setAuthRequired(true);
-        setError(null);
         setLoading(false);
         return;
       }
       setState(null);
       setAuthRequired(false);
       if (!authGate.blocked) {
+        setLoading(true);
         setReloadSeq((seq) => seq + 1);
       }
     };
@@ -430,7 +435,6 @@ export function PersonalAgentPanel({
   };
 
   const openPlatformFromArea = (platform: ChannelPlatform, area: 'odi_chat' | 'odi_drawer') => {
-    setChannelMenuOpen(false);
     if (authRequired) {
       handleSignIn();
       return;
@@ -450,7 +454,6 @@ export function PersonalAgentPanel({
   };
 
   const openChannelsFromArea = (area: 'odi_chat' | 'odi_drawer') => {
-    setChannelMenuOpen(false);
     if (authRequired) {
       handleSignIn();
       return;
@@ -583,10 +586,10 @@ export function PersonalAgentPanel({
   const isPaused = Boolean(state?.profile.paused);
   const showProactiveUpdatesToggle = !cloudDiskless;
   const sessions = state?.sessions ?? [];
-  const approval = activeSession?.pendingApprovalCount ? activeSession : sessions.find((s) => s.pendingApprovalCount > 0);
-  const waiting = activeSession?.state === 'waiting' ? activeSession : sessions.find((s) => s.state === 'waiting');
-  const running = activeSession?.state === 'running' ? activeSession : sessions.find((s) => s.state === 'running');
-  const hasDrawerAttention = pendingActivities.length > 0 || Boolean(approval || waiting || running);
+  const hasApproval = sessions.some((s) => s.pendingApprovalCount > 0);
+  const isWaiting = sessions.some((s) => s.state === 'waiting') || pendingActivities.some((a) => a.status === 'waiting');
+  const isRunning = sessions.some((s) => s.state === 'running') || pendingActivities.some((a) => a.status === 'in_progress');
+  const hasDrawerAttention = hasApproval || isWaiting || isRunning;
   const uniqueActivePlatforms = [...connectedPlatforms.keys()].slice(0, 3);
   const messages = useMemo(() => {
     const live = state?.messages ?? [];
@@ -611,14 +614,10 @@ export function PersonalAgentPanel({
     hasState: Boolean(state),
     sending,
     busySessionId,
-    approval,
-    pendingApprovalTotal,
-    activeSession,
-    waiting,
-    pendingActivities,
-    running,
-    runningSessions: state?.workspaceSummary.runningSessions,
-    enabledChannelCount: enabledChannels.length,
+    hasApproval: hasApproval || pendingApprovalTotal > 0,
+    failed: activeSession?.state === 'failed',
+    isWaiting,
+    isRunning: isRunning || (state?.workspaceSummary.runningSessions ?? 0) > 0,
     t,
   });
   const avatarExpression = mood !== 'idle' ? mood : reaction?.mood
@@ -709,7 +708,6 @@ export function PersonalAgentPanel({
             isEmpty={isEmptyThread}
             composerFocused={composerFocused}
             showChannelBanner={false}
-            hideChannelMenu={isEmptyChannelOnboarding}
             onDismissBanner={() => {}}
             activeWorkerChatId={state?.profile.activeWorkerChatId ?? null}
             activeSession={activeSession}
@@ -740,10 +738,6 @@ export function PersonalAgentPanel({
               setTyping(false);
             }}
             onOpenTriggerButton={openTriggerButton}
-            channelMenuOpen={channelMenuOpen}
-            onChannelMenuOpenChange={setChannelMenuOpen}
-            enabledChannelCount={enabledChannels.length}
-            connectedPlatforms={connectedPlatforms}
             onPickPlatform={handlePickPlatform}
             onManageChannels={handleManageChannels}
             sending={sending}

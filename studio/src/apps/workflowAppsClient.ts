@@ -1,7 +1,9 @@
+import type { DramaShotEdit } from '../../../shared/drama-ad-shot-edit';
 import type { DramaRetrySplit } from '../../../shared/drama-ad-video';
 import {
   workflowAppsApiPath,
   type CloneVariantsInput,
+  type DramaSceneResult,
   type CreateWorkflowAppBatchInput,
   type WorkflowAppBootstrapInfo,
   type WorkflowAppDefinition,
@@ -25,13 +27,15 @@ export class WorkflowAppHttpError extends Error {
   readonly status: number;
   readonly code?: string;
   readonly current?: WorkflowAppSessionConflictCurrent;
+  readonly reason?: string;
 
-  constructor(message: string, status: number, code?: string, current?: WorkflowAppSessionConflictCurrent) {
+  constructor(message: string, status: number, code?: string, current?: WorkflowAppSessionConflictCurrent, reason?: string) {
     super(message);
     this.name = 'WorkflowAppHttpError';
     this.status = status;
     this.code = code;
     this.current = current;
+    this.reason = reason;
   }
 }
 
@@ -77,13 +81,16 @@ async function requestJson<T>(suffix = '', init: RequestInit = {}): Promise<T> {
     let message = `Request failed (${response.status})`;
     let code: string | undefined;
     let current: WorkflowAppSessionConflictCurrent | undefined;
+    let reason: string | undefined;
     try {
       const payload = (await response.json()) as {
         code?: string;
         error?: string;
         message?: string;
         current?: WorkflowAppSessionConflictCurrent;
+        details?: { reason?: string };
       };
+      if (typeof payload.details?.reason === 'string') reason = payload.details.reason;
       if (typeof payload.code === 'string' && payload.code) code = payload.code;
       if (typeof payload.error === 'string' && payload.error) message = payload.error;
       else if (typeof payload.message === 'string' && payload.message) message = payload.message;
@@ -91,9 +98,28 @@ async function requestJson<T>(suffix = '', init: RequestInit = {}): Promise<T> {
     } catch {
       // fail-open: fall back to HTTP status when error payload is non-JSON.
     }
-    throw new WorkflowAppHttpError(message, response.status, code, current);
+    throw new WorkflowAppHttpError(message, response.status, code, current, reason);
   }
   return (await response.json()) as T;
+}
+
+export function generateDramaScene(
+  order: { description: string; script: string; aspectRatio: string; imageModel: string; requestId: string; confirmed: true },
+  owner: WorkflowAppSessionOwner | undefined, signal: AbortSignal,
+) {
+  return requestJson<DramaSceneResult>('/drama-ad/scene', {
+    method: 'POST', headers: sessionOwnerHeaders(owner), body: JSON.stringify(order), signal,
+  });
+}
+
+export interface DramaSceneReceipt {
+  readonly requestId: string;
+  readonly jobId?: string;
+}
+
+export function readDramaScene({ jobId, requestId }: DramaSceneReceipt, signal: AbortSignal) {
+  const path = jobId ? encodeURIComponent(jobId) : 'requests/' + encodeURIComponent(requestId);
+  return requestJson<DramaSceneResult>('/drama-ad/scene/' + path, { signal, cache: 'no-store' });
 }
 
 export function stageDramaProductPhoto(file: File, mimeType: string, signal?: AbortSignal) {
@@ -202,6 +228,7 @@ export async function rerollWorkflowAppShot(
         readonly retryAllFailed?: boolean;
         readonly expectedFailedClips?: readonly string[];
         readonly retrySplits?: readonly DramaRetrySplit[];
+        readonly shotEdit?: DramaShotEdit;
       },
   sessionOwner?: WorkflowAppSessionOwner,
 ): Promise<WorkflowAppRunRecord> {
@@ -214,6 +241,7 @@ export async function rerollWorkflowAppShot(
     if (options.retryAllFailed) payload.retryAllFailed = true;
     if (options.expectedFailedClips) payload.expectedFailedClips = options.expectedFailedClips;
     if (options.retrySplits) payload.retrySplits = options.retrySplits;
+    if (options.shotEdit) payload.shotEdit = options.shotEdit;
   }
   const data = await requestJson<{ run: WorkflowAppRunRecord }>(
     `/${encodeURIComponent(slug)}/runs/${encodeURIComponent(runId)}/shots/${encodeURIComponent(String(shotIndex))}/reroll`,

@@ -74,10 +74,10 @@ export function buildSettledWorkerPayload(
           ? 'Task encountered an error.'
           : `Finished (${settled.state}).`;
   const summary = settled.assistantText || settled.error || fallbackSummary;
-  const artifacts = mapArtifactsForMessage(settled.artifacts, summary);
+  const artifacts = mapArtifactsForMessage(settled.artifacts, summary, publicOrigin);
   const mergedWorkerArtifacts = settled.artifacts.length > 0
     ? settled.artifacts
-    : extractAssetArtifactsFromText(summary).map((art) => ({
+    : extractAssetArtifactsFromText(summary, publicOrigin).map((art) => ({
         id: art.id,
         kind: art.kind,
         title: art.title,
@@ -209,7 +209,7 @@ export async function reconcileWorkerStateLocked(
         const hasDeployable = Boolean(
           detail?.latestProjectKind && detail?.latestProjectId,
         ) || Boolean(session.latestProjectKind && session.latestProjectId);
-        const mappedArtifacts = mapArtifactsForMessage(detail?.artifacts, summary);
+        const mappedArtifacts = mapArtifactsForMessage(detail?.artifacts, summary, deps.publicOrigin);
         await deps.store.appendMessage(owner, {
           role: 'event',
           title: realStatus === 'waiting'
@@ -327,7 +327,7 @@ export async function executeScheduleLocked(
                   ? 'failed'
                   : 'completed';
             const summary = settled.assistantText || settled.error || (status === 'in_progress' ? 'Still running in background…' : `Finished (${settled.state}).`);
-            const mappedArtifacts = mapArtifactsForMessage(settled.artifacts, summary);
+            const mappedArtifacts = mapArtifactsForMessage(settled.artifacts, summary, deps.publicOrigin);
             await deps.store.upsertActivity(owner, {
               kind: 'schedule',
               title: schedule.title,
@@ -383,7 +383,7 @@ export async function executeScheduleLocked(
         requestId: `pa-sched-${randomUUID().slice(0, 12)}`,
       });
       const summary = res.assistantText || res.error || formatPaTemplate(rt.scheduleFinishedState, { state: res.state });
-      const mappedArtifacts = mapArtifactsForMessage(res.artifacts, summary);
+      const mappedArtifacts = mapArtifactsForMessage(res.artifacts, summary, deps.publicOrigin);
       await deps.store.updateSchedule(owner, schedule.id, {
         lastRunAt: nowIso,
         nextRunAt,
