@@ -870,6 +870,15 @@
   background: color-mix(in srgb, var(--motion-accent) 10%, var(--motion-panel));
 }
 
+.om-channel-start-guide {
+  overflow-wrap: anywhere;
+}
+
+.om-channel-start-guide .om-channel-owner-claim-actions {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
 .om-channel-owner-claim-copy {
   display: flex;
   align-items: flex-start;
