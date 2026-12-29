@@ -139,6 +139,17 @@ export function registerMediaQuoteCases(createFixture: typeof createApiFixture, 
     assert.deepEqual(calls, []);
     const a = await connect(f, 'team-a');
     const b = await connect(f, 'team-b');
+    const assetId = randomUUID();
+    const versionId = randomUUID();
+    f.pgClient.seed('assets', {
+      id: assetId, workspace_id: a.workspaceId, owner_user_id: a.userId, modality: 'image', current_version_id: versionId, trashed: false,
+    });
+    f.pgClient.seed('asset_versions', { id: versionId, workspace_id: a.workspaceId, asset_id: assetId, mime_type: 'image/png', size_bytes: 10 });
+    const foreign = { ...image, references: [{ assetId, versionId }] };
+    const denied = await b.quote(foreign);
+    assert.equal(denied.isError, true);
+    assert.equal(denied.structuredContent.error.code, (await b.generate(foreign)).structuredContent.error.code);
+    assert.deepEqual(calls, []);
     assert.equal((await a.quote(image)).structuredContent.totalUsd, 0.005);
     assert.equal((await b.quote(image)).structuredContent.error.code, 'quote_unavailable');
     assert.deepEqual(calls, ['team-a', 'team-b']);
