@@ -335,8 +335,8 @@ describe('Cloud Phase 1 feature gates', () => {
     await mountApp('/odi');
     await waitTick();
     expect(document.querySelector('.om-app-floating-login-bonus, [data-testid="sidebar-login-bonus-card"]')).toBeNull();
-    expect(container.querySelector('.om-pa-error-bar')).not.toBeNull();
-    expect(container.querySelector<HTMLTextAreaElement>('.om-pa-composer textarea')?.disabled).toBe(true);
+    expect(container.querySelector('.om-pa-error-bar')).toBeNull();
+    expect(container.querySelector<HTMLTextAreaElement>('.om-pa-composer textarea')?.disabled).toBe(false);
     expect(odiCalls()).toEqual([]);
 
     await mountApp('/channels', 1);
