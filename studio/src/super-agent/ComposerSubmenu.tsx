@@ -15,6 +15,18 @@ import {
 import { useComposerResources, type ComposerSubmenuKind } from './useComposerResources';
 import { RiCheckLine, RiCloseLine, RiFolderLine, RiSearchLine } from 'open-design-ui/icons';
 
+export function SkillIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"
+      stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      <path d="M16.8 3 10 11.4M7.2 15 3 20.2" />
+      <path d="m6.7 15.6-3.6 4.6" strokeWidth="3.2" />
+      <path d="M9.5 4.7C6 3.2 3.5 3.1 2.9 4.4c-1 2 2.3 6 7.3 9.1s9.4 4.2 10.4 2.2c.4-.8 0-2-.9-3.3" />
+      <path d="M19.5 6v4M17.5 8h4" />
+    </svg>
+  );
+}
+
 export function ComposerSubmenu({
   trigger, kind, label, open, onOpenChange, parentList, selectedKeys, onSelect,
 }: {
@@ -23,7 +35,7 @@ export function ComposerSubmenu({
   label: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  parentList: RefObject<HTMLDivElement | null>;
+  parentList?: RefObject<HTMLDivElement | null>;
   selectedKeys: Set<string>;
   onSelect: (item: SuperAgentResourceAttachment) => void;
 }) {
@@ -85,7 +97,7 @@ export function ComposerSubmenu({
 
   function dismiss() {
     onOpenChange(false);
-    parentList.current?.focus({ preventScroll: true });
+    parentList?.current?.focus({ preventScroll: true });
   }
 
   function choose(index: number) {
@@ -103,15 +115,15 @@ export function ComposerSubmenu({
       trigger={trigger}
       open={open}
       onOpenChange={onOpenChange}
-      openOnHover
+      openOnHover={!!parentList}
       modal={false}
-      side="right"
+      side={parentList ? 'right' : 'bottom'}
       align="start"
       sideOffset={10}
-      collisionAvoidance={{ side: isLibrary ? 'flip' : 'shift', align: 'shift', fallbackAxisSide: 'none' }}
+      collisionAvoidance={{ side: !parentList || isLibrary ? 'flip' : 'shift', align: 'shift', fallbackAxisSide: 'none' }}
       aria-label={label}
       initialFocus={search}
-      finalFocus={false}
+      finalFocus={parentList ? false : undefined}
       className="om-sa-mention-menu"
       renderPanel={(
         <div

@@ -6,6 +6,7 @@ import { applyFullDraftSeed, applyPreservedDraftSeed, buildSocialTemplateHiddenD
 import { SessionActions } from '../contexts/SessionActions';
 import { buildResendTurnOptions, resolveFallbackCloudModel, type TurnRecoveryMode } from './pilotFallbackModel';
 import { ComposerAttachmentChip } from './ComposerAttachmentChip';
+import { ComposerSubmenu, SkillIcon } from './ComposerSubmenu';
 import { resolveCreationModeEntry, keepLatestDesignTemplate, gameStarterOptions, canPreScaffoldForEngine } from './composerCreation';
 export { resolveCreationModeEntry, canPreScaffoldForEngine } from './composerCreation';
 import { buildMarketingKitExpandPrompt, DIRECT_KEEP_ATTACHMENTS_OPTS } from './marketingKitExpand';
@@ -593,6 +594,7 @@ export function ConversationStream({
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
   const [mentionMenuSource, setMentionMenuSource] = useState<ComposerMentionMenuSource>('plus');
   const [mentionQuery, setMentionQuery] = useState('');
+  const [skillsOpen, setSkillsOpen] = useState(false);
   const [mentionCategory, setMentionCategory] = useState<MentionMenuCategory>('all');
   const mentionMenuOpenRef = useRef(mentionMenuOpen);
   mentionMenuOpenRef.current = mentionMenuOpen;
@@ -4218,6 +4220,7 @@ export function ConversationStream({
             open={mentionMenuOpen && !hasPendingApproval}
             source={mentionMenuSource}
             hideBrandKit={designIntegratedComposer}
+            hideSkills={isHomeComposer}
             anchorRef={anchorsToAttachmentButton(mentionMenuSource) ? attachmentTriggerRef : composerShellRef}
             query={mentionQuery}
             category={mentionCategory}
@@ -4550,6 +4553,28 @@ export function ConversationStream({
                 </Button>
               )}
 
+              {isHomeComposer && (
+                <ComposerSubmenu
+                  kind="skills"
+                  label={t('Skills & Workflows')}
+                  trigger={(
+                    <Button type="button" variant="plain" className="om-sa-skill-btn" disabled={uploading || loading || hasPendingApproval}>
+                      <SkillIcon />
+                      <span>Skill</span>
+                    </Button>
+                  )}
+                  open={skillsOpen}
+                  onOpenChange={next => {
+                    if (next) {
+                      setMentionMenuOpen(false);
+                      setMentionMenuSource('plus');
+                    }
+                    setSkillsOpen(next);
+                  }}
+                  selectedKeys={new Set(attachments.map(resourceKey))}
+                  onSelect={handleSelectMentionItem}
+                />
+              )}
               {!integratedComposer && randomInspiration}
 
               {active && activeMode && !isGameStudioRoute && !gameConversation

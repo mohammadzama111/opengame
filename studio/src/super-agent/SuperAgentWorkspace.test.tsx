@@ -1023,7 +1023,7 @@ it('renders Super Agent empty home with the Design Studio attachment menu and ad
   expect(menu.querySelector('input')).toBeNull();
   const actions = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')];
   expect(actions.map(action => action.textContent)).toEqual([
-    'Local upload', 'From asset library', 'Brand Kit', 'Reference other projects', 'Skills & Workflows', 'Templates',
+    'Local upload', 'From asset library', 'Brand Kit', 'Reference other projects', 'Templates',
   ]);
   await act(async () => actions[3].click());
   const projects = document.querySelector<HTMLElement>('[data-composer-submenu][data-source="projects"]')!;
@@ -1091,6 +1091,26 @@ it('renders Super Agent empty home with the Design Studio attachment menu and ad
   expect(getComposerEditor()).toBe(editor);
   expect(editor.textContent).toBe(draft);
   expect(editor.querySelector('.om-sa-inline-mention')?.textContent).toContain('Neon Arcade');
+});
+
+it('opens the home Skill picker and inserts a selected skill into the Agent draft', async () => {
+  setupDesignStudioMocks();
+  await renderNewConversation(null, vi.fn());
+
+  const trigger = container.querySelector<HTMLButtonElement>('.om-sa-composer-tools .om-sa-skill-btn')!;
+  expect(trigger.textContent).toBe('Skill');
+  await act(async () => trigger.click());
+  const picker = () => document.querySelector<HTMLElement>('[data-composer-submenu][data-source="skills"]');
+  await vi.waitFor(async () => {
+    await flush();
+    expect(picker()?.textContent).toContain('Editorial Layout Skill');
+  }, { timeout: 3000 });
+  const option = [...picker()!.querySelectorAll<HTMLElement>('[role="option"]')]
+    .find(item => item.textContent?.includes('Editorial Layout Skill'))!;
+  await act(async () => option.click());
+  await flush();
+  expect(picker()).toBeNull();
+  expect(getComposerEditor(container).querySelector('.om-sa-inline-mention')?.textContent).toContain('Editorial Layout Skill');
 });
 
 it('keeps background task status in one slot and shows a dot only for an unread result', async () => {
