@@ -789,10 +789,11 @@ describe('ChannelSettings pure-cloud channel management', () => {
     expect(rows[1]!.textContent).not.toContain('批准');
   });
   it.each([
-    { autoBoundOwner: true, name: 'Odi Feishu Bot', domain: 'feishu' },
-    { autoBoundOwner: true, name: null, domain: 'lark' },
-    { autoBoundOwner: false, name: 'Odi Feishu Bot', domain: 'feishu' },
-  ] as const)('completes Feishu QR registration and guides the correct owner ($domain, bound=$autoBoundOwner)', async ({ autoBoundOwner, name, domain }) => {
+    { autoBoundOwner: true, name: 'Odi Feishu Bot', domain: 'feishu', appId: 'cli_a1234567890bcdef' },
+    { autoBoundOwner: true, name: null, domain: 'lark', appId: 'cli_b1234567890bcdef' },
+    { autoBoundOwner: true, name: 'Odi Feishu Bot', domain: 'feishu', appId: 'cli_a1***99' },
+    { autoBoundOwner: false, name: 'Odi Feishu Bot', domain: 'feishu', appId: 'cli_a1234567890bcdef' },
+  ] as const)('completes Feishu QR registration and guides the correct owner ($domain, bound=$autoBoundOwner)', async ({ autoBoundOwner, name, domain, appId }) => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     vi.useFakeTimers();
@@ -825,6 +826,7 @@ describe('ChannelSettings pure-cloud channel management', () => {
             const created = makeChannel({
               id: 'ch_feishu_quick_1',
               name: 'Odi Quick Bot',
+              credentials: { configuredFields: ['appId'], hints: { appId } },
               botIdentity: name ? { botName: name, botId: 'bot_1' } : null,
               ownerClaimCode: autoBoundOwner ? null : { code: 'BIND123', expiresAt: '2030-01-01T00:00:00.000Z' },
               config: {
@@ -892,7 +894,16 @@ describe('ChannelSettings pure-cloud channel management', () => {
         expect(container.textContent).toContain('BIND123');
         return;
       }
-      expect(guide?.textContent).toContain(name ? 'Search for “Odi Feishu Bot” in Feishu' : 'Open your new bot in Lark');
+      const link = guide?.querySelector('a');
+      if (appId.includes('*')) {
+        expect(link).toBeNull();
+        expect(guide?.textContent).toContain('Search for “Odi Feishu Bot” in Feishu');
+      } else {
+        const host = domain === 'lark' ? 'applink.larksuite.com' : 'applink.feishu.cn';
+        expect(link?.getAttribute('href')).toBe(`https://${host}/client/bot/open?appId=${appId}`);
+        expect(link?.textContent).toContain(domain === 'lark' ? 'Open Lark' : 'Open Feishu');
+        expect(guide?.textContent).toContain(name ? 'Send your first message to “Odi Feishu Bot”' : 'Open your new bot in Lark');
+      }
       expect(guide?.textContent).not.toContain('Odi Quick Bot');
       expect(writeText).not.toHaveBeenCalled();
       await act(async () => guide!.querySelector<HTMLButtonElement>('button')!.click());
