@@ -91,7 +91,7 @@ const api = vi.fn(async (input: string, init?: RequestInit) => {
           mimeType: audio ? 'audio/mpeg' : 'video/mp4', references: [], prompt: 'Old idea', model: audio ? models[2].id : models[1].id }],
       }] });
     }
-    if (args?.action === 'list' && ['/assets', '/create/text-to-image', '/studios/3d'].includes(location.pathname)) return Response.json({ total: 1, nextOffset: null, assets: [{
+    if (args?.action === 'list' && ['/assets', '/assets/lake', '/create/text-to-image', '/studios/ads'].includes(location.pathname)) return Response.json({ total: 1, nextOffset: null, assets: [{
       id: 'lake', name: 'Lake', currentVersionId: 'v1', modality: 'image', createdAt: 1, updatedAt: 1,
       versions: [{ id: 'v1', source: 'upload', filename: 'lake.png', mimeType: 'image/png', bytes: 1024, references: [] }],
     }] });
@@ -339,17 +339,24 @@ async function expectSignout(settings: boolean, guarded: boolean) {
   expect(logout).toHaveBeenCalledTimes(guarded ? 0 : 1);
 }
 
+async function openLibraryComposer() {
+  // Cloud opens the local editor when restoring a library draft.
+  setPrivateSwrIdentity({ userId: 'ada', workspaceId: 'ws' });
+  savePersistedStudioDraft('assets/create', { modality: 'image', prompt: '', references: [], batchCount: 2 });
+  await mount(['/assets', '.om-creation-prompt textarea']);
+}
+
 it.each([false, true])('guards library text (settings=%s)', async settings => {
-  await click(await mount(['/assets', '.om-assets-heading [data-primary]']));
+  await openLibraryComposer();
   await type(await waitFor(() => host.querySelector<HTMLElement>('.om-creation-prompt textarea'), 'library prompt'));
   await expectSignout(settings, true);
 });
 
 it.each([false, true])('guards a library reference alone (settings=%s)', async settings => {
-  await click(await mount(['/assets', '.om-assets-heading [data-primary]']));
+  await openLibraryComposer();
   await click(await find('button', 'Reference asset'));
   await click(await waitFor(() => document.querySelector<HTMLElement>('.om-asset-picker [aria-label="Lake"]'), 'Lake'));
-  await click(await waitFor(() => document.querySelector<HTMLElement>('.om-asset-picker-selection [data-primary]'), 'attach'));
+  await click(await find('.om-asset-picker-selection button', 'Use selected version'));
   await waitFor(() => host.querySelector('[aria-label="Remove reference: Lake"]'), 'reference');
   await expectSignout(settings, true);
 });
@@ -365,12 +372,16 @@ async function generateDraft() {
   await click(await waitFor(() => host.querySelector<HTMLButtonElement>('.om-creation-submit-button:not([disabled])'), 'generate'));
 }
 
-async function submit(editor: readonly [string, string]) {
+function acceptedPrompt(editor: readonly [string, string]) {
+  return editor[0] === '/create/text-to-image' || editor[0] === '/create/relight' ? '' : 'Work in progress';
+}
+
+async function submit(editor: readonly [string, string], expected = acceptedPrompt(editor)) {
   const input = await mount(editor);
   await type(input);
   await generateDraft();
   expect(generate).toHaveBeenCalledTimes(1);
-  expect((input as HTMLTextAreaElement).value).toBe('Work in progress');
+  expect((input as HTMLTextAreaElement).value).toBe(expected);
 }
 
 it.each(mediaRoutes)('ignores submitted $path content (settings=$settings)', async ({ editor, settings }) => {
@@ -381,7 +392,7 @@ it.each(mediaRoutes)('ignores submitted $path content (settings=$settings)', asy
 it.each(mediaRoutes)('remembers a successful $path submission across reload (settings=$settings)', async ({ editor, settings }) => {
   await submit(editor);
   const restored = await reloadAt(editor);
-  expect((restored as HTMLTextAreaElement).value).toBe('Work in progress');
+  expect((restored as HTMLTextAreaElement).value).toBe(acceptedPrompt(editor));
   await expectSignout(settings, false);
 });
 
@@ -410,20 +421,68 @@ function rejectGeneration(state: string) {
 
 it.each(outcomes)('guards a first submission that returns $state (settings=$settings)', async ({ state, settings }) => {
   rejectGeneration(state);
-  await submit(editors[3]);
+  await submit(editors[3], 'Work in progress');
   await expectSignout(settings, true);
 });
 
 it.each(outcomes)('keeps an accepted submission when retry returns $state (settings=$settings)', async ({ state, settings }) => {
-  await submit(editors[3]);
+  await submit(editors[4]);
   rejectGeneration(state);
   await generateDraft();
   expect(generate).toHaveBeenCalledTimes(2);
-  const saved = readPersistedStudioDrafts()['design/text-to-image'];
+  const saved = readPersistedStudioDrafts()['cinema/text-to-video'];
   expect(saved.submittedContentKey).toEqual(expect.any(Number));
   expect(JSON.stringify(generate.mock.calls[1][0])).not.toContain('submittedContentKey');
   await reloadAt(editors[1]);
   await expectSignout(settings, false);
+});
+
+it.each([false, true])('guards image edits made while submitting (settings=%s)', async settings => {
+  const input = await mount(editors[3]) as HTMLTextAreaElement;
+  await type(input);
+  const pendingResult = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith('/phase1/call') && JSON.parse(String(init?.body)).arguments?.action === 'generate') {
+      generate(JSON.parse(String(init?.body)).arguments);
+      return pendingResult.promise;
+    }
+    return api(url, init);
+  });
+  await generateDraft();
+  expect(generate).toHaveBeenCalledTimes(1);
+  await type(input, 'Edited during submission');
+  await act(async () => pendingResult.resolve(Response.json({ job: generation(generate.mock.calls[0][0], 'completed') })));
+  expect(input.value).toBe('Edited during submission');
+  await expectSignout(settings, true);
+});
+
+it('guards a blocked image request without losing the prompt', async () => {
+  const input = await mount(editors[3]) as HTMLTextAreaElement;
+  await type(input);
+  const blocked = vi.fn();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith('/phase1/call') && JSON.parse(String(init?.body)).arguments?.action === 'generate') {
+      blocked();
+      return Response.json({ error: 'Generation blocked' }, { status: 403 });
+    }
+    return api(url, init);
+  });
+  await generateDraft();
+  expect(blocked).toHaveBeenCalledTimes(1);
+  expect(generate).not.toHaveBeenCalled();
+  expect(input.value).toBe('Work in progress');
+  await expectSignout(false, true);
+});
+
+it.each(outcomes)('guards new image text when retry returns $state (settings=$settings)', async ({ state, settings }) => {
+  await submit(editors[3]);
+  const input = await element(editors[3][1]) as HTMLTextAreaElement;
+  await type(input, 'Another idea');
+  rejectGeneration(state);
+  await generateDraft();
+  expect(generate).toHaveBeenCalledTimes(2);
+  expect(input.value).toBe('Another idea');
+  await expectSignout(settings, true);
 });
 
 it.each(outcomes.filter(({ state }) => state !== 'throws'))('keeps queued content sent after a later $state status (settings=$settings)', async ({ state, settings }) => {
@@ -519,8 +578,24 @@ it.each([false, true])('guards changed references even when the submitted prompt
     modality: 'image', prompt: '', references: [{ reference: { assetId: 'asset', versionId: 'one' }, name: 'Lake' }],
   });
   await submit(editors[3]);
-  await click(await waitFor(() => host.querySelector<HTMLElement>('[aria-label="Remove reference: Lake"]'), 'remove reference'));
+  await reloadAt(editors[1]);
+  const key = 'design/text-to-image';
+  const saved = readPersistedStudioDrafts()[key];
+  expect(saved.prompt).toBe('');
+  savePersistedStudioDraft(key, { ...saved, references: [{ reference: { assetId: 'asset', versionId: 'two' }, name: 'Lake' }] });
   await expectSignout(settings, true);
+});
+
+it('removes the confirmed draft for guests and the next signed-in account', async () => {
+  await type(await mount(editors[3]));
+  expect(readPersistedStudioDrafts()['design/text-to-image']?.prompt).toBe('Work in progress');
+  await expectSignout(false, true);
+  await click(await find('.om-dialog button', 'Sign out'));
+  expect(logout).toHaveBeenCalledTimes(1);
+  expect(getHostedAccountState()).toBe('signed-out');
+  expect(readPersistedStudioDrafts()['design/text-to-image']).toBeUndefined();
+  await act(async () => { setPrivateSwrIdentity({ userId: 'other', workspaceId: 'other' }); });
+  expect(readPersistedStudioDrafts()['design/text-to-image']).toBeUndefined();
 });
 
 it.each(['another owner', 'an expired session'])('ignores stored drafts from %s', async reason => {
@@ -544,12 +619,12 @@ it.each([false, true])('guards an edited new version of an existing asset only a
 });
 
 const createInputs = [
-  ['/motion', '.om-studio-prompt textarea'],
+  ['/studios/motion', '.om-sa-composer-editor'],
   ['/design/prototype', '.om-design-composer-input'],
   ['/apps/drama-ad', '.od-wa-editor-body'],
   ['/apps/drama-ad', '.od-wa-editor-title'],
   ['/skills/manim', '.om-skill-form textarea'],
-  ['/studios/3d?skill=three-js', '.om-skill-form textarea'],
+  ['/studios/ads?skill=openmotion-flat-lay-product', '.om-skill-form textarea'],
   ['/studios/ads', '.om-sume-composer-input'],
 ] as const;
 
@@ -587,7 +662,10 @@ it('ignores a Design example before editing', async () => {
 
 async function openAssetConversation() {
   setCachedCloudDisklessMode(false);
-  await click(await mount(['/assets', '.om-assets-heading [data-primary]']));
+  await click(await mount(['/assets', '[aria-label="Lake"]']));
+  await click(await find('button', 'Edit as new version'));
+  await click(await find('button', 'Create separately'));
+  await click(await element('[aria-label="Remove reference: Lake"]'));
   await click(await element('[aria-label="Agent conversation"]'));
 }
 
@@ -608,7 +686,7 @@ it.each([false, true])('guards a local conversation reference without text (sett
   await openAssetConversation();
   await click(await find('.om-creation-chat-input button', 'Reference asset'));
   await click(await element('.om-asset-picker [aria-label="Lake"]'));
-  await click(await element('.om-asset-picker-selection [data-primary]'));
+  await click(await find('.om-asset-picker-selection button', 'Use selected version'));
   await element('.om-creation-chat-input [aria-label="Remove reference: Lake"]');
   await expectSignout(settings, true);
 });
@@ -625,7 +703,7 @@ it('guards Use as reference inside Studio asset details', async () => {
 const changeCases = [false, true].flatMap(settings => [false, true].map(edited => ({ settings, edited })));
 it.each(changeCases)('checks a selected task (edited=$edited, settings=$settings)', async ({ settings, edited }) => {
   jobs.mockReturnValue([{ ...generation({ modality: 'image', prompt: 'Old idea' }, 'completed'), saveToLibrary: true }]);
-  await click(await mount(['/assets', '.om-assets-heading [data-primary]']));
+  await openLibraryComposer();
   await type(await element('.om-creation-prompt textarea'));
   await click(await element('[aria-label="Select task"]'));
   await click(await element('.om-task-item'));
@@ -714,7 +792,17 @@ it.each([false, true])('guards a skill reference alone (settings=%s)', async set
   await mount(createInputs[5]);
   await click(await find('button', 'Choose an asset'));
   await click(await element('.om-asset-picker [aria-label="Lake"]'));
-  await click(await element('.om-asset-picker-selection [data-primary]'));
+  await click(await find('.om-asset-picker-selection button', 'Use selected version'));
   await element('[aria-label="Remove reference: Lake · V1"]');
   await expectSignout(settings, true);
+});
+
+it.each([editors[0], createInputs[5]])('discards the retained %s brief when the account changes in Settings', async (path, selector) => {
+  await type(await mount([path, selector]));
+  await expectSignout(true, true);
+  await act(async () => { setPrivateSwrIdentity({ userId: 'other', workspaceId: 'other' }); });
+  expect(dialog()).toBeNull();
+  await click(await find('.om-settings-heading button', 'Go back'));
+  expect((await element(selector) as HTMLTextAreaElement).value).toBe('');
+  expect(logout).not.toHaveBeenCalled();
 });

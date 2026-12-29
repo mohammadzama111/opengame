@@ -1177,7 +1177,7 @@ export function AssetsPage({ active, onKeepAliveStateChange, hasProject = false,
   });
   const totalTrashCount = libraryActions.trashAssets.length + trashedProjectCount;
   const { bulkSelectedIdSet, toggleBulkSelectId, quickToggleSelectId } = libraryActions;
-  useReportKeepAliveState(!studio && Boolean(uploading || hasActiveGenerationJob || extendingVideoId || updatingAssets.size > 0 || libraryActions.importUrlBusy || libraryActions.bulkDeleting || libraryActions.bulkActionBusy || libraryActions.deletingBusy || libraryActions.trashingBusy || draft.prompt.trim() || draft.references.length > 0 || agentReferences.length > 0), onKeepAliveStateChange);
+  useReportKeepAliveState(!studio && Boolean(uploading || hasActiveGenerationJob || extendingVideoId || updatingAssets.size > 0 || libraryActions.importUrlBusy || libraryActions.bulkDeleting || libraryActions.bulkActionBusy || libraryActions.deletingBusy || libraryActions.trashingBusy || (creating && mode === 'agent') || draft.prompt.trim() || draft.references.length > 0 || agentReferences.length > 0), onKeepAliveStateChange);
   const shelfSelecting = !studio && !workspaceReadOnly && libraryActions.bulkSelecting;
   const shelfSelections = useProjectShelfSelections(shelfSelecting, bulkSelectedIdSet, toggleBulkSelectId, !studio && !workspaceReadOnly ? quickToggleSelectId : undefined);
   const inProjectTab = !studio && (designView || motionView || gamesView || tvView);

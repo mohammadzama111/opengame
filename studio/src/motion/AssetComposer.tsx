@@ -520,7 +520,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         trackNb3GiftJob(result.job.id, jobScope);
         if (mounted.current) {
           // Keep the text-to-video ratio in the editor while the submitted video follows its first frame.
-          setDraft(current => applySubmittedDraft(current, draft, { model: selected.id, parameters: { ...parameters.values, ...parsed } }, imageWorkspace && !draft.target));
+          setDraft(current => applySubmittedDraft(current, draft, { model: selected.id, parameters: { ...parameters.values, ...parsed } }, imageWorkspace && !draft.target && result.job.state !== 'failed' && result.job.state !== 'cancelled'));
           onCreated(result.job);
         }
         tracking.reportAssetGenerationSubmit(draft.modality, 'success', draft.references.length, Boolean(draft.target), studioContext, sourceContext);
@@ -536,7 +536,7 @@ export function AssetComposer({ active, studio, composerLayout, dockHeader, dock
         if (createdJobs.length > 0) {
           for (const job of createdJobs) trackNb3GiftJob(job.id, jobScope);
           if (mounted.current) {
-            setDraft(current => applySubmittedDraft(current, draft, { model: selected.id, parameters: { ...parameters.values, ...parsed } }, imageWorkspace && !draft.target && rejectedReasons.length === 0));
+            setDraft(current => applySubmittedDraft(current, draft, { model: selected.id, parameters: { ...parameters.values, ...parsed } }, imageWorkspace && !draft.target && rejectedReasons.length === 0 && createdJobs.every(job => job.state !== 'failed' && job.state !== 'cancelled')));
             for (const job of createdJobs) onCreated(job);
             if (primaryFailure) {
               const gate = handleMonetizationGateError(

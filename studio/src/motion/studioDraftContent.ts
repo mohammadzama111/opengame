@@ -55,9 +55,14 @@ export function hasUnsentStudioDrafts(drafts: Map<string, AssetDraft>, libraryMo
 
 export function recordSubmission(setDraft: Dispatch<SetStateAction<AssetDraft>>, submitted: AssetDraft, job: GenerationJob) {
   if (job.state === 'failed' || job.state === 'cancelled') return;
-  const submittedContentKey = contentKey(submitted);
+
   // Keep edits made during the request. Only the submitted snapshot was accepted.
-  setDraft(current => current.submittedContentKey === submittedContentKey ? current : { ...current, submittedContentKey });
+  setDraft(current => {
+    // The image dock clears accepted text but keeps references and options.
+    const submittedContentKey = contentKey(submitted.modality === 'image' && current.prompt === ''
+      ? { ...submitted, prompt: '' } : submitted);
+    return current.submittedContentKey === submittedContentKey ? current : { ...current, submittedContentKey };
+  });
 }
 
 export function useAssetDraftContent(draft: AssetDraft, localEditor: boolean, uploading: boolean) {

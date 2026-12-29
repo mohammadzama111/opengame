@@ -33,7 +33,6 @@ import type { Modality } from '../../../shared/gateway';
 import { mediaEditorDestination, scenesForStudio, studioDestination, studioDraftKey, type StudioDestination } from './studioDestinations';
 import { findMediaShowcaseHubTarget } from './mediaHubTargets';
 import type { AssetDraft } from './AssetComposer';
-import type { SkillParameters } from './skillCatalog';
 import { OptionalModalErrorBoundary } from './OptionalModalErrorBoundary';
 import { Suspense, useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, useTransition, type ReactNode } from 'react';
 import { useInRouterContext, useLocation } from 'react-router';
@@ -185,7 +184,6 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   if (page.superAgent) lastAgentChat.current = page.superAgentChat ?? null;
   const agentRouteSnapshot = useRef({ page, templatesPage, gameStudioEnabled, designStudioEnabled, opendesignCloudEnabled, opentvCloudEnabled });
   agentRouteSnapshot.current = { page, templatesPage, gameStudioEnabled, designStudioEnabled, opendesignCloudEnabled, opentvCloudEnabled };
-  const skillBriefs = useRef(new Map<string, SkillParameters>());
   const { setStudioVisit, ...draftBoundary } = useStudioDraftBoundary(routerLocation.pathname);
   const [communityHubArrival, setCommunityHubArrival] = useState(0);
   const [agentHomeVisit, setAgentHomeVisit] = useState(0);
@@ -1513,7 +1511,6 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         communityHubArrival={communityHubArrival}
         agentHomeVisit={agentHomeVisit}
         selectedAgentMode={selectedAgentMode}
-        skillBriefs={skillBriefs}
         libraryTrigger={libraryTrigger}
         openLibrary={value.openLibrary}
         openModelSettings={value.openModelSettings}

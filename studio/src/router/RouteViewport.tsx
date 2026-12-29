@@ -306,6 +306,11 @@ export function RouteViewport({
     isSpecialtyLanding: gameStudioActive || designStudioCloudActive || tvCanvasCompanionActive,
   });
   const exploreActive = page.explore && !templatesPage;
+  // Settings replaces the route. Preserve the originating Explore editor until the user returns.
+  const exploreBeforeSettings = useRef(false);
+  useLayoutEffect(() => {
+    if (!settings) exploreBeforeSettings.current = exploreActive;
+  }, [settings, exploreActive]);
   const assetsActive = assetsOpen && !settings && !templatesPage;
   const hostedSharedDomain: ProductDomain = gameStudioActive
     ? 'game'
@@ -359,7 +364,7 @@ export function RouteViewport({
     <>
     <Suspense fallback={<RouteLoadingFallback />}>
       {page.notFound && !templatesPage && <RouteSurface surface="not_found"><LazyNotFoundPage onExplore={openHome} /></RouteSurface>}
-      <KeepAliveSlot routeId="explore" active={exploreActive} visited={keepAliveVisited} keepMounted={page.explore} suspendWhenHidden className="om-explore-host">
+      <KeepAliveSlot key={`explore-${assetLibraryEpoch}`} routeId="explore" active={exploreActive} visited={keepAliveVisited} keepMounted={page.explore || Boolean(settings && exploreBeforeSettings.current)} suspendWhenHidden className="om-explore-host">
         <RouteSurface surface="explore" keepAlive domain="platform" routeTemplate={!exploreActive ? '/explore' : undefined}>
           <LazyExploreStudios
             campaign={exploreCampaign}
@@ -1002,7 +1007,7 @@ export function RouteViewport({
                 previewsEnabled={!connectionsOpen}
                 briefs={skillBriefs.current}
                 onCreate={openStudioFromPage}
-                key={page.specialty?.id ?? 'skills'}
+                key={`${page.specialty?.id ?? 'skills'}-${assetLibraryEpoch}`}
                 studio={page.specialty ?? undefined}
                 onExplore={returnToExplore}
                 onClose={skillsOpen ? closeSkills : undefined}
