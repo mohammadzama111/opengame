@@ -31,6 +31,7 @@ export interface StartGuestStudioSignInRequest {
   studioId?: string;
   modality?: 'image' | 'video' | 'audio';
   workType: string;
+  onStart?: (opensModal: boolean) => void;
 }
 
 export function useGuestStudioSignIn({
@@ -140,7 +141,7 @@ export function useGuestStudioSignIn({
           if (request.draftKey) clearGuestStudioAutoSubmit(request.draftKey);
           if (mountedRef.current) setBusy(false);
         },
-      });
+      }, request.onStart);
       keepLocked = cloudWeb && !isDesktopApp();
       if (keepLocked && typeof window !== 'undefined') {
         clearSignInUnlockTimer();
