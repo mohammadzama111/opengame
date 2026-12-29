@@ -208,7 +208,7 @@
 .header .badgeText {
   font-family: inherit;
   color: var(--motion-yearend-arcade-white);
-  font-size: 10.5px;
+  font-size: var(--motion-text-xs);
   letter-spacing: 0.15px;
   font-weight: 900;
   -webkit-text-stroke: 0.28px currentColor;
