@@ -36,11 +36,14 @@ export function extractImportedStockFileOperations(
     if (item.status !== 'ok' || !isSafeStockAssetPath(item.path) || seen.has(item.path)) continue;
     seen.add(item.path);
     const projectSlot = typeof item.project === 'string' && item.project.trim() ? item.project.trim() : undefined;
-    const targetProjectId = projectSlot && isMountableProjectId(projectSlot) ? projectSlot : gameId;
-    const previewUrl = projectSlot === '_outputs' && outputsFileUrl
-      ? outputsFileUrl(item.path)
-      : (buildGamePlayUrl(targetProjectId, item.path)
-        ?? (!targetProjectId && outputsFileUrl ? outputsFileUrl(item.path) : undefined));
+    let previewUrl: string | undefined;
+    if (projectSlot === '_outputs') {
+      previewUrl = outputsFileUrl ? outputsFileUrl(item.path) : undefined;
+    } else if (projectSlot && isMountableProjectId(projectSlot)) {
+      previewUrl = gameId && projectSlot === gameId ? buildGamePlayUrl(gameId, item.path) : undefined;
+    } else if (!projectSlot && gameId) {
+      previewUrl = buildGamePlayUrl(gameId, item.path);
+    }
     const sizeBytes = typeof item.bytes === 'number' && Number.isFinite(item.bytes) && item.bytes >= 0
       ? item.bytes
       : undefined;
