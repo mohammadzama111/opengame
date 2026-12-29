@@ -1,9 +1,16 @@
 import { LEGACY_API_PREFIX } from '../../../shared/api-paths.ts';
 import { OPENDESIGN_BRAND } from '../brand.ts';
+import { fetchWithRetryAfter } from '../crypto.ts';
 import { CHANNEL_STATIC_COPY, channelMessages } from '../i18n.ts';
-import type { DecryptedChannel, OutboundChannelMessage } from '../types.ts';
+import type { DecryptedChannel, OutboundChannelMessage, OutboundMediaItem } from '../types.ts';
+import { buildMediaDeliveryNoticeText, type ChannelMediaDeliveryNotice } from '../video-delivery.ts';
 
 export type UploadedFeishuImage = { imageKey: string; alt: string };
+export type FailedFeishuMediaUpload = {
+  kind: OutboundMediaItem['kind'];
+  filename: string;
+  viaFileUpload?: boolean;
+};
 
 const FEISHU_MAX_MARKDOWN_TABLES = 2;
 const FEISHU_MAX_TABLE_DATA_ROWS = 5;
@@ -546,8 +553,19 @@ async function uploadFeishuFile(
   const data = (await res.json().catch(() => {
     /* fail-open: non-JSON upload error falls back to null */
     return {};
-  })) as { code?: number; data?: { file_key?: string } };
-  if (!res.ok || data.code !== 0 || !data.data?.file_key) return null;
+  })) as { code?: number; msg?: string; data?: { file_key?: string } };
+  if (!res.ok || data.code !== 0 || !data.data?.file_key) {
+    console.warn('[channels/feishu] File upload failed', {
+      channelId: channel.id,
+      status: res.status,
+      code: data.code,
+      msg: data.msg,
+      filename,
+      mimeType,
+      bytes: bytes.byteLength,
+    });
+    return null;
+  }
   return data.data.file_key;
 }
 
@@ -556,11 +574,16 @@ export async function uploadFeishuMedia(
   token: string,
   message: OutboundChannelMessage,
   fetchImpl: typeof fetch,
-): Promise<{ uploadedImages: UploadedFeishuImage[]; uploadedFiles: Array<{ fileKey: string; filename: string }> }> {
+): Promise<{
+  uploadedImages: UploadedFeishuImage[];
+  uploadedFiles: Array<{ fileKey: string; filename: string }>;
+  failedUploads: FailedFeishuMediaUpload[];
+}> {
   const uploadedImages: UploadedFeishuImage[] = [];
   const uploadedFiles: Array<{ fileKey: string; filename: string }> = [];
+  const failedUploads: FailedFeishuMediaUpload[] = [];
   if (!message.media || message.media.length === 0) {
-    return { uploadedImages, uploadedFiles };
+    return { uploadedImages, uploadedFiles, failedUploads };
   }
   for (const item of message.media) {
     if (!item.bytes) continue;
@@ -578,6 +601,8 @@ export async function uploadFeishuMedia(
       });
       if (imageKey) {
         uploadedImages.push({ imageKey, alt: item.filename || 'Image' });
+      } else {
+        failedUploads.push({ kind: item.kind, filename: item.filename || 'image' });
       }
     } else {
       const fileKey = await uploadFeishuFile(channel, token, item.bytes, item.filename, item.mimeType, fetchImpl).catch(() => {
@@ -586,10 +611,34 @@ export async function uploadFeishuMedia(
       });
       if (fileKey) {
         uploadedFiles.push({ fileKey, filename: item.filename });
+      } else {
+        failedUploads.push({ kind: item.kind, filename: item.filename || 'attachment', viaFileUpload: true });
       }
     }
   }
-  return { uploadedImages, uploadedFiles };
+  return { uploadedImages, uploadedFiles, failedUploads };
+}
+
+export function withFeishuUploadFailureNotice(
+  message: OutboundChannelMessage,
+  failedUploads: readonly FailedFeishuMediaUpload[],
+): OutboundChannelMessage {
+  if (failedUploads.length === 0) return message;
+  const isZh = isChineseFeishuText(`${message.title ?? ''} ${message.subtitle ?? ''} ${message.text}`);
+  const notices: ChannelMediaDeliveryNotice[] = failedUploads
+    .filter((item) => item.kind !== 'image' || item.viaFileUpload)
+    .map((item) => ({
+      reason: 'upload_failed',
+      kind: item.kind,
+      filename: item.filename,
+    }));
+  const noticeText = buildMediaDeliveryNoticeText(notices, isZh);
+  if (!noticeText) return message;
+  const base = (message.text || '').trim();
+  return {
+    ...message,
+    text: base ? `${base}\n\n${noticeText}` : noticeText,
+  };
 }
 
 export async function sendFeishuFiles(
@@ -600,7 +649,8 @@ export async function sendFeishuFiles(
   files: ReadonlyArray<{ fileKey: string; filename: string }>,
   fetchImpl: typeof fetch,
   replyInThread = false,
-): Promise<void> {
+): Promise<string[]> {
+  const failedFilenames: string[] = [];
   for (const file of files) {
     const body = useReply
       ? {
@@ -609,12 +659,32 @@ export async function sendFeishuFiles(
           ...(replyInThread ? { reply_in_thread: true } : {}),
         }
       : { receive_id: chatId, msg_type: 'file', content: JSON.stringify({ file_key: file.fileKey }) };
-    await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }).catch(() => {
-      /* fail-open: supplementary file message delivery is best-effort */
-    });
+    try {
+      const res = await fetchWithRetryAfter(fetchImpl, endpoint, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => {
+        /* fail-open: non-JSON response handled via HTTP status below */
+        return {};
+      })) as { code?: number; msg?: string };
+      if (!res.ok || (data.code !== undefined && data.code !== 0)) {
+        failedFilenames.push(file.filename);
+        console.warn('[channels/feishu] File message send failed', {
+          filename: file.filename,
+          status: res.status,
+          code: data.code,
+          msg: data.msg,
+        });
+      }
+    } catch (error) {
+      failedFilenames.push(file.filename);
+      console.warn('[channels/feishu] File message send threw', {
+        filename: file.filename,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
+  return failedFilenames;
 }
