@@ -3,7 +3,7 @@ import { tvRoute } from '../../../shared/tv-route';
 import type { CapabilityDefinition } from '../../../shared/capability-registry';
 import { findTemplateCollection, type TemplateCollection } from './templateCollectionRoutes';
 import { skillCategories, type SkillCategory } from './skillCategories';
-import { normalizeDesignScenario, type DesignScenarioId } from '../../../shared/design-project';
+import { isDesignScenario, normalizeDesignScenario, type DesignScenarioId } from '../../../shared/design-project';
 import { isSuperAgentDesignModule, type SuperAgentDesignModuleId } from '../../../shared/super-agent-shell';
 import { editorProjectIdFromPath, gameBookmarkRedirect, isNotFoundSpaPath, isStandaloneSpaPath, isSpaRoutePath, spaPathnameToSearch } from '../../../shared/spa-routes';
 import { workspacePageName, type ProviderSetupEntry } from '../../../shared/workspace-url';
@@ -56,7 +56,7 @@ export const settingsSections = ['account', 'subscription', 'providers', 'models
 export type SettingsSection = typeof settingsSections[number];
 export type ExploreFilters = { community: ExploreCommunity['id'] | null; medium: StudioScene['modality'] | null };
 export { findTemplateCollection, type TemplateCollection } from './templateCollectionRoutes';
-const defaultDesignScene = 'prototype';
+export const defaultDesignScene = 'prototype';
 export type DesignSceneTarget = DesignScenarioId | 'projects';
 export type ScenarioWorkspaceMode = 'studio' | 'manual' | 'agent';
 const superAgentModes = ['game', 'design', 'research', 'visualization', 'coding', 'image', 'motion', 'tv', 'audio', 'media', 'deck', 'document', 'website'] as const;
@@ -262,14 +262,6 @@ export type WorkspacePagePatch = Partial<WorkspacePage> & {
   entryFrom?: ProviderSetupEntry | null;
 };
 
-export {
-  motionStudioEntry,
-  resolveAgentModeRoutePatch,
-  resolveStudioEntryPatch,
-  shouldDeferSuperAgentHandoffAnnounce,
-  type StudioRouteFlags,
-} from './studioEntryRouting';
-
 export function workspacePageHref(
   href: string,
   patch: WorkspacePagePatch,
@@ -453,19 +445,15 @@ export function workspacePageHref(
   } else if (page.motion) {
     url.pathname = '/motion';
   } else if (page.superAgent) {
-    if (!page.superAgentChat && page.superAgentMode === 'motion') {
-      url.pathname = '/studios/motion';
-    } else {
-      url.pathname = page.superAgentChat ? `/agent/${encodeURIComponent(page.superAgentChat)}` : '/agent';
-      if (page.superAgentMode) url.searchParams.set('mode', page.superAgentMode);
-      if (page.superAgentMode === 'design' && page.superAgentDesignModule) {
-        url.searchParams.set('scene', page.superAgentDesignModule);
-      }
-      if (page.superAgentMode === 'game') {
-        if (page.gameId) url.searchParams.set('game', page.gameId);
-        else if (page.gameNews) url.searchParams.set('view', 'news');
-        else if (page.gameTemplates) url.searchParams.set('view', 'templates');
-      }
+    url.pathname = page.superAgentChat ? `/agent/${encodeURIComponent(page.superAgentChat)}` : '/agent';
+    if (page.superAgentMode) url.searchParams.set('mode', page.superAgentMode);
+    if (page.superAgentMode === 'design' && page.superAgentDesignModule) {
+      url.searchParams.set('scene', page.superAgentDesignModule);
+    }
+    if (page.superAgentMode === 'game') {
+      if (page.gameId) url.searchParams.set('game', page.gameId);
+      else if (page.gameNews) url.searchParams.set('view', 'news');
+      else if (page.gameTemplates) url.searchParams.set('view', 'templates');
     }
   } else if (page.shortDrama) {
     url.pathname = '/short-drama';
@@ -475,13 +463,10 @@ export function workspacePageHref(
     if (page.designProject) {
       url.pathname = `/design/projects/${encodeURIComponent(page.designProject)}`;
       if (page.designScene !== 'projects') url.searchParams.set('scene', page.designScene);
-    } else if (page.designScene === 'projects') {
-      url.pathname = '/design/projects';
+    } else if (page.designScene === defaultDesignScene) {
+      url.pathname = '/design';
     } else {
-      url.pathname = '/studios/design';
-      if (page.designScene !== defaultDesignScene) {
-        url.searchParams.set('scene', page.designScene);
-      }
+      url.pathname = `/design/${encodeURIComponent(page.designScene)}`;
     }
   } else if (page.modelOverview) {
     url.pathname = `/models/${encodeURIComponent(page.modelOverview)}`;
@@ -597,4 +582,32 @@ export function workspacePageHref(
   const template = patch.templates === false ? patch.template : page.template;
   if (template) url.searchParams.set('template', template);
   return url.pathname + url.search + url.hash;
+}
+
+/**
+ * Whether `openInSuperAgent` should stage a handoff without firing its synchronous
+ * announce event before `navigatePage` commits.
+ *
+ * When `SuperAgentWorkspace` is already active on a routed chat or a vertical
+ * studio landing (`game`, `motion`, `design`), navigating to the target `/agent`
+ * route bumps `composerScopeKey`. Announcing synchronously on the outgoing route
+ * would tag the queued auto-send with the old scope key, causing the post-navigation
+ * render to reject and drop it (flashing Creation Home or discarding `createChat`).
+ */
+export function shouldDeferSuperAgentHandoffAnnounce(params: {
+  page: WorkspacePage;
+  templatesPage: boolean;
+  gameStudioEnabled: boolean;
+  targetChatId: string | null;
+}): boolean {
+  const { page, templatesPage, gameStudioEnabled, targetChatId } = params;
+  if (templatesPage || page.settings) return false;
+  const gameStudioActive = Boolean(gameStudioEnabled && page.specialty?.id === 'game' && !page.skills);
+  const superAgentActive = Boolean(page.superAgent);
+  if (!superAgentActive && !gameStudioActive) return false;
+  const currentChatId = gameStudioActive ? null : page.superAgentChat;
+  if (currentChatId !== targetChatId) return true;
+  if (gameStudioActive) return true;
+  return !page.superAgentChat
+    && (page.superAgentMode === 'game' || page.superAgentMode === 'motion' || page.superAgentMode === 'design');
 }
