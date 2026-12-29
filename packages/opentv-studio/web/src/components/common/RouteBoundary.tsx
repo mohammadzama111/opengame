@@ -332,6 +332,12 @@ export function LazyBoundary({
   onGoHome?: () => void;
   onClose?: () => void;
 }) {
+  // Keep the first-paint placeholders until the embedded home is interactive.
+  const homePending = resetKey === '/' && (variant === 'page' || variant === 'content')
+    && typeof document !== 'undefined' && document.documentElement.hasAttribute('data-studio-home');
+  const fallback = homePending
+    ? <div className={variant === 'content' ? 'otv-home-pending otv-home-pending--content' : 'otv-home-pending'} aria-busy="true" />
+    : <RouteLoadingFallback variant={variant} stageMode={stageMode} label={label} testId={testId} />;
   return (
     <RouteErrorBoundary
       variant={variant}
@@ -339,7 +345,7 @@ export function LazyBoundary({
       onGoHome={onGoHome}
       onClose={onClose}
     >
-      <Suspense fallback={<RouteLoadingFallback variant={variant} stageMode={stageMode} label={label} testId={testId} />}>
+      <Suspense fallback={fallback}>
         {children}
       </Suspense>
     </RouteErrorBoundary>

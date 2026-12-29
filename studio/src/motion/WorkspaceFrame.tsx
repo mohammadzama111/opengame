@@ -1431,7 +1431,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
             />}
             <div className="om-app-stage-body">
               {!hostChrome && !showTopHeader && !showHomeTopNav && <DesktopWindowControls floating />}
-              {!hostChrome && !showTopHeader && !showHomeTopNav && !editorRoute && !sessionHeader && <StageTopRightBar mediaTabs={mediaTabs} trackingPage={navTrackingPage}>
+              {!hostChrome && !showTopHeader && !showHomeTopNav && !editorRoute && !sessionHeader && <StageTopRightBar mcpActive={navStandaloneMcp} onOpenMcp={() => openPage('mcp')} mediaTabs={mediaTabs} trackingPage={navTrackingPage}>
                 <ApplicationAccountMenu variant="header" settings={settings} openSettings={openSettings} trackingPage={navTrackingPage} />
               </StageTopRightBar>}
               {showTopHeader && (
@@ -1487,7 +1487,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       )}
       <SessionActionsContext.Provider value={sessionHeader ? (
         <div className="om-session-actions">
-          <PricingEntry trackingPage={navTrackingPage} layout="header" />
+          <PricingEntry trackingPage={navTrackingPage} layout="header" inlineOffer />
           <ApplicationAccountMenu sessionLinks settings={settings} openSettings={openSettings} trackingPage={navTrackingPage} />
         </div>
       ) : null}>

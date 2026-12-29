@@ -311,7 +311,9 @@ it('localizes the banner and the Pricing label in every supported language', () 
     const pricing = [...container.querySelectorAll('a[href*="pricing"]')].at(-1)!;
     expect(pricing.textContent).toContain(messages.Pricing);
     expect(pricing.textContent).toContain(messages['60% off']);
-    expect(pricing.getAttribute('aria-label')).toBe(messages['{label} · Year-End up to 60% off'].replace('{label}', messages.Pricing));
+    expect(pricing.getAttribute('aria-label')).toBe(locale === 'zh-CN'
+      ? '定价 · 低至 4 折'
+      : messages['{label} · Year-End up to 60% off'].replace('{label}', messages.Pricing));
   }
   act(() => root.render(<I18nProvider key="en" initialLocale="en"><PricingEntry trackingPage="studio" /></I18nProvider>));
   expect(container.textContent).toContain('Pricing');
@@ -523,7 +525,7 @@ it('reads Upgrade once the visitor is signed in below Ultra, and hides the Year-
     const link = container.querySelector('a')!;
     expect(link.textContent).toContain('升级');
     expect(link.textContent).toContain('4 折');
-    expect(link.getAttribute('aria-label')).toBe('升级 · 年终特惠低至 4 折');
+    expect(link.getAttribute('aria-label')).toBe('升级 · 低至 4 折');
     await act(async () => { root.render(<I18nProvider key={`${plan}-en`} initialLocale="en"><PricingEntry trackingPage="explore" /></I18nProvider>); });
     expect(container.querySelector('a')!.textContent).toContain('Upgrade');
     expect(container.querySelector('a')!.textContent).toContain('60% off');

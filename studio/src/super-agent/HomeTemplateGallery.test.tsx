@@ -320,7 +320,9 @@ test('game recommendations use the eight spotlight covers while the Game tab bro
 });
 
 test('search narrows recommendations and Escape restores the groups', async () => {
-  const input = host.querySelector<HTMLInputElement>('input')!;
+  expect(host.querySelector('input[aria-label="Search templates"]')).toBeNull();
+  await click('button[aria-label="Search templates"]');
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="Search templates"]')!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Film 11');
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -329,6 +331,7 @@ test('search narrows recommendations and Escape restores the groups', async () =
   expect(group('motion').querySelectorAll('article')).toHaveLength(1);
   expect(group('motion').textContent).toContain('Film 11');
   await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  expect(host.querySelector('input[aria-label="Search templates"]')).toBeNull();
   expect(group('motion').querySelectorAll('article')).toHaveLength(8);
   expect(group('deck')).not.toBeNull();
 });
@@ -499,7 +502,9 @@ test('zero-result search hides failed Motion retry shelf and offers Clear search
       <HomeTemplateGallery active onOpenGame={onOpenGame} onOpenProject={onOpenProject} onNavigate={onNavigate} onTryPrompt={onTryPrompt} />
     </I18nProvider>,
   ));
-  const input = host.querySelector<HTMLInputElement>('input[type="search"], input[aria-label="Search templates"]')!;
+  await click('button[aria-label="Search templates"]');
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="Search templates"]')!;
+  expect(document.activeElement).toBe(input);
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
   await act(async () => {
     setter.call(input, '海报pppt');

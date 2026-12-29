@@ -20,10 +20,12 @@ import { RiFlashlightFill, RiFlashlightLine } from 'open-design-ui/icons';
 export function PricingEntry({
   trackingPage,
   layout = 'header',
+  inlineOffer = false,
   onCheckout,
 }: {
   trackingPage: CreativePage;
   layout?: 'header' | 'sidebar';
+  inlineOffer?: boolean;
   onCheckout?: (entryId: string) => void;
 }) {
   const { locale, t } = useI18n();
@@ -44,9 +46,11 @@ export function PricingEntry({
   const isMax = isMaxPlanTier(activePlan);
   const showCampaignOffer = campaign && !isUltra;
   const label = t(showCampaignOffer && signedIn ? 'Upgrade' : 'Pricing');
+  const floatingOffer = layout === 'header' && showCampaignOffer && !inlineOffer;
+  const shortOffer = floatingOffer && locale === 'zh-CN' ? t('Up to 60% off') : null;
   const aria = showCampaignOffer
-    ? (isMax
-      ? `${t('Upgrade to Ultra')} · ${t('Up to 60% Off')}`
+    ? (shortOffer || isMax
+      ? `${isMax ? t('Upgrade to Ultra') : label} · ${shortOffer ?? t('Up to 60% Off')}`
       : t('{label} · Year-End up to 60% off', { label }))
     : label;
   const routeCtx = useV2RouteContext({ page: mapCreativePageToV2Page(trackingPage) });
@@ -104,9 +108,11 @@ export function PricingEntry({
 
   if (isTeamNonOwner) return null;
 
+  const triggerClass = floatingOffer ? `om-header-action ${styles.header}` : styles.trigger;
+
   return (
     <a
-      className={layout === 'sidebar' ? `${styles.trigger} ${styles.sidebar}` : styles.trigger}
+      className={layout === 'sidebar' ? `${styles.trigger} ${styles.sidebar}` : triggerClass}
       data-layout={layout}
       data-campaign={showCampaignOffer ? 'year-end' : 'standard'}
       href={href}
@@ -121,7 +127,7 @@ export function PricingEntry({
       <span className={styles.label}>{label}</span>
       {showCampaignOffer ? (
         <span className={styles.badge} aria-hidden="true">
-          <span className={styles.badgeText}>{t('60% off')}</span>
+          <span className={styles.badgeText}>{shortOffer ?? t('60% off')}</span>
         </span>
       ) : null}
     </a>
