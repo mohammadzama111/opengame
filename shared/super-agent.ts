@@ -1132,6 +1132,8 @@ export type SuperAgentChat = {
   };
   /** Explicit handoff metadata when this chat took over an external MCP workspace artifact. */
   externalHandoff?: SuperAgentExternalHandoff;
+  /** Originating public share link ID (`share_id`) carried from `?od_ref_share` or attribution cookies for v2 `work_created.ref_share_id`. */
+  refShareId?: string;
   requestReceipts?: { requestId: string; inputHash: string }[];
   /** Cloud deployments only: the conversation's state on Pilot. */
   remote?: SuperAgentRemoteState;

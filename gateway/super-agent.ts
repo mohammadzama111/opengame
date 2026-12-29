@@ -4182,6 +4182,8 @@ export class SuperAgentConversations {
     interactionTrack?: SuperAgentInteractionTrack;
     /** Whether the calling client can render an interactive Choice Card on Turn 1. */
     supportsChoiceCard?: boolean;
+    /** Originating public share link ID (`share_id`) persisted for v2 `work_created.ref_share_id`. */
+    refShareId?: string;
     /** Creating again with the same request ID returns the conversation it created (OPEND-6092). */
     requestId?: string;
   } = {}): Promise<SuperAgentChat> {
@@ -4287,6 +4289,9 @@ export class SuperAgentConversations {
       ? requestedDir.slice(0, 1024)
       : undefined;
     const externalHandoff = sanitizeExternalHandoff(input.externalHandoff);
+    const refShareId = typeof input.refShareId === 'string'
+      ? sanitizeV2EntityId(input.refShareId.trim() || undefined)
+      : undefined;
     const normalizedIntent = normalizeSuperAgentIntent(input.intent);
     const lockedDirectAtCreate = Boolean(
       externalHandoff
@@ -4328,6 +4333,7 @@ export class SuperAgentConversations {
       artifacts: [],
       approvals: [],
       ...(externalHandoff ? { externalHandoff } : {}),
+      ...(refShareId ? { refShareId } : {}),
       ...(evalSkillsVersion || evalMode
         ? {
             remote: {
