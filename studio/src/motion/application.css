@@ -866,9 +866,6 @@
 .om-account-offer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--motion-space-6); margin: 0; font-size: var(--motion-text-sm); }
 .om-account-offer svg, .om-account-offer strong { color: var(--motion-accent); }
 .om-project-grants { display: flex; flex-direction: column; gap: var(--motion-space-16); }
-.om-auth-recovery-banner { display: flex; align-items: center; justify-content: space-between; gap: var(--motion-space-12); padding: 10px var(--motion-space-16); border-bottom: 1px solid var(--motion-border-subtle); font-size: var(--motion-text-sm); background: var(--motion-danger-soft); }
-.om-auth-recovery-banner[data-kind="auth_unavailable"] { background: var(--motion-warning-soft); }
-.om-auth-recovery-banner[data-kind="pending_draft"] { background: var(--motion-accent-soft); }
 .om-account-offer-callout { position: relative; min-width: 0; padding: var(--motion-space-8) var(--motion-space-12); }
 .om-account-offer-callout[data-size="compact"] {
   flex: none;
@@ -900,7 +897,12 @@
 .om-super-agent-host[hidden] { display: none; }
 /* Route hosts are flex rows, so the page-level error surface must claim the whole content area. */
 .om-route-error { flex: 1 1 auto; display: flex; width: 100%; height: 100%; min-width: 0; min-height: 0; }
-.om-super-agent-host:has(.om-gf-container[data-fallback-fullscreen="true"]) { contain: none; overflow: visible; }
+/* Both the route host and the outer stage otherwise contain the fixed Design preview. */
+.om-super-agent-host:has(.om-gf-container[data-fallback-fullscreen="true"]),
+:is(.om-app-stage, .om-super-agent-host):has([data-browser-fullscreen]:not(:fullscreen)) {
+  contain: none;
+  overflow: visible;
+}
 /* Route container shells shared with RouteViewport so lazy route stylesheets can defer off the critical path. */
 .om-short-drama-preview { flex: 1; width: 100%; min-width: 0; height: 100%; border: 0; }
 .om-explore-host { display: flex; flex: 1; min-width: 0; min-height: 0; contain: layout style; }

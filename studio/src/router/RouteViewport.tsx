@@ -69,6 +69,7 @@ import { resolveActiveWorkspaceRoute } from './routeRegistry';
 import type { ProductDomain } from '@openmotion/observability/browser';
 import { useCloudFeatureEnabled, useExternalAgentSetupAvailable } from '../utils/cloudFeatures';
 import { GameBuildReadyNotice } from '../super-agent/GameBuildReadyNotice';
+import { OdiRouteSurface } from './OdiRouteSurface';
 
 function studioProductDomain(studioId: string | undefined): ProductDomain {
   if (studioId === 'design') return 'design';
@@ -285,7 +286,7 @@ export function RouteViewport({
     ...(opentvCloudEnabled && page.specialty?.id === 'tv' && !tvCanvasCompanionActive ? (['tv'] as const) : []),
     ...(assetsOpen ? (['assets'] as const) : []),
   ]);
-  const superAgentActive = page.superAgent && !templatesPage && !settings;
+  const superAgentActive = page.superAgent && !templatesPage && !settings && !page.odi;
   const gameStudioActive = gameStudioEnabled && page.specialty?.id === 'game' && !skillsOpen && !settings && !templatesPage;
   const adsStudioActive = openAdsEnabled && page.specialty?.id === 'ads' && !skillsOpen && !settings && !templatesPage;
   // Retain the brief and the last template form without keeping the media-heavy hub mounted.
@@ -1026,6 +1027,7 @@ export function RouteViewport({
       )}
 
       {standaloneMcp && !templatesPage && <SettingsSurfaceBoundary surface="mcp">{mcpPage}</SettingsSurfaceBoundary>}
+      {page.odi && !templatesPage && !visibleSettings && <OdiRouteSurface openSettings={openSettings} navigatePage={navigatePage} />}
 
       <RouteViewportSettings
         visibleSettings={visibleSettings}
