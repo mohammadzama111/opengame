@@ -16,7 +16,9 @@ interface Options {
   workType?: string;
   onEmailExpired?: () => void;
   onExchanging?: () => void;
-  disconnect: (providerFailed: boolean) => void;
+  /** Keep an active explicit send/generate/remix auto-submit intent across this login attempt. */
+  preserveAutoSubmit?: boolean;
+  disconnect: (providerFailed: boolean | 'github_email_unverified') => void;
   beforeRedirect: () => void;
   complete: (result: { method: 'provider' } | { method: 'email'; ownerEpoch?: number }) => void;
   cancel: () => void;
@@ -42,7 +44,8 @@ export function beginStudioLogin(options: Options) {
   const fallback = () => {
     if (!current()) return;
     abort();
-    cancelAuthPendingIntent();
+    // An interrupted email exchange or unrelated header sign-in must never auto-resume on fallback.
+    if (!options.preserveAutoSubmit || emailSelected) cancelAuthPendingIntent();
     options.beforeRedirect();
     const login = new URL(buildLoginUrl(options.returnTo, attribution), location.origin);
     // An interrupted email exchange must never silently adopt a different browser account.
@@ -56,7 +59,7 @@ export function beginStudioLogin(options: Options) {
     queueMicrotask(fallback);
   }
   markOdSilentSignInResolved();
-  cancelAuthPendingIntent();
+  if (!options.preserveAutoSubmit) cancelAuthPendingIntent();
   const unsubscribe = subscribePrivateAccountChanged(cancel);
   let waitingForProvider = false;
   let exchanging = false;
@@ -116,7 +119,7 @@ export function beginStudioLogin(options: Options) {
         && confirmed.user.email.trim().toLowerCase() === expectedEmail.trim().toLowerCase()
         ? getPrivateStorageEpoch() : undefined;
       abort();
-      cancelAuthPendingIntent();
+      if (!options.preserveAutoSubmit) cancelAuthPendingIntent();
       dispatchPrivateAccountChanged(false);
       options.complete(expectedEmail === undefined ? { method: 'provider' } : { method: 'email', ownerEpoch: emailOwnerEpoch });
     } catch {
@@ -141,7 +144,7 @@ export function beginStudioLogin(options: Options) {
     callback.searchParams.set('prompt', 'none');
     const ready = async () => owns() && await providerClient.ready(id) && owns();
     let disconnected = false;
-    const unlock = (providerFailed = false) => {
+    const unlock = (providerFailed: boolean | 'github_email_unverified' = false) => {
       if (!owns()) return;
       waitingForProvider = false;
       options.disconnect(providerFailed);
@@ -154,6 +157,16 @@ export function beginStudioLogin(options: Options) {
         onPopupDisconnected: () => { disconnected = true; unlock(); },
       });
       if (!owns()) return;
+      if (outcome.kind === 'github_email_unverified') {
+        if (provider !== 'github') return unlock(true);
+        // Let the server retire this popup before an email retry starts silent sign-in.
+        try {
+          await providerClient.cancel(id);
+        } catch {
+          // fail-open: keep the confirmed guidance. A pending transaction still blocks silent sign-in.
+        }
+        return unlock(outcome.kind);
+      }
       if (outcome.kind === 'provider-error') return unlock(true);
       if (outcome.kind === 'cancelled' || outcome.kind === 'closed' || (outcome.kind === 'timeout' && disconnected)) {
         unlock();

@@ -1,3 +1,4 @@
+import { GITHUB_EMAIL_UNVERIFIED_MESSAGE } from '../../../shared/auth-popup';
 import { Button } from 'open-design-ui/button';
 import { OpenDesignLoadingMark } from '../components/ui/OpenDesignLoadingMark';
 import { useI18n } from '../i18n/I18n';
@@ -96,7 +97,7 @@ export interface DirectGuestSignInParams {
   hideRedirectingOverlay: () => void;
   onComplete: () => void;
   onDismiss: () => void;
-  onFailure: (messageKey: typeof SIGN_IN_FAILED_MESSAGE | typeof SIGN_IN_TIMED_OUT_MESSAGE) => void;
+  onFailure: (messageKey: typeof SIGN_IN_FAILED_MESSAGE | typeof SIGN_IN_TIMED_OUT_MESSAGE | typeof GITHUB_EMAIL_UNVERIFIED_MESSAGE) => void;
   /** True when invoked from inside a React effect rather than a user event/async callback. */
   fromEffect?: boolean;
 }
@@ -167,7 +168,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
     }
   };
 
-  const fullPageUrl = buildLoginUrl(returnTo, { hookId, entryId });
+  const fullPageUrl = () => buildLoginUrl(returnTo, { hookId, entryId });
 
   if (preferPopup && !isDesktopApp()) {
     const attemptId = createAuthPopupAttemptId();
@@ -175,13 +176,15 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
     let sessionVerified = false;
     let disconnected = false;
     let sessionProbe: Promise<boolean> | undefined;
-    const announceSession = () => {
+    const announceSession = (keepBriefAutoResume = false) => {
       if (sessionAnnounced) return;
       sessionAnnounced = true;
       const pending = readAuthPendingDraft();
       if (pending) {
-        if (isHomeBriefDraftAction(pending.action)) {
-          if (pending.autoResume) saveAuthPendingDraft({ ...pending, autoResume: false });
+        if (isHomeBriefDraftAction(pending.action) || pending.action === 'remix_game') {
+          if (pending.autoResume && !keepBriefAutoResume) {
+            saveAuthPendingDraft({ ...pending, autoResume: false });
+          }
         } else {
           clearAuthPendingDraft();
         }
@@ -220,7 +223,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
         }
         onBeforeAuthRedirect?.();
         // Inside an async promise microtask (outside React lifecycle), flushSync is safe.
-        redirectForSignIn(fullPageUrl, false);
+        redirectForSignIn(fullPageUrl(), false);
         return;
       }
       if (outcome.kind === 'success') {
@@ -238,8 +241,11 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
           }
           return;
         }
-        announceSession();
-        if (ownsIntent && isCurrent()) {
+        // A close/focus probe can see an unrelated tab's first session.
+        const autoResume = pendingRedirectDraft?.action === 'create_brief' || pendingRedirectDraft?.action === 'remix_game' || hookId === 'studio_generate';
+        const confirmed = ownsIntent && isCurrent() && !(autoResume && outcome.verifiedViaSession);
+        announceSession(confirmed);
+        if (confirmed) {
           try {
             await onAuthSuccess?.();
           } catch {
@@ -251,6 +257,10 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
         return;
       }
       if (!isCurrent()) return;
+      if (outcome.kind === 'github_email_unverified') {
+        onFailure(GITHUB_EMAIL_UNVERIFIED_MESSAGE);
+        return;
+      }
       if (outcome.kind === 'error') {
         onFailure(SIGN_IN_FAILED_MESSAGE);
         return;
@@ -273,7 +283,7 @@ export function startDirectGuestSignIn(params: DirectGuestSignInParams): DirectG
     saveAuthPendingDraft({ ...pendingRedirectDraft, returnTo, autoResume: true });
   }
   onBeforeAuthRedirect?.();
-  redirectForSignIn(fullPageUrl, fromEffect);
+  redirectForSignIn(fullPageUrl(), fromEffect);
   return { controller, attemptId: null };
 }
 
