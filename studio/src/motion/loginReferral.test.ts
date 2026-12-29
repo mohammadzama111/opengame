@@ -148,16 +148,60 @@ it('reads legacy visit UTM without treating it as an invitation', () => {
   expect(login().searchParams.has('utm_source')).toBe(false);
 });
 
-it('keeps invitation and page-view campaigns independent across later landings', () => {
-  captureV2AttributionFromLocation('', '');
+it.each(['', '&ref=', '&ref=bad%40value', '&ref=../bad', '&ref=one&ref=two'])(
+  'replaces an invitation with a new campaign before capture and after cleanup (%s)', ref => {
+    const first = captureV2AttributionFromLocation(query, '').firstTouch;
+    history.replaceState(null, '', '/agent?utm_source=organic' + ref);
+    const check = () => {
+      const params = login().searchParams;
+      expect(params.get('utm_source')).toBe('organic');
+      for (const key of ['ref', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']) expect(params.has(key)).toBe(false);
+    };
+    check();
+    captureV2AttributionFromLocation();
+    history.replaceState(null, '', '/agent');
+    resetTrackingV2ForTests();
+    expect(captureV2AttributionFromLocation().utmSource).toBe('organic');
+    check();
+    expect(readV2FirstTouch()).toEqual(first);
+  },
+);
+
+it.each(['ref=', 'ref=bad%40value', 'utm_source=', 'utm_source=x&utm_source=y'])(
+  'clears a previous campaign even when the new landing has no valid fields (%s)', search => {
+    captureV2AttributionFromLocation(query, '');
+    history.replaceState(null, '', '/agent?' + search);
+    expect(login().searchParams.has('ref')).toBe(false);
+    expect(captureV2AttributionFromLocation().utmSource).toBeUndefined();
+    history.replaceState(null, '', '/agent');
+    expect(login().searchParams.has('ref')).toBe(false);
+    expect(login().searchParams.has('utm_source')).toBe(false);
+  },
+);
+
+it('never revives a first-touch invitation after visit expiry or in a new tab', () => {
   captureV2AttributionFromLocation(query, '');
-  captureV2AttributionFromLocation('?utm_source=organic', '');
+  writeStorage('session', 'od_v2_visit_ts', '1');
+  expect(login().searchParams.has('ref')).toBe(false);
+  safeSessionStorage()?.clear();
   resetTrackingV2ForTests();
-  expect(captureV2AttributionFromLocation('', '').utmSource).toBe('organic');
-  expect(Object.fromEntries(login().searchParams)).toMatchObject(campaign);
+  expect(login().searchParams.has('ref')).toBe(false);
+});
+
+it('never fills a partial explicit handoff from a different landing', () => {
+  captureV2AttributionFromLocation(query, '');
+  const params = new URLSearchParams('utm_medium=direct');
+  appendV2AuthHandoffParams(params);
+  expect(params.has('ref')).toBe(false);
+  expect(params.has('utm_source')).toBe(false);
+  expect(params.get('utm_medium')).toBe('direct');
+});
+
+it('replaces the page and login campaign with a bare invitation', () => {
+  captureV2AttributionFromLocation(query, '');
   captureV2AttributionFromLocation('?ref=invite_test_b', '');
   resetTrackingV2ForTests();
-  expect(captureV2AttributionFromLocation('', '').utmSource).toBe('organic');
+  expect(captureV2AttributionFromLocation('', '').utmSource).toBeUndefined();
   expect(login().searchParams.get('ref')).toBe('invite_test_b');
   expect(login().searchParams.has('utm_source')).toBe(false);
 });
@@ -168,8 +212,8 @@ it('drops corrupt visit data and revalidates stored invitation fields', () => {
   expect(login().searchParams.has('ref')).toBe(false);
   expect(readStorage('session', 'od_v2_visit_utm')).toBeNull();
   const visitId = readStorage('session', 'od_v2_visit_id');
-  const invitation = { referral_code: 'bad@example.test', utm_source: 'sensitive' };
-  writeStorage('session', 'od_v2_visit_utm', JSON.stringify({ visitId, invitation }));
+  const landing = { referral_code: '../bad', utm_source: 'bad?value' };
+  writeStorage('session', 'od_v2_visit_utm', JSON.stringify({ visitId, landing }));
   expect(login().searchParams.has('ref')).toBe(false);
   expect(login().searchParams.has('utm_source')).toBe(false);
 });

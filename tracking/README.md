@@ -843,9 +843,11 @@ link in the publish step controls is opened (links inside Agent replies are not 
 
 ### Login & monetization touchpoint attribution (`hook_id` + `entry_id`)
 
-For cloud v2 `element_clicked` in `area=composer`, `open_sign_in_modal` records a guest request to open the
-sign-in prompt. The modal host reports its actual exposure as `element_viewed` in `entitlement_gate`.
-`sign_in` records a direct login attempt from the asset composer or the conversation fallback without a modal host.
+For cloud v2 `element_clicked` in `area=composer`, both the conversation and asset composers report
+`open_sign_in_modal` when the guest action opens the embedded sign-in dialog. Selecting a provider or submitting
+email can then report a separate `entitlement_gate/sign_in` click. A direct redirect or provider popup reports
+one `composer/sign_in` click, including when the modal host starts the handoff. The host's `element_viewed`
+in `entitlement_gate` covers both paths and does not by itself confirm that a dialog appeared.
 Both paths map `studio_generate` to `hook_id=onboarding_signin` and pass the same `entry_id` to the next step.
 Neither click proves that authentication completed. Older builds used `sign_in` for both paths. Segment by
 `app_commit` and use matching gate exposures where available. Missing exposures cannot prove a redirect.

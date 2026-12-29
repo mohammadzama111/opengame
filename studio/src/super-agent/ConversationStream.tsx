@@ -180,7 +180,7 @@ import {
   useGuestSendDraftLifecycle,
   type GuestSendDraft,
 } from './useGuestSendDraft';
-import { hasEntitlementModalListeners, openEntitlementModal } from '../motion/entitlementModalBus';
+import { hasEntitlementModalListeners, openEntitlementModal, usesEmbeddedGuestSignIn } from '../motion/entitlementModalBus';
 import { newTrackingId, send as sendMotionReport } from '../motion/reporting';
 import { hasUntouchedExample, manualDraft, type ComposerExample } from './composerExample';
 
@@ -1365,7 +1365,8 @@ export function ConversationStream({
       modeOptions, designScenarioOptionsPatch, newTrackingId,
     });
     const { resolvedInstantHandoff, instantTracking, instantTrackingAlreadyReported, effectiveDraftText, effectiveGameTemplate, instantTemplateAttachment, effectiveModeIdForDraft, effectiveModeOptionsForDraft, hookId, entryId, studioId, mediaDraft, modalAttribution } = signInCtx;
-    const opensModal = Boolean(pickerEntryId) || mediaDraft || hasEntitlementModalListeners();
+    const useHost = Boolean(pickerEntryId) || mediaDraft || hasEntitlementModalListeners();
+    const opensModal = useHost && usesEmbeddedGuestSignIn();
     if (!pickerEntryId && !instantTrackingAlreadyReported) {
       sendMotionReport('ui_click', {
         page_name: 'creative_studio', area: studioId ? 'game_composer' : 'asset_create',
@@ -1395,12 +1396,13 @@ export function ConversationStream({
     const saveRedirectDraft = () => saveGuestSendDraft(hasSavedDraft, serializedDraft);
     const confirm = shouldAutoSend ? startAutoSend(entryId) : null;
     saveRedirectDraft();
-    if (opensModal) {
+    if (useHost) {
       guestSignInIntentRef.current = entryId;
       const isCurrentDraft = () => mountedRef.current && activeRef.current && guestSignInIntentRef.current === entryId && guestDraftIdentityRef.current === guestDraftIdentity;
       openEntitlementModal({
         mode: 'guest', hookId, entryId, returnTo: currentReturnToPath(),
-        ...(pickerEntryId ? { signInClickTracked: true, preferPopup: true } : mediaDraft ? { preferPopup: true } : {}),
+        signInClickTracked: Boolean(pickerEntryId) || (!opensModal && !instantTrackingAlreadyReported),
+        preferPopup: Boolean(pickerEntryId) || mediaDraft,
         ...(modalAttribution ? { attribution: modalAttribution } : {}),
         onBeforeAuthRedirect: () => { if (isCurrentDraft()) saveRedirectDraft(); },
         ...(resolvedInstantHandoff ? {

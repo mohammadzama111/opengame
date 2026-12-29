@@ -7,6 +7,9 @@ export function captureGuestComposerEvents() {
   const endpoint = '/test/guest-composer-events';
   const packets: V2ClientPacket[] = [];
   const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (url === '/auth/embedded/begin' || String(url).endsWith('/auth/providers')) {
+      return Response.json({ providers: ['github'], turnstile: { enabled: false } });
+    }
     if (url !== endpoint) return Response.json({ state: 'signed-out' });
     const { events } = JSON.parse(String(init?.body)) as { events: V2ClientPacket[] };
     packets.push(...events);
@@ -21,8 +24,8 @@ export function captureGuestComposerEvents() {
     posthogEnabled: false, allowlistEnabled: true,
     tracert: { spmA: CREATOR_TRACERT_SPM_A, environment: 'test' },
   }), { endpoint });
-  return async () => {
+  return async (includeGate = false) => {
     await flushTrackingV2();
-    return packets.filter(packet => packet.properties.area === 'composer');
+    return packets.filter(packet => packet.properties.area === 'composer' || (includeGate && packet.properties.area === 'entitlement_gate'));
   };
 }

@@ -52,7 +52,7 @@ import {
   type BrowserTrackingRuntimeConfig,
 } from '../../../shared/tracking-runtime-config.ts';
 import { readStorage, writeStorage } from '../gameHostBoundary/storage';
-import { appendLoginReferral, readLoginReferral, type LoginReferral } from './loginReferral';
+import { appendLoginCampaign, readLoginCampaign, type LoginCampaign } from './loginReferral';
 
 const THIRTY_DAYS_SEC = 30 * 24 * 60 * 60;
 const ONE_YEAR_SEC = 365 * 24 * 60 * 60;
@@ -138,7 +138,7 @@ let runtimeConfigState: BrowserTrackingRuntimeConfig | null = null;
 let endpointUrl = '/motion-api/tracking';
 interface VisitScopedUtm {
   visitId: string;
-  invitation?: LoginReferral;
+  landing?: LoginCampaign;
   utmSource?: string;
   utmMedium?: string;
   utmCampaign?: string;
@@ -460,7 +460,7 @@ function readVisitScopedUtm(visitId?: string): VisitScopedUtm | undefined {
       }
       stored = {
         visitId: parsed.visitId,
-        invitation: readLoginReferral(parsed.invitation),
+        landing: readLoginCampaign(parsed.landing),
         utmSource: typeof parsed.utmSource === 'string' ? sanitizeV2ShortText(parsed.utmSource) : undefined,
         utmMedium: typeof parsed.utmMedium === 'string' ? sanitizeV2ShortText(parsed.utmMedium) : undefined,
         utmCampaign: typeof parsed.utmCampaign === 'string' ? sanitizeV2ShortText(parsed.utmCampaign) : undefined,
@@ -472,13 +472,28 @@ function readVisitScopedUtm(visitId?: string): VisitScopedUtm | undefined {
       return;
     }
   }
-  // An auth lookup should not extend an ordinary, non-invitation visit.
-  if (!visitId && !stored.invitation) return;
+  // An auth lookup should not extend an ordinary, unattributed visit.
+  if (!visitId && !stored.landing) return;
   if (stored.visitId !== (visitId ?? getV2VisitId())) {
     writeVisitScopedUtm(null);
     return;
   }
   return stored;
+}
+
+function pageUtm(landing?: LoginCampaign) {
+  const utmSource = sanitizeV2ShortText(landing?.utm_source);
+  const utmMedium = sanitizeV2ShortText(landing?.utm_medium);
+  const utmCampaign = sanitizeV2ShortText(landing?.utm_campaign);
+  const utmContent = sanitizeV2ShortText(landing?.utm_content);
+  const utmTerm = sanitizeV2ShortText(landing?.utm_term);
+  return { utmSource, utmMedium, utmCampaign, utmContent, utmTerm };
+}
+
+export function captureVisitCampaign(landing: LoginCampaign, now = new Date()) {
+  const campaign = pageUtm(landing);
+  if (!isV2AttributionSuppressed()) writeVisitScopedUtm({ ...campaign, visitId: getV2VisitId(now), landing });
+  return campaign;
 }
 
 export interface CapturedV2Attribution {
@@ -506,6 +521,7 @@ export function captureV2AttributionFromLocation(
   now: Date = new Date(),
 ): CapturedV2Attribution {
   const params = new URLSearchParams(search);
+  const landing = readLoginCampaign(params);
   const query = (...names: string[]): string | undefined => {
     for (const name of names) {
       const val = params.get(name)?.trim();
@@ -526,14 +542,10 @@ export function captureV2AttributionFromLocation(
   ];
   const referrerKind = classifyReferrerKind(referrer, internalHosts);
 
-  const utmSource = sanitizeV2ShortText(query('utm_source'), 128);
-  const utmMedium = sanitizeV2ShortText(query('utm_medium'), 128);
-  const utmCampaign = sanitizeV2ShortText(query('utm_campaign'), 128);
-  const utmContent = sanitizeV2ShortText(query('utm_content'), 128);
-  const utmTerm = sanitizeV2ShortText(query('utm_term'), 128);
+  const { utmSource, utmMedium, utmCampaign, utmContent, utmTerm } = pageUtm(landing);
   const refShareId = sanitizeV2EntityId(query('od_ref_share'));
   const refWorkId = sanitizeV2EntityId(query('od_ref_work'));
-  const referralCode = sanitizeV2EntityId(query('ref'));
+  const referralCode = landing?.referral_code;
 
   if (suppressed) {
     return {
@@ -595,17 +607,7 @@ export function captureV2AttributionFromLocation(
   // `visit_id` (30m inactivity / calendar-day rollover) so downstream pages such as Home/Explore
   // and Super Agent retain agent-launch attribution without mutating `od_first_touch` or leaking
   // across separate browser tabs.
-  const visitId = getV2VisitId(now);
-  const previous = readVisitScopedUtm(visitId);
-  const hasUtm = utmSource || utmMedium || utmCampaign || utmContent || utmTerm;
-  const campaign = hasUtm ? { utmSource, utmMedium, utmCampaign, utmContent, utmTerm } : previous;
-  if (hasUtm || referralCode) {
-    writeVisitScopedUtm({
-      ...campaign,
-      visitId,
-      invitation: referralCode ? readLoginReferral(params) : previous?.invitation,
-    });
-  }
+  const campaign = landing ? captureVisitCampaign(landing, now) : readVisitScopedUtm(getV2VisitId(now));
 
   return {
     deviceId,
@@ -621,6 +623,10 @@ export function captureV2AttributionFromLocation(
     refWorkId,
     referralCode,
   };
+}
+
+export function isV2AttributionSuppressed(): boolean {
+  return isBrowserDnt() || userOptedOut;
 }
 
 /**
@@ -639,7 +645,7 @@ export function appendV2AuthHandoffParams(
   },
 ): void {
   params.set('surface', 'cloud_web');
-  const suppressed = Boolean(options?.suppressDeviceId) || isBrowserDnt() || userOptedOut;
+  const suppressed = Boolean(options?.suppressDeviceId) || isV2AttributionSuppressed();
   if (suppressed) {
     // The same-origin login route would otherwise recover a stale device cookie.
     params.set('tracking', 'off');
@@ -654,30 +660,34 @@ export function appendV2AuthHandoffParams(
   if (hookId) params.set('hook_id', hookId);
   if (entryId) params.set('entry_id', entryId);
 
+  const testRunId = resolveActiveTestRunId();
+  if (testRunId) params.set('test_run_id', testRunId);
+
   const studio = options?.studio ? normalizeStudio(options.studio) : undefined;
   const workType = options?.workType ? normalizeWorkType(options.workType) : undefined;
   if (studio && studio !== 'none') params.set('studio', studio);
   if (workType && workType !== 'none') params.set('work_type', workType);
 
+  writeV2AuthContext({
+    device_id: deviceId, studio, work_type: workType, hook_id: hookId, entry_id: entryId, test_run_id: testRunId,
+  });
+  const { refShare, refWork, campaign } = readV2LoginAttribution();
+  if (refShare && !params.has('od_ref_share')) params.set('od_ref_share', refShare);
+  if (refWork && !params.has('od_ref_work')) params.set('od_ref_work', refWork);
+  appendLoginCampaign(params, campaign);
+}
+
+export function readV2LoginAttribution() {
   const lastTouch = readV2LastTouch();
   const firstTouch = readV2FirstTouch();
   const refShare = lastTouch?.ref_share_id ?? firstTouch?.ref_share_id;
   const refWork = lastTouch?.ref_work_id ?? firstTouch?.ref_work_id;
-  if (refShare && !params.has('od_ref_share')) params.set('od_ref_share', refShare);
-  if (refWork && !params.has('od_ref_work')) params.set('od_ref_work', refWork);
-  appendLoginReferral(params, firstTouch, () => readVisitScopedUtm()?.invitation);
-
-  const testRunId = resolveActiveTestRunId();
-  if (testRunId) params.set('test_run_id', testRunId);
-
-  writeV2AuthContext({
-    device_id: deviceId,
-    studio,
-    work_type: workType,
-    hook_id: hookId,
-    entry_id: entryId,
-    test_run_id: testRunId,
-  });
+  const current = typeof window !== 'undefined' ? readLoginCampaign(new URLSearchParams(window.location.search)) : undefined;
+  // First-touch marketing can outlive a visit, but the invitation cannot.
+  const firstCampaign = readLoginCampaign(firstTouch);
+  if (firstCampaign) delete firstCampaign.referral_code;
+  const campaign = current ?? readVisitScopedUtm()?.landing ?? firstCampaign;
+  return { refShare, refWork, campaign };
 }
 
 export function appendV2CheckoutParams(

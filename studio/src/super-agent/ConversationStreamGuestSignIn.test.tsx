@@ -12,6 +12,7 @@ import type { AgentRuntimeInfo } from '../../../shared/agent-runtimes';
 import { PILOT_AGENT_ID, PILOT_RUNTIME_ID } from '../../../shared/agent-runtimes';
 import type { GameCard } from '../../../shared/game-contract';
 import { captureGuestComposerEvents } from '../motion/guestComposerTrackingTestUtils';
+import { EntitlementModalHost, preloadEntitlementPromoModal } from '../motion/EntitlementModalHost';
 import { ConversationStream, type AgentSelection } from './ConversationStream';
 import { subscribeEntitlementModal, type EntitlementModalRequest } from '../motion/entitlementModalBus';
 import type { SuperAgentResourceAttachment } from '../../../shared/super-agent';
@@ -27,9 +28,11 @@ vi.mock('../utils/cloudRuntime', async importOriginal => ({
 }));
 
 const startAccountLogin = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock('../motion/accountLogin', () => ({ startAccountLogin }));
+vi.mock('../motion/accountLogin', async original => ({
+  ...await original<typeof import('../motion/accountLogin')>(), startAccountLogin,
+}));
 
-vi.mock('../motion/tracking', () => ({ trackMotion: vi.fn(async () => 'queued') }));
+vi.mock('../motion/tracking', () => ({ isBrowserTrackingSuppressed: () => false, trackMotion: vi.fn(async () => 'queued') }));
 const DRAFT_KEY = 'om:sa-guest-send-draft';
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
@@ -56,6 +59,7 @@ afterEach(() => {
   root = null;
   container?.remove();
   container = null;
+  document.querySelector('meta[name="openmotion-auth"]')?.remove();
   vi.unstubAllGlobals();
 });
 
@@ -413,8 +417,37 @@ it('shows cloud models to a cloud guest while still triggering sign-in on send b
   expect(onSend).not.toHaveBeenCalled();
 });
 
+it.each([false, true])('classifies a single send click with the real host (embedded=%s)', async embedded => {
+  const events = captureGuestComposerEvents();
+  const assign = vi.spyOn(location, 'assign').mockImplementation(() => {});
+  const host = createRoot(document.createElement('div'));
+  const meta = document.createElement('meta');
+  meta.name = 'openmotion-auth';
+  if (embedded) meta.dataset.embeddedAuth = '1';
+  document.head.append(meta);
+  try {
+    await preloadEntitlementPromoModal();
+    await act(async () => host.render(<I18nProvider initialLocale="en"><EntitlementModalHost /></I18nProvider>));
+    render('Build a cozy island farming game');
+    await flush();
+    await act(async () => sendButton()!.click());
+    const packets = await events(true);
+    const gate = packets.find(p => p.event_name === 'element_viewed' && p.properties.area === 'entitlement_gate');
+    expect(gate?.properties.entry_id).toBeTruthy();
+    expect(assign).toHaveBeenCalledTimes(embedded ? 0 : 1);
+    expect(packets.filter(p => p.event_name === 'element_clicked')).toMatchObject([{
+      properties: { area: 'composer', element: embedded ? 'open_sign_in_modal' : 'sign_in', entry_id: gate!.properties.entry_id },
+    }]);
+  } finally {
+    act(() => host.unmount());
+    meta.remove();
+    assign.mockRestore();
+  }
+});
+
 it.each(['button', 'Enter'])('reports one guest modal request on %s when the modal host is mounted (OPEND-6463)', async action => {
   const events = captureGuestComposerEvents();
+  document.head.insertAdjacentHTML('beforeend', '<meta name="openmotion-auth" data-embedded-auth="1">');
   const modalRequests: EntitlementModalRequest[] = [];
   const unsubscribe = subscribeEntitlementModal(req => modalRequests.push(req));
   try {
@@ -768,6 +801,7 @@ it.each(['popup', 'redirect'])('keeps the Motion prompt after %s sign-in and wai
   const requests: EntitlementModalRequest[] = [];
   const unsubscribe = subscribeEntitlementModal(request => requests.push(request));
   try {
+    document.head.insertAdjacentHTML('beforeend', '<meta name="openmotion-auth" data-embedded-auth="1">');
     const prompt = '让耳机缓缓旋转，柔光扫过金属外壳。';
     const events = captureGuestComposerEvents();
     const guest = render(prompt, undefined, { mode: 'motion', key: 1 });
