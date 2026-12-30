@@ -1,3 +1,5 @@
+import { CANVAS_TAB_ID, localCanvas, retainCanvas } from './canvasSession';
+import { emptyAgentCanvas } from '../../../shared/agent-canvas';
 import { useReportKeepAliveState } from '../hooks/useReportKeepAliveState';
 import { DraftRecoveryContext } from '../../../packages/opendesign-studio/src/components/cloud/draftRecovery';
 import { Checkbox } from 'open-design-ui/checkbox';
@@ -29,7 +31,7 @@ import { ensureActiveLocaleNamespaces } from '../i18n/messages';
 import { motionApi } from '../motion/useWorkspace';
 import { detectGameAssetPreview } from '../../../shared/game-asset-preview';
 import { selectedGameRevision } from '../../../shared/taptap-publish';
-import { modeChatIntent, assetKindForModality, isMediaArtifact, mediaArtifactAttachment, presentChatArtifacts, presentedAssetIds } from './assetPresentation';
+import { modeChatIntent, assetKindForModality, isMediaArtifact, labelPromptArtifacts, mediaArtifactAttachment, presentChatArtifacts, presentedAssetIds } from './assetPresentation';
 import { createCompanionOpenGuard, resolveExternalSelectionOutcome } from './companionOpenGuard';
 import { isVisualMediaArtifact } from './imagePreviewReadiness';
 import {
@@ -445,6 +447,9 @@ function viewerChoiceKey(owner: string, chatId: string) {
 
 import type { ActiveDesignProjectAccess } from '../opendesign/OpenDesignStudioSurface';
 import { RiCloseLine, RiDownload2Line } from 'open-design-ui/icons';
+const AgentCanvas = preloadableLazyWithChunkReload(() => import('./AgentCanvas'));
+const AgentCanvasEditor = preloadableLazyWithChunkReload(() => import('./AgentCanvasEditor'));
+
 const ArtifactBrowserPane = preloadableLazyWithChunkReload(() =>
   Promise.all([
     import('./ArtifactBrowserPane'),
@@ -947,6 +952,7 @@ export function SuperAgentWorkspace({
   const [permissionMode, setPermissionMode] = useState<SuperAgentPermissionMode>(() => savedPermissionMode());
   const [followUpBehavior] = useFollowUpBehavior();
   const isCloudMode = useCloudDisklessMode();
+  const CanvasSurface = isCloudMode && opentvCloudEnabled ? AgentCanvasEditor : AgentCanvas;
   const effectivePermissionMode: SuperAgentPermissionMode = (isCloudMode || selection.runtimeId === PILOT_RUNTIME_ID) ? 'auto' : permissionMode;
 
   const [narrowWindow, setNarrow] = useState(() =>
@@ -974,6 +980,8 @@ export function SuperAgentWorkspace({
   const previousHomeVisit = useRef(homeVisit);
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>(NEW_VIEWER_TAB_ID);
+  const [canvasFocus, setCanvasFocus] = useState<{ chatId: string; artifactId: string; nonce: number }>();
+  useEffect(() => { setCanvasFocus(undefined); }, [chatOwner, chatId]);
   const handleSendRef = useRef<typeof handleSend | null>(null);
   const instant = useInstantStarterPreview({ locale, t, cloudGuest, homeVisit, requestedMode, chatId, activeChat, handleSendRef, setOpenTabIds, setActiveTabId, newViewerTabId: NEW_VIEWER_TAB_ID, setViewerOpen, setViewerExpanded });
   useEffect(() => {
@@ -1007,7 +1015,16 @@ export function SuperAgentWorkspace({
   const latestSnapshot = useRef<SuperAgentChat | null>(initialCachedChat);
   const previewArtifactIdsRef = useRef<Set<string>>(new Set());
   const staleActiveChat = Boolean(active && activeChat && activeChat.id !== pendingCreatedChatIdRef.current && (chatId ? activeChat.id !== chatId : true));
-  const effectiveActiveChat = staleActiveChat ? null : (activeChat ?? (!chatId ? instant.instantPreview?.chat ?? null : null));
+  const visibleChat = staleActiveChat ? null : (activeChat ?? (!chatId ? instant.instantPreview?.chat ?? null : null));
+  const effectiveActiveChat = useMemo(() => {
+    if (!visibleChat || visibleChat.canvas) return visibleChat;
+    const canvas = localCanvas(chatOwner, visibleChat.id);
+    return canvas ? { ...visibleChat, canvas } : visibleChat;
+  }, [visibleChat, chatOwner]);
+  const recentCanvases = useMemo(() => conversations.flatMap(chat => {
+    const local = chat.hasCanvas ? undefined : localCanvas(chatOwner, chat.id);
+    return chat.hasCanvas || local ? [{ ...chat, canvasProjectId: chat.canvasProjectId ?? local?.editor?.projectId }] : [];
+  }), [conversations, chatOwner, homeVisit, chatId]);
   const effectiveLoadingChat = loadingChat || Boolean(active && chatId && !cloudGuest && !effectiveActiveChat && !loadFailed);
   const effectiveViewerOpen = staleActiveChat ? false : viewerOpen;
   const localPreviewArtifactIds = useMemo(
@@ -1075,6 +1092,7 @@ export function SuperAgentWorkspace({
   }, [releasePreviewWebTabs, resetVisualAutoPreview]);
   const chatArtifacts = useMemo(() => {
     const result = presentChatArtifacts(availableArtifacts(effectiveActiveChat?.artifacts ?? []), effectiveActiveChat?.messages);
+    result.artifacts = labelPromptArtifacts(result.artifacts, t);
     if (result.artifacts.some(item => item.kind === 'model-catalog')) {
       result.artifacts = result.artifacts.map(item => item.kind === 'model-catalog' && ['3D model catalog', 'Game asset catalog', 'Free 3D models'].includes(item.title)
         ? { ...item, title: t('Game asset catalog') } : item);
@@ -1186,6 +1204,7 @@ export function SuperAgentWorkspace({
 
   useEffect(() => {
     if (!active || !activeChat || activeChat.id !== chatId) return;
+    if (activeChat.canvas || localCanvas(superAgentCacheOwner(), activeChat.id)) return;
     const explicitIds = presentedAssetIds(activeChat);
     const latest = availableArtifacts(activeChat.artifacts).find(artifact => artifact.id === activeChat.activeArtifactId);
     if (isManualMotionSelection(activeChat.artifacts, activeTabIdRef.current, selectionSourceRef.current)) return;
@@ -1242,7 +1261,7 @@ export function SuperAgentWorkspace({
       : (keepsGameChrome && isGameContext ? 'game' : 'default');
   // The opening tab sets the split and sidebar breakpoint for this viewer session.
   // Keep the layout responsive without letting subsequent tabs move the divider.
-  const prefersStage = viewerStudioMode === 'game'
+  const prefersStage = Boolean(effectiveActiveChat?.canvas) || viewerStudioMode === 'game'
     || currentViewerArtifact?.kind === 'design-project'
     || currentViewerArtifact?.kind === 'motion-project'
     || currentViewerArtifact?.kind === 'motion-export'
@@ -1553,7 +1572,7 @@ export function SuperAgentWorkspace({
       }
     }
     const prevChat = latestSnapshot.current;
-    next = mergeMotionDisplayFields(prevChat, next, source);
+    next = retainCanvas(superAgentCacheOwner(), mergeMotionDisplayFields(prevChat, next, source));
     if (prevChat && prevChat.id === next.id) {
       setFailedExportIds(prev => pruneRecoveredFailedExportIds(prev, prevChat.artifacts, next.artifacts));
     }
@@ -1586,15 +1605,13 @@ export function SuperAgentWorkspace({
       }
     }
 
-    if (next.state !== 'idle') {
-      cancelPendingVisualPreviewProbe();
-    }
-
     const { artifacts, replaced } = presentChatArtifacts(availableArtifacts(next.artifacts), next.messages);
     const activeId = next.activeArtifactId
       ? replaced.get(next.activeArtifactId) ?? next.activeArtifactId
       : undefined;
     const prev = lastArtifactStateRef.current;
+    const canvasSession = Boolean(next.canvas || localCanvas(superAgentCacheOwner(), next.id));
+    if (canvasSession || next.state !== 'idle') cancelPendingVisualPreviewProbe();
     const chatSwitched = prev.chatId !== next.id;
     const switchedBetweenChats = prev.chatId !== null && prev.chatId !== next.id;
     const { tracking: nextTracking, prevPendingVisualSet, newIds } = buildArtifactSnapshotTracking({
@@ -1622,8 +1639,6 @@ export function SuperAgentWorkspace({
       const localIds = switchedBetweenChats
         ? []
         : [...previewArtifactIdsRef.current].filter(id => !allIds.includes(id));
-      const mergedOpenIds = [...allIds, ...localIds];
-      setOpenTabIds(mergedOpenIds);
       const pendingDesignId = pendingDesignOpenRef.current?.chatId === next.id
         && allIds.includes(pendingDesignOpenRef.current.artifactId)
         ? pendingDesignOpenRef.current.artifactId
@@ -1636,7 +1651,11 @@ export function SuperAgentWorkspace({
           : artifacts.find(item => isTvStudioArtifact(item) && parseTvStudioArtifactUrl(item.url)?.projectId === pendingTvTarget.projectId)?.id)
         : undefined;
       if (pendingTvId) pendingTvOpenRef.current = null;
-      const pendingForcedId = pendingDesignId ?? pendingTvId;
+      // In canvas sessions, only explicit opens (including deep links) create tabs.
+      const requestedTab = pendingDesignId ?? pendingTvId;
+      const initialTabs = canvasSession ? (requestedTab ? [requestedTab] : []) : allIds;
+      setOpenTabIds([...initialTabs, ...localIds]);
+      const pendingForcedId = requestedTab ?? (canvasSession ? CANVAS_TAB_ID : undefined);
       const initialActive = pendingForcedId
         ?? (activeId && allIds.includes(activeId)
           ? activeId
@@ -1714,11 +1733,12 @@ export function SuperAgentWorkspace({
         pendingPublicTrialIds: pendingPublicTrials.current,
         isPreviewTabActive: previewArtifactIdsRef.current.has(activeTabIdRef.current),
       });
-      const shouldPresent = autoPresent && !isManualMotionSelection(artifacts, activeTabIdRef.current, selectionSourceRef.current);
+      const shouldPresent = !canvasSession && autoPresent && !isManualMotionSelection(artifacts, activeTabIdRef.current, selectionSourceRef.current);
       lastArtifactStateRef.current = nextTracking;
       setOpenTabIds(current => {
         const merged = [...new Set(current.map(id => replaced.get(id) ?? id))]
           .filter(id => allIds.includes(id) || previewArtifactIdsRef.current.has(id));
+        if (canvasSession) return merged;
         for (const id of newIds) {
           if (!merged.includes(id)) merged.push(id);
         }
@@ -1912,13 +1932,23 @@ export function SuperAgentWorkspace({
       lastSnapshotAt = snapshot.updatedAt;
       lastSnapshotRef = snapshot;
       lastSnapshotJson = null;
-      applyChatSnapshot(snapshot, initial || (active && !receivedSnapshot));
       const restore = pendingViewerRestore.current;
+      // Restore only the mode after the scoped read succeeds, never another owner's layout.
+      if (restore?.owner === chatOwner && restore.chatId === targetId && restore.tabId === CANVAS_TAB_ID
+          && !snapshot.canvas && !localCanvas(chatOwner, targetId)) {
+        localCanvas(chatOwner, targetId, emptyAgentCanvas());
+      }
+      applyChatSnapshot(snapshot, initial || (active && !receivedSnapshot));
       if (restore?.owner === chatOwner && restore.chatId === targetId) {
         pendingViewerRestore.current = null;
         const { artifacts, replaced } = presentChatArtifacts(availableArtifacts(snapshot.artifacts), snapshot.messages);
         const tabId = replaced.get(restore.tabId) ?? restore.tabId;
-        if (tabId !== NEW_VIEWER_TAB_ID && artifacts.some(artifact => artifact.id === tabId)) {
+        if (tabId === CANVAS_TAB_ID && (snapshot.canvas || localCanvas(chatOwner, targetId))) {
+          setActiveTabId(CANVAS_TAB_ID);
+          setViewerOpen(true);
+          setViewerExpanded(restore.expanded);
+        } else if (tabId !== NEW_VIEWER_TAB_ID && artifacts.some(artifact => artifact.id === tabId)) {
+          setOpenTabIds(ids => ids.includes(tabId) ? ids : [...ids, tabId]);
           setActiveTabId(tabId);
           setViewerOpen(true);
           setViewerExpanded(restore.expanded);
@@ -2039,6 +2069,7 @@ export function SuperAgentWorkspace({
   const requestedCreateModel = resolveCreateModel(turnModel);
 
   const createChat = useCallback(async (init?: {
+    createCanvas?: boolean;
     intent?: SuperAgentIntent;
     title?: string;
     initialArtifact?: Partial<SuperAgentArtifact>;
@@ -2051,6 +2082,7 @@ export function SuperAgentWorkspace({
     selectionOverride?: AgentSelection;
   }): Promise<SuperAgentChat> => {
     const routeAtRequest = routedChatIdRef.current;
+    const ownerAtRequest = superAgentCacheOwner();
     // The composer belongs to the conversation on screen and to its blank-draft generation, so a creation that
     // finishes after a task switch or a blank-task reset (`homeVisit` / New task) is not applied here.
     const scopeKeyAtRequest = composerScopeRef.current.key;
@@ -2065,12 +2097,14 @@ export function SuperAgentWorkspace({
       permissionMode: init?.permissionMode ?? ((isCloudMode || runtimeId === PILOT_RUNTIME_ID) ? 'auto' : permissionMode),
       ...(init?.intent ? { intent: init.intent } : {}),
       ...(init?.title ? { title: init.title } : {}),
+      ...(init?.createCanvas ? { createCanvas: true } : {}),
       ...(init?.initialArtifact ? { initialArtifact: init.initialArtifact } : {}),
       ...(init?.interactionTrack ? { interactionTrack: init.interactionTrack } : {}),
       ...(init?.supportsChoiceCard !== undefined ? { supportsChoiceCard: init.supportsChoiceCard } : {}),
       ...(init?.requestId ? { requestId: init.requestId } : {}),
       ...(init?.turn ? { turn: init.turn } : {}),
     });
+    if (init?.createCanvas && !conversation.canvas) localCanvas(ownerAtRequest, conversation.id, emptyAgentCanvas());
     if (routedChatIdRef.current !== routeAtRequest || composerScopeRef.current.key !== scopeKeyAtRequest) {
       if (upsertGlobalConversation) upsertGlobalConversation(conversation, summarizeSuperAgentChat(conversation));
       else setConversations(prev => upsertChatSummary(prev, conversation));
@@ -2416,6 +2450,7 @@ export function SuperAgentWorkspace({
       mode?: SuperAgentCreationModeId;
       workingDir?: string;
       overrideAttachments?: SuperAgentResourceAttachment[];
+      createCanvas?: boolean;
       initialArtifact?: Partial<SuperAgentArtifact>;
       followUpBehavior?: SuperAgentFollowUpMode;
       /** Reuse a caller-owned requestId so retries of the same logical send are deduplicated by the gateway. */
@@ -2448,13 +2483,14 @@ export function SuperAgentWorkspace({
       const outgoingAttachments = meta?.overrideAttachments ?? attachmentsRef.current;
       const turnPayload: SuperAgentTurnInput = {
         requestId,
+        interfaceLocale: locale,
         text,
         ...(meta?.segments?.length ? { segments: meta.segments } : {}),
         ...(meta?.hiddenInstructions?.trim() ? { hiddenInstructions: meta.hiddenInstructions.trim() } : {}),
         ...(meta?.contextTags?.length ? { contextTags: meta.contextTags } : {}),
         ...(meta?.mode ? { mode: meta.mode } : {}),
         ...(meta?.workingDir ? { workingDir: meta.workingDir } : {}),
-        ...(viewerOpen && activeTabId ? { activeArtifactId: activeTabId } : {}),
+        ...(viewerOpen && activeTabId && activeTabId !== CANVAS_TAB_ID ? { activeArtifactId: activeTabId } : {}),
         ...(selection.runtimeId ? { runtimeId: selection.runtimeId } : {}),
         engine: meta?.engine ?? selection.engine,
         model: meta?.model ?? (meta?.engine && meta.engine !== selection.engine ? 'default' : turnModel),
@@ -2497,6 +2533,7 @@ export function SuperAgentWorkspace({
       }
       const targetIntent = modeChatIntent(meta?.mode);
       const init = {
+        ...(meta?.createCanvas ? { createCanvas: true } : {}),
         ...(targetIntent ? { intent: targetIntent } : {}),
         ...(meta?.initialArtifact ? { initialArtifact: meta.initialArtifact } : {}),
         ...(meta?.interactionTrack ? { interactionTrack: meta.interactionTrack } : {}),
@@ -4593,10 +4630,10 @@ export function SuperAgentWorkspace({
     setPreviewArtifacts(prev => prev.filter(item => item.id !== tabId));
     const nextTabs = openTabIds.filter(id => id !== tabId);
     const closingActive = activeTabId === tabId;
-    const shouldCloseViewer = nextTabs.length === 0 && closingActive && (target?.kind === 'game-project' || !activeChat);
+    const shouldCloseViewer = !effectiveActiveChat?.canvas && nextTabs.length === 0 && closingActive && (target?.kind === 'game-project' || !activeChat);
     setOpenTabIds(prev => prev.filter(id => id !== tabId));
     if (closingActive) {
-      setActiveTabId(nextTabs.at(-1) ?? NEW_VIEWER_TAB_ID);
+      setActiveTabId(effectiveActiveChat?.canvas ? CANVAS_TAB_ID : nextTabs.at(-1) ?? NEW_VIEWER_TAB_ID);
     }
     if (shouldCloseViewer) {
       rememberViewerChoice(false);
@@ -5171,6 +5208,11 @@ export function SuperAgentWorkspace({
             draftAccountUserId={chatOwner === 'local' ? 'local' : (!cloudGuest && activeTvAccount?.state === 'signed-in' && activeTvAccount.userId?.trim()) || null}
             homeVisit={homeVisit}
             conversations={conversations}
+            canvasActions={{
+              recent: recentCanvases,
+              create: async () => { await createChat({ createCanvas: true }); },
+              open: id => onChatIdChange(id),
+            }}
             activeArtifacts={viewerArtifacts}
             requestedMode={requestedMode}
             requestedModeExplicit={requestedModeExplicit}
@@ -5252,6 +5294,7 @@ export function SuperAgentWorkspace({
             onToggleViewer={() => {
               cancelPendingVisualPreviewProbe();
               setAutomaticallyOpenedMotionId(null);
+              if (!viewerOpen && effectiveActiveChat?.canvas) setActiveTabId(CANVAS_TAB_ID);
               rememberViewerChoice(!viewerOpen);
               if (viewerOpen) {
                 closeViewer();
@@ -5273,6 +5316,16 @@ export function SuperAgentWorkspace({
             onAttachmentsChange={setAttachments}
             onOpenArtifactId={artifactId => void handleOpenArtifactId(artifactId)}
             onOpenMediaArtifact={openMediaArtifactInLightbox}
+            onFocusCanvasArtifact={effectiveActiveChat?.canvas ? artifactId => {
+              cancelPendingVisualPreviewProbe();
+              previewNavigationSeqRef.current += 1;
+              selectionSourceRef.current = 'user';
+              activeTabIdRef.current = CANVAS_TAB_ID;
+              rememberViewerChoice(true);
+              setActiveTabId(CANVAS_TAB_ID);
+              setViewerOpen(true);
+              setCanvasFocus({ chatId: effectiveActiveChat.id, artifactId, nonce: ++tvFocusNonceRef.current });
+            } : undefined}
             onFocusTvCanvasNodes={handleFocusTvCanvasNodes}
             onOpenChangedFile={handleOpenChangedFile}
             onPreviewAttachment={att => void handleOpenResource(att)}
@@ -5458,6 +5511,52 @@ export function SuperAgentWorkspace({
                   artifacts={viewerArtifacts}
                   openTabIds={openTabIds}
                   activeTabId={activeTabId}
+                  canvas={effectiveActiveChat?.canvas && (
+                    <CanvasSurface
+                      key={chatOwner + ':' + effectiveActiveChat.id}
+                      owner={chatOwner}
+                      active={active && activeTabId === CANVAS_TAB_ID}
+                      chat={presentedChat ?? effectiveActiveChat}
+                      layout={effectiveActiveChat.canvas}
+                      focus={canvasFocus?.chatId === effectiveActiveChat.id ? canvasFocus : undefined}
+                      onFocusResult={(nonce, found) => {
+                        if (canvasFocus?.nonce !== nonce || canvasFocus.chatId !== effectiveActiveChat.id) return;
+                        setCanvasFocus(undefined);
+                        if (!found) {
+                          const result = presentedChat?.artifacts.find(item => item.id === canvasFocus.artifactId);
+                          if (result?.kind === 'asset-image' || result?.kind === 'asset-video') openMediaArtifactInLightbox(result);
+                          else void handleOpenArtifactId(canvasFocus.artifactId);
+                        }
+                      }}
+                      onSave={async layout => {
+                        const id = effectiveActiveChat.id;
+                        if (!activeChat?.canvas) {
+                          localCanvas(chatOwner, id, layout);
+                          return;
+                        }
+                        const updated = await updateSuperAgentChat(id, { canvas: layout });
+                        applyChatUpdate(updated.conversation);
+                      }}
+                      onAttach={items => {
+                        setViewerExpanded(false);
+                        setAttachments(prev => {
+                          const merged = new Map(prev.map(item => [resourceKey(item), item]));
+                          for (const item of items) merged.set(resourceKey(item), item);
+                          return [...merged.values()].slice(0, 30);
+                        });
+                      }}
+                      onOpen={id => void handleOpenArtifactId(id)}
+                      onFocusComposer={prompt => {
+                        flushSync(() => setViewerExpanded(false));
+                        catalogComposerRef.current?.(routedChatIdRef.current ?? '', prompt ?? '');
+                      }}
+                    />
+                  )}
+                  onSelectCanvas={() => {
+                    cancelPendingVisualPreviewProbe();
+                    selectionSourceRef.current = 'user';
+                    setActiveTabId(CANVAS_TAB_ID);
+                  }}
                   onMotionExportPlaybackState={(id, failed) => setFailedExportIds(prev => updateFailedExportIds(prev, id, failed))}
                   collapseMotionProjectListOnOpen={activeTabId === automaticallyOpenedMotionId}
                   expanded={viewerExpanded}

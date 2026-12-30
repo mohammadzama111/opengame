@@ -1,3 +1,5 @@
+import RiArtboardLine from 'open-design-ui/icons/artboard-line';
+import { CANVAS_TAB_ID } from './canvasSession';
 import { sameBrowserUrl } from './browserUrlComparison';
 import { StaticDesignTemplatePreviewFrame } from './StaticDesignTemplatePreviewFrame';
 import { SessionActions } from '../contexts/SessionActions';
@@ -2859,6 +2861,8 @@ export function ArtifactBrowserPane({
   artifacts,
   openTabIds,
   activeTabId,
+  canvas,
+  onSelectCanvas,
   collapseMotionProjectListOnOpen,
   expanded,
   workspaceItems,
@@ -2910,6 +2914,8 @@ export function ArtifactBrowserPane({
   artifacts: SuperAgentArtifact[];
   openTabIds: string[];
   activeTabId: string;
+  canvas?: ReactNode;
+  onSelectCanvas?: () => void;
   collapseMotionProjectListOnOpen?: boolean;
   expanded: boolean;
   workspaceItems: SuperAgentResourceAttachment[];
@@ -3062,8 +3068,9 @@ export function ArtifactBrowserPane({
       .filter((item): item is SuperAgentArtifact => Boolean(item));
   }, [artifacts, openTabIds]);
 
-  const showNewTab = activeTabId === NEW_VIEWER_TAB_ID || !openTabs.length;
-  const activeArtifact = showNewTab
+  const showCanvas = Boolean(canvas) && activeTabId === CANVAS_TAB_ID;
+  const showNewTab = !showCanvas && (activeTabId === NEW_VIEWER_TAB_ID || !openTabs.length);
+  const activeArtifact = showCanvas || showNewTab
     ? null
     : openTabs.find(item => item.id === activeTabId) ?? openTabs.at(-1) ?? null;
   const previewConsole = (activeArtifact && consoleEntriesByArtifact[activeArtifact.id]) || EMPTY_PREVIEW_CONSOLE;
@@ -3970,7 +3977,7 @@ export function ArtifactBrowserPane({
       && tab.kind !== 'model-catalog'
       && !(tab.kind === 'web' && !isTvStudioArtifact(tab) && localPreviewArtifactIds?.has(tab.id)),
   );
-  const isGameStudio = (!embeddedEditors || studioMode === 'game')
+  const isGameStudio = !canvas && (!embeddedEditors || studioMode === 'game')
     && !(embeddedEditors && chatId && hasTrialActionRail && hasNonGameSessionTab);
   const expandLabel = t(expanded ? 'Exit fullscreen' : 'Expand viewer');
   const expandedRef = useRef(expanded);
@@ -5156,6 +5163,15 @@ export function ArtifactBrowserPane({
           <div className="om-sa-viewer-tabs-bar">
             <div className="om-sa-viewer-tabs-group">
               <div ref={tabStripRef} className="om-sa-viewer-tabs" role="tablist" aria-label={t('Viewer tabs')}>
+                {canvas && (
+                  <div className="om-sa-viewer-tab om-sa-canvas-tab" data-active={showCanvas || undefined}>
+                    <Button variant="plain" type="button" role="tab" aria-selected={showCanvas}
+                      className="om-sa-viewer-tab-btn" onClick={onSelectCanvas}>
+                      <RiArtboardLine size={14} />
+                      <span>{t('Canvas')}</span>
+                    </Button>
+                  </div>
+                )}
                 {openTabs.map(tab => {
                   const isActive = !showNewTab && activeArtifact?.id === tab.id;
                   const isTvTab = isTvStudioArtifact(tab);
@@ -5212,6 +5228,7 @@ export function ArtifactBrowserPane({
                       onClick={() => {
                         const fallback = openTabs.at(-1);
                         if (fallback) onSelectTab(fallback.id);
+                        else if (canvas) onSelectCanvas?.();
                         else onClosePane();
                       }}
                     >
@@ -5276,7 +5293,7 @@ export function ArtifactBrowserPane({
             </div>
           </div>
 
-          {isOpenDesignCloudArtifact || (isTvCanvas && !showNewTab) ? null : motionToolsNode && motionToolbarHost ? createPortal(
+          {showCanvas || isOpenDesignCloudArtifact || (isTvCanvas && !showNewTab) ? null : motionToolsNode && motionToolbarHost ? createPortal(
             <>
               <div className="motion-viewer-navigation">{viewerNavigation}{motionToolsNode}</div>
               <div className="motion-viewer-actions">{sharePopoverNode}{browserMenuPopoverNode}</div>
@@ -5502,7 +5519,8 @@ export function ArtifactBrowserPane({
         data-tuning-open={tuningDrawerOpen || undefined}
       >
         <div className="om-sa-viewer-stage-body">
-          {pendingWebUrl && (showNewTab || !activeArtifact) ? (
+          {canvas && <div className="om-agent-canvas-host" style={{ display: showCanvas ? 'flex' : 'none' }}>{canvas}</div>}
+          {showCanvas ? null : pendingWebUrl && (showNewTab || !activeArtifact) ? (
           <div className="om-sa-web-skeleton om-sa-web-skeleton-enter" role="status" aria-label={t('Loading…')}>
             <div className="om-sa-web-skeleton-head">
               <Skeleton style={{ width: 120, height: 18 }} />

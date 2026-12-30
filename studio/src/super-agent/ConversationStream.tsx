@@ -51,6 +51,7 @@ import { OpenDesignLoadingMark } from '../components/ui/OpenDesignLoadingMark';
 import { Popover } from '../components/ui/Popover';
 import { Select } from '../components/ui/Select';
 import { Tooltip } from '../components/ui/Tooltip';
+import { CanvasMediaThumb } from './CanvasMediaChip';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { GameRemixChatNote } from './GameRemixChatNote';
@@ -84,6 +85,8 @@ import {
   type ComposerSnapshot,
 } from './ConversationPromptEditor';
 import {
+  getCanvasPlaceholderPrompts,
+  getCanvasRandomInspirations,
   getDesignScenarioInspirations,
   getHomePlaceholderPrompts,
   getMotionPlaceholderPrompts,
@@ -263,6 +266,7 @@ export function ConversationStream({
   draftAccountUserId,
   homeVisit = 0,
   conversations = [],
+  canvasActions,
   activeArtifacts = [],
   requestedMode = null,
   requestedModeExplicit = false,
@@ -328,6 +332,7 @@ export function ConversationStream({
   onAttachmentsChange,
   onOpenArtifactId,
   onOpenMediaArtifact,
+  onFocusCanvasArtifact,
   onFocusTvCanvasNodes,
   onOpenChangedFile,
   onPreviewAttachment,
@@ -366,6 +371,7 @@ export function ConversationStream({
   draftOwner?: string;
   draftAccountUserId?: string | null;
   conversations?: SuperAgentChatSummary[];
+  canvasActions?: import('./CanvasProjects').CanvasActions;
   activeArtifacts?: SuperAgentArtifact[];
   requestedMode?: SuperAgentCreationModeId | null;
   requestedModeExplicit?: boolean;
@@ -452,6 +458,7 @@ export function ConversationStream({
       mode?: SuperAgentCreationModeId;
       workingDir?: string;
       overrideAttachments?: SuperAgentResourceAttachment[];
+      createCanvas?: boolean;
       initialArtifact?: Partial<SuperAgentArtifact>;
       followUpBehavior?: SuperAgentFollowUpMode;
       /** One ID for creating the game, the conversation and the first turn, so a resend finds all three again. */
@@ -487,6 +494,7 @@ export function ConversationStream({
   onAttachmentsChange: (next: SuperAgentResourceAttachment[]) => void;
   onOpenArtifactId: (artifactId: string) => void;
   onOpenMediaArtifact?: (artifact: SuperAgentArtifact, gallery?: readonly SuperAgentArtifact[]) => void;
+  onFocusCanvasArtifact?: (artifactId: string) => void;
   onFocusTvCanvasNodes?: (payload: TvStageQuoteFocusPayload) => void;
   onOpenChangedFile?: (file: SuperAgentFileOperation) => void;
   onPreviewAttachment: (attachment: SuperAgentResourceAttachment) => void;
@@ -1060,12 +1068,15 @@ export function ConversationStream({
   const designScenarioKey = modeOptions.designSceneExplicit
     ? (modeOptions.designFormat === 'image' ? 'image' : modeOptions.designScenario)
     : 'general';
+  const isHomeComposer = !chat && !effectivePendingSubmission && starterStudio === 'default';
+  const [homeMode, setHomeMode] = useState<'conversation' | 'canvas'>('conversation');
+  const startingCanvas = isHomeComposer && homeMode === 'canvas';
   const randomInspirations = useMemo(() => {
+    if (startingCanvas) return getCanvasRandomInspirations(t);
     if (!starterStudio) return [];
     if (starterStudio === 'design') return getDesignScenarioInspirations(designScenarioKey, locale, t);
     return getStudioRandomInspirations(starterStudio, locale, t);
-  }, [starterStudio, designScenarioKey, locale, t]);
-  const isHomeComposer = !chat && !effectivePendingSubmission && starterStudio === 'default';
+  }, [startingCanvas, starterStudio, designScenarioKey, locale, t]);
   const motionTabs = useMemo(
     () => !chat && starterStudio === 'motion' && modeOptions.motionEngine === 'motion'
       ? getMotionSceneTabs(locale) : null,
@@ -1095,9 +1106,10 @@ export function ConversationStream({
     return motionTabs ? [getMotionProductPromotion(t), ...cards] : cards;
   }, [starterStudio, locale, t, motionTabs]);
   const placeholderPrompts = useMemo(
-    () => isHomeComposer ? getHomePlaceholderPrompts(locale, t)
+    () => startingCanvas ? getCanvasPlaceholderPrompts(t)
+      : isHomeComposer ? getHomePlaceholderPrompts(locale, t)
       : motionTabs ? getMotionPlaceholderPrompts(t) : randomInspirations,
-    [isHomeComposer, locale, t, motionTabs, randomInspirations],
+    [isHomeComposer, startingCanvas, locale, t, motionTabs, randomInspirations],
   );
   const initialStarterIndex = isHomeComposer || motionTabs || starterStudio === 'game' ? 0 : -1;
   const [starterPlaceholderIndex, setStarterPlaceholderIndex] = useState(initialStarterIndex);
@@ -1121,14 +1133,14 @@ export function ConversationStream({
   const lastRandomPromptRef = useRef<string | null>(null);
   const showPromptSuggestions = !chat && !effectivePendingSubmission && !isRunning && !sending && !hasPendingApproval && !editingQueuedId
     && (isHomeComposer || starterStudio === 'motion' || !modeOptions.gameTemplate) && starterStudio !== 'design';
-  const showPromptStarters = showPromptSuggestions && starterStudio !== 'game' && visibleStarters.length > 0;
+  const showPromptStarters = showPromptSuggestions && !startingCanvas && starterStudio !== 'game' && visibleStarters.length > 0;
   useEffect(() => {
     aspectBeforeSocial.current = null;
     setMotionTabIndex(-1);
     setMotionSweepDismissed(false);
     setStarterPlaceholderIndex(initialStarterIndex);
     lastRandomPromptRef.current = null;
-  }, [starterStudio, designScenarioKey, chat?.id, homeVisit, initialStarterIndex]);
+  }, [startingCanvas, starterStudio, designScenarioKey, chat?.id, homeVisit, initialStarterIndex]);
   useEffect(() => {
     if (!active || !showPromptStarters || isHomeComposer || starterHandDismissed) return;
     const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -1350,7 +1362,7 @@ export function ConversationStream({
     const picked = pickNextRandomInspiration(randomInspirations, text, lastRandomPromptRef.current);
     if (!picked) return;
     trackRandomInspirationPick({
-      picked, pickedIndex: randomInspirations.indexOf(picked), starterStudio, activeModeId: activeMode?.id, isHomeComposer, routeCtx, locale, t,
+      picked, pickedIndex: randomInspirations.indexOf(picked), starterStudio, activeModeId: activeMode?.id, isHomeComposer, startingCanvas, routeCtx, locale, t,
     });
     setStarterHandDismissed(true);
     lastRandomPromptRef.current = picked;
@@ -1360,7 +1372,7 @@ export function ConversationStream({
     }
     setSelectedStarter(null);
     fillStudioStarter(picked);
-  }, [activeMode?.id, applyHomeExample, fillStudioStarter, isHomeComposer, locale, randomInspirations, routeCtx.page, routeCtx.scene, routeCtx.studio, scaffoldingGame, sending, starterStudio, t, text]);
+  }, [activeMode?.id, applyHomeExample, fillStudioStarter, isHomeComposer, locale, randomInspirations, routeCtx.page, routeCtx.scene, routeCtx.studio, scaffoldingGame, sending, starterStudio, startingCanvas, t, text]);
   const queuedMessages = chat?.queuedMessages ?? [];
 
   useEffect(() => {
@@ -1417,7 +1429,7 @@ export function ConversationStream({
   useReportKeepAliveState(Boolean(scaffoldingGame || effectivePendingSubmission || uploading || attachments.length > 0 || cloneUrl || localMotionFiles.length > 0 || hasGameStudioBrief || selectedStarter || hasManualComposerDraft({ text, segments, mentions: inlineMentions }, exampleDraftRef.current) || Array.from(studioDrafts.current.values()).some(draft => draft.attachments.length > 0 || Boolean(draft.starter || draft.modeOptions.gameTemplate || designReferenceUrl(draft.modeOptions)) || hasManualComposerDraft(draft, draft.example))), onHasDraftChange);
   const waitingForBriefRuntime = Boolean(pendingGameBrief.current && selection.runtimeId !== PILOT_RUNTIME_ID);
   const isInstantPreviewMode = isInstantStarterChat(chat);
-  const instantStarterMatch = resolveEligibleInstantStarterMatch({
+  const instantStarterMatch = !startingCanvas && resolveEligibleInstantStarterMatch({
     hasChat: Boolean(chat), editingQueuedId, attachmentsCount: attachments.length, localMotionFilesCount: localMotionFiles.length,
     inlineMentionsCount: inlineMentions.length, hasBrowserAnnotation, hasGameTemplate: Boolean(modeOptions.gameTemplate),
     selectedStarterId, hasRunner: Boolean(onRunInstantStarter), exampleDraft: exampleDraftRef.current, text, studio: starterStudio, locale, t,
@@ -1428,13 +1440,13 @@ export function ConversationStream({
   const cloudGuestRef = useRef(cloudGuest); cloudGuestRef.current = cloudGuest;
   const guestSignInIntentRef = useRef<string | null>(null);
   const guestDraftIdentity = chat?.messages.length ? '' : JSON.stringify([
-    effectiveScopeKey, text, activeMode?.id, modeOptions, selectedStarter, starterTemplate?.id, cloneUrl, permissionMode,
+    effectiveScopeKey, startingCanvas, text, activeMode?.id, modeOptions, selectedStarter, starterTemplate?.id, cloneUrl, permissionMode,
     attachments, inlineMentions, localMotionFiles.map(file => [file.name, file.size, file.lastModified]),
   ]);
   const guestDraftIdentityRef = useRef(guestDraftIdentity); guestDraftIdentityRef.current = guestDraftIdentity;
   const awaitingCloudIdentity = getCachedCloudDisklessMode() && !cloudGuest && !getPrivateSwrIdentity();
   const buildGuestDraftSnapshot = (options?: { autoSend?: boolean; idempotencyKey?: string }) => buildGuestSendDraftSnapshot({
-    text, exampleText: exampleDraftRef.current?.text, gameTemplate, templateAttachment: findSocialTemplateAttachment(attachments), projectStarterId: projectStarter?.id,
+    createCanvas: startingCanvas, text, exampleText: exampleDraftRef.current?.text, gameTemplate, templateAttachment: findSocialTemplateAttachment(attachments), projectStarterId: projectStarter?.id,
     motionGallery, modeId: activeMode?.id ?? null, modeOptions,
     appliedMoneyDefaultPortrait: appliedMoneyDefaultPortraitRef.current, cloneUrl, ...options,
   });
@@ -1446,6 +1458,7 @@ export function ConversationStream({
   });
   const pickerStudioId = resolvePickerStudioId(requestedMode, chat);
   const applyRestoredGuestDraft = (saved: GuestSendDraft) => {
+    if (isHomeComposer && saved.createCanvas === true) setHomeMode('canvas');
     const restoredHidden = saved.hiddenInstructions?.trim();
     if (restoredHidden) pendingHiddenInstructionsRef.current = restoredHidden;
     pendingHiddenDraftRef.current = restoredHidden ? { text: saved.text, supportsChoiceCard: saved.supportsChoiceCard === true } : undefined;
@@ -2136,8 +2149,8 @@ export function ConversationStream({
       const activeModeOptions = homeDesign
         ? { ...DEFAULT_MODE_COMPOSER_OPTIONS, ...designScenarioOptionsPatch(homeDesign.scenario) }
         : modeOptionsRef.current;
-      const homeMode = homeDesign ? 'design' : motionStarterTemplate ? 'motion' : gameTemplate ? 'game' : null;
-      const submitMode = findSuperAgentMode(isHomeComposer ? homeMode : activeModeId);
+      const templateMode = homeDesign ? 'design' : motionStarterTemplate ? 'motion' : gameTemplate ? 'game' : null;
+      const submitMode = findSuperAgentMode(isHomeComposer ? templateMode : activeModeId);
       const gameFormatLabel = canChoosePlayableAd(activeModeOptions)
         ? t(activeModeOptions.gamePlayableAd ? 'Ad-revenue game' : 'Viral game')
         : undefined;
@@ -2148,7 +2161,7 @@ export function ConversationStream({
       const snapText = snap.text || text;
       const snapHasMentions = snap.segments.some(seg => seg.type === 'mention');
 
-      if (await tryRunInstantStarterSubmit({
+      if (!startingCanvas && await tryRunInstantStarterSubmit({
         hasChat: Boolean(chat), editingQueuedId, attachments: attachmentsRef.current, localMotionFilesCount: localMotionFiles.length, hasBrowserAnnotation, hasGameTemplate: Boolean(modeOptionsRef.current.gameTemplate), selectedStarterId,
         exampleDraft: exampleDraftRef.current, snap, snapText, snapHasMentions, starterStudio, locale, t, isHomeComposer, routeCtx, isInstantPreviewMode, activeChoiceCardDraft: activeChoiceCardDraftRef.current,
         onRunInstantStarter, onResolveInstantHandoff, onHandoffInstantStarter, resourceKey, maxTurnAttachments: MAX_TURN_ATTACHMENTS,
@@ -2262,6 +2275,7 @@ export function ConversationStream({
         clearComposerAfterSubmit({ clearAttachments: true, resetMode: true });
         followRef.current = true;
         const ok = await onSend(trimmedInput || buildGameUserPrompt(remixCopy, locale), {
+          ...(startingCanvas ? { createCanvas: true } : {}),
           ...(outgoingSegments ? { segments: outgoingSegments } : {}),
           ...(hiddenInstructions ? { hiddenInstructions } : {}),
           contextTags: buildGameContextTags(copyForInstructions, t, gameContextKeys, gameFormatLabel),
@@ -2471,6 +2485,7 @@ export function ConversationStream({
           followRef.current = true;
           gameScaffoldSent = true;
           const ok = await onSend(userVisiblePrompt, {
+            ...(startingCanvas ? { createCanvas: true } : {}),
             ...(outgoingSegments ? { segments: outgoingSegments } : {}),
             hiddenInstructions,
             contextTags,
@@ -2833,6 +2848,7 @@ export function ConversationStream({
       clearComposerAfterSubmit({ clearAttachments: true, resetMode: true });
       try {
         const ok = await onSend(outgoingBody, {
+          ...(startingCanvas ? { createCanvas: true } : {}),
           ...(bodySegments ? { segments: bodySegments } : {}),
           overrideAttachments: outgoingAttachments,
           ...(effectiveHiddenInstructions ? { hiddenInstructions: effectiveHiddenInstructions } : {}),
@@ -3028,7 +3044,8 @@ export function ConversationStream({
     && !isDesignProjectReady,
   );
   const hasCreationLanding = Boolean(
-    !chat?.messages.length
+    !chat?.canvas
+    && !chat?.messages.length
     && !effectivePendingSubmission
     && !loading
     && !loadFailed
@@ -3468,7 +3485,12 @@ export function ConversationStream({
                 onOpenPreview={() => onOpenExternalMirrorPreview?.()}
               />
             ) : !displayChat?.messages.length ? (
-              displayChat?.externalHandoff ? (
+              displayChat?.canvas ? (
+                <div className="om-empty om-sa-viewer-empty">
+                  <strong>{t('Create on canvas')}</strong>
+                  <p>{t('What would you like to create today?')}</p>
+                </div>
+              ) : displayChat?.externalHandoff ? (
                 <ExternalHandoffReadyPanel
                   handoff={displayChat.externalHandoff}
                   onPickPrompt={prompt => {
@@ -3603,6 +3625,10 @@ export function ConversationStream({
             />
           ) : (
             <CreationHome
+              mode={homeMode}
+              onModeChange={setHomeMode}
+              canvasActions={canvasActions}
+              onCanvasUpload={() => uploadInputRef.current?.click()}
               active={active}
               templates={homeTemplates}
               onHomePrompt={applyHomeExample}
@@ -3660,6 +3686,7 @@ export function ConversationStream({
               failedExportIds={failedExportIds}
               onOpenArtifactId={onOpenArtifactId}
               onOpenMediaArtifact={onOpenMediaArtifact}
+              onFocusCanvasArtifact={onFocusCanvasArtifact}
               onFocusTvCanvasNodes={onFocusTvCanvasNodes}
               onAdjustTvQuote={request => {
                 applyDraftExample(request);
@@ -4086,10 +4113,15 @@ export function ConversationStream({
                       ].filter(Boolean).join(' · ')
                     : '';
                   if (!isBrowserAnnotation) {
+                    const video = att.modality === 'video' || att.mimeType?.startsWith('video/');
+                    const thumb = chat?.canvas && (att.kind === 'file' || att.kind === 'asset')
+                      ? video ? att.previewUrl : resourceImagePreviewUrl(att)
+                      : null;
                     return (
                       <ComposerAttachmentChip
                         key={key}
                         icon={resourceIcon(att)}
+                        thumbnail={thumb ? <CanvasMediaThumb src={thumb} video={Boolean(video)} /> : undefined}
                         title={chipTitle}
                         removeLabel={t('Remove {title}', { title: chipTitle })}
                         onPreview={() => onPreviewAttachment(att)}
@@ -4459,7 +4491,7 @@ export function ConversationStream({
                       placeholderCount: placeholderPrompts.length, defaultMotionPrompt, showDesignLandingTabs,
                       showGameLandingTabs, designFormat: modeOptions.designFormat, designScenario: modeOptions.designScenario,
                       starterStudio, activeModeId: activeMode?.id, gameGenre: showGameLandingTabs ? modeOptions.gameGenre : null,
-                      isHomeComposer, routeCtx, locale, t,
+                      isHomeComposer, startingCanvas, routeCtx, locale, t,
                     });
                     setStarterHandDismissed(true);
                     setSelectedStarter(null);

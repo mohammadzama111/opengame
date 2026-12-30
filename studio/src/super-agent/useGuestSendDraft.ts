@@ -17,6 +17,7 @@ const GUEST_SEND_DRAFT_KEY = CARRY_GUEST_SEND_DRAFT_KEY;
 const GUEST_SEND_DRAFT_TTL_MS = 30 * 60_000;
 
 export type GuestSendDraft = {
+  createCanvas?: boolean;
   text: string;
   example: boolean;
   gameTemplate: GameCard | null;
@@ -36,6 +37,7 @@ export type GuestSendDraft = {
 };
 
 export interface GuestSendDraftBuildInput {
+  createCanvas?: boolean;
   text: string;
   example?: boolean;
   exampleText?: string;
@@ -57,6 +59,7 @@ export interface GuestSendDraftBuildInput {
 export function buildGuestSendDraftSnapshot(input: GuestSendDraftBuildInput) {
   const draft: GuestSendDraft = {
     text: input.text,
+    ...(input.createCanvas ? { createCanvas: true } : {}),
     example: input.example ?? (Boolean(input.text.trim()) && input.exampleText === input.text),
     gameTemplate: input.gameTemplate,
     ...(input.templateAttachment ? { templateAttachment: input.templateAttachment } : {}),
@@ -74,7 +77,7 @@ export function buildGuestSendDraftSnapshot(input: GuestSendDraftBuildInput) {
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
   };
   const hasSavedDraft = Boolean(
-    draft.text.trim() || draft.gameTemplate || draft.templateAttachment || draft.projectStarterId || input.cloneUrl,
+    draft.createCanvas || draft.text.trim() || draft.gameTemplate || draft.templateAttachment || draft.projectStarterId || input.cloneUrl,
   );
   return { draft, hasSavedDraft, serializedDraft: JSON.stringify(draft) };
 }

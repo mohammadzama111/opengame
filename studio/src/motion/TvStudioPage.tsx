@@ -17,6 +17,7 @@ import { useIsKnownCloudGuest } from '../utils/cloudRuntime';
 import { useAccountSummary } from './AccountSettings';
 import { buildLoginUrl, navigateToHostedLogin } from './accountLogin';
 import { useAgentRuntimes } from './useAgentRuntimes';
+import { useHomeCanvasProjectIds } from './tv/useHomeCanvasProjectIds';
 import './tvStudio.css';
 
 export type TvSuperAgentLaunch = TvSuperAgentLaunchPayload;
@@ -77,6 +78,7 @@ export function TvStudioPage({
   const activeWorkspaceId = readValidTvWorkspaceId(
     account?.activeWorkspace?.externalWorkspaceId ?? account?.activeWorkspace?.id ?? null,
   );
+  const homeCanvasProjectIds = useHomeCanvasProjectIds(isSignedOutGuest ? null : activeWorkspaceId);
   const activeWriteAccess = account?.activeWorkspace?.effectiveWriteAccess ?? null;
   const frameRef = useRef<HTMLIFrameElement>(null);
   const activeRef = useRef(active);
@@ -106,9 +108,9 @@ export function TvStudioPage({
 
   useEffect(
     () => bindTvHostSync(() => frameRef.current, locale, activeWorkspaceId, activeWriteAccess, {
-      visible: active, agentModels: hostAgentModels, guest: isSignedOutGuest,
+      visible: active, agentModels: hostAgentModels, guest: isSignedOutGuest, homeCanvasProjectIds,
     }),
-    [active, locale, activeWorkspaceId, activeWriteAccess, hostAgentModels, isSignedOutGuest],
+    [active, locale, activeWorkspaceId, activeWriteAccess, hostAgentModels, isSignedOutGuest, homeCanvasProjectIds],
   );
 
   // Exit any open project/canvas from the old workspace when the host switches workspaces.

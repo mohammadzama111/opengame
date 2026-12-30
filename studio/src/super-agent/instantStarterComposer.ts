@@ -106,6 +106,7 @@ export function useStarterPromptViewTracking(params: {
 }
 
 export function trackRandomInspirationPick(params: {
+  startingCanvas: boolean;
   picked: string;
   pickedIndex: number;
   starterStudio: PromptStarterStudio | null;
@@ -117,7 +118,7 @@ export function trackRandomInspirationPick(params: {
 }) {
   const { picked, pickedIndex, starterStudio, activeModeId, isHomeComposer, routeCtx, locale, t } = params;
   const studioKey = sanitizeSnakeEnum(starterStudio ?? activeModeId ?? 'agent') ?? 'agent';
-  const pickedMatch = resolveInstantStarterMatch({ text: picked, studio: starterStudio, locale, translateFn: t });
+  const pickedMatch = !params.startingCanvas && resolveInstantStarterMatch({ text: picked, studio: starterStudio, locale, translateFn: t });
   const pickedMeta = pickedMatch ? resolveInstantStarterTrackingMeta(pickedMatch) : null;
   const pickedOptionValue = pickedMeta?.starterId
     ?? (starterStudio === 'default' && pickedIndex >= 0
@@ -131,7 +132,7 @@ export function trackRandomInspirationPick(params: {
       ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
       area: 'prompt_starters',
       element: 'random_inspiration',
-      option_value: pickedOptionValue,
+      option_value: params.startingCanvas ? `canvas_inspiration_${pickedIndex + 1}` : pickedOptionValue,
       ...(pickedMeta?.templateId ? { template_id: pickedMeta.templateId } : {}),
       ...(pickedIndex >= 0 ? { position: pickedIndex + 1 } : {}),
     },
@@ -143,6 +144,7 @@ export function trackRandomInspirationPick(params: {
 }
 
 export function trackStarterPromptTabAccept(params: {
+  startingCanvas: boolean;
   examplePrompt: string;
   hasMotionTab: boolean;
   motionTabIndex: number;
@@ -180,7 +182,7 @@ export function trackStarterPromptTabAccept(params: {
     locale,
     t,
   } = params;
-  const acceptedMatch = resolveInstantStarterMatch({ text: examplePrompt, studio: starterStudio, locale, translateFn: t });
+  const acceptedMatch = !params.startingCanvas && resolveInstantStarterMatch({ text: examplePrompt, studio: starterStudio, locale, translateFn: t });
   const acceptedMeta = acceptedMatch ? resolveInstantStarterTrackingMeta(acceptedMatch) : null;
   const fallbackAttribution = resolveStarterPromptTabAttribution({
     isHomeComposer,
@@ -202,7 +204,7 @@ export function trackStarterPromptTabAccept(params: {
       ...(routeCtx.scene ? { scene: routeCtx.scene } : {}),
       area: 'composer',
       element: 'starter_prompt',
-      option_value: acceptedMeta?.starterId ?? fallbackAttribution.optionValue,
+      option_value: params.startingCanvas ? `canvas_placeholder_${fallbackAttribution.position}` : acceptedMeta?.starterId ?? fallbackAttribution.optionValue,
       ...(acceptedMeta?.templateId ? { template_id: acceptedMeta.templateId } : {}),
       position: fallbackAttribution.position,
     },
