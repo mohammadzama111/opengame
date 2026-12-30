@@ -18,13 +18,15 @@
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  padding: var(--motion-space-24) var(--motion-space-8) var(--motion-space-16);
-  border: 1px solid transparent;
+  padding: var(--motion-space-24) var(--motion-space-12) var(--motion-space-14);
+  border: 1px solid var(--motion-promo-green-border);
   border-radius: var(--motion-radius-xl);
   background: var(--motion-campaign-card-background);
+  background-clip: padding-box;
   color: var(--motion-text);
   box-shadow: var(--motion-campaign-card-box-shadow);
   text-align: center;
+  overflow: hidden;
 }
 
 .body {
@@ -69,8 +71,8 @@
   padding: 0 var(--motion-space-12);
   border: 0;
   border-radius: var(--motion-radius-md);
-  background: var(--motion-campaign-action);
-  color: var(--motion-on-brand);
+  background: var(--motion-promo-mono-cta);
+  color: var(--motion-promo-mono-cta-ink);
   font-family: var(--motion-font-sans);
   font-size: var(--motion-text-sm);
   font-weight: var(--motion-weight-semibold);
@@ -89,13 +91,13 @@
 }
 
 .cta.cta:hover:not(:disabled) {
-  background: var(--motion-campaign-action-hover) !important;
-  color: var(--motion-on-brand) !important;
+  background: var(--motion-promo-mono-cta-hover) !important;
+  color: var(--motion-promo-mono-cta-ink) !important;
 }
 
 .cta.cta:active:not(:disabled) {
-  background: var(--motion-campaign-action-active) !important;
-  color: var(--motion-on-brand) !important;
+  background: var(--motion-promo-mono-cta-hover) !important;
+  color: var(--motion-promo-mono-cta-ink) !important;
 }
 
 .cta:focus-visible {

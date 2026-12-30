@@ -305,11 +305,30 @@ export function BlackFridayTopBanner({ onClose, onExpire, trackingPage }: { onCl
             }
           : undefined
       }
+      onMouseMove={event => {
+        const el = bannerRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0) {
+          el.style.setProperty('--bf-mx', `${(((event.clientX - rect.left) / rect.width) * 100).toFixed(1)}%`);
+        }
+      }}
       onMouseEnter={() => setRotationPaused(true)}
       onMouseLeave={() => setRotationPaused(false)}
       onFocus={() => setRotationPaused(true)}
       onBlur={() => setRotationPaused(false)}
     >
+      {!cmsOverride && (
+        <>
+          <span className={styles.haloRim} aria-hidden="true" />
+          <span className={styles.haloFlowA} aria-hidden="true" />
+          <span className={styles.haloFlowB} aria-hidden="true" />
+          <span className={styles.haloCore} aria-hidden="true" />
+          <span className={styles.haloCursor} aria-hidden="true" />
+          <span className={styles.haloGlint} aria-hidden="true" />
+          <span className={styles.haloInnerShadow} aria-hidden="true" />
+        </>
+      )}
       {cmsOverride ? (
         <PlacementShadowHtml
           html={cmsOverride.html}
@@ -322,6 +341,23 @@ export function BlackFridayTopBanner({ onClose, onExpire, trackingPage }: { onCl
         />
       ) : (
         <div className={styles.content}>
+          {activeCmsNotice?.contentHtml ? (
+            <PlacementShadowHtml
+              className={styles.offer}
+              html={activeCmsNotice.contentHtml}
+              tracking={activeCmsNotice.tracking}
+              fallbackAttributedUrl={pricingHref}
+              countdownText={countdownText}
+              extraCss=":host{display:inline-flex;align-items:center;max-width:100%;color:inherit;}p,span,strong,b{color:inherit;font-weight:700;}[class*='badge'],[class*='tag'],[class*='pill']{background:none!important;border:0!important;padding:0!important;margin-right:4px;font-size:inherit!important;font-weight:700!important;color:inherit!important;}"
+              onLinkClick={trackShadowLinkClick}
+            />
+          ) : (
+            <p className={styles.offer}>
+              {copy.offerBefore}
+              <b>{copy.offerHighlight}</b>
+              {copy.offerAfter}
+            </p>
+          )}
           {showCountdown && (
             <div className={styles.countdown} role="timer" aria-live="off">
               <span className={styles.timerLabel}>{copy.timerLabel}</span>
@@ -333,23 +369,6 @@ export function BlackFridayTopBanner({ onClose, onExpire, trackingPage }: { onCl
                 <span className={styles.timerSeg}>{time.seconds}</span>
               </time>
             </div>
-          )}
-          {activeCmsNotice?.contentHtml ? (
-            <PlacementShadowHtml
-              className={styles.offer}
-              html={activeCmsNotice.contentHtml}
-              tracking={activeCmsNotice.tracking}
-              fallbackAttributedUrl={pricingHref}
-              countdownText={countdownText}
-              extraCss=":host{display:inline-flex;align-items:center;max-width:100%;}"
-              onLinkClick={trackShadowLinkClick}
-            />
-          ) : (
-            <p className={styles.offer}>
-              {copy.offerBefore}
-              <b>{copy.offerHighlight}</b>
-              {copy.offerAfter}
-            </p>
           )}
           <a
             className={styles.cta}
