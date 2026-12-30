@@ -9491,7 +9491,7 @@ button.om-sa-stream-title:hover:not(:disabled) {
   padding: var(--motion-space-4) var(--motion-space-8) var(--motion-space-4) var(--motion-space-4);
   gap: var(--motion-space-6);
   border-radius: var(--motion-radius-sm);
-  background: color-mix(in srgb, var(--motion-text) 11%, transparent);
+  background: color-mix(in srgb, var(--motion-text) 10%, transparent);
   color: var(--motion-muted);
   font-size: var(--motion-text-sm);
   font-weight: 400;
@@ -9520,7 +9520,7 @@ button.om-sa-stream-title:hover:not(:disabled) {
 
 .om-sa-canvas-results .om-sa-canvas-media-chip:is(:hover, :focus-visible) {
   color: var(--motion-text);
-  background: color-mix(in srgb, var(--motion-text) 16%, transparent);
+  background: color-mix(in srgb, var(--motion-text) 15%, transparent);
 }
 
 .om-sa-canvas-hover-preview {
