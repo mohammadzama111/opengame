@@ -143,14 +143,14 @@
     radial-gradient(
       ellipse 114% 78% at 50% 112%,
       color-mix(in srgb, var(--motion-promo-green-light-glow) 88%, transparent) 0%,
-      color-mix(in srgb, var(--motion-promo-green-light-mid) 58%, transparent) 32%,
-      color-mix(in srgb, var(--motion-promo-green-light-base) 26%, transparent) 62%,
+      color-mix(in srgb, var(--motion-promo-green-light-mid) 62%, transparent) 32%,
+      color-mix(in srgb, var(--motion-promo-green-light-base) 28%, transparent) 62%,
       transparent 94%
     ),
     linear-gradient(
       180deg,
-      var(--motion-neutral-n0) 10%,
-      var(--motion-promo-green-light-soft) 52%,
+      var(--motion-promo-green-light-soft) 10%,
+      var(--motion-promo-green-light-base) 54%,
       var(--motion-promo-green-light-vivid-base) 100%
     );
   --motion-promo-max-card-bg:

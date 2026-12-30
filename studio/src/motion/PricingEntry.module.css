@@ -134,41 +134,41 @@
 
 :global([data-theme="paper"]) .trigger[data-campaign="year-end"] {
   border-color: var(--motion-promo-green-border);
-  background: var(--motion-promo-card-surface);
-  color: var(--motion-strong);
+  background: var(--motion-promo-green-light-soft);
+  color: var(--motion-promo-green-cta-ink);
 }
 
 :global([data-theme="paper"]) .trigger[data-campaign="year-end"]::before {
   background-image:
     radial-gradient(
-      ellipse 48% 82% at 50% 114%,
-      color-mix(in srgb, var(--motion-promo-green-light-glow) 92%, transparent) 0%,
-      color-mix(in srgb, var(--motion-promo-green-light-mid) 62%, transparent) 30%,
-      color-mix(in srgb, var(--motion-promo-green-light-base) 22%, transparent) 60%,
-      transparent 86%
+      ellipse 54% 92% at 50% 108%,
+      color-mix(in srgb, var(--motion-promo-green-light-glow) 94%, transparent) 0%,
+      color-mix(in srgb, var(--motion-promo-green-light-mid) 72%, transparent) 36%,
+      color-mix(in srgb, var(--motion-promo-green-light-base) 38%, transparent) 66%,
+      transparent 92%
     ),
     linear-gradient(
       180deg,
-      transparent 24%,
-      color-mix(in srgb, var(--motion-promo-green-light-base) 68%, transparent) 66%,
+      var(--motion-promo-green-light-soft) 0%,
+      var(--motion-promo-green-light-base) 54%,
       var(--motion-promo-green-light-vivid-base) 100%
     );
 }
 
 :global([data-theme="paper"]) .trigger[data-campaign="year-end"]::after {
-  opacity: 0.5;
+  opacity: 0.62;
   background-image: radial-gradient(
-    ellipse 40% 72% at 50% 116%,
-    color-mix(in srgb, var(--motion-promo-green-mid) 68%, transparent) 0%,
-    color-mix(in srgb, var(--motion-promo-green-light-glow) 34%, transparent) 38%,
-    transparent 78%
+    ellipse 44% 78% at 50% 112%,
+    color-mix(in srgb, var(--motion-promo-green-cta) 78%, transparent) 0%,
+    color-mix(in srgb, var(--motion-promo-green-light-glow) 44%, transparent) 42%,
+    transparent 82%
   );
 }
 
 :global([data-theme="paper"]) .trigger[data-campaign="year-end"]:hover {
   border-color: var(--motion-promo-green-border-hover);
-  background: var(--motion-promo-card-surface);
-  color: var(--motion-strong);
+  background: var(--motion-promo-green-light-soft);
+  color: var(--motion-promo-green-cta-ink);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -228,7 +228,7 @@
 }
 
 :global([data-theme="paper"]) .badge {
-  background: var(--motion-promo-green-pill-bg);
+  background: var(--motion-neutral-n0);
   border-color: var(--motion-promo-green-pill-border);
 }
 

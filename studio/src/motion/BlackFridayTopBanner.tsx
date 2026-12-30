@@ -348,7 +348,7 @@ export function BlackFridayTopBanner({ onClose, onExpire, trackingPage }: { onCl
               tracking={activeCmsNotice.tracking}
               fallbackAttributedUrl={pricingHref}
               countdownText={countdownText}
-              extraCss=":host{display:inline-flex;align-items:center;max-width:100%;color:inherit;}p,span,strong,b{color:inherit;font-weight:700;}[class*='badge'],[class*='tag'],[class*='pill']{background:none!important;border:0!important;padding:0!important;margin-right:4px;font-size:inherit!important;font-weight:700!important;color:inherit!important;}"
+              extraCss=":host{display:inline-flex;align-items:center;max-width:100%;color:var(--motion-promo-slate-text);}p,span,div{color:var(--motion-promo-slate-text)!important;}b,strong{color:var(--motion-promo-slate-white)!important;font-weight:700!important;}span > span > b,span > span > strong{color:var(--motion-promo-slate-accent)!important;font-weight:750!important;}span[style*='background'],[class*='badge'],[class*='tag'],[class*='pill']{background:none!important;border:0!important;padding:0!important;border-radius:0!important;font-size:inherit!important;font-weight:600!important;color:var(--motion-promo-slate-text)!important;}"
               onLinkClick={trackShadowLinkClick}
             />
           ) : (
