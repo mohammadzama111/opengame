@@ -207,8 +207,15 @@ export async function createStoredZipStream(
   if (!firstOpened) return null;
 
   const remaining = candidates.slice(nextIndex);
+  let cancelled = false;
   let activeDestroy: (() => void) | undefined =
     firstOpened.source.kind === 'stream' ? firstOpened.source.destroy : undefined;
+
+  const destroySource = (source: StoredZipStreamSource | null | undefined) => {
+    if (source?.kind === 'stream') {
+      source.destroy?.();
+    }
+  };
 
   async function* generateChunks(): AsyncGenerator<Uint8Array, void, void> {
     const centralParts: Buffer[] = [];
@@ -216,8 +223,13 @@ export async function createStoredZipStream(
     let entryCount = 0;
 
     async function* emitEntry(name: string, source: StoredZipStreamSource): AsyncGenerator<Uint8Array, void, void> {
+      if (cancelled) {
+        destroySource(source);
+        return;
+      }
       const nameBuf = Buffer.from(name, 'utf8');
       if (offset > ZIP_MAX_UINT32) {
+        destroySource(source);
         throw new Error('ZIP archive exceeds 4 GiB standard ZIP32 offset limit');
       }
       if (source.kind === 'buffer') {
@@ -239,6 +251,7 @@ export async function createStoredZipStream(
 
       const flags = ZIP_FLAG_UTF8 | ZIP_FLAG_DATA_DESCRIPTOR;
       const localHeader = makeLocalZipHeader(nameBuf.byteLength, flags, 0, 0);
+      let completed = false;
       activeDestroy = source.destroy;
       try {
         yield localHeader;
@@ -247,6 +260,7 @@ export async function createStoredZipStream(
         let runningCrc = 0xffffffff;
         let size = 0;
         for await (const rawChunk of source.body) {
+          if (cancelled) return;
           const chunk = rawChunk instanceof Uint8Array ? rawChunk : Buffer.from(rawChunk);
           if (chunk.byteLength === 0) continue;
           runningCrc = crc32Update(runningCrc, chunk);
@@ -264,14 +278,19 @@ export async function createStoredZipStream(
         centralParts.push(makeCentralZipHeader(nameBuf.byteLength, flags, checksum, size, offset), nameBuf);
         offset += localHeader.byteLength + nameBuf.byteLength + size + descriptor.byteLength;
         entryCount += 1;
+        completed = true;
       } finally {
         activeDestroy = undefined;
+        if (!completed || cancelled) {
+          source.destroy?.();
+        }
       }
     }
 
     yield* emitEntry(firstOpened!.name, firstOpened!.source);
 
     for (const candidate of remaining) {
+      if (cancelled) return;
       let source: StoredZipStreamSource | null = null;
       try {
         source = await candidate.open();
@@ -280,9 +299,14 @@ export async function createStoredZipStream(
         continue;
       }
       if (!source) continue;
+      if (cancelled) {
+        destroySource(source);
+        return;
+      }
       yield* emitEntry(candidate.name, source);
     }
 
+    if (cancelled) return;
     if (offset > ZIP_MAX_UINT32) {
       throw new Error('ZIP central directory offset exceeds 4 GiB standard ZIP32 limit');
     }
@@ -294,20 +318,26 @@ export async function createStoredZipStream(
   const iterator = generateChunks();
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
+      if (cancelled) {
+        controller.close();
+        return;
+      }
       try {
         const next = await iterator.next();
-        if (next.done) {
+        if (next.done || cancelled) {
           controller.close();
           return;
         }
         controller.enqueue(next.value);
       } catch (error) {
+        cancelled = true;
         activeDestroy?.();
         activeDestroy = undefined;
         controller.error(error);
       }
     },
     async cancel() {
+      cancelled = true;
       activeDestroy?.();
       activeDestroy = undefined;
       await iterator.return?.().catch(() => {

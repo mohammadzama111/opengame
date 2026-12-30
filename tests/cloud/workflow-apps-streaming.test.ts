@@ -593,5 +593,93 @@ describe('workflow-apps artifact streaming and caching', () => {
       workflowAppsApiPath(`/drama-ad/runs/${missingCtx.runId}/export.zip?include=film`),
     );
     assert.equal(missingRes.status, 404);
+
+    // If the client cancels while the next entry's open() is still in flight, the late-resolved
+    // stream must still be destroyed immediately instead of leaking an upstream S3 socket.
+    let resolveSecondOpen!: (value: { stream: Readable; contentLength: number; contentType: string }) => void;
+    let secondStreamDestroyed = false;
+    const raceStorage: WorkflowAppArtifactStorage = {
+      async getObjectBuffer() {
+        throw new Error('unused');
+      },
+      async getObjectStream(key) {
+        if (key === 'workspaces/ws/clean.mp4') {
+          return { stream: Readable.from([Buffer.from('clean')]), contentLength: 5, contentType: 'video/mp4' };
+        }
+        return new Promise((resolve) => {
+          resolveSecondOpen = resolve;
+        });
+      },
+    };
+    const auth = makeAuth();
+    const raceStore = createMemoryWorkflowAppsStore();
+    const raceAppDef = (await raceStore.getApp('drama-ad', auth.workspaceId))!;
+    const [raceCreated] = await raceStore.createRuns(
+      { workspaceId: auth.workspaceId, userId: auth.userId },
+      [
+        {
+          batchId: 'batch_race',
+          appSlug: 'drama-ad',
+          title: 'Cancel Race',
+          mode: 'auto',
+          input: { title: 'Cancel Race', script: 'A: hi' },
+          state: buildInitialWorkflowRunState(raceAppDef, 'auto'),
+          actorSnapshot: buildActorSnapshotFromAuth(auth),
+        },
+      ],
+    );
+    await raceStore.updateRunProgress(auth.workspaceId, raceCreated.runId, {
+      status: 'succeeded',
+      currentStep: 'completed',
+      state: {
+        ...raceCreated.state,
+        outputs: {
+          clean: { slot: 'clean', label: 'Clean', kind: 'video', mimeType: 'video/mp4', storageKey: 'workspaces/ws/clean.mp4', url: '/c' },
+          final: { slot: 'final', label: 'Final', kind: 'video', mimeType: 'video/mp4', storageKey: 'workspaces/ws/final.mp4', url: '/f' },
+        },
+      },
+    });
+    const raceRunner = new WorkflowAppRunner({
+      store: raceStore,
+      mediaJobs: {
+        async submitGeneration() {
+          throw new Error('unused');
+        },
+        async getJob() {
+          throw new Error('unused');
+        },
+        async cancelJob() {
+          return { job: {} };
+        },
+      },
+    });
+    const raceApp = new Hono();
+    raceApp.route(
+      workflowAppsApiPath(),
+      createWorkflowAppRoutes({ store: raceStore, runner: raceRunner, storage: raceStorage, getAuth: () => auth }),
+    );
+    const raceRes = await raceApp.request(
+      workflowAppsApiPath(`/drama-ad/runs/${raceCreated.runId}/export.zip?include=clean,film`),
+    );
+    assert.equal(raceRes.status, 200);
+    const raceReader = raceRes.body!.getReader();
+    // Drain entry 1 (local header + name + data + data descriptor = 4 pulls) so pull 5 suspends inside entry 2's open().
+    for (let i = 0; i < 4; i += 1) {
+      const step = await raceReader.read();
+      assert.equal(step.done, false);
+    }
+    const pendingPull = raceReader.read();
+    await new Promise((r) => setTimeout(r, 10));
+    const cancelPromise = raceReader.cancel();
+    const lateStream = new Readable({
+      read() {},
+      destroy(_err, cb) {
+        secondStreamDestroyed = true;
+        cb(null);
+      },
+    });
+    resolveSecondOpen({ stream: lateStream, contentLength: 100, contentType: 'video/mp4' });
+    await Promise.all([pendingPull, cancelPromise]);
+    assert.equal(secondStreamDestroyed, true, 'Late-opened stream must be destroyed when cancel arrived during open()');
   });
 });
