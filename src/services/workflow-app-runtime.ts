@@ -104,7 +104,7 @@ export function createWorkflowAppAssetStreamReader(deps: {
       const opened = await deps.assets.openAssetVersionFile(
         readCtx,
         { assetId, versionId },
-        { allowTrash: true, moveToShelf: false, maxBytes: 256 * 1024 * 1024 },
+        { allowTrash: true, moveToShelf: false },
       );
       return opened.body;
     } catch (error) {

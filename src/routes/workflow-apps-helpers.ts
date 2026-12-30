@@ -373,54 +373,16 @@ export function buildStoredZip(entries: readonly { readonly name: string; readon
     const data = entry.data;
     const checksum = crc32(data);
 
-    const localHeader = Buffer.alloc(30);
-    localHeader.writeUInt32LE(0x04034b50, 0);
-    localHeader.writeUInt16LE(20, 4);
-    localHeader.writeUInt16LE(0x0800, 6);
-    localHeader.writeUInt16LE(0, 8);
-    localHeader.writeUInt16LE(0, 10);
-    localHeader.writeUInt16LE(0, 12);
-    localHeader.writeUInt32LE(checksum, 14);
-    localHeader.writeUInt32LE(data.length, 18);
-    localHeader.writeUInt32LE(data.length, 22);
-    localHeader.writeUInt16LE(nameBuf.length, 26);
-    localHeader.writeUInt16LE(0, 28);
-
+    const localHeader = makeLocalZipHeader(nameBuf.length, ZIP_FLAG_UTF8, checksum, data.length);
     localParts.push(localHeader, nameBuf, data);
 
-    const centralHeader = Buffer.alloc(46);
-    centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(20, 4);
-    centralHeader.writeUInt16LE(20, 6);
-    centralHeader.writeUInt16LE(0x0800, 8);
-    centralHeader.writeUInt16LE(0, 10);
-    centralHeader.writeUInt16LE(0, 12);
-    centralHeader.writeUInt16LE(0, 14);
-    centralHeader.writeUInt32LE(checksum, 16);
-    centralHeader.writeUInt32LE(data.length, 20);
-    centralHeader.writeUInt32LE(data.length, 24);
-    centralHeader.writeUInt16LE(nameBuf.length, 28);
-    centralHeader.writeUInt16LE(0, 30);
-    centralHeader.writeUInt16LE(0, 32);
-    centralHeader.writeUInt16LE(0, 34);
-    centralHeader.writeUInt16LE(0, 36);
-    centralHeader.writeUInt32LE(0, 38);
-    centralHeader.writeUInt32LE(offset, 42);
-
+    const centralHeader = makeCentralZipHeader(nameBuf.length, ZIP_FLAG_UTF8, checksum, data.length, offset);
     centralParts.push(centralHeader, nameBuf);
     offset += localHeader.length + nameBuf.length + data.length;
   }
 
   const centralDir = Buffer.concat(centralParts);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(centralDir.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
+  const eocd = makeZipEocd(entries.length, centralDir.length, offset);
 
   return Buffer.concat([...localParts, centralDir, eocd]);
 }
@@ -953,6 +915,7 @@ export async function serveRunArtifactResponse(
     const filename = sanitizeDownloadFilename(`${run.title}_${slot}`, ext);
     const isHead = c.req.method === 'HEAD';
     const ifNoneMatch = !download ? c.req.header('If-None-Match') : undefined;
+    const ifRange = c.req.header('If-Range')?.trim();
 
     if (isHead && storage.headObject) {
       const head = await storage.headObject(artifact.storageKey);
@@ -972,11 +935,27 @@ export async function serveRunArtifactResponse(
 
     if (storage.getObjectStream) {
       const parsedRange = parseSingleRangeRequest(c.req.header('Range'));
-      if (parsedRange.kind === 'invalid') {
+      let rangeValue: string | undefined;
+      if (parsedRange.kind === 'valid' && ifRange) {
+        // RFC 9110 §13.1.5: If-Range requires strong ETag comparison; ignore Range (return full 200)
+        // unless the current object's strong ETag matches, preventing spliced partial downloads after reroll/re-stitch.
+        const head = storage.headObject ? await storage.headObject(artifact.storageKey) : null;
+        if (storage.headObject && !head) {
+          throw new CloudError('NOT_FOUND', `Artifact "${slot}" object not found`, { status: 404 });
+        }
+        const currentEtag = head?.etag?.trim();
+        const strongMatch =
+          Boolean(currentEtag) &&
+          !ifRange.startsWith('W/') &&
+          !currentEtag!.startsWith('W/') &&
+          ifRange === currentEtag;
+        rangeValue = strongMatch ? parsedRange.value : undefined;
+      } else if (parsedRange.kind === 'invalid') {
         const totalSize = artifact.bytes ?? (storage.headObject ? (await storage.headObject(artifact.storageKey))?.contentLength : undefined);
         return rangeNotSatisfiableResponse(totalSize);
+      } else if (parsedRange.kind === 'valid') {
+        rangeValue = parsedRange.value;
       }
-      const rangeValue = parsedRange.kind === 'valid' ? parsedRange.value : undefined;
 
       if (!rangeValue && ifNoneMatch && storage.headObject) {
         const head = await storage.headObject(artifact.storageKey);
@@ -1038,7 +1017,7 @@ export async function serveRunArtifactResponse(
         headers: buildArtifactHeaders({ mimeType: artifact.mimeType, filename, download, contentLength: total }),
       });
     }
-    const rangeHeader = c.req.header('Range');
+    const rangeHeader = ifRange ? undefined : c.req.header('Range');
     if (rangeHeader) {
       const slice = singleByteRange(rangeHeader, total);
       if (slice === null) return rangeNotSatisfiableResponse(total);

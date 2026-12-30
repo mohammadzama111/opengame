@@ -211,6 +211,22 @@ describe('workflow-apps artifact streaming and caching', () => {
     assert.match(dlRangeRes.headers.get('content-disposition') ?? '', /^attachment;/);
     assert.equal(await dlRangeRes.text(), '0123');
 
+    // 6b. If-Range enforces strong ETag validation (RFC 9110 §13.1.5): matching strong ETag returns 206,
+    // while stale or weak ETags ignore Range and return full 200 so resumed downloads never splice new bytes.
+    const ifRangeMatch = await app.request(`${artifactUrl}?download=1`, {
+      headers: { Range: 'bytes=0-3', 'If-Range': etag },
+    });
+    assert.equal(ifRangeMatch.status, 206);
+    assert.equal(await ifRangeMatch.text(), '0123');
+
+    for (const badIfRange of ['"stale-etag-v0"', `W/${etag}`]) {
+      const ifRangeMismatch = await app.request(`${artifactUrl}?download=1`, {
+        headers: { Range: 'bytes=0-3', 'If-Range': badIfRange },
+      });
+      assert.equal(ifRangeMismatch.status, 200, `Expected full 200 when If-Range=${badIfRange}`);
+      assert.equal(await ifRangeMismatch.text(), payload.toString('utf8'));
+    }
+
     // 7. Unsatisfiable / inverted ranges return 416 with Content-Range.
     for (const badRange of ['bytes=999-', 'bytes=8-2', 'bytes=-0']) {
       const badRes = await app.request(artifactUrl, { headers: { Range: badRange } });
