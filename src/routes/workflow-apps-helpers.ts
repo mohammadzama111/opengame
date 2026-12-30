@@ -324,7 +324,7 @@ export async function createStoredZipStream(
       }
       try {
         const next = await iterator.next();
-        if (next.done || cancelled) {
+        if (next.done || cancelled || !(next.value instanceof Uint8Array)) {
           controller.close();
           return;
         }
