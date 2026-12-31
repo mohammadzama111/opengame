@@ -1,0 +1,27 @@
+name: build-studio
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install
+        run: npm ci --include=optional --no-audit --no-fund
+      - name: Build studio
+        run: npm run build:studio
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+      - name: List build output
+        run: ls -la studio/build | head -20
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-build
+          path: |
+            studio/build
+            mcp-ui/template-recommendations
+          if-no-files-found: error
