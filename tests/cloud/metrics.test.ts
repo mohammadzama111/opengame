@@ -13,6 +13,7 @@ import { createDbHandle } from '../../src/db/client.ts';
 import type { Database } from '../../src/db/client.ts';
 import type { StoragePort } from '../../src/contracts/storage.ts';
 import { createApiApp, type ApiEventBusPort, type ApiQueuesPort } from '../../src/entrypoints/api.ts';
+import { createLogger } from '../../src/infra/logger.ts';
 import { parseConfig } from '../../src/infra/config.ts';
 import { HotTextCache, RateLimiter, RedisEventBus } from '../../src/infra/redis.ts';
 import { StorageService } from '../../src/infra/storage.ts';
@@ -35,6 +36,8 @@ import {
   recordMediaGenerationFinished,
   recordMediaSavePendingRetry,
   recordSuperAgentTurn,
+  recordTrackingV2Dropped,
+  recordTrackingV2Event,
   recordTurnFinishedMetric,
   renderPrometheusMetrics,
   resetMetricsForTests,
@@ -128,6 +131,38 @@ describe('OPEND-6492 Prometheus observability metrics', () => {
     await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
+  it('seeds the cloud web funnel and bounds every Tracking v2 label', async () => {
+    const events = 'opengame_tracking_v2_events_total';
+    const dropped = 'opengame_tracking_v2_dropped_total';
+    const before = await renderPrometheusMetrics();
+    for (const name of [
+      'page_viewed', 'work_created', 'work_usable_reached', 'turn_finished',
+      'generation_finished', 'export_finished', 'share_created', 'auth_journey_stage_reached',
+    ]) {
+      const emitter = name === 'page_viewed' ? 'client' : 'server';
+      assert.ok(before.includes(`${events}{event_name="${name}",emitter="${emitter}",surface="cloud_web"} 0\n`));
+    }
+    for (const reason of [
+      'validation_failed', 'prod_host_not_allowlisted', 'missing_distinct_id',
+      'missing_client_device_or_visit_id', 'invalid_emitter_or_owner', 'tracert_capture_error', 'other',
+    ]) {
+      assert.ok(before.includes(`${dropped}{reason="${reason}",event_name="other"} 0\n`));
+    }
+    for (let i = 0; i < 100; i++) {
+      const marker = `untrusted-label-${i}`;
+      recordTrackingV2Event({ eventName: marker, emitter: marker, surface: marker });
+      recordTrackingV2Dropped({ reason: marker, eventName: marker });
+    }
+    recordTrackingV2Event({ eventName: 'turn_labeled', emitter: 'offline', surface: 'cli' });
+    recordTrackingV2Dropped({ reason: 'spoofed', eventName: 'page_viewed' });
+    const after = await renderPrometheusMetrics();
+    assert.doesNotMatch(after, /untrusted-label-/);
+    assert.ok(after.includes(`${events}{event_name="other",emitter="other",surface="other"} 100\n`));
+    assert.ok(after.includes(`${events}{event_name="turn_labeled",emitter="offline",surface="cli"} 1\n`));
+    assert.ok(after.includes(`${dropped}{reason="other",event_name="other"} 100\n`));
+    assert.ok(after.includes(`${dropped}{reason="other",event_name="page_viewed"} 1\n`));
+  });
+
   it('exposes a zero baseline and bounds all Super Agent turn labels even for unexpected codes', async () => {
     const name = 'opengame_super_agent_turns_total';
     const before = await renderPrometheusMetrics();
@@ -176,7 +211,9 @@ describe('OPEND-6492 Prometheus observability metrics', () => {
       }),
     );
 
+    const logs: Record<string, unknown>[] = [];
     const { app } = createApiApp({
+      logger: createLogger({ sink: (_, line) => logs.push(JSON.parse(line)) }),
       config,
       db: {} as unknown as Database,
       storage: {} as unknown as StoragePort,
@@ -192,6 +229,28 @@ describe('OPEND-6492 Prometheus observability metrics', () => {
       runtimeRoot,
       disableWelcomeBootstrap: true,
     });
+
+    const cspUrl = 'https://opengame.example.com/api/security/csp-report';
+    const headers = { 'content-type': 'application/csp-report' };
+    logs.length = 0;
+    const oversized = await app.request(cspUrl, { method: 'POST', headers, body: 'x'.repeat(32769) });
+    assert.equal(oversized.status, 413);
+    assert.deepEqual(logs.map(log => log.level), ['warn', 'info']);
+    logs.length = 0;
+    const expected = await app.request(cspUrl, {
+      method: 'POST', headers,
+      body: JSON.stringify({ 'csp-report': {
+        'effective-directive': 'script-src', 'blocked-uri': 'https://static.cloudflareinsights.com',
+      } }),
+    });
+    assert.equal(expected.status, 204);
+    assert.equal(logs.length, 0);
+    const violation = await app.request(cspUrl, {
+      method: 'POST', headers,
+      body: JSON.stringify({ 'csp-report': { 'effective-directive': 'script-src', 'blocked-uri': 'inline' } }),
+    });
+    assert.equal(violation.status, 204);
+    assert.deepEqual(logs.map(log => log.msg), ['Studio CSP violation', 'HTTP request completed']);
 
     const liveRes = await app.request('http://opengame.example.com/api/health/live');
     assert.equal(liveRes.status, 200);
@@ -232,6 +291,7 @@ describe('OPEND-6492 Prometheus observability metrics', () => {
 
     const body = await loopbackMetricsRes.text();
     assert.ok(body.includes('process_cpu_'), 'expected default Node.js process metrics');
+    assert.match(body, /^opengame_csp_cloudflare_script_reports_total 1$/m);
     assert.ok(body.includes('opengame_http_requests_total'));
     assert.ok(body.includes('opengame_http_request_duration_seconds'));
     assert.ok(body.includes('opengame_http_in_flight'));
@@ -1158,6 +1218,7 @@ describe('OPEND-8245 multimodal asset persistence & savePending retry metrics', 
   it('tracks consecutive exhausted failures per (product, surface) and resets to 0 on success or retry recovery', async () => {
     recordMediaAssetPersist({ outcome: 'failed_exhausted', failureCode: 'storage_failed', product: 'opendesign', surface: 'cloud' });
     recordMediaAssetPersist({ outcome: 'failed_exhausted', failureCode: 'timeout', product: 'opendesign', surface: 'cloud' });
+    recordMediaAssetPersist({ outcome: 'failed_exhausted', failureCode: 'entitlement_required', product: 'opendesign', surface: 'cloud' });
     recordMediaAssetPersist({ outcome: 'failed_exhausted', failureCode: 'storage_failed', product: 'opentv', surface: 'cloud' });
 
     assert.equal(

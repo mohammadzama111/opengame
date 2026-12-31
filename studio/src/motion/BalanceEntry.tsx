@@ -7,9 +7,12 @@ import type { AccountSummary } from '../../../shared/provider-directory';
 import type { EntitlementHookId } from '../../../shared/entitlement-hooks';
 import type { V2OptionValue } from '../../../tracking/v2/enums.ts';
 import { useAccountSummary } from './AccountSettings';
+import { getHostedSubscriptionAccount, type HostedSubscriptionAccount } from './accountOffer';
 import { markExternalCheckoutPending, useCloudWebMode } from './entitlementModalBus';
 import { resolveWorkspaceBillingNotice } from './monetization/monetizationGateBus';
+import { isDesktopApp } from '../utils/platformHost';
 import {
+  campaignPricingHref,
   campaignPricingUrl,
   campaignRechargeUrl,
   newCampaignEntryId,
@@ -164,7 +167,7 @@ export function BalanceMenuItem({
     }
     openUsage();
   }
-  return <MenuItem className={styles.item} onClick={open} aria-label={`${label} · ${t('Remaining')} ${left}${percent && wallet ? ` · ${t('Available balance')} ${wallet}` : ''}`}>
+  return <MenuItem className={styles.item} data-account-balance-row="true" onClick={open} aria-label={`${label} · ${t('Remaining')} ${left}${percent && wallet ? ` · ${t('Available balance')} ${wallet}` : ''}`}>
     <span className={styles.row}>
       <span>{label}</span>
       <span className={styles.left} data-low={lowQuota || undefined}>{t('Remaining')} {left}<RiArrowRightSLine size={14} /></span>
@@ -275,6 +278,7 @@ export function UltraLowBalanceTopUpMenuItem({
   return (
     <MenuItem
       className={styles.ultraTopUpItem}
+      data-sidebar-upgrade-control="true"
       data-testid="account-ultra-topup"
       data-placement-id={ACCOUNT_MENU_ULTRA_TOPUP_PLACEMENT_ID}
       render={
@@ -413,20 +417,43 @@ export function YearEndAccountMenuItem({
 
   if (!shown) return null;
   const source = productCampaignSource('header_pricing');
-  const buildUpgradeHref = (id: string, persistAuthContext = false) =>
-    campaignPricingUrl(locale, source, id, {
+  const resolveBinding = (targetAccount: HostedSubscriptionAccount | null) =>
+    targetAccount?.state === 'signed-in'
+      ? {
+          requireAuth: true,
+          expectedAppUserId: targetAccount.appUserId,
+          expectedExternalWorkspaceId: targetAccount.activeWorkspace?.externalWorkspaceId,
+        }
+      : {};
+  const buildUpgradeHref = (id: string, targetAccount: HostedSubscriptionAccount | null, persistAuthContext = false) => {
+    const handoff = cloudWeb && !isDesktopApp() && targetAccount?.authMode !== 'dev';
+    if (handoff) {
+      return campaignPricingHref(locale, source, id, true, {
+        ...resolveBinding(targetAccount),
+        hookId: checkoutHookId,
+        studioId: 'account_menu',
+        placementId,
+        ...(lowQuota ? { recommendedPlan: lowBalanceTargetTier, billingCycle: 'yearly' as const } : {}),
+        ...(persistAuthContext ? { persistAuthContext: true } : {}),
+      });
+    }
+    return campaignPricingUrl(locale, source, id, {
       hookId: checkoutHookId,
       studioId: 'account_menu',
       modality: 'all',
       placementId,
       ...(lowQuota ? { recommendedPlan: lowBalanceTargetTier, billingCycle: 'yearly' as const } : {}),
-      account,
+      account: targetAccount,
       ...(persistAuthContext ? { persistAuthContext: true } : {}),
     });
-  const href = buildUpgradeHref(entryId);
+  };
+  const resolvedAccount = (account as HostedSubscriptionAccount | null) ?? getHostedSubscriptionAccount();
+  const href = buildUpgradeHref(entryId, resolvedAccount);
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     const clickedId = entryIdRef.current;
     const method = interactionMethod(event);
+    const liveAccount = (account as HostedSubscriptionAccount | null) ?? getHostedSubscriptionAccount();
+    // Cloud Web has no local account refresh: the hosted checkout return is followed through markExternalCheckoutPending.
     if (cloudWeb) markExternalCheckoutPending(checkoutHookId, clickedId, { studioId: 'account_menu' });
     else onCheckout?.(clickedId);
     if (trackingPage) {
@@ -442,7 +469,7 @@ export function YearEndAccountMenuItem({
         ...templateTrackingIds(),
       });
     }
-    event.currentTarget.href = buildUpgradeHref(clickedId, true);
+    event.currentTarget.href = buildUpgradeHref(clickedId, liveAccount, true);
     const report = (destination: UpgradeDestination) => {
       if (trackingPage) {
         reportYearEndClick(trackingPage, 'account_menu', 'open_pricing', {
@@ -478,14 +505,15 @@ export function YearEndAccountMenuItem({
     ? t(tierOffer.lowQuotaTitleKey)
     : lowQuota
       ? t('Quota running low · Up to 60% off')
-      : t('Year-End · Up to 60% Off');
+      : t('Year-End Sale');
   const subtitleText = tierOffer
     ? t(tierOffer.lowQuotaSubtitleKey)
-    : t('10 flagships up to 365 days unlimited');
+    : t('10 flagships · up to 365d unlimited');
 
   return (
     <MenuItem
       className={styles.yearEndItem}
+      data-sidebar-upgrade-control="true"
       data-low-quota={lowQuota ? 'true' : undefined}
       data-target-plan={tierOffer?.targetPlan}
       data-placement-id={placementId}
@@ -499,15 +527,15 @@ export function YearEndAccountMenuItem({
         />
       }
     >
-      <span className={styles.yearEndRow}>
-        <span className={styles.yearEndMain}>
-          <RiFlashlightFill size={16} className={styles.yearEndIcon} />
-          <span className={styles.yearEndCopy}>
+      <span className={styles.yearEndCard}>
+        <span className={styles.yearEndHead}>
+          <span className={styles.yearEndTitle}>
+            <RiFlashlightFill size={14} className={styles.yearEndIcon} />
             <strong>{titleText}</strong>
-            <span>{subtitleText}</span>
           </span>
+          {campaign && <span className={styles.yearEndBadge}>{lowQuota ? t('60% off') : t('Up to 60% off')}</span>}
         </span>
-        {campaign && <span className={styles.yearEndBadge}>{t('60% off')}</span>}
+        <span className={styles.yearEndSub}>{subtitleText}</span>
       </span>
     </MenuItem>
   );

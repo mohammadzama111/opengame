@@ -2,9 +2,10 @@ import { Button } from 'open-design-ui/button';
 import { useEffect, useState } from 'react';
 import { canvasPresets } from '../../../shared/composition-canvas';
 import { platformExportTargets } from '../../../shared/platform-export';
-import { isStreamableHttpTransport, type IntegrationInfo } from '../../../shared/integration';
 import { PlatformIcon } from '../../../packages/design-system/react/PlatformIcon';
 import { Tab, TabPanel, Tabs, TabsList } from '../components/ui/Tabs';
+import { isStreamableHttpTransport } from '../../../shared/integration-info';
+import type { IntegrationInfo } from '../../../shared/integration';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { useCloudFeatureEnabled } from '../utils/cloudFeatures';
@@ -83,6 +84,8 @@ export function McpDeveloperDrawer({
   info,
   failed,
   retry,
+  retrying,
+  copying,
   supported,
   deepLinkExample,
   manualScenario,
@@ -95,6 +98,8 @@ export function McpDeveloperDrawer({
   info: IntegrationInfo | null;
   failed: boolean;
   retry: () => void;
+  retrying: boolean;
+  copying: string | null;
   supported: boolean;
   deepLinkExample?: string | null;
   manualScenario: { id: string; text: string } | null;
@@ -262,15 +267,16 @@ export function McpDeveloperDrawer({
                       </div>
                     </details>
                   )}
-                  {item.id === 'review-comments' && failed && <SettingsError retry={retry} />}
+                  {item.id === 'review-comments' && failed && <SettingsError retry={retry} loading={retrying} />}
                   <Button
                     variant="plain"
                     className="om-text-link"
-                    disabled={item.id === 'review-comments' && !info}
+                    loading={copying === item.id}
+                    disabled={copying !== null || (item.id === 'review-comments' && !info)}
                     onClick={() => void onCopyCapability(item)}
                   >
                     {t('Copy an example')}
-                    <RiFileCopyLine size={14} />
+                    {copying !== item.id && <RiFileCopyLine size={14} />}
                   </Button>
                   {manualScenario?.id === item.id && (
                     <textarea

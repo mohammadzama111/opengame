@@ -7,12 +7,16 @@ import { dispatchPrivateAccountChanged } from './swrCache';
 import { useSyncExternalStore } from 'react';
 import { isDesktopApp } from '../utils/platformHost';
 import { isCloudWebMode, isEntitlementModalOpen } from './entitlementModalBus';
-import { isEmbeddedAuthEnabled } from '../utils/cloudRuntime';
+import { resolveAmrSession } from '../api/amrSession';
+import { HAD_AUTH_SESSION_KEY } from './authRecoveryStore';
+import { PRIVATE_SCOPE_STORAGE_KEY, STUDIO_LOGOUT_REVISION } from './privateAccountStorage';
+import { isEmbeddedAuthEnabled, isKnownCloudGuest } from '../utils/cloudRuntime';
 import { isBrowserTrackingSuppressed } from './tracking';
+import { isV2AttributionSuppressed } from './trackingV2';
 import { getBrowserTrackingDeviceId } from './trackingDeviceId';
 import { hashMessageKey } from '../../../shared/message-key';
 import { apiPath, readPublicBase } from '../../../shared/public-base';
-import { safeSessionStorage } from '../utils/safeStorage';
+import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { expectDraftCarry } from '../utils/draftCarry';
 
 /**
@@ -36,6 +40,7 @@ export { OD_SILENT_SIGNIN_OPT_OUT_KEY };
 /** Lightweight same-origin landing page for the hidden frame (served by the auth routes). */
 export const OD_SILENT_SIGNIN_COMPLETE_PATH = '/auth/silent-complete' as const;
 export const OD_SILENT_SIGNIN_TIMEOUT_MS = 5000;
+const NEW_GUEST_TIMEOUT_MS = 1500;
 const AUTOMATED_AGENT_RE = /bot|crawler|spider|crawling|headless|lighthouse/i;
 
 let initialResolutionHandled = false;
@@ -80,15 +85,77 @@ export function isOdSilentSignInOptedOut(): boolean {
   return flag === '1' || (motionLaneEnabled() && (flag === undefined || readStorage(LOGOUT_PENDING) !== null));
 }
 
-export function silentSignInFrameUrl(popupId?: string): string {
+export function isSignInTrackingSuppressed(): boolean {
+  return isBrowserTrackingSuppressed() || isV2AttributionSuppressed() ||
+    (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tracking') === 'off');
+}
+
+export function silentSignInFrameUrl(popupId?: string, trackingSuppressed = false): string {
   const params = new URLSearchParams({ returnTo: OD_SILENT_SIGNIN_COMPLETE_PATH, prompt: 'none', hook_id: 'silent_sync' });
   if (popupId) params.set('returnTo', OD_SILENT_SIGNIN_COMPLETE_PATH + '?popup_id=' + encodeURIComponent(popupId));
-  const deviceId = typeof window !== 'undefined' && !isBrowserTrackingSuppressed()
-    ? getBrowserTrackingDeviceId()
-    : undefined;
-  if (deviceId) params.set('device_id', deviceId);
+  // Omitting device_id alone lets the login route recover an existing device cookie.
+  if (trackingSuppressed || isSignInTrackingSuppressed()) params.set('tracking', 'off');
+  else if (typeof window !== 'undefined') params.set('device_id', getBrowserTrackingDeviceId());
   // On the merged host the sign-in routes sit under its sign-in prefix; elsewhere this is the same path.
   return apiPath(`/auth/login?${params.toString()}`);
+}
+
+// A guest shell says nothing about the website session. Preserve the full
+// window for prior Studio and landing sign-ins, and when evidence is unavailable.
+function isNewGuest(): boolean {
+  if (!isKnownCloudGuest()) return false;
+  try {
+    const session = safeSessionStorage();
+    const local = safeLocalStorage();
+    if (!session || !local) return false;
+    const sessionKeys = [
+      HAD_AUTH_SESSION_KEY, 'od-cloud-accepted-account', 'od-auth-flow', 'od_onetap_suppressed_once',
+      OD_SILENT_SIGNIN_PAGE_FALLBACK_KEY, targetsKey,
+    ];
+    const localKeys = [
+      PRIVATE_SCOPE_STORAGE_KEY, STUDIO_LOGOUT_REVISION, 'om:account-change', 'om_onetap_logout_sync',
+      LOGOUT_PENDING, 'od.session.lastAccount.v1', 'auth.pending-revocation',
+    ];
+    if (sessionKeys.some(key => session.getItem(key) !== null) || localKeys.some(key => local.getItem(key) !== null)) {
+      return false;
+    }
+    // The website also leaves a per-account marker across tabs. Only inspect key names.
+    for (let i = 0; i < local.length; i++) {
+      if (local.key(i)?.startsWith('od-first-login-menu:')) return false;
+    }
+    return true;
+  } catch {
+    // fail-open: A blocked storage read leaves the full five-second sync in place.
+    return false;
+  }
+}
+
+// The iframe remains authoritative. A slow redirect alone cannot distinguish
+// a first visit from a website session whose local storage was cleared.
+function scheduleGuestTimeout(finish: () => void): (() => void) | undefined {
+  const origin = document.head.querySelector('meta[data-one-tap-account-origin]')?.getAttribute('data-one-tap-account-origin');
+  if (!origin || !URL.canParse?.(origin) || !isNewGuest()) return;
+  const account = new URL(origin);
+  if (account.protocol !== 'https:' || account.origin !== origin) return;
+  const controller = new AbortController();
+  let confirmedGuest = false;
+  // Do not make an extra request when the frame resolves promptly.
+  const probe = window.setTimeout(async () => {
+    const result = await resolveAmrSession(fetch, origin, 'binding', controller.signal);
+    confirmedGuest = result.absent === true;
+  }, 500);
+  const deadline = window.setTimeout(() => {
+    if (confirmedGuest && isNewGuest()) finish();
+    else controller.abort();
+  }, NEW_GUEST_TIMEOUT_MS);
+  const stop = () => {
+    window.clearTimeout(probe);
+    window.clearTimeout(deadline);
+    controller.abort();
+    window.removeEventListener('pagehide', stop);
+  };
+  window.addEventListener('pagehide', stop);
+  return stop;
 }
 
 /** Loads the silent sign-in in a hidden frame; settles when the frame finishes or the timeout elapses. */
@@ -103,11 +170,14 @@ export const odSilentSignInFrame = {
       frame.setAttribute('aria-hidden', 'true');
       let timer: number | undefined;
       const finish = (authenticated: boolean) => {
+        stopGuestTimeout?.();
         signal?.removeEventListener('abort', abort);
         window.clearTimeout(timer);
         frame.remove();
         resolve(authenticated);
       };
+      const stopGuestTimeout = timeoutMs === OD_SILENT_SIGNIN_TIMEOUT_MS
+        ? scheduleGuestTimeout(() => finish(false)) : undefined;
       const abort = () => finish(false);
       signal?.addEventListener('abort', abort, { once: true });
       // Redirect hops never fire `load`; it fires once the frame reaches the final landing (or an error) page.
@@ -149,6 +219,7 @@ export const odSilentSignInPage = {
 
 const handoffLeaseKey = OD_SILENT_SIGNIN_PAGE_FALLBACK_KEY + '.inFlight';
 const handoffLeaseMs = 15_000;
+const HANDOFF_CHECK_TIMEOUT_MS = 3000;
 const targetsKey = OD_SILENT_SIGNIN_PAGE_FALLBACK_KEY + '.targets';
 
 function isPassthrough(): boolean {
@@ -198,17 +269,43 @@ function watchHandoff(lease: string, remaining: number): void {
   window.addEventListener('storage', onRelease);
 }
 
-async function startSilentSignInPageFallback(): Promise<void> {
+/**
+ * The page cannot recover once it has left for a route that fails, so first confirm that the redirect reaches the
+ * browser through every proxy on the way.
+ */
+async function handoffRedirects(): Promise<boolean> {
+  const base = readPublicBase();
+  if (!base) return false;
+  const params = new URLSearchParams({ check: '1', returnTo: window.location.pathname + window.location.search });
+  try {
+    const response = await fetch(apiPath(OD_LEGACY_HANDOFF_START_PATH + '?' + params, base), {
+      cache: 'no-store', credentials: 'omit', redirect: 'manual', signal: AbortSignal.timeout(HANDOFF_CHECK_TIMEOUT_MS),
+    });
+    return response.type === 'opaqueredirect';
+  } catch {
+    // fail-open: Stay on the guest page when the hand-off cannot be reached.
+    return false;
+  }
+}
+
+/** True while another tab runs the hand-off; this tab then refreshes its account when that one returns. */
+function watchActiveHandoff(): boolean {
+  const lease = readStorage(handoffLeaseKey);
+  const remaining = Number(lease?.split(':')[0]) - Date.now();
+  if (!lease || !(remaining > 0 && remaining <= handoffLeaseMs)) return false;
+  watchHandoff(lease, remaining);
+  return true;
+}
+
+async function startSilentSignInPageFallback(signal?: AbortSignal): Promise<void> {
   if (!isPassthrough()) {
     navigateToHandoff(false);
     return;
   }
-  if (navigator.onLine === false) return;
+  if (navigator.onLine === false || watchActiveHandoff() || !(await handoffRedirects())) return;
   const start = () => {
-    if (isOdSilentSignInOptedOut()) return;
-    const lease = readStorage(handoffLeaseKey);
-    const remaining = Number(lease?.split(':')[0]) - Date.now();
-    if (lease && remaining > 0 && remaining <= handoffLeaseMs) return watchHandoff(lease, remaining);
+    // An explicit sign-in may have started, or even finished, during the check.
+    if (signal?.aborted || (hostedPopupApi && isEntitlementModalOpen()) || isOdSilentSignInOptedOut() || watchActiveHandoff()) return;
     navigateToHandoff(true);
   };
   if (!navigator.locks) return start();
@@ -280,7 +377,7 @@ export function startOdSilentSignInIfEligible(): Promise<boolean> | null {
   inflight = frame.then(async authenticated => {
     if (controller?.signal.aborted || hostedPopupPending()) return false;
     // Recheck: another tab may have signed out while the frame ran.
-    if (!authenticated && !returning && !isOdSilentSignInOptedOut()) await startSilentSignInPageFallback();
+    if (!authenticated && !returning && !isOdSilentSignInOptedOut()) await startSilentSignInPageFallback(controller?.signal);
     return authenticated;
   }).finally(() => {
     unsubscribe();

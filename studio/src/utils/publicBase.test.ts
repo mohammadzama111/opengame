@@ -5,7 +5,7 @@ import { createPublicBase, renderPublicBaseMeta, resetPublicBaseCache } from '..
 import { installPublicBaseRouting, publicUrl, registerStudioRoutes, studioHref, studioPathname, studioRouterBasename } from './publicBase';
 import { isSpaRoutePath } from '../../../shared/spa-routes';
 import { installTrackingContextFetch } from './trackingContextFetch';
-import { workspacePageHref } from '../motion/workspacePageRouting';
+import { readWorkspacePage, workspacePageHref } from '../motion/workspacePageRouting';
 import { navigateWorkspaceHistory } from './workspaceHistory';
 import { renderStudioBuiltUrl } from './builtAssetUrl';
 import { apiUrl } from '../../../shared/api-paths';
@@ -86,6 +86,13 @@ describe('with the public base element', () => {
     registerStudioRoutes(isSpaRoutePath);
   });
 
+  it.each(['scene=text-to-video', 'templates=1', 'template=abc', 'templates=1&template=abc'])('opens the bookmarked game before redirecting a merged URL with %s', selector => {
+    const page = readWorkspacePage('?' + selector + '&game=old&templatePublicationId=release', '#x', '/studio/game/editor/p1');
+    expect(page).toMatchObject({
+      specialty: { id: 'game' }, gameId: 'p1', gamePublicationId: 'release', templates: false, template: null, studio: null,
+    });
+  });
+
   it('keeps merged landing URLs stable across links, history and workspace reads', () => {
     uninstall = installPublicBaseRouting(host);
     for (const id of ['game', 'tv', 'motion', 'cinema', 'design', 'audio', 'sound', '3d', 'marketing', 'explainer', 'ads', 'shorts']) {
@@ -139,7 +146,7 @@ describe('with the public base element', () => {
   });
 
   it('leaves same-origin public-site pages outside the Studio routes at the root', () => {
-    for (const value of ['/pricing', '/pricing/', '/pricing/team', '/about/', '/terms', '/privacy', '/zh/pricing', '/zh-cn/pricing', '/zh-cn/pricing/team', '/ja/pricing/', '/pt-br/pricing', '/careers?team=design', `${origin}/pricing/`, `${origin}/pricing/team`, `${origin}/ja/pricing/`, `${origin}/about/`]) {
+    for (const value of ['/pricing', '/pricing/', '/pricing/team', '/about/', '/terms', '/privacy', '/zh/pricing', '/zh-cn/pricing', '/zh-cn/pricing/team', '/ja/pricing/', '/pt-br/pricing', '/careers?team=design', '/cdn-cgi/rum', '/cdn-cgi/rum?', '/cdn-cgi/speculation', `${origin}/pricing/`, `${origin}/pricing/team`, `${origin}/ja/pricing/`, `${origin}/about/`, `${origin}/cdn-cgi/rum`, `${origin}/cdn-cgi/rum?v=1`]) {
       expect(publicUrl(value)).toBe(value);
     }
     expect(publicUrl(`${origin}/explore`)).toBe(`${origin}/studio/explore`);
@@ -268,6 +275,8 @@ describe('with the public base element', () => {
     const img = document.createElement('img');
     img.setAttribute('src', apiUrl('games/1/play/cover.webp'));
     expect(img.getAttribute('src')).toBe('/studio/_api/site/cloud-api/games/1/play/cover.webp');
+    img.src = '/motion-starters/bolt-skills.webp';
+    expect(img.getAttribute('src')).toBe('/studio-assets/game/abc123/motion-starters/bolt-skills.webp');
     img.src = '/editor-assets/epm-1.webp';
     expect(img.getAttribute('src')).toBe('/studio-assets/game/abc123/editor-assets/epm-1.webp');
     img.setAttribute('alt', apiUrl('not-a-url'));
@@ -284,6 +293,8 @@ describe('with the public base element', () => {
     expect(frame.getAttribute('src')).toBe('/studio/_api/site/motion-api/projects/p/preview/index.html');
 
     const video = document.createElement('video');
+    video.setAttribute('src', '/motion-hover/4564758acd84fd2f.mp4');
+    expect(video.getAttribute('src')).toBe('/studio-assets/game/abc123/motion-hover/4564758acd84fd2f.mp4');
     video.setAttribute('poster', apiUrl('assets/a/thumbnail'));
     expect(video.getAttribute('poster')).toBe('/studio/_api/site/motion-api/assets/a/thumbnail');
 
@@ -334,4 +345,12 @@ describe('built file URLs', () => {
     expect(evaluate({})).toBe('/editor-assets/a.png');
     expect(evaluate({ __odAssetUrl: (file: string) => `/studio-assets/game/abc123/${file}` })).toBe('/studio-assets/game/abc123/editor-assets/a.png');
   });
+});
+
+it('restores a project from a bare editor path on both Studio mounts', async () => {
+  const { requestedProject } = await import('../motion/workspaceRouting');
+  const id = '96d90a40-7393-4041-8aa0-4752f676fadc';
+  expect(requestedProject('', '', '/editor/' + id)).toBe(id);
+  addMeta();
+  expect(requestedProject('', '', '/studio/editor/' + id)).toBe(id);
 });

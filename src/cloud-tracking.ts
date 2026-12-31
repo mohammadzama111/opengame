@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { TracertNode, type FlushResult as TracertFlushResult } from '@powerformer/lens/plugins/tracert/node';
 import {
   CLOUD_ALLOWED_STUDIO_EVENTS,
@@ -5,7 +6,6 @@ import {
   buildBrowserTracertConfig,
   buildBrowserTrackingRuntimeConfig,
   isClarityDisabledValue,
-  isCloudBrowserEventAllowed as isCloudBrowserEventAllowedShared,
   isCloudFullTrackingEnabled,
   normalizeTracertEnvironment,
   parseClarityProjectId,
@@ -13,7 +13,12 @@ import {
   type BrowserTrackingRuntimeConfig,
 } from '../shared/tracking-runtime-config.ts';
 import { stripServerOwnedClientFields, v2AttributionContext } from './tracking-client-fields.ts';
-import { recordMediaGenerationFinished, recordTurnFinishedMetric } from './observability/metrics.ts';
+import {
+  recordMediaGenerationFinished,
+  recordTrackingV2Dropped,
+  recordTrackingV2Event,
+  recordTurnFinishedMetric,
+} from './observability/metrics.ts';
 import { APP_COMMIT as BUILD_APP_COMMIT } from '../shared/build-info.ts';
 import { runtimeEnv } from '../shared/runtime-env.ts';
 import {
@@ -37,7 +42,6 @@ import {
   V2_UUID_RE,
   deterministicV2EventId,
   generateRandomUuid,
-  normalizeHookId,
   normalizeWorkspaceType,
   sanitizeAppCommit,
   sanitizeSearchQuery,
@@ -58,6 +62,7 @@ import type {
   V2WorkCreatedProps,
   V2WorkUsableReachedProps,
 } from '../tracking/v2/contract.ts';
+import type { V2AuthJourneyStageProps } from '../tracking/v2/auth-journey.ts';
 import {
   InternalPrincipalsMatcher,
   ProdHostAllowlistGate,
@@ -68,6 +73,7 @@ import {
   type UnknownHostSummary,
 } from '../tracking/v2/ingest-helpers.ts';
 
+export { sanitizeBrowserDeviceId, sanitizeEntryId, sanitizeHookId } from './cloud-tracking-identifiers.ts';
 export {
   CLOUD_ALLOWED_STUDIO_EVENTS,
   CLOUD_V2_CLIENT_EVENTS,
@@ -137,6 +143,8 @@ export interface CloudTrackingOptions {
 }
 
 export interface BrowserBatchContext {
+  /** Trusted request marker, never read from the browser payload. */
+  readonly isSynthetic?: boolean;
   /** AMR external account ID (`app_user_id`, or fallback auth userId). */
   readonly accountId?: string | null;
   /** AMR external workspace ID (`external_workspace_id`). NEVER local DB UUID. */
@@ -154,6 +162,8 @@ export interface BrowserBatchContext {
 }
 
 export interface V2ServerActorContext {
+  /** Request-level bot detection only affects metrics. Server analytics always retain is_bot=false. */
+  readonly isBot?: boolean;
   readonly accountId?: string | null;
   /** AMR external workspace ID (`external_workspace_id`). */
   readonly workspaceId?: string | null;
@@ -184,12 +194,7 @@ export interface V2EmitMeta {
   readonly eventId?: string;
 }
 
-export function isCloudBrowserEventAllowed(
-  raw: unknown,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  return isCloudBrowserEventAllowedShared(raw, env);
-}
+export { isCloudBrowserEventAllowed } from './cloud-tracking-policy.ts';
 
 export function cloudTrackingLockReason(
   env: NodeJS.ProcessEnv = process.env,
@@ -199,17 +204,26 @@ export function cloudTrackingLockReason(
   return ['0', 'false', 'off'].includes(telemetry) || dnt === '1' ? 'environment' : null;
 }
 
-export function sanitizeHookId(value: string | null | undefined) {
-  return normalizeHookId(value);
-}
+export type McpBillingTrackingEventName =
+  | 'mcp_billing_wall_shown'
+  | 'mcp_billing_link_clicked';
 
-export function sanitizeEntryId(value: string | null | undefined): string | undefined {
-  return sanitizeV2EntityId(value);
-}
-
-export function sanitizeBrowserDeviceId(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  return sanitizeV2Uuid(value);
+export interface McpBillingTrackingProps {
+  readonly entry_id: string;
+  readonly hook_id: string;
+  readonly entry_source: string;
+  readonly mcp_client: string;
+  readonly placement_id: string;
+  readonly target_kind: 'topup' | 'upgrade';
+  readonly reason?: string;
+  readonly amount_usd?: number;
+  readonly plan?: string;
+  readonly current_balance_usd?: number | null;
+  readonly estimated_cost_usd?: number;
+  readonly shortfall_usd?: number | null;
+  readonly modality?: string;
+  readonly studio?: string;
+  readonly job_id?: string;
 }
 
 export interface CloudTrackingHandle {
@@ -227,11 +241,12 @@ export interface CloudTrackingHandle {
   browserConfig(): BrowserTrackingRuntimeConfig;
   setInternalPrincipalsMatcher(matcher: InternalPrincipalsMatcher): void;
   flushUnknownHostSummary(now?: Date): UnknownHostSummary;
-  allowsBrowserOrigin(origin: string | null): boolean;
+  allowsBrowserOrigin(origin: string | null, options?: { recordMetric?: boolean }): boolean;
   acceptBrowserBatch(payload: unknown, context?: BrowserBatchContext): number;
 
   // OpenDesign Server v2 Emitters (8 events — direct replacement, no legacy methods)
   trackWorkCreated(actor: V2ServerActorContext, props: V2WorkCreatedProps, meta?: V2EmitMeta): boolean;
+  trackAuthJourneyStage(actor: V2ServerActorContext, props: V2AuthJourneyStageProps, meta?: V2EmitMeta): boolean;
   trackWorkUsableReached(actor: V2ServerActorContext, props: V2WorkUsableReachedProps, meta?: V2EmitMeta): boolean;
   trackTurnFinished(actor: V2ServerActorContext, props: V2TurnFinishedProps, meta?: V2EmitMeta): boolean;
   trackToolCallFinished(actor: V2ServerActorContext, props: V2ToolCallFinishedProps, meta?: V2EmitMeta): boolean;
@@ -245,6 +260,13 @@ export interface CloudTrackingHandle {
     actor: V2ServerActorContext,
     props: V2TurnLabeledProps,
     meta: { readonly occurredAt: Date | string },
+  ): boolean;
+
+  // MCP in-chat monetization funnel telemetry (exposure & signed-link click)
+  trackMcpBillingEvent?(
+    eventName: McpBillingTrackingEventName,
+    actor: V2ServerActorContext,
+    props: McpBillingTrackingProps,
   ): boolean;
 
   flush(options?: { timeoutMs?: number }): Promise<TracertFlushResult | null>;
@@ -286,6 +308,7 @@ function disabledCloudTracking(
     allowsBrowserOrigin: () => false,
     acceptBrowserBatch: () => 0,
     trackWorkCreated: () => false,
+    trackAuthJourneyStage: () => false,
     trackWorkUsableReached: () => false,
     trackTurnFinished: () => false,
     trackToolCallFinished: () => false,
@@ -294,6 +317,7 @@ function disabledCloudTracking(
     trackShareCreated: () => false,
     trackFeedbackSubmitted: () => false,
     trackTurnLabeled: () => false,
+    trackMcpBillingEvent: () => false,
     flush: async () => null,
     shutdown: async () => {},
   };
@@ -600,11 +624,20 @@ export function createCloudTracking(
     flushTimer.unref?.();
   }
 
+  function reportDrop(
+    reason: string,
+    detail: { eventName?: string; event?: string; [key: string]: unknown },
+    recordMetric = true,
+  ) {
+    if (recordMetric) recordTrackingV2Dropped({ reason, eventName: detail.eventName ?? detail.event });
+    options.onDroppedEvent?.(reason, detail);
+  }
+
   function enqueueValidated(record: V2EventRecord): boolean {
     if (!isActive()) return false;
     const validation = validateV2Event(record as unknown as Record<string, unknown>);
     if (!validation.ok) {
-      options.onDroppedEvent?.('validation_failed', {
+      reportDrop('validation_failed', {
         event: record.event_name,
         errors: validation.errors,
       });
@@ -642,7 +675,7 @@ export function createCloudTracking(
           properties: tracertProps as Record<string, string | number | boolean | string[]>,
         });
       } catch {
-        // Never disrupt callers
+        recordTrackingV2Dropped({ reason: 'tracert_capture_error', eventName: record.event_name });
       }
     }
 
@@ -656,11 +689,12 @@ export function createCloudTracking(
     actor: V2ServerActorContext,
     props: Record<string, unknown>,
     meta?: V2EmitMeta,
+    allowServerAnonymousKey = false,
   ): boolean {
     if (!isActive()) return false;
     const spec = V2_EVENT_SPECS[eventName];
     if (!spec || spec.owner === 'amr_server' || spec.emitter !== emitter) {
-      options.onDroppedEvent?.('invalid_emitter_or_owner', { eventName, emitter });
+      reportDrop('invalid_emitter_or_owner', { eventName, emitter });
       return false;
     }
 
@@ -668,10 +702,12 @@ export function createCloudTracking(
     const accountId = sanitizeV2EntityId(actor.accountId) ?? null;
     const workspaceId = sanitizeV2EntityId(actor.workspaceId) ?? null;
     const deviceId = sanitizeV2Uuid(actor.deviceId) ?? null;
-    const anonymousKey = emitter === 'offline' ? sanitizeV2EntityId(actor.anonymousKey) ?? null : null;
+    const anonymousKey = (emitter === 'offline' || allowServerAnonymousKey)
+      ? sanitizeV2EntityId(actor.anonymousKey) ?? null
+      : null;
     const distinctId = accountId ?? deviceId ?? anonymousKey;
     if (!distinctId) {
-      options.onDroppedEvent?.('missing_distinct_id', { eventName });
+      reportDrop('missing_distinct_id', { eventName });
       return false;
     }
 
@@ -732,16 +768,18 @@ export function createCloudTracking(
     }) as unknown as V2EventRecord;
 
     const accepted = enqueueValidated(record);
-    if (!accepted || record.is_internal || record.is_bot || actor.isSynthetic === true) {
-      return accepted;
-    }
+    if (accepted) mirrorAcceptedEvent(record, actor);
+    return accepted;
+  }
+
+  function mirrorAcceptedEvent(record: V2EventRecord, actor: Pick<V2ServerActorContext, 'isBot' | 'isSynthetic'>): void {
+    if (record.is_internal || record.is_bot || actor.isBot || actor.isSynthetic === true) return;
+    // Lost reconciliation events can be replayed after dedup cache eviction or a restart.
+    if ('outcome' in record && record.outcome === 'lost') return;
+
+    const { event_name: eventName, emitter, surface } = record;
+    recordTrackingV2Event({ eventName, emitter, surface });
     const rec = record as unknown as Record<string, unknown>;
-    // `lost` is emitted by read-only reconciliation rescans whose deterministic event_id dedup is
-    // in-memory only; never mirror those rescans into Prometheus counters (they would inflate
-    // `outcome="lost"` forever across pods/restarts/cache eviction).
-    if (rec.outcome === 'lost') {
-      return accepted;
-    }
     if (eventName === 'generation_finished') {
       recordMediaGenerationFinished({
         surface: typeof rec.surface === 'string' ? rec.surface : undefined,
@@ -760,13 +798,12 @@ export function createCloudTracking(
         durationMs: typeof rec.duration_ms === 'number' ? rec.duration_ms : undefined,
       });
     }
-    return accepted;
   }
 
-  function allowsBrowserOrigin(origin: string | null): boolean {
+  function allowsBrowserOrigin(origin: string | null, { recordMetric = true } = {}): boolean {
     const hostCheck = hostGate.checkClientHost(trackingEnv, origin);
     if (!hostCheck.allowed) {
-      options.onDroppedEvent?.('prod_host_not_allowlisted', { host: hostCheck.hostname });
+      reportDrop('prod_host_not_allowlisted', { host: hostCheck.hostname }, recordMetric);
     }
     return hostCheck.allowed;
   }
@@ -861,7 +898,7 @@ export function createCloudTracking(
               ? rawItem.event
               : '';
         if (!CLIENT_EVENT_SET.has(eventName)) {
-          options.onDroppedEvent?.('non_v2_client_event', { eventName });
+          reportDrop('non_v2_client_event', { eventName });
           continue;
         }
         const spec = V2_EVENT_SPECS[eventName as V2ClientEventName];
@@ -876,25 +913,25 @@ export function createCloudTracking(
           Object.keys(item).find((k) => CLIENT_SPOOFED_IDENTITY_KEYS.has(k)) ??
           (nestedProps ? Object.keys(nestedProps).find((k) => CLIENT_SPOOFED_IDENTITY_KEYS.has(k)) : undefined);
         if (spoofedIdentityKey) {
-          options.onDroppedEvent?.('client_spoofed_identity_key', { eventName, key: spoofedIdentityKey });
+          reportDrop('client_spoofed_identity_key', { eventName, key: spoofedIdentityKey });
           continue;
         }
         const forbiddenKey =
           Object.keys(item).find((k) => V2_FORBIDDEN_PROPERTY_KEYS.has(k)) ??
           (nestedProps ? Object.keys(nestedProps).find((k) => V2_FORBIDDEN_PROPERTY_KEYS.has(k)) : undefined);
         if (forbiddenKey) {
-          options.onDroppedEvent?.('forbidden_property_key', { eventName, key: forbiddenKey });
+          reportDrop('forbidden_property_key', { eventName, key: forbiddenKey });
           continue;
         }
         if (nestedProps) {
           const unknownNestedKey = Object.keys(nestedProps).find((k) => !(k in spec.fields));
           if (unknownNestedKey) {
-            options.onDroppedEvent?.('unknown_private_property_key', { eventName, key: unknownNestedKey });
+            reportDrop('unknown_private_property_key', { eventName, key: unknownNestedKey });
             continue;
           }
           const unknownEnvelopeKey = Object.keys(item).find((k) => !CLIENT_ALLOWED_ENVELOPE_KEYS.has(k));
           if (unknownEnvelopeKey) {
-            options.onDroppedEvent?.('unknown_envelope_property_key', { eventName, key: unknownEnvelopeKey });
+            reportDrop('unknown_envelope_property_key', { eventName, key: unknownEnvelopeKey });
             continue;
           }
         } else {
@@ -902,7 +939,7 @@ export function createCloudTracking(
             (k) => !CLIENT_ALLOWED_ENVELOPE_KEYS.has(k) && !(k in spec.fields),
           );
           if (unknownFlatKey) {
-            options.onDroppedEvent?.('unknown_property_key', { eventName, key: unknownFlatKey });
+            reportDrop('unknown_property_key', { eventName, key: unknownFlatKey });
             continue;
           }
         }
@@ -930,7 +967,7 @@ export function createCloudTracking(
           sanitizeV2Uuid(batchDeviceId);
         const visitId = sanitizeV2Uuid(typeof item.visit_id === 'string' ? item.visit_id : undefined);
         if (!deviceId || !visitId) {
-          options.onDroppedEvent?.('missing_client_device_or_visit_id', { eventName });
+          reportDrop('missing_client_device_or_visit_id', { eventName });
           continue;
         }
 
@@ -1021,6 +1058,7 @@ export function createCloudTracking(
         }
 
         if (enqueueValidated(record)) {
+          mirrorAcceptedEvent(record, context);
           accepted += 1;
         }
       }
@@ -1036,6 +1074,17 @@ export function createCloudTracking(
         actor,
         props as unknown as Record<string, unknown>,
         meta,
+      );
+    },
+    trackAuthJourneyStage(actor, props, meta) {
+      return emitServerOrOfflineEvent(
+        'server',
+        'auth_journey_stage_reached',
+        deterministicV2EventId('auth_journey_stage_reached', props.journey_id, props.stage),
+        actor,
+        props as unknown as Record<string, unknown>,
+        meta,
+        true,
       );
     },
     trackWorkUsableReached(actor, props, meta) {
@@ -1130,6 +1179,91 @@ export function createCloudTracking(
         props as unknown as Record<string, unknown>,
         { occurredAt: meta.occurredAt },
       );
+    },
+    trackMcpBillingEvent(eventName, actor, props) {
+      if (!isActive()) return false;
+      const accountId = sanitizeV2EntityId(actor.accountId) ?? null;
+      const workspaceId = sanitizeV2EntityId(actor.workspaceId) ?? null;
+      const workspaceType = normalizeWorkspaceType(actor.workspaceType);
+      const distinctId = accountId ?? sanitizeV2Uuid(actor.deviceId) ?? props.entry_id;
+      if (!distinctId) return false;
+      let eventId: string;
+      if (eventName === 'mcp_billing_link_clicked') {
+        // Count every genuine shortlink click instead of silently dropping repeat clicks on the same pod.
+        eventId = generateRandomUuid();
+      } else {
+        const digest = createHash('sha256')
+          .update([eventName, props.entry_id, props.job_id ?? props.target_kind].join('|'))
+          .digest();
+        digest[6] = (digest[6]! & 0x0f) | 0x50;
+        digest[8] = (digest[8]! & 0x3f) | 0x80;
+        const hex = digest.subarray(0, 16).toString('hex');
+        eventId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+        if (!rememberSeen(eventId)) return false;
+      }
+      const now = new Date();
+      const payload: Record<string, unknown> = stripUndefined({
+        event_id: eventId,
+        event_name: eventName,
+        schema_version: TRACKING_V2_SCHEMA_VERSION,
+        occurred_at: now.toISOString(),
+        received_at: now.toISOString(),
+        emitter: 'server',
+        product: TRACKING_V2_PRODUCT,
+        surface: 'external_mcp',
+        app_version: appVersion,
+        app_commit: appCommit,
+        env: trackingEnv,
+        account_id: accountId,
+        workspace_id: workspaceId,
+        workspace_type: workspaceType,
+        distinct_id: distinctId,
+        is_internal: principalsMatcher.isInternal({
+          accountId,
+          deviceId: sanitizeV2Uuid(actor.deviceId) ?? null,
+          email: actor.email ?? null,
+        }),
+        is_bot: false,
+        studio: actor.studio ?? 'none',
+        work_type: actor.workType ?? 'none',
+        device_id: sanitizeV2Uuid(actor.deviceId) ?? null,
+        visit_id: null,
+        locale: null,
+        timezone: null,
+        utc_offset_minutes: null,
+        country: null,
+        region: null,
+        device_type: null,
+        os: null,
+        browser: null,
+        ...props,
+      });
+      if (isPosthogActive()) {
+        if (posthogQueue.length >= MAX_POSTHOG_QUEUE_SIZE) {
+          posthogQueue.shift();
+        }
+        posthogQueue.push(payload as unknown as V2EventRecord);
+      }
+      if (isTracertActive() && tracertNode) {
+        try {
+          const tracertProps: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(payload)) {
+            if (v !== null && v !== undefined) {
+              tracertProps[k] = v;
+            }
+          }
+          tracertNode.capture({
+            event: eventName,
+            uuid: eventId,
+            timestamp: now,
+            identity: accountId ? { userId: accountId } : { anonymousId: distinctId },
+            properties: tracertProps as Record<string, string | number | boolean | string[]>,
+          });
+        } catch {
+          recordTrackingV2Dropped({ reason: 'tracert_capture_error', eventName });
+        }
+      }
+      return true;
     },
 
     async flush(flushOptions?: { timeoutMs?: number }): Promise<TracertFlushResult | null> {

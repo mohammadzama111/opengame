@@ -1,6 +1,7 @@
-import { checkExplicitSessions } from './one-tap-session-fixtures.ts';
+import { checkExplicitSessions, registerOneTapBindingTests, registerOneTapInvitationTests } from './one-tap-session-fixtures.ts';
 import { pricingFixture, registerPricingTicketTests } from './pricing-ticket-fixtures.ts';
 import { createPosthogSink, makeBrowserEvent } from './one-tap-tracking-fixtures.ts';
+import { mintMcpBillingShortlink } from '../../src/services/mcp-billing.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -32,9 +33,8 @@ import {
   type ApiQueuesPort,
 } from '../../src/entrypoints/api.ts';
 import { AmrPilotAuthClient } from '../../src/auth/amr-pilot-auth.ts';
-import { amrPilotSessionCacheKey } from '../../src/auth/session.ts';
+import { amrPilotSessionCacheKey, sessionCacheKey } from '../../src/auth/session.ts';
 import { parseConfig, type AppConfig } from '../../src/infra/config.ts';
-import { sessionCacheKey } from '../../src/auth/session.ts';
 import { createAccountRoutes } from '../../src/routes/account.ts';
 import { MockModelGateway } from '../../src/services/mock-model-adapter.ts';
 import type { StoragePort } from '../../src/contracts/storage.ts';
@@ -141,11 +141,13 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
     assert.equal(noAmrRes.status, 404);
   });
 
+  registerOneTapBindingTests(makeConfig, extractCookieValue);
+  registerOneTapInvitationTests(makeConfig, extractCookieValue);
   it('runs full challenge -> exchange -> session projection -> /auth/me & account/summary with appUserId', async () => {
     const config = makeConfig();
     const store = new InMemoryAuthStore();
     const cache = new InMemoryAuthCache();
-
+    const challengeExpiry = new Date(Date.now() + 900_000).toISOString();
     const amrRequests: Array<{ url: string; method: string; headers: Headers; body: unknown }> = [];
     let savedBindingHash = '';
 
@@ -173,7 +175,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
             challengeId: 'otc_motion_123',
             nonce: 'nonce_abc_xyz',
             clientId: 'google-client-id.apps.googleusercontent.com',
-            expiresAt: '2026-11-24T12:00:00.000Z',
+            expiresAt: challengeExpiry,
           });
         }
 
@@ -188,7 +190,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
           assert.equal(req.browserBindingHash, savedBindingHash);
           assert.equal(req.referralCode, 'REF42');
           assert.deepEqual(req.attribution, {
-            utmSource: 'twitter',
+            utmSource: 'twitter', shareId: 'clip.1', channel: 'qr',
             utmCampaign: 'opengame_launch',
             landingPath: '/templates',
             odEntry: {
@@ -256,6 +258,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
       '/motion-api/account',
       createAccountRoutes({
         config,
+        cloudTools: [],
         authStore: store,
         gateway: new MockModelGateway(),
         cache,
@@ -288,7 +291,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
       challengeId: 'otc_motion_123',
       nonce: 'nonce_abc_xyz',
       clientId: 'google-client-id.apps.googleusercontent.com',
-      expiresAt: '2026-11-24T12:00:00.000Z',
+      expiresAt: challengeExpiry,
     });
 
     const challengeCookies = challengeRes.headers.getSetCookie();
@@ -322,7 +325,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
       body: JSON.stringify({
         challengeId: 'otc_motion_123',
         idToken: 'google.id.token.jwt',
-        referralCode: 'REF42',
+        referralCode: 'REF42', shareId: 'clip.1', channel: 'qr',
         attribution: {
           utmSource: 'twitter',
           utmCampaign: 'opengame_launch',
@@ -792,6 +795,33 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
       assert.equal(rechargeUnauth.status, 401);
       assert.equal(targets.length, 2);
 
+      for (const kind of ['upgrade', 'topup'] as const) {
+        const link = mintMcpBillingShortlink(config, {
+          userId: personal.user.id, appUserId: profile.appUserId, workspaceId: team.workspace.id,
+          externalWorkspaceId: 'ws_selected', workspaceType: 'team', role: 'owner', scopes: [],
+          authMode: 'oidc', authMethod: 'oauth_bearer', entry: 'mcp', clientName: 'Codex',
+          email: profile.email, displayName: profile.displayName,
+        }, { kind, plan: 'pro', amountUsd: 10 });
+        const path = new URL(link.url).pathname + new URL(link.url).search;
+        const direct = await app.request(path);
+        assert.equal(direct.status, 302);
+        const dashboard = new URL(direct.headers.get('location')!);
+        assert.equal(dashboard.origin + dashboard.pathname, environment.console + '/dashboard');
+        assert.equal(dashboard.searchParams.get('billing'), kind === 'upgrade' ? 'plan' : 'recharge');
+        assert.equal(dashboard.searchParams.get(kind === 'upgrade' ? 'plan' : 'rechargeAmount'), kind === 'upgrade' ? 'pro' : '10');
+        assert.equal(dashboard.searchParams.get('workspaceId'), 'ws_selected');
+        assert.equal(dashboard.searchParams.get('od_mcp_client'), 'codex');
+        const signedIn = await app.request(path, { headers });
+        assert.equal(signedIn.status, 302);
+        const handoff = signedIn.headers.get('location')!;
+        assert.match(handoff, /^\/auth\/upgrade-handoff\?/);
+        const ticket = await app.request(handoff, { headers });
+        assert.equal(ticket.headers.get('location'), destination);
+        const forwarded = new URL(targets.at(-1)!, environment.console);
+        assert.equal(forwarded.pathname, '/dashboard');
+        assert.deepEqual([...forwarded.searchParams].sort(), [...dashboard.searchParams].sort());
+      }
+
       const mismatchNotice = await app.request(request + '&expectedAppUserId=usr_other', {
         headers: { ...headers, Accept: 'text/html' },
       });
@@ -1033,7 +1063,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
   });
 
   it('caps the stored One Tap session proof at AMR expiry and recovers from terminal handoff-ticket rejections', async () => {
-    const t0 = Date.parse('2026-11-24T12:00:00.000Z');
+    const t0 = Date.parse(new Date(Date.now() + 900_000).toISOString());
     mock.timers.enable({ apis: ['Date'], now: t0 });
     try {
       const config = makeConfig();
@@ -1315,7 +1345,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
             challengeId: id,
             nonce: `nonce_${seq}`,
             clientId: 'gid-parallel',
-            expiresAt: '2026-11-24T12:00:00.000Z',
+            expiresAt: new Date(Date.now() + 900_000).toISOString(),
           });
         }
         if (url === `${AMR_INTERNAL_ONE_TAP_URL}/api/internal/auth/one-tap/exchange`) {
@@ -1609,7 +1639,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
             challengeId: `otc_inflight_${challengeSeq}`,
             nonce: `nonce_${challengeSeq}`,
             clientId: 'gid-inflight',
-            expiresAt: '2026-11-24T12:00:00.000Z',
+            expiresAt: new Date(Date.now() + 900_000).toISOString(),
           });
         }
         if (url === `${AMR_INTERNAL_ONE_TAP_URL}/api/internal/auth/one-tap/exchange`) {
@@ -1908,7 +1938,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
             challengeId: `otc_trk_${++seq}`,
             nonce: `nonce_${seq}`,
             clientId: 'gid-trk',
-            expiresAt: '2026-11-24T12:00:00.000Z',
+            expiresAt: new Date(Date.now() + 900_000).toISOString(),
           });
         }
         if (url === `${AMR_INTERNAL_ONE_TAP_URL}/api/internal/auth/one-tap/exchange`) {
@@ -2077,9 +2107,9 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
       assert.equal(logoutRes.status, 200);
       const promptAfterLogout = promptViewed('entry-after-logout');
       assert.equal(await postBatch(sessionB, [promptAfterLogout], guestDeviceC), 1);
-
       await cloudTracking.shutdown({ timeoutMs: 2000 });
-      assert.equal(sink.events.length, 4);
+      assert.equal(sink.events.filter(event => event.event !== 'auth_journey_stage_reached').length, 4);
+      assert.equal(sink.events.filter(event => event.event === 'auth_journey_stage_reached').length, 4);
       const sent = sink.propertiesById();
       assert.equal(sent.get(guestPrompt.event_id)?.distinct_id, guestDeviceA);
       assert.equal(sent.get(guestPrompt.event_id)?.account_id, null);
@@ -2158,7 +2188,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
               challengeId: 'otc_r3_race',
               nonce: 'nonce_r3_race',
               clientId: 'gid-r3',
-              expiresAt: '2026-11-24T12:00:00.000Z',
+              expiresAt: new Date(Date.now() + 900_000).toISOString(),
             });
           }
           if (url === `${AMR_INTERNAL_ONE_TAP_URL}/api/internal/auth/one-tap/exchange`) {
@@ -2328,7 +2358,7 @@ describe('Same-Origin Google One Tap & Upgrade Handoff Routes', () => {
               challengeId: 'otc_r4_proof_race',
               nonce: 'nonce_r4',
               clientId: 'gid-r4',
-              expiresAt: '2026-11-24T12:00:00.000Z',
+              expiresAt: new Date(Date.now() + 900_000).toISOString(),
             });
           }
           if (url === `${AMR_INTERNAL_ONE_TAP_URL}/api/internal/auth/one-tap/exchange`) {

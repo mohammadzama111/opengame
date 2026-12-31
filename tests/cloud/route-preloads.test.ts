@@ -8,6 +8,15 @@ import {
   type RoutePreloadManifest,
 } from '../../src/entrypoints/route-preloads.ts';
 
+test('Game editor bookmarks preload the requested game even with stale page selectors', () => {
+  for (const path of ['/game/editor/p1', '/studios/game/editor/p1', '/studios/game/app/editor/p1']) {
+    for (const selector of ['scene=text-to-video', 'templates=1']) {
+      assert.equal(routePreloadKeyForPath(path, new URLSearchParams(selector + '&game=old')), 'game');
+    }
+  }
+  assert.equal(routePreloadKeyForPath('/game/play/p1', new URLSearchParams('scene=text-to-video')), null);
+});
+
 test('the root preloads Create unless an explicit destination takes precedence', () => {
   assert.equal(routePreloadKeyForPath('/'), 'agent');
   assert.equal(routePreloadKeyForPath('/agent'), 'agent');
@@ -47,15 +56,16 @@ test('routePreloadKeyForPath covers canonical and alias Explore, Design, and Gam
   assert.equal(routePreloadKeyForPath('/studios/motion', new URLSearchParams('template=promo')), 'agent');
   assert.equal(routePreloadKeyForPath('/studios/motion', new URLSearchParams('templates=1')), null);
 
-  // Game Studio routes (canonical + legacy alias, excluding explore/editor/project aliases)
+  // Game Studio routes (canonical + legacy alias, excluding explore/project aliases)
   assert.equal(routePreloadKeyForPath('/game'), 'game');
   assert.equal(routePreloadKeyForPath('/game/'), 'game');
   assert.equal(routePreloadKeyForPath('/game/play/game-123'), 'game');
   assert.equal(routePreloadKeyForPath('/game/explore'), 'explore');
   assert.equal(routePreloadKeyForPath('/game/app/explore'), 'explore');
   assert.equal(routePreloadKeyForPath('/studios/game/explore'), 'explore');
-  assert.equal(routePreloadKeyForPath('/game/editor/game-123'), null);
-  assert.equal(routePreloadKeyForPath('/studios/game/editor/game-123'), null);
+  assert.equal(routePreloadKeyForPath('/game/editor/game-123'), 'game');
+  assert.equal(routePreloadKeyForPath('/studios/game/editor/game-123'), 'game');
+  assert.equal(routePreloadKeyForPath('/game/app/editor/game-123'), 'game');
   assert.equal(routePreloadKeyForPath('/game/projects'), null);
   assert.equal(routePreloadKeyForPath('/game/projects/game-123'), null);
   assert.equal(routePreloadKeyForPath('/studios/game'), 'game');
@@ -286,4 +296,35 @@ test('renderRoutePreloadHints emits image, module, and style preloads while dedu
   assert.match(html, /<link rel="preload" as="style" crossorigin href="\/editor-assets\/DesignScenePage-abc123\.css">/);
   assert.doesNotMatch(html, /HomeTopNav-B6XBGywO\.js/);
   assert.equal(renderRoutePreloadHints(manifest, routePreloadKeyForPath('/design/projects/p1'), existingHtml), '');
+});
+
+test('routePreloadKeyForPath and renderRoutePreloadHints preload workflow app routes (/apps/drama-ad)', () => {
+  assert.equal(routePreloadKeyForPath('/apps'), 'workflowApps');
+  assert.equal(routePreloadKeyForPath('/apps/drama-ad'), 'workflowApps');
+  assert.equal(routePreloadKeyForPath('/apps/drama-ad/'), 'workflowApps');
+  assert.equal(routePreloadKeyForPath('/apps/drama-ad', new URLSearchParams('templates=1')), null);
+  assert.equal(routePreloadKeyForPath('/apps/drama-ad', new URLSearchParams('hostChrome=1')), null);
+
+  const manifest: RoutePreloadManifest = {
+    workflowApps: {
+      modules: ['/editor-assets/WorkflowAppPage-abc123.js'],
+      styles: ['/editor-assets/WorkflowAppPage-def456.css'],
+    },
+    locales: {
+      'zh-CN': {
+        core: '/editor-assets/locale-zh-CN-core-1.js',
+        assets: '/editor-assets/locale-zh-CN-assets-7.js',
+        design: '/editor-assets/locale-zh-CN-design-2.js',
+      },
+    },
+  };
+  const html = renderRoutePreloadHints(manifest, routePreloadKeyForPath('/apps/drama-ad'), '', {
+    acceptLanguage: 'zh-CN,zh;q=0.9',
+    pathname: '/apps/drama-ad',
+  });
+  assert.match(html, /<link rel="modulepreload" crossorigin href="\/editor-assets\/WorkflowAppPage-abc123\.js">/);
+  assert.match(html, /<link rel="preload" as="style" crossorigin href="\/editor-assets\/WorkflowAppPage-def456\.css">/);
+  assert.match(html, /locale-zh-CN-core-1\.js/);
+  assert.match(html, /locale-zh-CN-assets-7\.js/);
+  assert.doesNotMatch(html, /locale-zh-CN-design-2\.js/);
 });

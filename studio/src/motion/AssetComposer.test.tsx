@@ -1,10 +1,11 @@
-import { findMediaStudio, findTechniqueStudio } from '../../../shared/studio-catalog';
 // @vitest-environment happy-dom
+import { generate, loadGateway, gatewayRequest, chrome, translate, model, root, container, createTestRoot, created,
+  props, openImageSettings, imageOptions, cloudState, cloudVideo } from './assetComposerTestSetup';
+import { findMediaStudio, findTechniqueStudio } from '../../../shared/studio-catalog';
 import { act, useState, type ComponentProps } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { trackMotion } from './tracking';
-import { loadReportingTransport } from './reporting';
+import { captureGuestComposerEvents } from './guestComposerTrackingTestUtils';
 import { validProperties, uuid } from '../../../tracking/core';
 import { studioEvents } from '../../../tracking/events';
 import { AssetComposer, type AssetDraft } from './AssetComposer';
@@ -20,37 +21,6 @@ import { buildBrowserTrackingRuntimeConfig } from '../../../shared/tracking-runt
 import { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } from './trackingV2';
 import type { Model, ProviderState } from '../../../shared/gateway';
 import { defaultCapabilities, type CapabilityDefinition } from '../../../shared/capability-registry';
-const { generate, loadGateway, gatewayRequest, chrome, translate } = vi.hoisted(() => ({
-  generate: vi.fn(), loadGateway: vi.fn(), gatewayRequest: vi.fn(), translate: vi.fn((text: string, _values?: Record<string, unknown>) => text),
-  chrome: { openModelSettings: vi.fn(), openProviderSettings: vi.fn(), openAccountSettings: vi.fn(), openSubscriptionSettings: vi.fn() },
-}));
-vi.mock('./tracking', async importOriginal => ({ ...await importOriginal<typeof import('./tracking')>(), trackMotion: vi.fn(async () => 'queued') }));
-vi.mock('./assetClient', () => ({ assetRequest: generate }));
-vi.mock('./gatewayClient', () => ({ loadGateway, gatewayRequest, invalidateGatewayCache: vi.fn() }));
-vi.mock('./AssetConversation', () => ({ AssetConversation: () => null }));
-vi.mock('../i18n/I18n', () => ({ useI18n: () => ({ t: translate }) }));
-vi.mock('./WorkspaceFrame', () => ({ useWorkspaceChrome: () => chrome }));
-const model: Model = { id: 'codex:image', provider: 'codex', modelId: 'image', label: 'Codex Image', modality: 'image', source: 'builtin', mode: 'text-to-image' };
-let root: Root, container: HTMLDivElement;
-const created = vi.fn();
-const props: ComponentProps<typeof AssetComposer> = {
-  active: true, draft: { modality: 'image', model: model.id, prompt: 'Continue the original', parameters: { size: '1536x1024', custom: { value: 7 } }, references: [] },
-  setDraft: vi.fn(), agentReferences: [], setAgentReferences: vi.fn(), jobs: [], mode: 'direct', onMode: vi.fn(), taskIds: {},
-  history: { tasks: [], loading: false, onRetry: vi.fn(), onSelect: vi.fn() }, selectingTask: false,
-  onNew: vi.fn(), onChatChanged: vi.fn(), onChatStarted: vi.fn(), onCancel: vi.fn(), onView: vi.fn(), onReference: vi.fn(), onCreated: created, onError: vi.fn(), onClose: vi.fn(),
-};
-beforeEach(async () => { await loadReportingTransport(); vi.clearAllMocks(); loadGateway.mockResolvedValue({ models: [model], status: { providers: [{ id: 'codex', available: true }], routes: {} } }); container = document.createElement('div'); document.body.append(container); root = createRoot(container); });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
-async function openImageSettings() {
-  const trigger = container.querySelector<HTMLButtonElement>('.om-image-settings-trigger')!;
-  if (trigger.getAttribute('aria-expanded') !== 'true') await act(async () => trigger.click());
-  return trigger;
-}
-function imageOptions(group: string) {
-  return [...document.querySelectorAll<HTMLButtonElement>(
-    `.om-sa-creation-settings [role="group"][aria-label="${group}"] button, .om-sa-creation-settings [role="listbox"][aria-label="${group}"] [role="option"]`,
-  )];
-}
 it('shows the active Agent conversation and allows switching back to direct generation', async () => {
   await act(async () => root.render(<AssetComposer {...props} mode="agent" />));
   expect(container.querySelector('button[aria-label="Agent conversation"]')?.getAttribute('aria-pressed')).toBe('true');
@@ -130,7 +100,6 @@ it.each(['image', 'video'] as const)('uses the model reference contract for Clou
 });
 
 const cloudImage: Model = { ...model, id: 'opendesign:sunburst', provider: 'opendesign', source: 'live', supportsImageReference: undefined };
-const cloudState = (models: Model[]) => ({ models, status: { providers: [{ id: 'opendesign', available: true }], routes: {} } });
 it('syncs unknown Cloud capability without remounting or losing the draft and references', async () => {
   loadGateway.mockResolvedValue(cloudState([cloudImage])); gatewayRequest.mockResolvedValue({});
   const draft = { ...props.draft, model: cloudImage.id, references: [{ name: 'Cup', reference: { assetId: 'a', versionId: 'v' } }] };
@@ -172,12 +141,6 @@ it('distinguishes explicit unsupported capability from unknown and reports faile
 });
 
 const firstFrame = [{ name: 'Portrait', reference: { assetId: 'portrait', versionId: 'first-version' } }];
-const cloudVideo = (modelId = 'wan-2.7'): Model => ({
-  id: `opendesign:${modelId}`, provider: 'opendesign', modelId, label: 'Cloud video', modality: 'video', source: 'live',
-  mode: 'text-to-video', maxInputImages: 1, defaults: { ratio: '16:9', duration: 5 },
-  generationOptions: { delivery: 'provider', fields: [{ key: 'ratio', label: 'Aspect ratio', kind: 'choice', presentation: 'ratio',
-    choices: ['16:9', '9:16', 'adaptive'].map(value => ({ value, label: value })) }] },
-});
 
 it.each(['wan-2.7', 'doubao-seedance-2-5-260628'])('shows first-frame geometry and excludes inherited ratio when submitting %s', async modelId => {
   const selected = cloudVideo(modelId);
@@ -997,14 +960,11 @@ it('keeps the local setup and sign-in actions when background removal has no com
   expect(chrome.openAccountSettings).toHaveBeenCalledOnce();
 });
 
-it('shares the exact entry_id between AssetComposer sign-in gate element_viewed and element_clicked', async () => {
-  const { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } = await import('./trackingV2');
-  const { buildBrowserTrackingRuntimeConfig } = await import('../../../shared/tracking-runtime-config');
-
+function captureSignInGateEvents() {
   const v2Events: Array<{ event_name: string; properties: Record<string, unknown> }> = [];
   const origFetch = globalThis.fetch;
   vi.stubGlobal('fetch', vi.fn(async (_input, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body ?? '{}')) as { events?: Array<{ event_name: string; properties: Record<string, unknown> }> };
+    const body = JSON.parse(String(init?.body ?? '{}')) as { events?: typeof v2Events };
     if (Array.isArray(body.events)) v2Events.push(...body.events);
     return Response.json({ ok: true, accepted: true });
   }));
@@ -1018,6 +978,11 @@ it('shares the exact entry_id between AssetComposer sign-in gate element_viewed 
     appCommit: '1234567',
     testRunId: '55555555-5555-4555-8555-555555555555',
   }));
+  return { v2Events, origFetch };
+}
+
+it('shares the exact entry_id between AssetComposer sign-in gate element_viewed and element_clicked', async () => {
+  const { v2Events, origFetch } = captureSignInGateEvents();
   try {
     const missingDedicatedModel: CapabilityDefinition = {
       ...defaultCapabilities.find(capability => capability.id === 'remove-background')!,
@@ -1049,27 +1014,8 @@ it('shares the exact entry_id between AssetComposer sign-in gate element_viewed 
 });
 
 it('keeps dock collapse/expand sign-in clicks paired with the emitted gate impression and suppresses hidden keep-alive renders', async () => {
-  const { configureTrackingV2, flushTrackingV2, resetTrackingV2ForTests } = await import('./trackingV2');
-  const { buildBrowserTrackingRuntimeConfig } = await import('../../../shared/tracking-runtime-config');
   const { mediaEditorDestination } = await import('./creativeStudios');
-
-  const v2Events: Array<{ event_name: string; properties: Record<string, unknown> }> = [];
-  const origFetch = globalThis.fetch;
-  vi.stubGlobal('fetch', vi.fn(async (_input, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body ?? '{}')) as { events?: Array<{ event_name: string; properties: Record<string, unknown> }> };
-    if (Array.isArray(body.events)) v2Events.push(...body.events);
-    return Response.json({ ok: true, accepted: true });
-  }));
-  configureTrackingV2(buildBrowserTrackingRuntimeConfig({
-    protocol: 'v2',
-    env: 'test',
-    surface: 'cloud_web',
-    posthogEnabled: true,
-    allowlistEnabled: true,
-    appVersion: '2.0.0',
-    appCommit: '1234567',
-    testRunId: '55555555-5555-4555-8555-555555555555',
-  }));
+  const { v2Events, origFetch } = captureSignInGateEvents();
   try {
     const missingDedicatedModel: CapabilityDefinition = {
       ...defaultCapabilities.find(capability => capability.id === 'remove-background')!,
@@ -1537,7 +1483,7 @@ it('blends 2 to 5 references: blocks submit below two with a hint, numbers each 
   expect(optionNames()).not.toContain('Single-Ref Editor');
   expect(optionNames()).toContain('GPT Image 2.6 Sunburst');
   expect(optionNames()).toContain('Seedream 5.5');
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // One reference: still blocked, hint counts 1 of 2.
   translate.mockClear();
@@ -1546,13 +1492,13 @@ it('blends 2 to 5 references: blocks submit below two with a hint, numbers each 
   expect(hint()).not.toBeNull();
   expect(translate).toHaveBeenCalledWith('Add at least {min} images to blend ({count}/{min}).', { min: 2, count: 1 });
   expect(container.querySelectorAll('.om-dock-prompt-row .om-scene-source-file')).toHaveLength(1);
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // Two references without a prompt: the blend instruction is required.
   await renderFeature('image-blend', { prompt: '  ', references: [reference('one'), reference('two')] });
   expect(hint()).toBeNull();
   expect(submit().disabled).toBe(true);
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // Blend references keep their accessible order without drawing numbers over the images.
   translate.mockClear();
@@ -1583,11 +1529,11 @@ it('shows the blend hint and image numbers only on Image blend', async () => {
     await renderFeature(scene, { references: [] });
     expect(container.querySelector('.om-scene-source-status'), scene).toBeNull();
     expect(container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.disabled, scene).toBe(true);
-    await act(async () => root.unmount()); root = createRoot(container);
+    await act(async () => root.unmount()); createTestRoot();
     await renderFeature(scene, { references: [reference('one')] });
     expect(container.querySelector('.om-scene-source-index'), scene).toBeNull();
     expect(container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.disabled, scene).toBe(false);
-    await act(async () => root.unmount()); root = createRoot(container);
+    await act(async () => root.unmount()); createTestRoot();
   }
 });
 
@@ -1610,7 +1556,7 @@ it('shares one form layout across every Design Studio image scene without a scen
     expect(submit.getAttribute('data-odui-component'), scene).toBe('button');
     expect(submit.classList.contains('hf-od-primary'), scene).toBe(true);
     expect(submit.classList.contains('om-emerald-cta'), scene).toBe(false);
-    await act(async () => root.unmount()); root = createRoot(container);
+    await act(async () => root.unmount()); createTestRoot();
   }
 });
 it('seeds 10s duration and composes camera/multi-shot prompts on video feature scenes', async () => {
@@ -1822,7 +1768,7 @@ it('never offers an unknown single-reference OpenDesign image model on Image ble
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Generation model"]')!.click());
   expect(optionNames()).toEqual(['GPT Image 2.6 Sunburst']);
 
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
   await act(async () => root.render(<AssetComposer {...props} draft={{ modality: 'image', prompt: 'Walk through the park', references: [reference('one'), reference('two')] }} studio={{
     catalog: { catalog, failed: false, retry: vi.fn() }, chooseModel: vi.fn(), remember: vi.fn(),
     destination: sceneDestination(studioScenes.find(item => item.id === 'image-blend')!),
@@ -1870,13 +1816,14 @@ it('uses action-verb CTAs for remove-background and relight, exposes full picker
       destination: mediaEditorDestination(sceneId),
     }} />));
     expect(container.querySelector<HTMLButtonElement>('.om-creation-submit-button')?.textContent).toBe(expectedAction);
-    const providerTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Provider"]');
-    const modelTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Generation model"]');
-    expect(providerTrigger?.getAttribute('title')).toBeNull();
-    expect(modelTrigger?.getAttribute('title')).toBeNull();
-    expect(providerTrigger?.closest('span.contents')).not.toBeNull();
-    expect(modelTrigger?.closest('span.contents')).not.toBeNull();
-    await act(async () => root.unmount()); root = createRoot(container);
+    for (const label of ['Provider', 'Generation model']) {
+      const trigger = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      expect(trigger?.getAttribute('title')).toBeNull();
+      await act(async () => trigger!.focus());
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBeTruthy();
+      await act(async () => trigger!.blur());
+    }
+    await act(async () => root.unmount()); createTestRoot();
   }
 
   const seedance: Model = { id: 'opendesign:doubao-seedance-2-5-260628', provider: 'opendesign', modelId: 'doubao-seedance-2-5-260628', label: 'Seedance 2.5', modality: 'video', mode: 'text-to-video', source: 'live', maxInputImages: 1 };
@@ -1907,7 +1854,7 @@ it('keeps Image blend upload actions available up to 5 images even with a 1-ref 
     destination: mediaEditorDestination('image-blend'),
   }} />));
   expect(addButton().disabled).toBe(false);
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // Hides Upload/Choose once all 5 Image blend slots are filled.
   await act(async () => root.render(<AssetComposer {...props} onUploadReference={vi.fn()} draft={{ modality: 'image', prompt: 'Hero in Tokyo', references: fiveRefs }} studio={{
@@ -1915,7 +1862,7 @@ it('keeps Image blend upload actions available up to 5 images even with a 1-ref 
     destination: mediaEditorDestination('image-blend'),
   }} />));
   expect(addButton().disabled).toBe(true);
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // Before provider setup (!selected), Image blend still allows attaching up to 5 images.
   await act(async () => root.render(<AssetComposer {...props} onUploadReference={vi.fn()} draft={{ modality: 'image', prompt: 'Hero in Tokyo', references: oneRef }} studio={{
@@ -1924,7 +1871,7 @@ it('keeps Image blend upload actions available up to 5 images even with a 1-ref 
     destination: mediaEditorDestination('image-blend'),
   }} />));
   expect(addButton().disabled).toBe(false);
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // While catalog is still loading (undefined), Image blend falls back to its 5-image limit.
   await act(async () => root.render(<AssetComposer {...props} onUploadReference={vi.fn()} draft={{ modality: 'image', prompt: 'Hero in Tokyo', references: oneRef }} studio={{
@@ -1933,7 +1880,7 @@ it('keeps Image blend upload actions available up to 5 images even with a 1-ref 
     destination: mediaEditorDestination('image-blend'),
   }} />));
   expect(addButton().disabled).toBe(false);
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // A pinned 1-ref model is never used for blending; Sunburst runs it instead.
   await act(async () => root.render(<AssetComposer {...props} onUploadReference={vi.fn()} draft={{ modality: 'image', prompt: 'Hero in Tokyo', model: existing.singleRef.id, references: [reference('hero-1'), reference('hero-2')] }} studio={{
@@ -1942,7 +1889,7 @@ it('keeps Image blend upload actions available up to 5 images even with a 1-ref 
   }} />));
   expect(container.querySelector<HTMLButtonElement>('button[aria-label="Generation model"]')?.textContent).toContain('GPT Image 2.6 Sunburst');
   expect(addButton().disabled).toBe(false);
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // When only a 1-ref model exists, nothing can blend: attaching stays open to the feature's limit but generation is blocked.
   await act(async () => root.render(<AssetComposer {...props} onUploadReference={vi.fn()} draft={{ modality: 'image', prompt: 'Hero in Tokyo', references: oneRef }} studio={{
@@ -1952,7 +1899,7 @@ it('keeps Image blend upload actions available up to 5 images even with a 1-ref 
   }} />));
   expect(addButton().disabled).toBe(false);
   expect(container.querySelector<HTMLButtonElement>('.om-creation-submit-button')?.disabled ?? true).toBe(true);
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // Single-reference features (remove-background) still close after 1 image.
   await act(async () => root.render(<AssetComposer {...props} onUploadReference={vi.fn()} draft={{ modality: 'image', prompt: '', references: oneRef }} studio={{
@@ -2128,7 +2075,7 @@ it('drives relight and video feature prompts from runtime capability overrides a
     prompt: expect.stringContaining('crisp cyan neon rim light from behind'),
   }));
   expect(generate.mock.calls[0][0].prompt).not.toContain('key light from the left side');
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // 2. Video feature runtime override choice renders and submits the overridden movement prompt
   generate.mockReset().mockResolvedValue({ job: { id: 'camera-override-job' } });
@@ -2147,7 +2094,7 @@ it('drives relight and video feature prompts from runtime capability overrides a
     capabilityId: 'camera-control',
     prompt: expect.stringContaining('high-energy whip pan transition across the frame'),
   }));
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // 3. Dynamic capability (upscale-4k, maxReferences: 1) clamps references to 1 even on a 16-ref model
   const upscaleCap = overriddenCapabilities.find(c => c.id === 'upscale-4k')!;
@@ -2219,7 +2166,7 @@ it('locks 2K/4K resolution choices for Plus account plans while leaving Pro unlo
   await act(async () => locked2k!.click());
   expect(getMonetizationGateSnapshot()).toMatchObject({ kind: 'resolution', resolutionLabel: '2K' });
   closeMonetizationGate();
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   const proCatalog = {
     models: [hiResVideo],
@@ -2285,7 +2232,7 @@ it('unlocks live AMR-entitled account models like Magi-2 on Go in Cinema Studio 
   expect(magiBtn.disabled).toBe(false);
   expect(seedanceBtn.dataset.ready).toBeUndefined();
   expect(seedanceBtn.disabled).toBe(false);
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // Cinema Studio defaults to entitled Magi-2 with Submit enabled and NO upgrade badge/notice.
   await act(async () => root.render(<AssetComposer
@@ -2312,7 +2259,7 @@ it('unlocks live AMR-entitled account models like Magi-2 on Go in Cinema Studio 
   const seedanceOption = options.find(o => o.textContent?.includes('Seedance 2.5'))!;
   expect(magiOption.textContent).not.toContain('Requires upgrade to Plus');
   expect(seedanceOption.textContent).toContain('Requires upgrade to Plus');
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // Explicitly selecting locked Wan 2.7 on Go still shows the upgrade gate and disables Submit.
   await act(async () => root.render(<AssetComposer
@@ -2327,7 +2274,7 @@ it('unlocks live AMR-entitled account models like Magi-2 on Go in Cinema Studio 
   />));
   expect(container.querySelector('button[aria-label="Generation model"]')!.textContent).toContain('Requires upgrade to Plus');
   expect(container.querySelector('.om-creation-submit-button')!.hasAttribute('disabled')).toBe(true);
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // Design Studio (image) has no entitled image model on Go and stays gated.
   await act(async () => root.render(<AssetComposer
@@ -2454,7 +2401,7 @@ it.each(['guest', 'free'] as const)('shows interactive image and video generatio
   // Preview edits must not pin draft.model to an unready account placeholder ID.
   expect(nextVideoDraft.model).toBeUndefined();
   expect(generate).not.toHaveBeenCalled();
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // 2. Image Studio dock preview exposes Quality (low/medium/high) while keeping submit gated.
   const setImageDraft = vi.fn();
@@ -2599,7 +2546,7 @@ it('retains compatible preview parameters across account-to-Cloud activation, pr
     parameters: expect.not.objectContaining({ resolution: '1080p' }),
   }));
   generate.mockClear();
-  await act(async () => root.unmount()); root = createRoot(container);
+  await act(async () => root.unmount()); createTestRoot();
 
   // 3. Selecting 2K while in preview cannot bypass Plus high-res lock when submitting after upgrading to Plus.
   const hiResVideo: Model = {
@@ -3552,6 +3499,7 @@ it('signs in a known cloud guest directly before account resolves, preserves pre
   setCloudAuthHint('guest');
   gatewayRequest.mockImplementation(() => new Promise(() => {}));
   try {
+    const events = captureGuestComposerEvents();
     const knownGuestStudio = {
       catalog: {
         catalog: { models: [flare], mode: 'opendesign' as const, status: { routes: {}, providers: [{ ...unifiedCloudProvider, available: false }], agents: [], capabilities: [] } },
@@ -3578,6 +3526,14 @@ it('signs in a known cloud guest directly before account resolves, preserves pre
     const loginUrl = new URL(String(assign.mock.calls[0]![0]), location.origin);
     expect(loginUrl.pathname).toBe('/auth/login');
     expect(loginUrl.searchParams.get('hook_id')).toBe('onboarding_signin');
+    expect(loginUrl.searchParams.get('entry_id')).toMatch(uuid);
+    expect(await events()).toMatchObject([{
+      event_name: 'element_clicked', studio: 'design', work_type: 'design',
+      properties: {
+        page: 'studio', area: 'composer', element: 'sign_in',
+        hook_id: 'onboarding_signin', entry_id: loginUrl.searchParams.get('entry_id'),
+      },
+    }]);
     expect(loginUrl.searchParams.get('studio')).toBe('design');
     expect(loginUrl.searchParams.get('work_type')).toBe('design');
     expect(modal).not.toHaveBeenCalled();
@@ -3591,7 +3547,7 @@ it('signs in a known cloud guest directly before account resolves, preserves pre
 
     // Simulating Browser Back as a fresh guest mount disarms auto-submit while keeping the saved draft.
     await act(async () => { root.unmount(); });
-    root = createRoot(container);
+    createTestRoot();
     await act(async () => root.render(<AssetComposer
       {...props}
       draft={persisted}
@@ -3602,7 +3558,7 @@ it('signs in a known cloud guest directly before account resolves, preserves pre
 
     // Reference-required scene without attached images signs in directly without arming auto-submit.
     await act(async () => { root.unmount(); });
-    root = createRoot(container);
+    createTestRoot();
     await act(async () => root.render(<AssetComposer
       {...props}
       draft={{ modality: 'image', prompt: '', references: [] }}
@@ -3618,7 +3574,7 @@ it('signs in a known cloud guest directly before account resolves, preserves pre
 
     // Clicking Generate again on text-to-image, unmounting, and remounting signed in auto-submits with exact parameters and batchCount=2.
     await act(async () => { root.unmount(); });
-    root = createRoot(container);
+    createTestRoot();
     await act(async () => root.render(<AssetComposer
       {...props}
       draft={{ modality: 'image', prompt, parameters: { quality: 'high' }, batchCount: 2, references: [] }}
@@ -3630,7 +3586,7 @@ it('signs in a known cloud guest directly before account resolves, preserves pre
     const reloadedDraft = readPersistedStudioDrafts<AssetDraft>()[draftKey]!;
 
     await act(async () => { root.unmount(); });
-    root = createRoot(container);
+    createTestRoot();
     gatewayRequest.mockImplementation(async (route: string) =>
       route === 'account/summary' ? { ...account, authenticated: true, state: 'signed-in', plan: 'plus' } : undefined);
     resetAccountSummaryCacheForTest();
@@ -3654,12 +3610,12 @@ it('signs in a known cloud guest directly before account resolves, preserves pre
       prompt,
       model: flare.id,
       parameters: { quality: 'high' },
-    }));
+    }), 'design');
     expect(hasPendingGuestStudioAutoSubmit(draftKey)).toBe(false);
 
     // Switching scenes or navigating away in the SPA after an aborted redirect disarms auto-submit while preserving the draft.
     await act(async () => { root.unmount(); });
-    root = createRoot(container);
+    createTestRoot();
     resetAccountSummaryCacheForTest();
     setCloudAuthHint('guest');
     gatewayRequest.mockImplementation(() => new Promise(() => {}));
@@ -3681,7 +3637,7 @@ it('signs in a known cloud guest directly before account resolves, preserves pre
 
     // Settings-only guest draft (empty prompt, custom quality + batchCount) is persisted without arming auto-submit.
     await act(async () => { root.unmount(); });
-    root = createRoot(container);
+    createTestRoot();
     clearPersistedStudioDraft(draftKey);
     resetAccountSummaryCacheForTest();
     setCloudAuthHint('guest');
@@ -3733,7 +3689,7 @@ it('persists and auto-submits a cloud library AI Create draft after direct sign-
     expect(hasPendingGuestStudioAutoSubmit('assets/create')).toBe(true);
 
     await act(async () => { root.unmount(); });
-    root = createRoot(container);
+    createTestRoot();
     gatewayRequest.mockImplementation(async (route: string) =>
       route === 'account/summary' ? { ...account, authenticated: true, state: 'signed-in', plan: 'plus' } : undefined);
     resetAccountSummaryCacheForTest();

@@ -25,6 +25,8 @@ import { GitHubMark } from '../../../packages/design-system/react/GitHubMark';
 import { OPENDESIGN_GITHUB_REPOSITORY, repositorySupportLinks } from './githubRepository';
 import { openDesignLocalizedUrl, routerUrl, siteOrigin } from './navigationUrls';
 import type { SettingsSection } from './workspacePageRouting';
+import { useRequestSignout } from './unsentContent';
+import type { MenuRootActions } from '@base-ui/react/menu';
 import { useEffect, useRef } from 'react';
 import { useToast } from '../hooks/useToast';
 import { StudioToastViewport } from '../components/StudioToastViewport';
@@ -73,10 +75,11 @@ if (typeof window !== 'undefined') {
   });
 }
 import { preloadWorkspacePage } from '../router/lazyPages';
+import { useOptionalWorkspaceChrome } from './WorkspaceChromeContext';
 import { canInviteWorkspaceMembers } from './workspaceInvite';
 import { navigateWorkspaceHistory } from '../utils/workspaceHistory';
 import { studioPathname } from '../utils/publicBase';
-import { RiAddLine, RiArrowRightSLine, RiCodeSSlashLine, RiComputerLine, RiDownload2Line, RiExternalLinkLine, RiGlobalLine, RiGroupLine, RiHistoryLine, RiLoginBoxLine, RiMore2Line, RiPaletteLine, RiPlugLine, RiQuestionLine, RiRefreshLine, RiSettings3Line, RiSparklingLine, RiStackLine, RiSunLine, RiUser3Line, RiUserAddLine } from 'open-design-ui/icons';
+import { RiAddLine, RiArrowRightSLine, RiCodeSSlashLine, RiComputerLine, RiDownload2Line, RiGlobalLine, RiGroupLine, RiHistoryLine, RiLink, RiLoginBoxLine, RiMore2Line, RiPaletteLine, RiPlugLine, RiQuestionLine, RiRefreshLine, RiSettings3Line, RiShareForwardLine, RiSparklingLine, RiStackLine, RiSunLine, RiUser3Line, RiUserAddLine } from 'open-design-ui/icons';
 
 /**
  * Resolve a safe workspace-level destination when switching workspaces from a
@@ -181,6 +184,7 @@ export function ApplicationAccountMenu({
   const routerHref = sessionLinks ? routerUrl(locale) : null;
   const brandKitEnabled = useCloudFeatureEnabled('brandKit');
   const desktopApp = isDesktopApp();
+  const chrome = useOptionalWorkspaceChrome();
   const silentSignInPending = useOdSilentSignInPending();
   const { account, error, refresh } = useAccountSummary();
   const cloudWeb = useCloudWebMode();
@@ -258,6 +262,9 @@ export function ApplicationAccountMenu({
   const merged = mergedSignoutEnabled();
   const signingOut = useSigningOut();
   const toast = useToast();
+  const requestSignout = useRequestSignout();
+  const avatar = useRef<HTMLButtonElement>(null);
+  const menu = useRef<MenuRootActions>(null);
   async function signOut() {
     if (isSigningOut()) return;
     try {
@@ -477,6 +484,11 @@ export function ApplicationAccountMenu({
         if (trackingPage) send('ui_click', { page_name: trackingPage, area: 'header', element: 'open_subscription' });
         openSettings('subscription');
       }}><span className="om-menu-label"><RiUser3Line size={16} /><span className={balanceStyles.identity}><strong data-clarity-mask="true">{userName}</strong>{planText && <span className={balanceStyles.plan}>{planText}</span>}</span><RiArrowRightSLine className="om-menu-external" size={14} /></span></MenuItem>
+      {chrome?.openProfile && (
+        <MenuItem onClick={() => { chrome.openProfile?.('links'); }}>
+          <span className="om-menu-label"><RiLink size={16} />{t('My Profile & Links')}</span>
+        </MenuItem>
+      )}
       {canUpgrade && <MenuItem className="om-account-upgrade" onClick={() => {
         const entryId = newCampaignEntryId();
         trackV2ElementClicked({ ...v2RouteFields, area: 'user_menu', element: 'upgrade', hook_id: 'plan_tier_gate', nav_target: 'pricing', entry_id: entryId });
@@ -492,15 +504,15 @@ export function ApplicationAccountMenu({
       <MenuItem
         render={<a href={`${siteOrigin()}/cloud/api-keys`} target="_blank" rel="noopener noreferrer" />}
         onClick={() => trackV2ElementClicked({ ...v2RouteFields, area: 'user_menu', element: 'nav_item', nav_target: 'api_keys' })}
-      ><span className="om-menu-label"><RiCodeSSlashLine size={16} />{t('Get API')}<RiExternalLinkLine className="om-menu-external" size={14} /></span></MenuItem>
+      ><span className="om-menu-label"><RiCodeSSlashLine size={16} />{t('Get API')}</span></MenuItem>
       <MenuItem
         render={<a href={`${siteOrigin()}/cloud/dashboard`} target="_blank" rel="noopener noreferrer" />}
         onClick={() => trackV2ElementClicked({ ...v2RouteFields, area: 'user_menu', element: 'nav_item', nav_target: 'console' })}
-      ><span className="om-menu-label"><RiComputerLine size={16} />{t('Console')}<RiExternalLinkLine className="om-menu-external" size={14} /></span></MenuItem>
+      ><span className="om-menu-label"><RiComputerLine size={16} />{t('Console')}</span></MenuItem>
       <MenuItem
         render={<a href={openDesignLocalizedUrl(locale, '/affiliates/')} target="_blank" rel="noopener noreferrer" />}
         onClick={() => trackV2ElementClicked({ ...v2RouteFields, area: 'user_menu', element: 'nav_item', nav_target: 'affiliates' })}
-      ><span className="om-menu-label"><RiGroupLine size={16} />{t('Affiliate Program')}<RiExternalLinkLine className="om-menu-external" size={14} /></span></MenuItem>
+      ><span className="om-menu-label"><RiShareForwardLine size={16} />{t('Affiliate Program')}</span></MenuItem>
       {brandKitEnabled && <MenuItem onClick={() => openSettings('brand-kit')}><span className="om-menu-label"><RiPaletteLine size={16} />{t('Brand Kit')}</span></MenuItem>}
       {signedIn && (workspaces.length > 0 || canInviteMembers) && (
         <>
@@ -508,7 +520,7 @@ export function ApplicationAccountMenu({
           {workspaces.length > 0 && (
             <MenuSubmenu
               aria-label={t('Workspace')}
-              className="om-selection-panel om-menu-panel"
+              className="om-account-submenu om-selection-panel om-menu-panel"
               label={<span className="om-menu-label"><RiStackLine size={16} />{t('Workspace')}</span>}
               detail={activeWorkspace?.name ?? workspaces[0]?.name}
             >
@@ -552,7 +564,6 @@ export function ApplicationAccountMenu({
                 <span className="om-menu-label">
                   <RiAddLine size={16} />
                   {t('Create workspace')}
-                  <RiExternalLinkLine className="om-menu-external" size={14} />
                 </span>
               </MenuItem>
             </MenuSubmenu>
@@ -563,14 +574,12 @@ export function ApplicationAccountMenu({
                 <span className="om-menu-label">
                   <RiGroupLine size={16} />
                   {t('Members')}
-                  <RiExternalLinkLine className="om-menu-external" size={14} />
                 </span>
               </MenuItem>
               <MenuItem onClick={() => openTeamConsole('invite')}>
                 <span className="om-menu-label">
                   <RiUserAddLine size={16} />
                   {t('Invite members')}
-                  <RiExternalLinkLine className="om-menu-external" size={14} />
                 </span>
               </MenuItem>
             </>
@@ -585,7 +594,7 @@ export function ApplicationAccountMenu({
         </span>
       </MenuItem>
       <MenuItem onClick={() => openSettings('general')}><span className="om-menu-label"><RiSettings3Line size={16} />{t('Settings')}</span></MenuItem>
-      <MenuSubmenu aria-label={t('Appearance')} className="om-selection-panel om-menu-panel" label={<span className="om-menu-label"><RiSunLine size={16} />{t('Appearance')}</span>} detail={t(themeLabels[theme])}>
+      <MenuSubmenu aria-label={t('Appearance')} className="om-account-submenu om-selection-panel om-menu-panel" label={<span className="om-menu-label"><RiSunLine size={16} />{t('Appearance')}</span>} detail={t(themeLabels[theme])}>
         <MenuRadioGroup value={theme}>
           {(['light', 'dark', 'system'] as const).map(value => (
             <MenuRadioItem key={value} value={value} closeOnClick onClick={event => {
@@ -599,7 +608,7 @@ export function ApplicationAccountMenu({
           ))}
         </MenuRadioGroup>
       </MenuSubmenu>
-      <MenuSubmenu aria-label={t('Language')} className="om-selection-panel om-menu-panel" label={<span className="om-menu-label"><RiGlobalLine size={16} />{t('Language')}</span>} detail={languages.find(language => language.locale === locale)?.label}>
+      <MenuSubmenu aria-label={t('Language')} className="om-account-submenu om-selection-panel om-menu-panel" label={<span className="om-menu-label"><RiGlobalLine size={16} />{t('Language')}</span>} detail={languages.find(language => language.locale === locale)?.label}>
         <MenuRadioGroup value={locale} onValueChange={value => setLocale(value as Locale)}>{languages.map(language => <MenuRadioItem key={language.locale} value={language.locale} closeOnClick>{language.label}</MenuRadioItem>)}</MenuRadioGroup>
       </MenuSubmenu>
       <MenuSeparator />
@@ -612,19 +621,19 @@ export function ApplicationAccountMenu({
             void openExternalUrl(routerHref);
           }
         }}
-      ><span className="om-menu-label">{t('Router')}<RemixIcon className="om-menu-external" name="external-link-line" size={14} /></span></MenuItem>}
+      ><span className="om-menu-label">{t('Router')}</span></MenuItem>}
       {sessionLinks && <MenuItem
         render={<a href={OPENDESIGN_GITHUB_REPOSITORY} target="_blank" rel="noopener noreferrer" />}
         onClick={() => trackV2ElementClicked({ ...v2RouteFields, area: 'user_menu', element: 'github_link', nav_target: 'external' })}
-      ><span className="om-menu-label"><GitHubMark />GitHub<RemixIcon className="om-menu-external" name="external-link-line" size={14} /></span></MenuItem>}
+      ><span className="om-menu-label"><GitHubMark />GitHub</span></MenuItem>}
       <MenuItem
         render={<a href={openDesignLocalizedUrl(locale, '/updates/')} target="_blank" rel="noopener noreferrer" />}
-      ><span className="om-menu-label"><RiHistoryLine size={16} />{t("What's new")}<RiExternalLinkLine className="om-menu-external" size={14} /></span></MenuItem>
-      {repositorySupportLinks.map(link => <MenuItem key={link.href} render={<a href={link.href} target="_blank" rel="noopener noreferrer" />}><span className="om-menu-label"><RemixIcon name={link.icon} size={16} />{t(link.label)}<RiExternalLinkLine className="om-menu-external" size={14} /></span></MenuItem>)}
+      ><span className="om-menu-label"><RiHistoryLine size={16} />{t("What's new")}</span></MenuItem>
+      {repositorySupportLinks.map(link => <MenuItem key={link.href} render={<a href={link.href} target="_blank" rel="noopener noreferrer" />}><span className="om-menu-label"><RemixIcon name={link.icon} size={16} />{t(link.label)}</span></MenuItem>)}
       <MenuItem
         render={<a href={openDesignLocalizedUrl(locale, '/help/')} target="_blank" rel="noopener noreferrer" />}
         onClick={() => trackV2ElementClicked({ ...v2RouteFields, area: 'user_menu', element: 'nav_item', nav_target: 'help' })}
-      ><span className="om-menu-label"><RiQuestionLine size={16} />{t('Help')}<RiExternalLinkLine className="om-menu-external" size={14} /></span></MenuItem>
+      ><span className="om-menu-label"><RiQuestionLine size={16} />{t('Help')}</span></MenuItem>
       {desktopApp && (
         <>
           <MenuItem onClick={() => { void getDesktopBridge()?.checkForUpdates(); openSettings('about'); }}>
@@ -638,7 +647,7 @@ export function ApplicationAccountMenu({
       {account?.authMode === 'oidc' && signedIn && (
         <>
           <MenuSeparator />
-          <MenuItem closeOnClick={!merged} disabled={signingOut} aria-busy={signingOut} onClick={() => void signOut()}>
+          <MenuItem closeOnClick={!merged} disabled={signingOut} aria-busy={signingOut} onClick={() => requestSignout(avatar.current, signOut, () => menu.current?.close())}>
             <span className="om-menu-label"><RiLoginBoxLine size={16} style={{ transform: 'scaleX(-1)' }} />{signingOut ? t('Signing out…') : t('Sign out')}</span>
           </MenuItem>
         </>
@@ -729,6 +738,7 @@ export function ApplicationAccountMenu({
     return (<>
       <StudioToastViewport {...toast} />
       <Menu
+        actionsRef={menu}
         modal={false}
         side="top"
         align="start"
@@ -737,6 +747,7 @@ export function ApplicationAccountMenu({
         className="om-account-menu om-selection-panel om-menu-panel"
         trigger={
           <Button
+            ref={avatar}
             variant="plain"
             type="button"
             className="om-nav-item om-account-trigger om-app-sidebar-account-btn"
@@ -766,7 +777,7 @@ export function ApplicationAccountMenu({
     : t('Account menu');
   return <>
     <StudioToastViewport {...toast} />
-    <Menu tooltip={headerTooltip} modal={false} side="bottom" align="end" onOpenChange={onAccountMenuOpenChange} aria-label={t('Account menu')} className="om-account-menu om-selection-panel om-menu-panel" trigger={<Button variant="plain" type="button" className="om-nav-item om-account-trigger" data-low={balanceStatus?.low ? 'true' : undefined} aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined} aria-label={t('Account menu')} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')}><span className="om-avatar" aria-hidden="true" data-round={signedIn || silentSignInPending || undefined}>{avatarGlyph}</span></Button>}>
+    <Menu actionsRef={menu} tooltip={headerTooltip} modal={false} side="bottom" align="end" onOpenChange={onAccountMenuOpenChange} aria-label={t('Account menu')} className="om-account-menu om-selection-panel om-menu-panel" trigger={<Button ref={avatar} variant="plain" type="button" className="om-nav-item om-account-trigger" data-low={balanceStatus?.low ? 'true' : undefined} aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined} aria-label={t('Account menu')} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')}><span className="om-avatar" aria-hidden="true" data-round={signedIn || silentSignInPending || undefined}>{avatarGlyph}</span></Button>}>
       {menuBody}
     </Menu>
   </>;

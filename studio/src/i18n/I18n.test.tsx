@@ -272,6 +272,22 @@ it('localizes the complete lint success dialog and updates it when the language 
   expect(dialog.textContent).not.toContain('HyperFrame');
 });
 
+it('translates composition errors on screen and preserves the source diagnostics when copied', async () => {
+  const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+  const messages = [
+    'The project HTML is nested too deeply. Reduce the nesting and try again.',
+    'Cannot read composition HTML. Check the root element in index.html and its linked compositions.',
+  ];
+  act(() => root.render(<I18nProvider initialLocale="zh-CN">
+    <LintModal findings={messages.map(message => ({ severity: 'error', message }))} projectId="demo" onClose={vi.fn()} />
+  </I18nProvider>));
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('项目的 HTML 嵌套过深');
+  expect(dialog.textContent).toContain('请检查 index.html 及其关联子合成的根元素');
+  await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === translate('zh-CN', 'Copy to Agent'))!.click(); });
+  for (const message of messages) expect(writeText.mock.calls[0][0]).toContain(message);
+});
+
 it('uses OpenMotion in copied project-check instructions', async () => {
   const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   act(() => root.render(<I18nProvider initialLocale="en">
@@ -371,10 +387,10 @@ it('keeps the English cloud fallback and updates the document on a language swit
   expect(readLocale()).toBe('en');
   act(() => root.render(<I18nProvider><EditorState /></I18nProvider>));
   expect(document.documentElement.lang).toBe('en');
-  expect(document.title).toBe('OpenDesign — AI Game & Video Studio');
+  expect(document.title).toBe('OpenDesign — AI Creative Suite');
   act(() => host.querySelector('button')!.click());
   expect(document.documentElement.lang).toBe('zh-CN');
-  expect(document.title).toBe('OpenDesign — AI 游戏与视频创作工作室');
+  expect(document.title).toBe('OpenDesign — AI 创意套件');
   expect(readLocaleChoice()).toEqual({ locale: 'zh-CN', explicit: true });
   localStorage.clear();
   act(() => window.dispatchEvent(new StorageEvent('storage', { key: null })));

@@ -64,8 +64,8 @@ vi.mock('./useWorkspace', () => ({ useWorkspace: () => ({
   status: state.status, projects: [{ id: 'demo', title: 'Demo' }, { id: 'second', title: 'Second' }],
   busy: state.workspaceBusy, connectionError: state.connectionError, error: state.workspaceError || state.connectionError, errorSource: state.workspaceError ? 'operation' : 'connection', clearError: state.clearWorkspaceError, open: state.open, openSession: state.open, startSession: state.create, create: state.create, home: state.home, rename: state.rename,
 }) }));
-vi.mock('./ConnectionDialog', () => ({ ConnectionDialog: ({ open, section, busy, onOpen }: { open: boolean; section: string; busy: boolean; onOpen: (id: string) => void }) =>
-  open ? <div role="dialog" aria-label="MCP connections" data-section={section}>
+vi.mock('./TemplateLibraryOverlay', () => ({ TemplateLibraryDialog: ({ open, busy, onOpen }: { open: boolean; busy: boolean; onOpen: (id: string) => void }) =>
+  open ? <div role="dialog" aria-label="Template library">
     <button disabled={busy} onClick={() => onOpen('product-promo')}>Open Product Promo</button>
   </div> : null }));
 
@@ -209,7 +209,7 @@ it('keeps project switching, templates, history actions and native export in the
   await act(async () => [...document.querySelectorAll<HTMLButtonElement>('.om-app-sidebar button')].find(el => el.textContent?.trim() === translate('zh-CN', 'Explore'))!.click());
   await act(async () => button('Browse templates').click());
   expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-  expect(container.querySelector('[role="dialog"]')!.getAttribute('data-section')).toBe('templates');
+  expect(container.querySelector('[role="dialog"]')!.getAttribute('aria-label')).toBe('Template library');
   act(() => button('Open Product Promo').click());
   expect(state.create).toHaveBeenCalledWith(undefined, 'product-promo');
 });
@@ -374,7 +374,7 @@ it.each([true, false])('preserves the desktop sidebar when opening and dismissin
   }
 });
 
-it.each([[1440, '灵感探索'], [800, '探索'], [1440, '返回'], [800, '返回']] as const)('leaves settings without replacing the current editor at %ipx via %s', async (width, label) => {
+it.each([[1440, '探索'], [800, '探索'], [1440, '返回'], [800, '返回']] as const)('leaves settings without replacing the current editor at %ipx via %s', async (width, label) => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
   render();
   const editorUrl = location.href;
@@ -396,7 +396,7 @@ it.each([[1440, '灵感探索'], [800, '探索'], [1440, '返回'], [800, '返�
       const openBtn = container.querySelector<HTMLButtonElement>('[aria-label="打开侧边栏"]');
       openBtn?.click();
       await new Promise(resolve => setTimeout(resolve, 0));
-      [...document.querySelectorAll<HTMLButtonElement>('.om-home-topnav button, .om-app-sidebar button')].find(el => el.textContent?.trim() === label || el.getAttribute('aria-label') === label || el.textContent?.trim() === '灵感探索')!.click();
+      [...document.querySelectorAll<HTMLButtonElement>('.om-home-topnav button, .om-app-sidebar button')].find(el => el.textContent?.trim() === label || el.getAttribute('aria-label') === label)!.click();
     }
   });
   expect(container.querySelector('[data-testid="settings-center"]')).toBeNull();

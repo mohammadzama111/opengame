@@ -1,3 +1,5 @@
+import { imageUploadConsent } from './image-upload-consent.ts';
+import { nativeAppConsentWarning } from './native-app-consent.ts';
 import {
   DEFAULT_PAT_SCOPES,
   type AuthContext,
@@ -8,6 +10,7 @@ import { CloudError } from '../contracts/errors.ts';
 import type { AppConfig } from '../infra/config.ts';
 import { recordOAuthTokenRevocation } from '../observability/metrics.ts';
 import { verifyPkceS256 } from './oidc.ts';
+import { normalizeMcpClientSegment } from '../services/mcp-billing.ts';
 import {
   intersectScopesWithRole,
   isValidPatScope,
@@ -19,6 +22,7 @@ import {
   type AuthStore,
   type OAuthAuthMethod,
   type OAuthClientRecord,
+  type OAuthTokenRecord,
 } from './store.ts';
 
 export const OAUTH_ACCESS_TOKEN_PREFIX = 'om_oat_';
@@ -78,6 +82,57 @@ export function isAllowedNativeAppScheme(protocol: string): boolean {
     ALLOWED_NATIVE_APP_SCHEMES.has(normalized) ||
     REVERSE_DNS_SCHEME_RE.test(normalized)
   );
+}
+
+// Browser internals, network protocols and OS launchers are not desktop sign-in callbacks.
+// Check these before the reverse-DNS rule (e.g. x-apple.systempreferences).
+const RESERVED_CALLBACK_SCHEMES = new Set([
+  'http', 'https', 'javascript', 'vbscript', 'data', 'file', 'blob', 'about', 'view-source', 'jar',
+  'filesystem', 'resource', 'content', 'intent', 'cid', 'urn', 'uuid', 'feed', 'feeds', 'podcast',
+  'chrome', 'chromium', 'edge', 'devtools', 'extension', 'browser', 'brave', 'opera', 'vivaldi',
+  'firefox', 'safari', 'webkit', 'applewebdata', 'wyciwyg', 'place', 'cached-favicon', 'page-icon',
+  'isolated-app', 'externalfile', 'android-app', 'android.resource', 'googlechrome', 'googlechromes',
+  'googlechrome-x-callback', 'msedge', 'read', 'reader',
+  'ws', 'wss', 'ftp', 'ftps', 'sftp', 'tftp', 'gopher', 'ssh', 'telnet', 'smb', 'cifs', 'afp',
+  'ldap', 'ldaps', 'rlogin', 'tn3270', 'nfs', 'vnc', 'rdp', 'dav', 'davs', 'webdav', 'webdavs',
+  'rtsp', 'rtsps', 'rtmp', 'magnet',
+  'mailto', 'tel', 'callto', 'sms', 'smsto', 'mms', 'mmsto', 'sip', 'sips', 'facetime',
+  'telprompt', 'imessage', 'messages', 'message', 'news', 'nntp', 'snews', 'irc', 'ircs',
+  'xmpp', 'aim', 'skype', 'webcal', 'webcals', 'ical', 'geo', 'maps',
+  // Windows shell, legacy URL monikers and application handlers.
+  'shell', 'search', 'search-ms', 'windowsdefender', 'cmd', 'powershell', 'wscript', 'cscript',
+  'mshta', 'res', 'mk', 'hcp', 'mhtml', 'its', 'msits', 'script', 'outlook', 'onenote',
+  'onenote-cmd', 'word', 'excel', 'powerpoint', 'calculator', 'bingmaps', 'windowsfeedback',
+  'bingweather', 'msnim', 'mshelp', 'microsoft.windows.camera', 'microsoft.windows.photos',
+  'microsoft.windows.store', 'zune', 'zunevideo', 'zunemusic', 'xbox', 'xboxgames', 'xboxliveapp',
+  // macOS Launch Services, system applications and stores.
+  'applescript', 'shortcuts', 'automator', 'finder', 'help', 'x-man-page', 'x-help-script',
+  'x-dictionary', 'x-web-search', 'x-coredata', 'x-finder', 'dict', 'photos', 'photos-redirect',
+  'addressbook', 'calshow', 'reminders', 'notes', 'mobilenotes', 'prefs', 'app-prefs',
+  'itms', 'itmss', 'itunes', 'macappstore', 'macappstores', 'appstore', 'music', 'podcasts', 'videos',
+]);
+const RESERVED_CALLBACK_PREFIXES = [
+  'ms-', 'microsoft-', 'windows-', 'chrome-', 'chromium-', 'edge-', 'moz-', 'safari-', 'webkit-',
+  'brave-', 'opera-', 'vivaldi-', 'firefox-', 'msedge-', 'facetime-', 'x-safari-',
+  'x-apple-', 'x-apple.', 'x-webkit-', 'itms-', 'itmss-',
+];
+
+// Only OAuth callbacks can use unlisted schemes. MCP Origins still require isAllowedNativeAppScheme.
+export function isAllowedOAuthNativeAppScheme(protocol: string): boolean {
+  // URL.protocol is lowercase. Require a single CSP scheme source with no empty labels.
+  if (!/^[a-z][a-z0-9+-]*(?:\.[a-z0-9+-]+)*:$/.test(protocol)) return false;
+  const scheme = protocol.slice(0, -1);
+  // Windows treats a single letter followed by a colon as a drive designator.
+  return scheme.length > 1
+    && !RESERVED_CALLBACK_SCHEMES.has(scheme)
+    && !RESERVED_CALLBACK_PREFIXES.some(prefix => scheme.startsWith(prefix));
+}
+
+/** Display and audit fields for a validated OAuth redirect. Never include path or query. */
+export function unlistedOAuthCallback(raw: string): { scheme: string; hostname: string } | null {
+  const url = URL.parse(raw);
+  if (!url || !isAllowedOAuthNativeAppScheme(url.protocol) || isAllowedNativeAppScheme(url.protocol)) return null;
+  return { scheme: url.protocol.slice(0, -1), hostname: url.hostname };
 }
 
 // `cb.example.` and `cb.example` are the same DNS name; `URL.hostname` keeps the terminal dot.
@@ -164,45 +219,14 @@ export function buildOAuth21Config(
     resourceUrl,
     resourceMetadataUrl,
     product: config.APP_PRODUCT,
-    supportedScopes: config.APP_PRODUCT === 'opengame' ? ['mcp:tools', 'assets:read', 'media:generate', 'projects:read', 'projects:write'] : [...DEFAULT_PAT_SCOPES],
+    supportedScopes: config.APP_PRODUCT === 'opengame' ? ['mcp:tools', 'assets:read', 'media:generate', 'projects:read', 'projects:write', 'assets:write'] : [...DEFAULT_PAT_SCOPES],
     verifiedHttpsHosts: parseAllowedHttpsHosts(config.OAUTH_DCR_ALLOWED_HTTPS_HOSTS),
     blockedHttpsHosts: parseHttpsHostList(config.OAUTH_DCR_BLOCKED_HTTPS_HOSTS),
     dcrRateLimitPerMin: config.OAUTH_DCR_RATE_LIMIT_PER_MIN ?? 30,
   };
 }
 
-/**
- * RFC 9728 OAuth 2.0 Protected Resource Metadata document.
- */
-export function buildProtectedResourceMetadata(cfg: OAuth21Config): Record<string, unknown> {
-  return {
-    resource: cfg.resourceUrl,
-    authorization_servers: [cfg.issuer],
-    bearer_methods_supported: ['header'],
-    scopes_supported: [...cfg.supportedScopes],
-    resource_name: 'OpenDesign Workbench MCP',
-  };
-}
-
-/**
- * RFC 8414 OAuth 2.0 Authorization Server Metadata document (proxy mode).
- */
-export function buildAuthorizationServerMetadata(cfg: OAuth21Config): Record<string, unknown> {
-  const base = cfg.publicOrigin;
-  return {
-    issuer: cfg.issuer,
-    authorization_endpoint: `${base}/oauth/authorize`,
-    token_endpoint: `${base}/oauth/token`,
-    registration_endpoint: `${base}/oauth/register`,
-    revocation_endpoint: `${base}/oauth/revoke`,
-    response_types_supported: ['code'],
-    grant_types_supported: ['authorization_code', 'refresh_token'],
-    code_challenge_methods_supported: ['S256'],
-    token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
-    authorization_response_iss_parameter_supported: true,
-    scopes_supported: [...cfg.supportedScopes],
-  };
-}
+export { buildProtectedResourceMetadata, buildAuthorizationServerMetadata } from './oauth-metadata.ts';
 
 export function normalizeResourceUrl(value: string): string | null {
   try {
@@ -294,12 +318,13 @@ export function isAllowedOAuthRedirectUri(raw: string): boolean {
   if (parsed.protocol === 'http:') {
     return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
   }
+  // URL strips tabs, newlines and surrounding C0 controls. Check the original input as well.
+  if (!isAllowedOAuthNativeAppScheme(parsed.protocol) || raw !== raw.trim() || /\p{Cc}/u.test(raw)) return false;
   if (isAllowedNativeAppScheme(parsed.protocol)) {
-    const hasAuthorityOrPath =
-      parsed.hostname.length > 0 || (parsed.pathname.length > 0 && parsed.pathname !== '/');
-    return hasAuthorityOrPath;
+    return parsed.hostname.length > 0 || (parsed.pathname.length > 0 && parsed.pathname !== '/');
   }
-  return false;
+  // Only known schemes retain the path-only callback form.
+  return parsed.hostname.length > 0 && !/[\s\\#]|%(?![a-f\d]{2})/i.test(raw);
 }
 
 export function isOAuthAccessToken(token: string): boolean {
@@ -451,6 +476,10 @@ export async function validateAuthorizeRequest(
       status: 400,
     });
   }
+  // Older registrations may include a now-reserved reverse-DNS handler.
+  if (!isAllowedOAuthRedirectUri(params.redirectUri)) {
+    throw new CloudError('INVALID_ARGUMENT', 'Invalid redirect_uri', { status: 400 });
+  }
   if (isOAuthClientBlocked(client, cfg.blockedHttpsHosts)) {
     throw new CloudError('INVALID_ARGUMENT', 'OAuth client is blocked', { status: 400 });
   }
@@ -527,6 +556,9 @@ export async function issueAuthorizationCode(
     resource: validated.resource,
     expiresAt,
   });
+  await store
+    .recordFirstMcpClient?.(auth.userId, normalizeMcpClientSegment(validated.client.clientName))
+    .catch(() => {});
 
   const redirect = new URL(validated.redirectUri);
   redirect.searchParams.set('code', code);
@@ -742,6 +774,14 @@ export async function verifyOAuthAccessToken(
   const row = await store.findActiveOAuthTokenByAccessHash(computedHash);
   if (!row) return null;
   if (!timingSafeStringEqual(computedHash, row.accessTokenHash)) return null;
+  return activeOAuthContext(store, row, options);
+}
+
+/** Resolve current access from a live record after authenticating the request. */
+export async function activeOAuthContext(
+  store: AuthStore, row: OAuthTokenRecord,
+  options: { authMode: AuthMode; expectedResource: string; cache?: AuthKeyValueCache },
+): Promise<AuthContext | null> {
 
   if (row.resource) {
     const expected = normalizeResourceUrl(options.expectedResource);
@@ -814,11 +854,12 @@ interface ConsentPermissionGroup {
   detail: string;
 }
 
-function summarizeConsentScopes(scopes: readonly string[], productName: 'OpenDesign' | 'OpenGame' | 'OpenMotion'): ConsentPermissionGroup[] {
+function summarizeConsentScopes(scopes: readonly string[], productName: 'OpenDesign' | 'OpenGame' | 'OpenMotion', language?: string): ConsentPermissionGroup[] {
   const remaining = new Set(scopes);
   const groups: ConsentPermissionGroup[] = [];
 
   if (productName === 'OpenDesign' || productName === 'OpenGame') {
+    if (remaining.delete('assets:write')) groups.push(imageUploadConsent(language));
     if (remaining.delete('projects:read')) groups.push({ title: '读取我的游戏与设计项目', detail: '查看游戏与设计项目源码、分享状态和已分享的版本' });
     if (remaining.delete('projects:write')) groups.push({ title: '创建和修改我的游戏与设计项目', detail: '保存游戏与设计项目，创建任何人可打开的链接，或停止分享和恢复分享' });
     if (remaining.delete('mcp:tools')) groups.push({ title: '通过 MCP 连接 OpenDesign', detail: '在当前 Agent 中调用云端创作工具' });
@@ -865,7 +906,28 @@ const MCP_CLIENT_GLYPH_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="curre
 
 const CHECK_ICON_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`;
 
+function renderRedirectNotice(redirectUri?: string, verified?: boolean, language?: string): string {
+  const unlisted = redirectUri ? unlistedOAuthCallback(redirectUri) : null;
+  if (unlisted) {
+    const warning = nativeAppConsentWarning(language);
+    return `<span class="ui-badge ui-badge--warning">${escapeHtml(warning.title)}</span>
+        <b class="redirect-host">${escapeHtml(unlisted.scheme)}://${escapeHtml(unlisted.hostname)}</b>
+        <strong>${escapeHtml(warning.detail)}</strong>`;
+  }
+  const unverifiedHttpsHost = redirectUri && !verified ? httpsRedirectHostname(redirectUri) : null;
+  if (unverifiedHttpsHost) {
+    return `<span class="ui-badge ui-badge--warning">域名未验证</span>
+        <span>·</span>
+        <span>回调至 <b class="redirect-host">${escapeHtml(unverifiedHttpsHost)}</b></span>`;
+  }
+  const label = redirectUri ? formatRedirectHostLabel(redirectUri) : 'Local application';
+  return `<span class="ui-badge unverified-pill">应用名未经验证</span>
+        <span>·</span>
+        <span>回调至 ${escapeHtml(label)}</span>`;
+}
+
 export function renderOAuthConsentHtml(input: {
+  language?: string;
   productName?: 'OpenDesign' | 'OpenGame' | 'OpenMotion';
   clientName: string;
   redirectUri?: string;
@@ -890,7 +952,7 @@ export function renderOAuthConsentHtml(input: {
     .join('\n');
 
   const productName = input.productName ?? 'OpenMotion';
-  const permissionItems = summarizeConsentScopes(input.scopes, productName)
+  const permissionItems = summarizeConsentScopes(input.scopes, productName, input.language)
     .map(
       (item) => `<li class="perm-item">
           <span class="perm-check">${CHECK_ICON_SVG}</span>
@@ -906,18 +968,7 @@ export function renderOAuthConsentHtml(input: {
     .map((scope) => `<code class="ui-badge scope-pill">${escapeHtml(scope)}</code>`)
     .join('');
 
-  const redirectHostLabel = input.redirectUri
-    ? formatRedirectHostLabel(input.redirectUri)
-    : 'Local application';
-  const unverifiedHttpsHost =
-    input.redirectUri && !input.redirectHostVerified ? httpsRedirectHostname(input.redirectUri) : null;
-  const clientSubHtml = unverifiedHttpsHost
-    ? `<span class="ui-badge ui-badge--warning">域名未验证</span>
-        <span>·</span>
-        <span>回调至 <b class="redirect-host">${escapeHtml(unverifiedHttpsHost)}</b></span>`
-    : `<span class="ui-badge unverified-pill">应用名未经验证</span>
-        <span>·</span>
-        <span>回调至 ${escapeHtml(redirectHostLabel)}</span>`;
+  const clientSubHtml = renderRedirectNotice(input.redirectUri, input.redirectHostVerified, input.language);
   const primaryAccountName = input.userDisplayName || input.userEmail || '当前登录账号';
   const secondaryAccountEmail =
     input.userEmail && input.userEmail !== primaryAccountName ? input.userEmail : null;

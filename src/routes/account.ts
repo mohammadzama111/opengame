@@ -1,7 +1,6 @@
 import { Hono } from 'hono';
 import { imageResolutionCapForModel } from '../../shared/image-resolution-cap.ts';
 import { buildCloudIntegrationInfo } from '../../shared/integration.ts';
-import { cloudPhase1Tools } from '../../shared/cloud-phase1-tools.ts';
 import { VERSION } from '../../shared/version.ts';
 import type { AmrIdentityClient } from '../auth/amr-identity.ts';
 import { getAuthContext, type AuthEnv } from '../auth/middleware.ts';
@@ -16,7 +15,8 @@ import {
 import type { Logger } from '../infra/logger.ts';
 import { resolveEffectiveWriteAccess, type EffectiveWriteAccess } from '../contracts/auth.ts';
 import { isCloudError } from '../contracts/errors.ts';
-import { isCloudBridgeEnabled, type AppConfig } from '../infra/config.ts';
+import type { AppConfig } from '../infra/config.ts';
+import { loadAccountPlan } from '../services/account-plan.ts';
 import { clearMediaBalanceCircuit, type MediaBalanceCircuitRedis } from '../services/media-balance-circuit.ts';
 import {
   gatewayCallContextFromAuth,
@@ -26,6 +26,7 @@ import {
 
 export interface AccountRoutesDeps {
   config: AppConfig;
+  cloudTools: readonly { name: string; description: string }[];
   authStore: AuthStore;
   gateway: PlatformModelGateway;
   amrIdentity?: AmrIdentityClient;
@@ -64,13 +65,10 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
         amrIdentity: deps.amrIdentity,
         cache: deps.cache,
       };
-      const [user, activeWorkspace, workspaces, billing, availableModels] = await Promise.all([
-        deps.authStore.findUserById(auth.userId),
+      const [{ user, billing, planTier }, activeWorkspace, workspaces, availableModels] = await Promise.all([
+        loadAccountPlan(auth, deps, { signal: c.req.raw.signal, refresh }),
         deps.authStore.findWorkspaceById(auth.workspaceId),
         syncAmrWorkspacesForUser(syncDeps, auth, { bypassCache: true }),
-        deps.gateway.getBillingSummary
-          ? deps.gateway.getBillingSummary(gatewayCtx, { refresh })
-          : Promise.resolve(null),
         deps.gateway.listMediaModels(gatewayCtx, { refresh }).catch(() => null),
       ]);
       // Directory reads can be partial or predate a switch in another tab.
@@ -111,7 +109,8 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
           email: user?.email ?? auth.email ?? null,
           displayName: user?.displayName ?? auth.displayName ?? 'User',
           avatarUrl: user?.avatarUrl ?? null,
-          planTier: billing?.plan ?? user?.planTier ?? null,
+          planTier,
+          firstMcpClient: user?.firstMcpClient ?? null,
         },
         activeWorkspace: activeWorkspace
           ? {
@@ -334,7 +333,7 @@ export function createAccountRoutes(deps: AccountRoutesDeps): Hono<AuthEnv> {
       patEnabled: deps.config.PAT_AUTH_ENABLED,
       authorizationServerUrl: oauthCfg.issuer,
       resourceMetadataUrl: oauthCfg.resourceMetadataUrl,
-      tools: cloudPhase1Tools(deps.config.APP_PUBLIC_ORIGIN, isCloudBridgeEnabled(deps.config)).map(tool => ({ name: tool.name, description: tool.description })),
+      tools: deps.cloudTools.map(tool => ({ name: tool.name, description: tool.description })),
     });
     return c.json(info);
   });

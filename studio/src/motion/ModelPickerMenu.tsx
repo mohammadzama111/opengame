@@ -45,8 +45,20 @@ export function ModelPickerSearch({
 }) {
   const { t } = useI18n();
   const labelText = ariaLabel ?? placeholder ?? t('Search models…');
+  const searchRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const search = searchRef.current;
+    if (!search) return;
+    // React wheel handlers are passive. Keep trackpad motion over search from scrolling
+    // the page behind the picker and dismissing it, without swallowing pinch zoom.
+    const containWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && event.deltaY) event.preventDefault();
+    };
+    search.addEventListener('wheel', containWheel, { passive: false });
+    return () => search.removeEventListener('wheel', containWheel);
+  }, []);
   return (
-    <div className="om-sa-model-search">
+    <div ref={searchRef} className="om-sa-model-search">
       <RiSearchLine size={14} aria-hidden="true" />
       <input
         ref={inputRef}
@@ -288,6 +300,7 @@ export function ModelPickerYearEndBar({
   onClose?: () => void;
 }) {
   const { locale, t } = useI18n();
+  const route = useV2RouteContext({ page: 'chat' });
   const campaign = useBlackFridayActive();
   const { account: liveAccount } = useAccountSummary({ eager: surface === 'agent' ? open : false });
   const account = accountProp !== undefined ? accountProp : liveAccount;
@@ -298,7 +311,6 @@ export function ModelPickerYearEndBar({
   const [entryId, setEntryId] = useState(newCampaignEntryId);
   const [dismissed, setDismissed] = useState<boolean>(readYearEndBarDismissed);
   const wasOpen = useRef(false);
-
   useEffect(() => subscribeYearEndBarDismissed(() => setDismissed(readYearEndBarDismissed())), []);
 
   useEffect(() => {
@@ -371,7 +383,7 @@ export function ModelPickerYearEndBar({
     if (cloudWeb) markExternalCheckoutPending('header_pricing', clickedId, attribution);
     else markCheckoutReturn(clickedId);
     if (surface === 'agent') {
-      reportYearEndClickV2('agent_picker_bar', 'chat', clickedId, { studio: studioId as 'super_agent' | 'game' | 'motion' | 'design' });
+      reportYearEndClickV2('agent_picker_bar', route.page, clickedId, { studio: studioId as 'super_agent' | 'game' | 'motion' | 'design' });
     } else {
       reportYearEndClickV2('media_picker_footer', 'studio', clickedId);
     }
@@ -415,7 +427,7 @@ export function ModelPickerYearEndBar({
           )}
           report={() => {
             if (surface === 'agent') {
-              reportYearEndViewV2('agent_picker_bar', 'chat', entryId, { studio: studioId as 'super_agent' | 'game' | 'motion' | 'design' });
+              reportYearEndViewV2('agent_picker_bar', route.page, entryId, { studio: studioId as 'super_agent' | 'game' | 'motion' | 'design' });
             } else {
               reportYearEndViewV2('media_picker_footer', 'studio', entryId);
             }

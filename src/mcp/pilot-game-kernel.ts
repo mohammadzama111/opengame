@@ -1,3 +1,4 @@
+import { htmlPublishTool } from '../../shared/html-community-mcp.ts';
 import { normalizeDesignScenario, type DesignScenarioId } from '../../shared/design-project.ts';
 import { gamePropPalettes } from '../../shared/game-prop-palettes.ts';
 import type { GameRuntimeKitId } from '../../shared/game-runtime-kit.ts';
@@ -44,8 +45,10 @@ function buildScopedKernelTool(
     compactParams?: boolean;
     paramsProperties?: Args;
     extraProperties?: Args;
+    approvalId?: boolean;
     requiredExtra?: readonly string[];
     meta?: Record<string, unknown>;
+    anyOf?: readonly Args[];
   } = {},
 ): KernelToolDefinition {
   const tool = getKernelTool(name)!;
@@ -61,6 +64,7 @@ function buildScopedKernelTool(
   if (options.extraProperties) {
     Object.assign(properties, options.extraProperties);
   }
+  if (options.approvalId) properties.approvalId = htmlPublishTool.inputSchema.properties.approvalId;
   if (options.compactParams) {
     properties.params = { type: 'object', additionalProperties: true };
   } else if (options.paramsProperties && properties.params && typeof properties.params === 'object') {
@@ -68,7 +72,7 @@ function buildScopedKernelTool(
     properties.params = {
       ...baseParams,
       properties: {
-        ...((baseParams.properties as Args | undefined) ?? {}),
+        ...(baseParams.properties as Args | undefined),
         ...options.paramsProperties,
       },
     };
@@ -96,6 +100,7 @@ function buildScopedKernelTool(
       type: 'object',
       properties,
       required,
+      ...(options.anyOf ? { anyOf: options.anyOf } : {}),
       additionalProperties: false,
     },
     ...(mergedMeta ? { _meta: mergedMeta } : {}),
@@ -156,7 +161,7 @@ export const pilotDesignReadSchema = buildScopedKernelTool(
 ).inputSchema;
 
 /**
- * The 4 multimodal generation/discovery/job tools owned by Pilot's built-in session runtime.
+ * The 7 multimodal generation/discovery/job/search tools owned by Pilot's built-in session runtime.
  * Session MCP MUST NEVER expose these tool names so Pilot's built-ins take the raw names with zero `mcp__app__*` collision.
  */
 export const PILOT_RESERVED_MEDIA_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -164,6 +169,9 @@ export const PILOT_RESERVED_MEDIA_TOOL_NAMES: ReadonlySet<string> = new Set([
   'opendesign_capability_run',
   'opendesign_job_read',
   'opendesign_job_write',
+  'opendesign_image_search',
+  'opendesign_image_import',
+  'opendesign_web_search',
 ]);
 
 /**
@@ -229,16 +237,18 @@ export function inferPilotToolStudio(name: string, rawArgs: Args): Args {
 
 /**
  * Unified OpenDesign Kernel v2 tools exposed on every cloud Pilot turn.
- * Exposes all 11 cloud-safe workspace Kernel v2 tools (15 base tools minus the 4 Pilot-owned built-in media/job tools)
- * while strictly excluding Pilot-owned media/job tools, local-only automation, BYOK setup, host FS import, and sandbox-mounted file read/write.
+ * Exposes all 11 cloud-safe workspace Kernel v2 tools (excluding the 7 Pilot-owned built-in media/job/search tools)
+ * while strictly excluding Pilot-owned media/job/search tools, local-only automation, BYOK setup, host FS import, and sandbox-mounted file read/write.
  */
-export const pilotTurnKernelTools: readonly KernelToolDefinition[] = [
+const pilotPublishDescription = 'Publish or check publication status for a mounted game or design when explicitly requested. REDLINE: never auto-publish during drafting; validate first. target=local_market with action=publish publishes a game to its workspace market. target=cloud_web supports read-only action=status|deploy_status to inspect live HTTPS share status (creating, updating, or stopping public HTTPS links requires user confirmation in Studio\'s Publish/Share panel; WeChat Mini Game CLI is local-only and unavailable in cloud).';
+
+const buildPilotTools = (community: boolean, agent = false): readonly KernelToolDefinition[] => [
   buildScopedKernelTool(
     'opendesign_catalog',
-    'Search or read catalogs across studios. Studio->kind: Design=templates|skills|design_systems|scenarios|craft; Game=templates|skills|models_2d|models_3d|textures|audio; Motion=templates|skills; TV=templates|skills (use read_skill for TV playbooks). action=get returns compact metadata/summaries (pass referencePath to inspect a file, or "original" for original-game evidence).',
+    'Search or read catalogs across studios. Studio->kind: Design=templates|skills|design_systems|scenarios|craft; Game=templates|skills|models_2d|models_3d|textures|audio; Motion=templates|skills; TV=templates|skills (use read_skill for TV playbooks). action=get returns compact metadata/summaries (pass referencePath to inspect a file, or "original" for original-game evidence).' + (community ? ' Use kind=html_community for HTML Explore.' : ''),
     ['id', 'query', 'scenario', 'category', 'referencePath', 'limit', 'cursor'],
     {
-      kind: ['templates', 'skills', 'design_systems', 'scenarios', 'craft', 'models_2d', 'models_3d', 'textures', 'audio'],
+      kind: ['templates', 'skills', 'design_systems', 'scenarios', 'craft', 'models_2d', 'models_3d', 'textures', 'audio', ...(community ? ['html_community'] : [])],
       action: ['list', 'search', 'get'],
     },
     {
@@ -387,12 +397,48 @@ export const pilotTurnKernelTools: readonly KernelToolDefinition[] = [
       },
     },
   ),
-  buildScopedKernelTool(
+  !community ? buildScopedKernelTool(
     'opendesign_publish',
-    'Publish or check publication status for a mounted game or design when explicitly requested. REDLINE: never auto-publish during drafting; validate first. target=local_market with action=publish publishes a game to its workspace market. target=cloud_web supports read-only action=status|deploy_status to inspect live HTTPS share status (creating, updating, or stopping public HTTPS links requires user confirmation in Studio\'s Publish/Share panel; WeChat Mini Game CLI is local-only and unavailable in cloud).',
+    pilotPublishDescription,
     ['params'],
     { target: ['local_market', 'cloud_web'], action: ['publish', 'status', 'deploy_status'] },
     { studios: ['game', 'design'], projectIdRequired: true },
+  ) : buildScopedKernelTool(
+    'opendesign_publish',
+    pilotPublishDescription + (agent
+      ? ' ' + htmlPublishTool.description
+      : ' Use html_community list/status for account publications without a project. Confirm HTML changes in Studio.'),
+    ['params'],
+    {
+      target: ['local_market', 'cloud_web', 'html_community'],
+      action: ['publish', 'status', 'deploy_status', 'list', ...(agent ? ['prepare_upload', 'deploy', 'submit', 'withdraw'] : [])],
+    },
+    {
+      studios: ['game', 'design'],
+      requiredExtra: ['studio_optional'],
+      approvalId: agent,
+      anyOf: [
+        agent
+          ? { properties: { target: { const: 'html_community' }, params: htmlPublishTool.inputSchema.properties.params } }
+          : { properties: { target: { const: 'html_community' }, action: { enum: ['list', 'status'] } } },
+        {
+          required: ['params'],
+          properties: {
+            target: { const: 'cloud_web' },
+            action: agent ? htmlPublishTool.inputSchema.properties.action : { enum: ['list', 'status', 'deploy_status'] },
+            params: { type: 'object', required: ['targetKind'], properties: { targetKind: { const: 'html' } }, additionalProperties: true },
+          },
+        },
+        {
+          required: ['studio', 'projectId'],
+          properties: { target: { const: 'cloud_web' }, action: { enum: ['status', 'deploy_status'] } },
+        },
+        {
+          required: ['studio', 'projectId'],
+          properties: { target: { const: 'local_market' }, studio: { const: 'game' }, action: { const: 'publish' } },
+        },
+      ],
+    },
   ),
   buildScopedKernelTool(
     'opendesign_present',
@@ -411,6 +457,10 @@ export const pilotTurnKernelTools: readonly KernelToolDefinition[] = [
   ),
 ];
 
+export const pilotTurnKernelTools = buildPilotTools(true);
+export const htmlAgentPilotTools = buildPilotTools(true, true);
+export const standardPilotTools = buildPilotTools(false);
+export const standardPilotToolsByName = new Map(standardPilotTools.map(tool => [tool.name, tool]));
 export const pilotTurnToolsByName = new Map(pilotTurnKernelTools.map(tool => [tool.name, tool]));
 
 const retiredSandboxFileGuidance: Record<string, string> = {

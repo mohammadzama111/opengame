@@ -1,3 +1,4 @@
+import { usePreviewSandbox } from '../components/DesktopPreviewFrame';
 import { sameBrowserUrl } from './browserUrlComparison';
 import { StaticDesignTemplatePreviewFrame } from './StaticDesignTemplatePreviewFrame';
 import { SessionActions } from '../contexts/SessionActions';
@@ -18,11 +19,12 @@ import { detectGameAssetPreview } from '../../../shared/game-asset-preview';
 import { computeMotionExportVersionMeta, isMediaArtifact } from './assetPresentation';
 import { ImageArtifactView } from './ImageArtifactView';
 import { isUncommittedMidTurnPilotMedia, resolveViewerMediaUrl } from './imagePreviewReadiness';
-import { resolveMotionExportDownloadUrl, resolveMotionExportPlayUrl } from './motionExportUrls';
+import { handleMotionExportDownload, resolveMotionExportDownloadUrl, resolveMotionExportPlayUrl } from './motionExportUrls';
 import { brandCatalogFile, type BrandCatalogEntry } from '../../../shared/brand-catalog';
 import { rankSearchResults } from '../../../shared/fuzzy-search';
 import type { BrandKit } from '../../../shared/brand-kit';
 import type { GameCard } from '../../../shared/game-contract';
+import { hasPlayDetails, lookupGameForPlay } from './gamePlayDetails';
 import type {
   BrowserColorScheme,
   BrowserConsoleEntry,
@@ -48,6 +50,7 @@ import {
   type SuperAgentResourceAttachment,
 } from '../../../shared/super-agent';
 import { sanitizePreviewBridgeText } from '../../../shared/preview-bridge';
+import { trackSuperAgentWorkspaceFileDownload } from './superAgentDownloadTracking';
 import { OpenDesignLoadingMark } from '../components/ui/OpenDesignLoadingMark';
 import { Popover } from '../components/ui/Popover';
 import { MenuPanel } from '../components/ui/MenuPanel';
@@ -139,7 +142,7 @@ import { MotionProjectArtifactView, type MotionProjectArtifactHandle } from './M
 import { TvCanvasArtifactView, type PendingTvCanvasFocus } from './TvCanvasArtifactView';
 import { isTvStudioArtifact } from '../../../shared/tv-studio-host';
 import { SimpleMarkdown } from './SimpleMarkdown';
-import type { CompanionScreenshotPayload } from '../opendesign/OpenDesignStudioSurface';
+import type { ActiveDesignProjectAccess, CompanionScreenshotPayload } from '../opendesign/OpenDesignStudioSurface';
 import { PreviewLinkContext } from './PreviewLink';
 import { appendDownloadParam } from './ArtifactDeliverableCard';
 import { normalizeMediaUrl } from './MediaPreviewLightbox';
@@ -167,7 +170,6 @@ const EmbeddedDesignProjectEditor = preloadableLazyWithChunkReload(() =>
     ensureActiveLocaleNamespaces(['design']).catch(() => {}),
   ]).then(([m]) => ({ default: m.DesignProjectEditor })),
 );
-import type { ActiveDesignProjectAccess } from '../opendesign/OpenDesignStudioSurface';
 import { RiAddLine, RiAlertLine, RiArrowDownSLine, RiArrowLeftLine, RiArrowRightLine, RiArrowRightSLine, RiArrowRightUpLine, RiCameraLine, RiCheckLine, RiClockwiseLine, RiCloseLine, RiDeleteBinLine, RiDownload2Line, RiEqualizerLine, RiErrorWarningLine, RiExternalLinkLine, RiFileCopyLine, RiFilmLine, RiFolderLine, RiFolderOpenLine, RiFullscreenExitLine, RiFullscreenLine, RiGamepadFill, RiGamepadLine, RiGlobalLine, RiLayoutLine, RiLoader4Line, RiMoonFill, RiMoreLine, RiMovieLine, RiMusic2Line, RiPaletteLine, RiRefreshLine, RiRobotLine, RiSearchLine, RiSideBarLine, RiSparklingLine, RiStackLine, RiSunFill, RiTerminalBoxFill, RiUpload2Line, RiZoomInLine, RiZoomOutLine } from 'open-design-ui/icons';
 const EmbeddedOpenDesignStudioSurface = preloadableLazyWithChunkReload(() =>
   Promise.all([
@@ -435,7 +437,7 @@ function ProjectPreviewCodeView({
   title,
   previewUrl,
   srcDoc,
-  sandbox,
+  sandbox: requestedSandbox,
   allow,
   mode,
   viewport,
@@ -494,7 +496,8 @@ function ProjectPreviewCodeView({
   overlay?: ReactNode;
 }) {
   const { t } = useI18n();
-  const frameIdentity = `${frameKey}\0${previewUrl}\0${srcDoc ?? ''}`;
+  const sandbox = usePreviewSandbox(srcDoc != null ? null : previewUrl, requestedSandbox);
+  const frameIdentity = `${frameKey}\0${previewUrl}\0${srcDoc ?? ''}\0${sandbox}`;
   const [loadedFrameIdentity, setLoadedFrameIdentity] = useState<string | null>(null);
   const [revealedFrameIdentity, setRevealedFrameIdentity] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -503,8 +506,7 @@ function ProjectPreviewCodeView({
   onRevealTimeoutRef.current = onRevealTimeout;
   const onBackgroundLoadingChangeRef = useRef(onBackgroundLoadingChange);
   onBackgroundLoadingChangeRef.current = onBackgroundLoadingChange;
-  const onFrameReadyRef = useRef(onFrameReady);
-  onFrameReadyRef.current = onFrameReady;
+  const onFrameReadyRef = useRef(onFrameReady); onFrameReadyRef.current = onFrameReady;
   const onFrameFailedRef = useRef(onFrameFailed);
   onFrameFailedRef.current = onFrameFailed;
   const reportedFrameOutcomeRef = useRef<string | null>(null);
@@ -1525,7 +1527,7 @@ function GameProjectArtifactView({
   const lastMetaProjectIdRef = useRef(metaIdentity);
 
   useEffect(() => {
-    const instantMeta = deliveryCard ?? matchCurrentFeedGame(artifact, gameFeed?.currentGame) ?? bundledMatch ?? communityMatch ?? null;
+    const instantMeta = deliveryCard ?? matchCurrentFeedGame(artifact, trialPublication ? gameMeta : gameFeed?.currentGame) ?? bundledMatch ?? communityMatch ?? null;
     const switchedProject = lastMetaProjectIdRef.current !== metaIdentity;
     lastMetaProjectIdRef.current = metaIdentity;
     if (switchedProject) {
@@ -1560,12 +1562,11 @@ function GameProjectArtifactView({
         coverUrl: resolvePublishCoverUrl(instantMeta),
       });
       if (deliveryCard) return;
-      // A pinned gallery card and the detail route both represent the same published template.
-      if (trialPublication && instantMeta.source === 'template' && instantMeta.templatePublicationId === trialPublication) return;
+      if (trialPublication && instantMeta.templatePublicationId === trialPublication && hasPlayDetails(instantMeta)) return;
     }
     let cancelled = false;
     let revoked: string | null = null;
-    void gameApi.lookup(projectId, trialPublication, true)
+    void lookupGameForPlay(projectId, trialPublication)
       .then(found => {
         if (cancelled) return;
         const trailerUrl = found?.trailer?.status === 'ready' && found.trailer.videoUrl
@@ -2693,6 +2694,7 @@ function WorkspaceFileArtifactView({
                 href={downloadHref}
                 download={downloadName}
                 aria-label={t('Download')}
+                onClick={trackSuperAgentWorkspaceFileDownload}
               >
                 <RiDownload2Line size={14} />
               </a>
@@ -2774,7 +2776,7 @@ function WorkspaceFileArtifactView({
               {[data?.mimeType || artifact.mimeType, sizeLabel].filter(Boolean).join(' · ')}
             </p>
             {downloadHref && (
-              <a className="om-button" href={downloadHref} download={downloadName}>
+              <a className="om-button" href={downloadHref} download={downloadName} onClick={trackSuperAgentWorkspaceFileDownload}>
                 {t('Download')}
               </a>
             )}
@@ -3910,7 +3912,7 @@ export function ArtifactBrowserPane({
   const sourceCredit = communityMatch?.external;
   const gameSnapshot = deliveryCard ?? gameMeta?.game ?? bundledMatch ?? communityMatch ?? matchingFeedGame;
   const previewBuild = getGamePreviewBuildState(activeArtifact, gameSnapshot, chatId, chatRunning);
-  const trialFeedGame = matchingFeedGame ?? gameSnapshot;
+  const trialFeedGame = requestedPublication ? gameSnapshot : matchingFeedGame ?? gameSnapshot;
   const toolbarGameAction = isGameTrial && !isMultiplayerGame && !trialFeedGame?.multiplayer && !isPlayOnlyExternalGame && onUseGameInAgent
     ? (artifact: SuperAgentArtifact, overrides?: GameRemixOverrides, firstPrompt?: string) => {
       if (overrides || firstPrompt) return onUseGameInAgent(artifact, trialPin, overrides, firstPrompt);
@@ -4717,7 +4719,12 @@ export function ArtifactBrowserPane({
             download
             role="menuitem"
             className="om-sa-browser-menu-item"
-            onClick={() => setBrowserMenuOpen(false)}
+            onClick={event => {
+              if (activeArtifact.kind === 'motion-export') {
+                void handleMotionExportDownload(event, cloud, activeArtifact.title, () => onNotify?.(t('Download failed'), 'error'));
+              }
+              setBrowserMenuOpen(false);
+            }}
           >
             <RiDownload2Line size={14} />
             <span>{t('Download')}</span>

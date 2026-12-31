@@ -14,7 +14,7 @@ export const serviceDependencies = [
 const serviceScripts = [
   'start:cloud', 'dev:cloud', 'test:cloud', 'typecheck:cloud', 'worker:media', 'worker:render',
   'catalog:sync', 'db:generate', 'db:migrate', 's3:init', 'templates:filmstrips',
-  'test:preview-collaboration', 'desktop:build:hosted',
+  'test:preview-collaboration',
 ];
 
 // These clips and posters belong to the hosted entitlement modal. Both Studio
@@ -35,10 +35,11 @@ export const localRuntimeSourceFiles = [
   'packages/opentv-contracts/index.ts',
   'packages/opentv-contracts/canvas-nodes.ts',
   'packages/opentv-contracts/quote-scope.ts',
+  'packages/opentv-contracts/quote-usd.ts',
   'packages/opentv-contracts/text-sanitize.ts',
   'src/auth/amr-pilot-auth-error.ts', 'src/contracts/agent-conversations.ts', 'src/contracts/auth.ts',
   'src/contracts/errors.ts', 'src/contracts/game-store.ts', 'src/contracts/pilot-turns.ts',
-  'src/mcp/pilot-tv-kernel.ts', 'src/mcp/pilot-tv-verifiers.ts', 'src/observability/gateway-metrics.ts',
+  'src/infra/byte-range.ts', 'src/mcp/pilot-tv-kernel.ts', 'src/mcp/pilot-tv-verifiers.ts', 'src/observability/gateway-metrics.ts',
   'src/workers/render-env.ts',
 ];
 

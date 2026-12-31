@@ -944,6 +944,7 @@ const unscheduledSuites = [
   'codex-host-handoff.test.ts', 'cold-start.test.ts', 'dsh-distribution.test.ts', 'dsh-integration.test.ts',
   'dsh-release.test.ts', 'dsh-template-cards.test.ts', 'final-video-delivery.test.ts', 'final-video-ui.test.ts',
   'game-3d-vendor-kits.test.ts', 'game-harness-generalization.test.ts', 'game-projects.test.ts',
+  'html-community-detail-browser.test.mjs',
   'inline-video-preview.test.ts', 'inline-video-result.test.ts', 'install-guide.test.ts', 'install-public-skill.test.ts', 'integration.test.ts',
   'legacy.test.ts', 'library-skill-catalog.test.ts', 'lint.test.ts', 'mcp-client.test.ts', 'mcp-config.test.ts', 'mcp.test.ts', 'media-save.test.ts',
   'npm-distribution-selection.test.ts', 'npm-installer.test.ts', 'npm-package.test.ts', 'onboarding-recovery.test.ts',
@@ -989,7 +990,7 @@ function jobCommands(job) {
 
 test('change detection gives the same result when the project is a subdirectory of the repository', async t => {
   const results = [];
-  for (const prefix of ['', 'products/opengame']) {
+  for (const prefix of ['', 'products/cloud']) {
     const repo = await mkdtemp(path.join(tmpdir(), 'openmotion-ci-prefix-'));
     t.after(() => rm(repo, { recursive: true, force: true }));
     const project = path.join(repo, prefix);

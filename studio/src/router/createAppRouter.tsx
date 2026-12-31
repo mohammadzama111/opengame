@@ -1,4 +1,5 @@
 import { isDeprecatedMergedStudioPath } from '../../../shared/legacy-redirects';
+import { htmlCommunityAvailable } from '../utils/htmlCommunityAvailable';
 import { mergedStudioPath, specialtyStudios } from '../../../shared/merged-studio-path';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
@@ -12,7 +13,7 @@ import {
   createMemoryRouter,
   type RouteObject,
 } from 'react-router';
-import { useI18n } from '../i18n/I18n';
+import { notifyRouteMetadataChange, useI18n } from '../i18n/I18n';
 import { isLocale, type Locale } from '../i18n/manifest';
 import { campaignPricingUrl, newCampaignEntryId, productCampaignSource } from '../motion/campaignAttribution';
 import { gameShellEnabled, gameShellTarget } from '../utils/gameShell';
@@ -35,7 +36,7 @@ import {
 export { isLocalizedStudioRedirectPath, isPricingRedirectPath };
 
 // Only the SPA routes move under the merged-site page prefix; public-site pages such as /pricing stay at the root.
-registerStudioRoutes(pathname => isSpaRoutePath(pathname) && !isPricingRedirectPath(pathname));
+registerStudioRoutes(pathname => isSpaRoutePath(pathname, htmlCommunityAvailable()) && !isPricingRedirectPath(pathname));
 
 export type AppRouteHandle = {
   id: WorkspaceRouteId;
@@ -152,6 +153,26 @@ export function createAppRouteObjects(shellElement: ReactNode): RouteObject[] {
         },
         leaf('explore', 'explore'),
         leaf('explore/:community', 'explore'),
+        ...(htmlCommunityAvailable() ? [
+          leaf('html-explore', 'html-community'),
+          leaf('html-explore/:id', 'html-community'),
+          leaf('html-explore/category/:category', 'html-community'),
+          leaf('html-explore/tag/:tag', 'html-community'),
+          leaf(':locale/html-explore', 'html-community'),
+          leaf(':locale/html-explore/:id', 'html-community'),
+          leaf(':locale/html-explore/category/:category', 'html-community'),
+          leaf(':locale/html-explore/tag/:tag', 'html-community'),
+          leaf('html', 'html-community'),
+          leaf('html/:id', 'html-community'),
+          leaf('html/category/:category', 'html-community'),
+          leaf('html/tag/:tag', 'html-community'),
+          leaf(':locale/html', 'html-community'),
+          leaf(':locale/html/:id', 'html-community'),
+          leaf(':locale/html/category/:category', 'html-community'),
+          leaf(':locale/html/tag/:tag', 'html-community'),
+          leaf('profile', 'profile'),
+          leaf('profile/:tab', 'profile'),
+        ] : []),
         leaf('agent', 'agent', <LegacyQueryRedirect />),
         leaf('agent/:chatId', 'agent'),
         leaf('create/:scene', 'studio'),
@@ -176,7 +197,7 @@ export function createAppRouteObjects(shellElement: ReactNode): RouteObject[] {
             [base + '/app', 'game'],
             [base + '/play/:slug', 'game'],
             [base + '/app?/explore', 'explore'],
-            [base + '/app?/editor/:projectId', 'editor'],
+            [base + '/app?/editor/:slug', 'game'],
           ] as const).map(([path, id]) => ({
             ...leaf(path, id, <LegacyQueryRedirect />),
             caseSensitive: true,
@@ -303,6 +324,9 @@ function ShellSlot() {
     // Replace direct bookmarks so Back cannot bounce between the alias and the shell.
     if (target && target !== studioPathname() + location.search + location.hash) location.replace(publicUrl(target));
   }, [target]);
+  useEffect(() => {
+    notifyRouteMetadataChange();
+  }, [route.pathname]);
   if (target) return null;
   if (
     isPricingRedirectPath(route.pathname)

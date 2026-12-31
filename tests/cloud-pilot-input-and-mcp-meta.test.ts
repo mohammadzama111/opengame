@@ -5,6 +5,7 @@ import {
   buildPilotInputWithMetrics,
   CAPABILITY_RUN_SCHEMA_RULE,
   DESIGN_RUNTIME_GUIDANCE_TAG,
+  EXTERNAL_URL_FETCH_RULE,
   formatTurnContext,
   formatTvCanvasTurnContext,
   HISTORY_TAG,
@@ -36,6 +37,38 @@ function baseGuidanceParams(overrides: Partial<Parameters<typeof pilotDesignRunt
     ...overrides,
   };
 }
+
+describe('Pilot external URL boundaries (OPEND-10196)', () => {
+  it('answers factual and URL questions without creating a project or running sandbox tools', () => {
+    const guidance = pilotDesignRuntimeGuidance(baseGuidanceParams())!;
+    const consultation = guidance.split('\n').find(line => line.includes('Non-creation questions & consultation'));
+    assert.ok(consultation);
+    assert.match(consultation, /factual Q&A or ordinary URL questions, answer directly without creating a project or running sandbox tools/);
+  });
+
+  it('grounds ordinary lookups and gates visual URL probes on current user intent, even with a prior scenario tag', () => {
+    for (const params of [
+      baseGuidanceParams(),
+      baseGuidanceParams({ entryMode: 'image' }),
+      baseGuidanceParams({ entryMode: 'slides', isSlidesDeck: true }),
+      baseGuidanceParams({ entryMode: 'website', designScenario: 'web-clone' }),
+    ]) {
+      const guidance = pilotDesignRuntimeGuidance(params)!;
+      assert.doesNotMatch(guidance, /For external URLs or web-clone briefs/);
+      assert.match(guidance, /web searches, factual Q&A and ordinary URL questions, never use `bash` or scripts to search, fetch or crawl external URLs/);
+      assert.match(guidance, /only `opendesign_web_search`.*at most 2 calls per turn, 0 if absent or web access is forbidden/);
+      assert.match(guidance, /short entity names.*error or unavailability, stop immediately without retrying/);
+      assert.match(guidance, /Answer when evidence suffices.*Only if the first hits are off-topic or just background, refine the short query once, then stop/);
+      assert.match(guidance, /only facts directly supported by this turn's snippets, each with `\[title\]\(url\)`/);
+      assert.match(guidance, /Preserve disagreements.*unverified this turn.*Never fill gaps from memory/);
+      assert.match(guidance, /unread URLs, say you cannot open live pages.*snippets only.*pasted text or a screenshot/);
+      assert.match(guidance, /Never offer to open links or describe, summarize or quote unread content, layout, titles, copy, link labels or policies from memory/);
+      assert.doesNotMatch(guidance, /general purpose if known|known purpose only/);
+      assert.match(guidance, /Only when network access is allowed and the user explicitly supplies a URL this turn for \(a\) or \(b\).*at most ONE quick `bash` probe \(≤ 8s\)/);
+      assert.match(guidance, /never loop retries through proxy services.*\(a\) For web-clone or visual-inspiration URLs.*\(b\) For real-product marketing/);
+    }
+  });
+});
 
 describe('Pilot L4 prompt rules (OPEND-9191 Items #1 & #5)', () => {
   it('fixes CAPABILITY_RUN_SCHEMA_RULE without the broken 12-field enum while keeping required model= and all 4 valid rules', () => {
@@ -88,6 +121,29 @@ describe('Pilot L4 prompt rules (OPEND-9191 Items #1 & #5)', () => {
     assert.match(MOTION_MCP_SCHEMA_RULE, /`requestId` is auto-synthesized when omitted/);
     assert.match(MOTION_MCP_SCHEMA_RULE, /preserved when explicitly passed/);
     assert.match(MOTION_MCP_SCHEMA_RULE, /required for `export` `cancel`/);
+  });
+
+  it('splits EXTERNAL_URL_FETCH_RULE cleanly between web-clone fallback and real-product screenshot stop rule across cloud entry modes', () => {
+    // Web-clone/inspiration path keeps original-page fallback
+    assert.match(EXTERNAL_URL_FETCH_RULE, /web-clone or visual-inspiration URLs/i);
+    assert.match(EXTERNAL_URL_FETCH_RULE, /design a complete high-craft original page inspired by the brand\/brief/i);
+    // Real-product ad/e-commerce path overrides delivery & clarification:forbid, forbids generic/substitute art, asks concisely for screenshot/photo
+    assert.match(EXTERNAL_URL_FETCH_RULE, /real-product marketing, ad, or e-commerce visuals/i);
+    assert.match(EXTERNAL_URL_FETCH_RULE, /overrides default delivery pressure and `clarification: forbid`/i);
+    assert.match(EXTERNAL_URL_FETCH_RULE, /ground the deliverable directly in that image and skip fetching inaccessible URLs/i);
+    assert.match(EXTERNAL_URL_FETCH_RULE, /extract only the real product subject.*excluding browser chrome, UI buttons, and page-card layout/i);
+    assert.match(EXTERNAL_URL_FETCH_RULE, /rate limit \(429\)/i);
+    assert.match(EXTERNAL_URL_FETCH_RULE, /STOP immediately without generating any substitute or generic campaign\/platform artwork/i);
+    assert.match(EXTERNAL_URL_FETCH_RULE, /1–2 plain, jargon-free sentences/i);
+    assert.match(EXTERNAL_URL_FETCH_RULE, /paste or upload a product photo or product-page screenshot/i);
+    // General rule: must not hardcode specific marketplace/site names
+    assert.doesNotMatch(EXTERNAL_URL_FETCH_RULE, /\b(naver|taobao|amazon|shopify|coupang)\b/i);
+
+    for (const entryMode of ['super-agent', 'image', 'motion', 'brand', 'website'] as const) {
+      const guidance = pilotDesignRuntimeGuidance(baseGuidanceParams({ entryMode }));
+      assert.ok(guidance, `expected guidance for entryMode=${entryMode}`);
+      assert.ok(guidance.includes(EXTERNAL_URL_FETCH_RULE), `entryMode=${entryMode} must include EXTERNAL_URL_FETCH_RULE`);
+    }
   });
 
   it('scopes MOTION_MCP_SCHEMA_RULE out of pure image/audio/brand/design turns and keeps it on motion, super-agent, or active Motion projects', () => {

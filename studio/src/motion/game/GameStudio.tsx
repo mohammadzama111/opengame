@@ -1,3 +1,4 @@
+import { usePreviewSandbox } from '../../components/DesktopPreviewFrame';
 import { SectionErrorBoundary } from '../../components/SectionErrorBoundary';
 import { Modal } from 'open-design-ui/modal';
 import { Alert } from 'open-design-ui/alert';
@@ -20,15 +21,15 @@ import { gameSharePlayCounts, normalizeWebPublishStats } from '../../components/
 import { useToast } from '../../hooks/useToast';
 import { useI18n } from '../../i18n/I18n';
 import { trailerStepLabel } from './trailerStepLabel';
-import { useVisibilityPolling } from '../../hooks/useVisibilityPolling';
+import { useStudioGameCatalog } from './useStudioGameCatalog';
 import { useCloudFeatureEnabled } from '../../utils/cloudFeatures';
 import { useCloudDisklessMode } from '../../utils/cloudRuntime';
 import { useDeferredIframeSource } from '../../utils/useDeferredIframeSource';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { openEntitlementModal, useCloudWebMode, type EntitlementHookId } from '../entitlementModalBus';
-import { currentReturnToPath } from '../authRecoveryStore';
 import { usePendingGameRemix, type CloudGameSignInModalRequest } from './usePendingGameRemix';
-import { markHostedAccountSignedOut, upgradePlan, useAccountSignIn, useAccountSummary } from '../AccountSettings';
+import { markHostedAccountSignedOut, upgradePlan, useAccountSummary } from '../AccountSettings';
+import { useAccountSignIn } from '../AccountSettingsPanel';
 import { ProjectPresenceBar, ProjectVisibilityControl } from '../ProjectCollabControls';
 import {
   YEAR_END_CAMPAIGN,
@@ -89,7 +90,6 @@ import '../monetization/monetizationGate.css';
 import '../sceneDiscovery.css';
 import './gameStudio.css';
 import { publicUrl } from '../../utils/publicBase';
-
 type Menu = 'genre' | 'style' | 'setting';
 type Sort = 'relevance' | 'plays' | 'newest';
 type InteractionWriteField = 'reaction' | 'favorite' | 'play';
@@ -507,7 +507,7 @@ export function GameStudio({
   const statuses = useRef(new Map<string, GameCard['status']>());
   const loaded = useRef(false), openRef = useRef(openId);
   openRef.current = openId;
-  const load = () => gameApi.catalog().then(catalog => {
+  useStudioGameCatalog(isCloudMode ? locale : undefined, deferred, catalog => {
     // A draft that appears without this page creating it was started by an Agent from its own chat (openmotion_game_create).
     // Jump to it when nothing else is open; otherwise point to the side list without interrupting the game being played.
     if (loaded.current) {
@@ -529,7 +529,7 @@ export function GameStudio({
     }
     setGames(catalog.games); setOffline(false);
     hydrateCloudInteractions([...communityGames, ...catalog.games]);
-  }).catch((error: unknown) => {
+  }, error => {
     setGames(current => current.some(game => game.source === 'mine') ? current : cloud ? [] : bundledGames);
     if (isDeferredP2Error(error)) {
       setDeferred(true);
@@ -539,9 +539,6 @@ export function GameStudio({
     }
     hydrateCloudInteractions([...communityGames, ...bundledGames]);
   });
-  useEffect(() => { void load(); }, []);
-  // Poll every 4 s while the page is visible, so drafts an Agent starts from its chat show up and open on their own.
-  useVisibilityPolling(() => load(), { intervalMs: 4000, immediate: false, enabled: !deferred });
   useEffect(() => {
     const sentinel = filtersSentinel.current;
     const scroller = root.current;
@@ -1689,12 +1686,11 @@ function GameProject({
   // before React flushes `interactionEpoch`, and forward its shared reaction token.
   const onFeedGameUpdated = (card: GameCard, reactionToken?: number) =>
     onInteractionPatch(card.id, 'reaction', pickReactionPatch(card), currentAccountEpoch(), reactionToken);
-  const gameFrameKey = `${game.id}:${reload}:${url ?? ''}`;
+  const iframeUrl = url && !game.external && !url.startsWith('blob:') ? studioFrameUrl(url) : url;
+  const sandbox = usePreviewSandbox(iframeUrl, game.external ? 'allow-scripts allow-same-origin allow-pointer-lock allow-popups' : `allow-scripts allow-forms allow-pointer-lock${isIsolatedGameFrame(url) ? ' allow-same-origin' : ''}`);
+  const gameFrameKey = `${game.id}:${reload}:${url ?? ''}:${sandbox}`;
   const gameFrameActive = Boolean(playable && view === 'preview' && url && !(game.external && !game.external.embeddable));
   const gameSourceReady = useDeferredIframeSource(frame, gameFrameKey, gameFrameActive);
-  const iframeUrl = url && !game.external && !url.startsWith('blob:')
-    ? studioFrameUrl(url)
-    : url;
   return <div className="om-game-project" role="dialog" aria-modal="true" aria-label={game.title}>
     <header className="om-game-project-top">
       <Button size="xs" ref={close} variant="ghost" className="motion-icon-button" aria-label={t('All games')} onClick={onClose} icon={<RiArrowLeftLine size={18} />} />
@@ -1883,12 +1879,12 @@ function GameProject({
                   onGameUpdated={onFeedGameUpdated}
                 >
                   <div className="om-game-feed-frame-wrap">
-                    <iframe key={gameFrameKey} ref={frame} {...(gameSourceReady && iframeUrl ? { src: iframeUrl } : {})} title={game.title} onLoad={() => { if (!gameSourceReady) return; settleV2Load('success'); if (!playReported.current) { playReported.current = true; reportGameAction('play', 'success', game); } }} onError={() => { if (!gameSourceReady) return; settleV2Load('failure', { code: 'runtime_error', category: 'product' }); }} sandbox={game.external ? 'allow-scripts allow-same-origin allow-pointer-lock allow-popups' : `allow-scripts allow-forms allow-pointer-lock${isIsolatedGameFrame(url) ? ' allow-same-origin' : ''}`} allow="fullscreen; gamepad; autoplay; clipboard-write" />
+                    <iframe key={gameFrameKey} ref={frame} {...(gameSourceReady && iframeUrl ? { src: iframeUrl } : {})} title={game.title} onLoad={() => { if (!gameSourceReady) return; settleV2Load('success'); if (!playReported.current) { playReported.current = true; reportGameAction('play', 'success', game); } }} onError={() => { if (!gameSourceReady) return; settleV2Load('failure', { code: 'runtime_error', category: 'product' }); }} sandbox={sandbox} allow="fullscreen; gamepad; autoplay; clipboard-write" />
                   </div>
                 </GameFeedStage>
               </SectionErrorBoundary>
             ) : (
-              <iframe key={gameFrameKey} ref={frame} {...(gameSourceReady && iframeUrl ? { src: iframeUrl } : {})} title={game.title} onLoad={() => { if (!gameSourceReady) return; settleV2Load('success'); if (!playReported.current) { playReported.current = true; reportGameAction('play', 'success', game); } }} onError={() => { if (!gameSourceReady) return; settleV2Load('failure', { code: 'runtime_error', category: 'product' }); }} sandbox={game.external ? 'allow-scripts allow-same-origin allow-pointer-lock allow-popups' : `allow-scripts allow-forms allow-pointer-lock${isIsolatedGameFrame(url) ? ' allow-same-origin' : ''}`} allow="fullscreen; gamepad; autoplay; clipboard-write" />
+              <iframe key={gameFrameKey} ref={frame} {...(gameSourceReady && iframeUrl ? { src: iframeUrl } : {})} title={game.title} onLoad={() => { if (!gameSourceReady) return; settleV2Load('success'); if (!playReported.current) { playReported.current = true; reportGameAction('play', 'success', game); } }} onError={() => { if (!gameSourceReady) return; settleV2Load('failure', { code: 'runtime_error', category: 'product' }); }} sandbox={sandbox} allow="fullscreen; gamepad; autoplay; clipboard-write" />
             )
           )
           : <span className="om-muted">{t('Loading game…')}</span>}

@@ -78,8 +78,15 @@ const { reportGameCollectionBannerView } = await import('./game/gameTracking');
 const { loadReportingTransport } = await import('./reporting');
 const { closeMonetizationGate, getMonetizationGateSnapshot } = await import('./monetization/monetizationGateBus');
 const { I18nProvider } = await import('../i18n/I18n');
-const modelHubUi = (await import('../i18n/model-hub-ui.json')).default as Record<string, Record<string, string>>;
 const { NON_ENGLISH_LOCALES } = await import('../i18n/manifest');
+const modelHubUi: Record<string, Record<string, string>> = Object.fromEntries(
+  await Promise.all(
+    NON_ENGLISH_LOCALES.map(async locale => [
+      locale,
+      (await import(`../i18n/model-hub-ui/${locale}.json`)).default as Record<string, string>,
+    ]),
+  ),
+);
 
 await loadReportingTransport();
 
@@ -242,6 +249,37 @@ it('localizes all Fable 5.2 hub, model switch, and upgrade strings across all 10
       }
     }
   }
+});
+
+it('returns the Fable toolbar to the top even when search already has focus', async () => {
+  await act(async () => {
+    root.render(
+      <I18nProvider initialLocale="en">
+        <ModelHub
+          id={FABLE_5_2_HUB_ID}
+          onExplore={() => {}}
+          onProvider={() => {}}
+          onModel={() => {}}
+          onUse={() => {}}
+          onSettings={() => {}}
+        />
+      </I18nProvider>,
+    );
+  });
+  const page = container.querySelector<HTMLElement>('.om-fable-hub-page')!;
+  const input = page.querySelector<HTMLInputElement>('input[type="search"]')!;
+  input.focus();
+  for (const modifier of ['ctrlKey', 'metaKey']) {
+    page.scrollTop = 500;
+    input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'k', [modifier]: true }));
+    expect(page.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(input);
+  }
+});
+
+it('lets the Fable catalog track shrink below the category strip intrinsic width', () => {
+  const css = readFileSync(path.resolve(__dirname, 'sceneDiscovery.css'), 'utf8');
+  expect(css).toMatch(/\.om-fable-catalog\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
 });
 
 it('renders native GameMasonry tiles with preview ids, routes Play to native game detail, pins Fable 5.2 on Build/Remix, and emits valid telemetry', async () => {

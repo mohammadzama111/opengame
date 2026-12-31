@@ -844,6 +844,20 @@ link in the publish step controls is opened (links inside Agent replies are not 
 
 ### Login & monetization touchpoint attribution (`hook_id` + `entry_id`)
 
+For cloud v2 `element_clicked` in `area=composer`, both the conversation and asset composers report
+`open_sign_in_modal` when the guest action opens the embedded sign-in dialog. Selecting a provider or submitting
+email can then report a separate `entitlement_gate/sign_in` click. A direct redirect or provider popup reports
+one `composer/sign_in` click, including when the modal host starts the handoff. The host's `element_viewed`
+in `entitlement_gate` covers both paths and does not by itself confirm that a dialog appeared.
+Both paths map `studio_generate` to `hook_id=onboarding_signin` and pass the same `entry_id` to the next step.
+Neither click proves that authentication completed. Older builds used `sign_in` for both paths. Segment by
+`app_commit` and use matching gate exposures where available. Missing exposures cannot prove a redirect.
+Legacy `ui_click` values are unchanged.
+
+The Agent model picker's `composer/upgrade` exposure and click use the current route. A new task at `/agent`
+uses `home`, an existing conversation uses `chat`, and Studio routes use `studio`. Older builds always reported
+`chat` for this placement.
+
 All plugin login and upgrade touchpoints share the closed `entitlementHookIds` enum (`hook_id`) and a per-click UUID
 (`entry_id`). Studio also attaches global `signed_in` context on Studio events once account resolution completes
 (without overriding explicit caller fields):
@@ -981,3 +995,36 @@ Instructions from the three attributed surfaces direct the agent to install and 
 ## OpenAds Studio funnel coverage
 
 OpenAds (`/studios/ads` and `/scenarios/*`) reports hub and workbench `page_view` (`page_name=creative_studio`, `studio_id=ads`, optional `scene_id`), template recreate and workbench preview/export `surface_view` (`area=ads_recreate|ads_workbench`, `element=modal|detail`, closed slug `filter_value`), intentional funnel `ui_click` across `ads_hero`, `ads_kits`, `ads_templates`, `ads_recreate`, and `ads_workbench` (limited to catalog slugs, counts, and fixed enum values; never prompts, URLs, brand names, or copy), and reference uploads via `studio_asset_import_result` (`entry_point=template_reference`).
+
+## Cloud media generation success rate
+
+The target is 95% of observed generation attempts. Count success after the worker
+commits the assets. Include preflight rejections, provider failures, save failures
+and unresolved lost attempts in the denominator. Report explicit cancellations
+separately. An accepted provider task alone does not count as success.
+
+Export one product, environment, release cohort and time window as JSONL with
+one Tracking v2 `generation_finished` record or PostHog batch entry per line.
+Include late terminal updates for those attempts. Keep exports outside the repo.
+Run the following from the checkout root.
+
+```sh
+node products/cloud/scripts/media-reliability.ts < /path/to/generation-events.jsonl
+```
+
+The report deduplicates by `generation_id` and `attempt_no`. A terminal result
+supersedes a provisional `lost` event. A deliberate retry with a new attempt
+number counts separately. Conflicting final outcomes fail the report. Empty
+windows have no pass or fail result. The target check uses unrounded counts.
+
+Check event coverage against worker jobs and preflight rejections before reporting
+a production result. Investigate dropped events and unfinished jobs separately.
+Tracking may be disabled or incomplete. Keep internal traffic and test runs out
+of the production cohort. Compare the same cohort definition across releases.
+
+Start with the most frequent failure groups by modality, model, stage, code, field
+and reason. Use the restricted source event's generation ID and attempt number
+to investigate a sample. Reproduce with synthetic inputs and add a regression
+test. For uncertain submissions, check the existing receipt before any retry.
+For storage failures, check the original output before requesting regeneration.
+Never put prompts, field values, raw errors, receipts or credentials in telemetry.
